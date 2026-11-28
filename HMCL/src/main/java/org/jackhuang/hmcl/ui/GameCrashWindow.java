@@ -92,6 +92,11 @@ public class GameCrashWindow extends Stage {
         this.view = new View();
 
         this.stackPane = new StackPane(view);
+        {
+            var important = new Text(i18n("game.crash.feedback.important"));
+            important.getStyleClass().add("important");
+            this.feedbackTextFlow.getChildren().add(important);
+        }
         this.feedbackTextFlow.getChildren().addAll(FXUtils.parseSegment(i18n("game.crash.feedback"), Controllers::onHyperlinkAction));
 
         setScene(new Scene(stackPane, 800, 480));
@@ -155,6 +160,11 @@ public class GameCrashWindow extends Stage {
                 }
 
                 List<Node> segments = new ArrayList<>(FXUtils.parseSegment(i18n("game.crash.feedback"), Controllers::onHyperlinkAction));
+                {
+                    var important = new Text(i18n("game.crash.feedback.important"));
+                    important.getStyleClass().add("important");
+                    segments.add(0, important);
+                }
 
                 LOG.info("Number of reasons: " + results.size());
                 if (results.size() > 1) {
