@@ -97,7 +97,7 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
         if ((selected == null && serverModpackManifest == null) || modpack == null || name == null) return null;
 
         if (updateVersion != null) {
-            if (selected == null) {
+            if (selected == null && serverModpackManifest == null) {
                 Controllers.dialog(i18n("modpack.unsupported"), i18n("message.error"), MessageType.ERROR);
                 return null;
             }
