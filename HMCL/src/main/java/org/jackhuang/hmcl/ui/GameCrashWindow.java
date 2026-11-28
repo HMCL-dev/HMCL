@@ -159,12 +159,14 @@ public class GameCrashWindow extends Stage {
                     keywords.addAll(pair.getValue());
                 }
 
-                List<Node> segments = new ArrayList<>(FXUtils.parseSegment(i18n("game.crash.feedback"), Controllers::onHyperlinkAction));
+                List<Node> segments = new ArrayList<>();
+
                 {
                     var important = new Text(i18n("game.crash.feedback.important"));
                     important.getStyleClass().add("important");
-                    segments.add(0, important);
+                    segments.add(important);
                 }
+                segments.addAll(FXUtils.parseSegment(i18n("game.crash.feedback"), Controllers::onHyperlinkAction));
 
                 LOG.info("Number of reasons: " + results.size());
                 if (results.size() > 1) {
