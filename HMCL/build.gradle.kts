@@ -19,6 +19,7 @@ plugins {
 }
 
 val projectConfig = PropertiesUtils.load(providers.fileContents(rootProject.layout.projectDirectory.file("config/project.properties")))
+val minimumJavaVersion = projectConfig.getProperty("minimumJavaVersion").toInt()
 
 val isOfficial = JenkinsUtils.IS_ON_CI || GitHubActionUtils.IS_ON_OFFICIAL_REPO
 
@@ -72,8 +73,8 @@ dependencies {
 }
 
 tasks.withType<JavaCompile> {
-    sourceCompatibility = "17"
-    targetCompatibility = "17"
+    sourceCompatibility = minimumJavaVersion.toString()
+    targetCompatibility = minimumJavaVersion.toString()
 }
 
 tasks.checkstyleMain {
@@ -113,6 +114,7 @@ val createPropertiesFile = tasks.register<WriteProperties>("createPropertiesFile
     encoding = "UTF-8"
 
     property("hmcl.version", project.version.toString())
+    property("hmcl.java.version.minimum", minimumJavaVersion)
     property("hmcl.add-opens", addOpens.joinToString(" "))
     providers.environmentVariable("GITHUB_SHA").orNull?.let { property("hmcl.version.hash", it) }
     property("hmcl.version.type", versionType)
