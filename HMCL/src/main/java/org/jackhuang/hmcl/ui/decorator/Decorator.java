@@ -32,6 +32,7 @@ import javafx.scene.effect.BlurType;
 import javafx.scene.effect.DropShadow;
 import javafx.scene.input.DragEvent;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
@@ -858,6 +859,9 @@ public final class Decorator {
         if (stage != newStage) {
             if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS) {
                 Themes.applyNativeDarkMode(newStage);
+            } else {
+                // Handle Escape before it reaches the navigator's back action.
+                newStage.setFullScreenExitKeyCombination(KeyCombination.NO_MATCH);
             }
             playRestoreMinimizeAnimation = false;
             updateWindowDecoration(false);
@@ -1103,6 +1107,17 @@ public final class Decorator {
     /// Installs keyboard, full-screen, and auxiliary mouse-button routing.
     private void setupInputRouting() {
         root.addEventFilter(KeyEvent.ANY, event -> {
+            if (SystemInfo.CURRENT_OS != OperatingSystem.MACOS
+                    && event.getEventType() == KeyEvent.KEY_PRESSED
+                    && event.getCode() == KeyCode.ESCAPE) {
+                @Nullable Stage currentStage = getStage();
+                if (currentStage != null && currentStage.isFullScreen()) {
+                    currentStage.setFullScreen(false);
+                    event.consume();
+                    return;
+                }
+            }
+
             if (!(event.getTarget() instanceof Node target)) {
                 return;
             }
