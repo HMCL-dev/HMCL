@@ -1006,6 +1006,19 @@ public abstract class Task<T> {
      * @return a new Task that is completed when all of the given Tasks complete
      */
     public static <T> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks) {
+        return allOf(tasks, true);
+    }
+
+    /**
+     * Returns a new Task that is completed when all of the given Tasks
+     * complete. If no Tasks are provided, returns a Task completed with
+     * the value {@code null}.
+     *
+     * @param tasks the Tasks
+     * @param failFast whether to fail the returned Task if some of the given tasks complete exceptionally
+     * @return a new Task that is completed when all of the given Tasks complete
+     */
+    public static <T> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks, boolean failFast) {
         return new Task<>() {
             {
                 setSignificance(TaskSignificance.MINOR);
@@ -1019,6 +1032,11 @@ public abstract class Task<T> {
             @Override
             public Collection<? extends Task<?>> getDependents() {
                 return tasks;
+            }
+
+            @Override
+            public boolean isRelyingOnDependents() {
+                return failFast;
             }
         };
     }
