@@ -6,6 +6,7 @@ import org.glavo.uuid.UUIDs;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.auth.AuthInfo;
 import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.util.Base64Utils;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.ServerAddress;
 import org.jackhuang.hmcl.util.StringUtils;
@@ -240,6 +241,11 @@ public class DefaultLauncher extends Launcher {
                     res.addUnstableDefault("UseCompactObjectHeaders", true);
                 }
 
+                // CVE-2026-114938
+                if (Base64Utils.shouldDisableBase64Intrinsics(options.getJava().getInfo())) {
+                    res.addUnstableDefault("UseBASE64Intrinsics", false);
+                }
+
                 // As 32-bit JVM allocate 320KB for stack by default rather than 64-bit version allocating 1MB,
                 // causing Minecraft 1.13 crashed accounting for java.lang.StackOverflowError.
                 if (!is64bit) {
@@ -274,12 +280,6 @@ public class DefaultLauncher extends Launcher {
 
         // Library classpath used both for -cp and for rewriting old BootstrapLauncher ignore lists.
         Set<String> libraryClasspath = getClasspath();
-
-        if (instance.hasComponent(GameComponentType.CLEANROOM)) {
-            libraryClasspath.removeIf(c -> c.contains("2.9.4-nightly-20150209"));
-            libraryClasspath.removeIf(c -> c.contains("platform-3.4.0"));
-            libraryClasspath.removeIf(c -> c.contains("icu4j-core-mojang"));
-        }
 
         Path jar = instance.getInstanceJarFile();
         if (!Files.isRegularFile(jar))

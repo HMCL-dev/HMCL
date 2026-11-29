@@ -17,7 +17,6 @@ import java.util.ResourceBundle;
  * @author Glavo
  */
 public final class Main {
-    private static final int MINIMUM_JAVA_VERSION = 17;
     private static final String DOWNLOAD_PAGE = "https://hmcl.huangyuhui.net/download/";
 
     private Main() {
@@ -68,7 +67,8 @@ public final class Main {
         }
     }
 
-    static void showErrorAndExit(String[] args) {
+    /// Reports an unsupported runtime or offers a manual download when applying an update, then exits.
+    static void showErrorAndExit(String[] args, int minimumJavaVersion) {
         initMacApplicationName();
         SwingUtils.initLookAndFeel();
 
@@ -86,7 +86,8 @@ public final class Main {
                 DesktopUtils.openLink(DOWNLOAD_PAGE);
             }
         } else {
-            String errorMessage = resourceBundle.getString("boot.unsupported_java_version");
+            String errorMessage = String.format(Locale.ROOT,
+                    resourceBundle.getString("boot.unsupported_java_version"), minimumJavaVersion);
             System.err.println(errorMessage);
             SwingUtils.showErrorDialog(errorMessage, errorTitle);
         }
@@ -141,12 +142,14 @@ public final class Main {
         }
     }
 
+    /// Checks the launch paths and Java version before handing control to the launcher.
     public static void main(String[] args) throws Throwable {
         checkDirectoryPath();
-        if (getJavaFeatureVersion(System.getProperty("java.version")) >= MINIMUM_JAVA_VERSION) {
+        int minimumJavaVersion = BootProperties.getMinimumJavaVersion();
+        if (getJavaFeatureVersion(System.getProperty("java.version")) >= minimumJavaVersion) {
             EntryPoint.main(args);
         } else {
-            showErrorAndExit(args);
+            showErrorAndExit(args, minimumJavaVersion);
         }
     }
 }
