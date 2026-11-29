@@ -368,8 +368,8 @@
     -fx-fill: -monet-primary;
 }
 
-.game-crash-window .crash-reason-text-flow .important {
-    -fx-fill: -monet-error;
+.game-crash-window .important {
+    -fx-text-fill: -monet-error;
     -fx-font-weight: bold;
     -fx-font-size: 22;
 }

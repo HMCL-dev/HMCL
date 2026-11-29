@@ -92,11 +92,6 @@ public class GameCrashWindow extends Stage {
         this.view = new View();
 
         this.stackPane = new StackPane(view);
-        {
-            var important = new Text(i18n("game.crash.feedback.important"));
-            important.getStyleClass().add("important");
-            this.feedbackTextFlow.getChildren().add(important);
-        }
         this.feedbackTextFlow.getChildren().addAll(FXUtils.parseSegment(i18n("game.crash.feedback"), Controllers::onHyperlinkAction));
 
         setScene(new Scene(stackPane, 800, 480));
@@ -159,14 +154,7 @@ public class GameCrashWindow extends Stage {
                     keywords.addAll(pair.getValue());
                 }
 
-                List<Node> segments = new ArrayList<>();
-
-                {
-                    var important = new Text(i18n("game.crash.feedback.important"));
-                    important.getStyleClass().add("important");
-                    segments.add(important);
-                }
-                segments.addAll(FXUtils.parseSegment(i18n("game.crash.feedback"), Controllers::onHyperlinkAction));
+                List<Node> segments = new ArrayList<>(FXUtils.parseSegment(i18n("game.crash.feedback"), Controllers::onHyperlinkAction));
 
                 LOG.info("Number of reasons: " + results.size());
                 if (results.size() > 1) {
@@ -326,6 +314,15 @@ public class GameCrashWindow extends Stage {
                 titlePane.getChildren().setAll(title);
             }
 
+            HBox importantPane = new HBox();
+            {
+                Label important = new Label(i18n("game.crash.feedback.important"));
+                important.getStyleClass().add("important");
+
+                importantPane.setPadding(new Insets(8));
+                importantPane.getChildren().setAll(important);
+            }
+
             HBox infoPane = new HBox(8);
             {
                 infoPane.setPadding(new Insets(8));
@@ -467,7 +464,7 @@ public class GameCrashWindow extends Stage {
                 toolBar.getChildren().setAll(exportButtonPane, logButton, helpButton);
             }
 
-            getChildren().setAll(titlePane, infoPane, moddedPane, gameDirPane, toolBar);
+            getChildren().setAll(titlePane, importantPane, infoPane, moddedPane, gameDirPane, toolBar);
         }
 
     }
