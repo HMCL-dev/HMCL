@@ -15,6 +15,7 @@ import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.Zipper;
@@ -37,9 +38,6 @@ public class ModrinthModpackExportTask extends Task<Void> {
     /// The fixed instance snapshot exported by this task.
     private final DefaultGameInstance instance;
 
-    /// The mod manager associated with the exported instance.
-    private final ModManager modManager;
-
     /// The validated export configuration.
     private final ModpackExportInfo info;
 
@@ -53,7 +51,6 @@ public class ModrinthModpackExportTask extends Task<Void> {
     /// @param modpackFile the archive to write
     public ModrinthModpackExportTask(DefaultGameInstance instance, ModpackExportInfo info, Path modpackFile) {
         this.instance = instance;
-        this.modManager = instance.getModManager();
         this.info = info.validate();
         this.modpackFile = modpackFile;
 
@@ -73,35 +70,14 @@ public class ModrinthModpackExportTask extends Task<Void> {
     /// @param file         the local file
     /// @param relativePath the archive-relative path
     /// @return the remote-file entry, or `null` when the file must be included in overrides
-    private @Nullable ModrinthManifest.File tryGetRemoteFile(Path file, String relativePath) throws IOException {
-        if (info.isNoCreateRemoteFiles()) {
+    private @Nullable ModrinthManifest.File tryCreateManifest(Path file, String relativePath, @Nullable RemoteAddon.Version modrinthVersion, @Nullable RemoteAddon.Version curseForgeVersion) throws IOException {
+        if (info.isNoCreateRemoteFiles() || (modrinthVersion == null && curseForgeVersion == null)) {
             return null;
         }
 
-        boolean isDisabled = modManager.isDisabled(file);
+        boolean isDisabled = ModManager.isDisabled(file);
         if (isDisabled) {
             relativePath = StringUtils.removeSuffix(relativePath, LocalAddonManager.DISABLED_EXTENSION);
-        }
-
-        Optional<RemoteAddon.Version> modrinthVersion = Optional.empty();
-        Optional<RemoteAddon.Version> curseForgeVersion = Optional.empty();
-
-        try {
-            modrinthVersion = ModrinthRemoteAddonRepository.getInstance().getRemoteVersionByLocalFile(file);
-        } catch (IOException e) {
-            LOG.warning("Failed to get remote file from Modrinth for: " + file, e);
-        }
-
-        if (!info.isSkipCurseForgeRemoteFiles() && CurseForgeRemoteAddonRepository.isAvailable()) {
-            try {
-                curseForgeVersion = CurseForgeRemoteAddonRepository.getInstance().getRemoteVersionByLocalFile(file);
-            } catch (IOException e) {
-                LOG.warning("Failed to get remote file from CurseForge for: " + file, e);
-            }
-        }
-
-        if (modrinthVersion.isEmpty() && curseForgeVersion.isEmpty()) {
-            return null;
         }
 
         Map<String, String> hashes = new HashMap<>();
@@ -115,8 +91,8 @@ public class ModrinthModpackExportTask extends Task<Void> {
         }
 
         List<String> downloads = new ArrayList<>();
-        modrinthVersion.ifPresent(version -> downloads.add(version.file().url()));
-        curseForgeVersion.ifPresent(version -> downloads.add(version.file().url()));
+        if (modrinthVersion != null) downloads.add(modrinthVersion.file().url());
+        if (curseForgeVersion != null) downloads.add(curseForgeVersion.file().url());
 
         long fileSize = Files.size(file);
         if (fileSize > Integer.MAX_VALUE) {
@@ -153,17 +129,48 @@ public class ModrinthModpackExportTask extends Task<Void> {
                 }
             }
 
-            long current = 0;
-            for (var file : paths) {
-                updateProgress(0.5 * ++current / paths.size());
+            Map<Path, String> filesToProcess = Lang.newHashMap(paths.size());
+            for (Path file : paths) {
                 String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
 
-                if (!info.getWhitelist().contains(relativePath)) {
-                    continue;
+                if (info.getWhitelist().contains(relativePath))
+                    filesToProcess.put(file, relativePath);
+            }
+
+            Map<Path, RemoteAddon.Version> modrinthVersions = Map.of(), curseForgeVersion = Map.of();
+            if (!info.isNoCreateRemoteFiles()) {
+                try {
+                    modrinthVersions = ModrinthRemoteAddonRepository.getInstance().getRemoteVersionsByLocalFiles(filesToProcess.keySet());
+                } catch (IOException e) {
+                    LOG.warning("Failed to get remote file from Modrinth", e);
+                } finally {
+                    updateProgress(0.1);
                 }
 
+                if (!info.isSkipCurseForgeRemoteFiles() && CurseForgeRemoteAddonRepository.isAvailable()) {
+                    try {
+                        curseForgeVersion = CurseForgeRemoteAddonRepository.getInstance().getRemoteVersionsByLocalFiles(filesToProcess.keySet());
+                    } catch (IOException e) {
+                        LOG.warning("Failed to get remote file from CurseForge for", e);
+                    } finally {
+                        updateProgress(0.2);
+                    }
+                } else {
+                    updateProgress(0.2);
+                }
+            } else {
+                updateProgress(0.2);
+            }
+
+            long current = 0;
+            for (Map.Entry<Path, String> entry : filesToProcess.entrySet()) {
+                updateProgress(0.2 + 0.5 * ++current / paths.size());
+
+                Path file = entry.getKey();
+                String relativePath = entry.getValue();
+
                 try {
-                    ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
+                    ModrinthManifest.File fileEntry = tryCreateManifest(file, relativePath, modrinthVersions.get(file), curseForgeVersion.get(file));
                     if (fileEntry != null) {
                         files.add(fileEntry);
                         filesInManifest.add(relativePath);

@@ -131,7 +131,7 @@ public class ModrinthCompletionTask extends Task<Void> {
                     List.copyOf(excludedFiles));
         }
 
-        for (ModrinthManifest.File file : manifest.getFiles()) {
+        for (ModrinthManifest.File file : manifest.files()) {
             if (file.env() != null && file.env().getOrDefault("client", "required").equals("unsupported"))
                 continue;
             if (file.downloads().isEmpty())

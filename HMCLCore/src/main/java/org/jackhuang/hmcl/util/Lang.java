@@ -23,6 +23,10 @@ public final class Lang {
         return value != null ? value : defaultValue;
     }
 
+    public static <K, V> Map<K, V> newHashMap(int expectedSize) {
+        return new HashMap<>((int) Math.ceil(expectedSize / 0.75D));
+    }
+
     /**
      * Construct a mutable map by given key-value pairs.
      *

@@ -145,7 +145,7 @@ public final class LocalModpackPage extends ModpackPage {
                         btnDescription.setVisible(StringUtils.isNotBlank(manifest.getDescription()));
 
                         if (manifest.getManifest() instanceof ModpackManifest.SupportOptional supportOptional) {
-                            allFiles.setAll(supportOptional.getFiles());
+                            allFiles.setAll(supportOptional.files());
                             if (allFiles.stream().anyMatch(ModpackFile::optional)) {
                                 loadOptionalFiles();
                                 btnOptionalFiles.setVisible(true);
@@ -163,7 +163,7 @@ public final class LocalModpackPage extends ModpackPage {
         Task.supplyAsync(() -> manifest.getManifest().getProvider().loadFiles(DownloadProviders.getDownloadProvider(), manifest.getManifest()))
                 .whenComplete(Schedulers.javafx(), (manifest1, exception) -> {
                     loadingOptionalFiles.set(false);
-                    List<? extends ModpackFile> files = ((ModpackManifest.SupportOptional) manifest1).getFiles();
+                    List<? extends ModpackFile> files = ((ModpackManifest.SupportOptional) manifest1).files();
                     manifest.setManifest(manifest1);
                     allFiles.setAll(files);
                     if (files.stream().anyMatch(s -> s.optional() && (!s.addonQueried() || s.fileName() == null))) {

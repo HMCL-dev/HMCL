@@ -165,7 +165,7 @@ public class ModrinthInstallTask extends Task<Void> {
 
         List<String> subDirectories = Arrays.asList("/client-overrides", "/overrides");
         dependents.add(new ModpackInstallTask<>(zipFile, run, subDirectories, any -> true, config).withStage("hmcl.modpack"));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.getName(), manifest.getVersionId(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage("hmcl.modpack"));
+        dependents.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.name(), manifest.versionId(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage("hmcl.modpack"));
 
         @Nullable WebURL iconUri = NetworkUtils.toWebURLOrNull(iconUrl);
         if (iconUri != null) {
@@ -183,7 +183,7 @@ public class ModrinthInstallTask extends Task<Void> {
                 : dependencyManager.newGameBuilder(this.updateTarget)) {
             builder.enableIsolation();
             builder.component(GameComponentType.GAME, manifest.getGameVersion());
-            for (Map.Entry<String, String> modLoader : manifest.getDependencies().entrySet()) {
+            for (Map.Entry<String, String> modLoader : manifest.dependencies().entrySet()) {
                 switch (modLoader.getKey()) {
                     case "minecraft":
                         break;
@@ -223,10 +223,10 @@ public class ModrinthInstallTask extends Task<Void> {
     public void execute() throws Exception {
         if (config != null) {
             // For update, remove mods not listed in new manifest
-            for (ModrinthManifest.File oldManifestFile : config.getManifest().getFiles()) {
+            for (ModrinthManifest.File oldManifestFile : config.getManifest().files()) {
                 Path oldFile = run.resolve(oldManifestFile.path());
                 if (!Files.exists(oldFile)) continue;
-                if (manifest.getFiles().stream().noneMatch(oldManifestFile::equals)) {
+                if (manifest.files().stream().noneMatch(oldManifestFile::equals)) {
                     Files.deleteIfExists(oldFile);
                 }
             }

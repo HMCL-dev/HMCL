@@ -10,12 +10,14 @@ import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.util.Immutable;
+import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.MurmurHash2;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -229,6 +231,47 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
             }
 
             return Optional.of(response.data().exactMatches().get(0).file().toVersion());
+        } finally {
+            SEMAPHORE.release();
+        }
+    }
+
+    /// Finds the remote CurseForge versions matching a set of local files.
+    @Override
+    public @Unmodifiable Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
+        Map<Long, Path> fingerprints = Lang.newHashMap(files.size());
+        for (Path file : files) {
+            long hash;
+            try {
+                hash = calculateFingerprint(file);
+            } catch (IOException e) {
+                LOG.warning("Failed to calculate fingerprint for '%s', will skip".formatted(file), e);
+                continue;
+            }
+            if (hash != 811513880) { // Workaround for https://github.com/HMCL-dev/HMCL/issues/4597
+                fingerprints.put(hash, file);
+            }
+        }
+
+
+        SEMAPHORE.acquireUninterruptibly();
+        try {
+            Response<FingerprintMatchesResult> response = withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
+                    .json(mapOf(pair("fingerprints", new ArrayList<>(fingerprints.keySet()))))
+                    .retry(DEFAULT_RETRY_COUNT)
+                    .getJson(Response.typeOf(FingerprintMatchesResult.class));
+            FingerprintMatchesResult data = response.data();
+
+            if (data.exactMatches() == null || data.exactMatches().isEmpty()) {
+                return Map.of();
+            }
+
+            Map<Path, RemoteAddon.Version> result = Lang.newHashMap(data.exactMatches().size());
+            for (FingerprintMatch fingerprintMatch : data.exactMatches()) {
+                result.put(fingerprints.get(fingerprintMatch.file().fileFingerprint()), fingerprintMatch.file().toVersion());
+            }
+
+            return Collections.unmodifiableMap(result);
         } finally {
             SEMAPHORE.release();
         }
