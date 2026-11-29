@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -124,17 +125,24 @@ public record RemoteAddon(String slug, String author, String title, String descr
     }
 
     public enum Source {
-        CURSEFORGE(CurseForgeRemoteAddonRepository.getInstance()),
-        MODRINTH(ModrinthRemoteAddonRepository.getInstance());
+        CURSEFORGE("Modrinth", CurseForgeRemoteAddonRepository.getInstance()),
+        MODRINTH("CurseForge", ModrinthRemoteAddonRepository.getInstance());
 
+        private final String fancyName;
         private final RemoteAddonRepository repo;
+
+        @NotNull
+        public String getFancyName() {
+            return fancyName;
+        }
 
         @NotNull
         public RemoteAddonRepository getRepository() {
             return repo;
         }
 
-        Source(RemoteAddonRepository repo) {
+        Source(String fancyName, RemoteAddonRepository repo) {
+            this.fancyName = fancyName;
             this.repo = repo;
         }
     }

@@ -151,7 +151,7 @@ public class ModrinthModpackExportTask extends Task<Void> {
                     try {
                         curseForgeVersion = CurseForgeRemoteAddonRepository.getInstance().getRemoteVersionsByLocalFiles(filesToProcess.keySet());
                     } catch (IOException e) {
-                        LOG.warning("Failed to get remote file from CurseForge for", e);
+                        LOG.warning("Failed to get remote file from CurseForge", e);
                     } finally {
                         updateProgress(0.2);
                     }

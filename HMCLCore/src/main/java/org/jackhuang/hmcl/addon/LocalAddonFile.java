@@ -52,19 +52,16 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
 
     /// @return A pair of addon update info, the first for all versions and the second for release versions only (might be null).
     @Nullable
-    public Pair<AddonUpdate, @Nullable AddonUpdate> checkUpdates(DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source) throws IOException {
+    public Pair<AddonUpdate, @Nullable AddonUpdate> checkUpdates(DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source, @Nullable RemoteAddon.Version currentVersion) throws IOException {
+        if (currentVersion == null) return null;
+
         var restrictions = getTargetVersionRestrictions();
         if (restrictions == null) return null;
 
-        RemoteAddonRepository repo = source.getRepository();
-        Optional<RemoteAddon.Version> currentVersion = repo.getRemoteVersionByLocalFile(getFile());
-        if (currentVersion.isEmpty()) return null;
-        var current = currentVersion.orElseThrow();
-
-        var stream = repo.getRemoteVersionsById(downloadProvider, currentVersion.get().projectId())
+        var stream = source.getRepository().getRemoteVersionsById(downloadProvider, currentVersion.projectId())
                 .filter(version -> version.gameVersions().contains(gameVersion));
-        if (current.gameVersions().contains(gameVersion)) // Otherwise it means we are upgrading from another game version
-            stream = stream.filter(version -> version.datePublished().isAfter(current.datePublished()));
+        if (currentVersion.gameVersions().contains(gameVersion)) // Otherwise it means we are upgrading from another game version
+            stream = stream.filter(version -> version.datePublished().isAfter(currentVersion.datePublished()));
         for (var p : restrictions.restrictions())
             stream = stream.filter(p);
 
@@ -75,8 +72,8 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
                 .findFirst().orElse(null);
 
         return Pair.pair(
-                new AddonUpdate(this, current, remoteVersions.get(0)), // All channels
-                release != null ? new AddonUpdate(this, current, release) : null // Release channel
+                new AddonUpdate(this, currentVersion, remoteVersions.get(0)), // All channels
+                release != null ? new AddonUpdate(this, currentVersion, release) : null // Release channel
         );
     }
 
