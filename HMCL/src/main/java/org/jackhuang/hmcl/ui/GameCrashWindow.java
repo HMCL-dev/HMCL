@@ -316,7 +316,7 @@ public class GameCrashWindow extends Stage {
 
             HBox importantPane = new HBox();
             {
-                Label important = new Label(i18n("game.crash.feedback.important"));
+                Label important = new Label(i18n("game.crash.important"));
                 important.getStyleClass().add("important");
 
                 importantPane.setPadding(new Insets(8));
