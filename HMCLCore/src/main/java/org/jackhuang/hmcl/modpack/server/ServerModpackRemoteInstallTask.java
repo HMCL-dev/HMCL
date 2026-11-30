@@ -12,11 +12,13 @@ import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.Map;
 
 /// Installs or updates a remote server modpack using the mode selected at construction.
 public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
@@ -97,13 +99,14 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         ServerModpackManifest target = StringUtils.isBlank(manifest.getFileApi())
                 ? manifest : ServerModpackCompletionTask.fetchManifest(context, manifest.getFileApi());
+        @Unmodifiable Map<String, String> versions = target.componentVersions();
         Modpack.installWithGameBuilder(context, dependency, instanceId, updateTarget, false, builder -> {
             builder.enableIsolation();
-            for (ServerModpackManifest.Addon addon : target.getAddons()) {
-                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+            versions.forEach((id, version) -> {
+                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(id);
                 if (componentType != null)
-                    builder.component(componentType, addon.getVersion());
-            }
+                    builder.component(componentType, version);
+            });
             DefaultGameInstance instance = builder.build(context);
             context.run(new ServerModpackCompletionTask(
                     dependency,

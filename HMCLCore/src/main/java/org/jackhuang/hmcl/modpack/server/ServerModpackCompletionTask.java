@@ -88,10 +88,6 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         setSignificance(TaskSignificance.MODERATE);
     }
 
-    private Map<String, String> toMap(Collection<ServerModpackManifest.Addon> addons) {
-        return addons.stream().collect(Collectors.toMap(ServerModpackManifest.Addon::getId, ServerModpackManifest.Addon::getVersion));
-    }
-
     /// Returns the stage for modpack downloads.
     @Override
     public TaskStage getStage() {
@@ -113,16 +109,12 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         if (installed == null || StringUtils.isBlank(installed.getManifest().getFileApi())) return null;
 
         if (builtManifest != null) {
-            try (var draft = instance.getRepository().openDraft()) {
-                var current = draft.getBaseSnapshot().getInstance(instance.getId());
-                if (current.getManifest() != instance.getManifest())
-                    throw new IllegalStateException("Game instance changed before file synchronization: " + instance.getId());
-                syncFiles(context, installed, builtManifest, true);
-            }
+            var configuration = installed;
+            instance.getRepository().withInstanceFiles(instance, () -> syncFiles(context, configuration, builtManifest, true));
             return null;
         }
         ServerModpackManifest remoteManifest = fetchManifest(context, installed.getManifest().getFileApi());
-        if (!toMap(installed.getManifest().getAddons()).equals(toMap(remoteManifest.getAddons()))) {
+        if (!installed.getManifest().componentVersions().equals(remoteManifest.componentVersions())) {
             try (var builder = dependencyManager.newGameBuilder(instance)) {
                 for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
                     @Nullable GameComponentType type = GameComponentType.fromPatchId(addon.getId());

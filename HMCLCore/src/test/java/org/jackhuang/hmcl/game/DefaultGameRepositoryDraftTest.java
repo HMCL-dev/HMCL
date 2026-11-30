@@ -31,6 +31,7 @@ import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
 import org.jackhuang.hmcl.modpack.server.ServerModpackRemoteInstallTask;
 import org.jackhuang.hmcl.task.DownloadException;
+import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskListener;
@@ -66,6 +67,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -621,6 +623,110 @@ public final class DefaultGameRepositoryDraftTest {
             assertEquals("1.20", readServerManifest(repository.getInstance(id)).getAddons().get(0).getVersion());
         } else {
             assertFalse(repository.hasInstance(id));
+            assertTrue(Files.notExists(repository.getLayout().getInstanceRoot(id)));
+        }
+    }
+
+    /// Remote installs and updates finish with their files in place even if another writer takes the next draft.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void serverPublicationCompletesWithAnotherDraftOpen(boolean update, @TempDir Path directory) throws Exception {
+        var repository = new TestRepository(directory);
+        var id = new GameInstanceID("server");
+        var selected = publishServerUpdate(directory, List.of(), List.of());
+        publishServerRelease(directory.resolve("published"), "2", "1.21", List.of("settings.txt"));
+        var manager = createOfflineGameInstaller(repository, id, "1.21");
+        Task<?> install;
+        if (update) {
+            repository.save(new GameInstanceManifest(id).withMainClass("original.Main"));
+            var instance = repository.getInstance(id);
+            JsonUtils.writeToJsonFile(instance.getModpackConfigurationFile(), selected);
+            install = new ServerModpackRemoteInstallTask(manager, selected.getManifest(), instance);
+        } else {
+            install = new ServerModpackRemoteInstallTask(manager, selected.getManifest(), id);
+        }
+        GameInstanceID otherId = new GameInstanceID("other");
+        var other = new AtomicReference<@Nullable DefaultGameRepositoryDraft>();
+        install.addTaskListener(new TaskListener() {
+            /// Opens an unrelated draft after the game is published but before file synchronization starts.
+            @Override
+            public void onStageStarted(TaskStage.Scope scope) {
+                if (scope.stage().equals(InstallStages.MODPACK_DOWNLOAD))
+                    other.set(repository.openDraft());
+            }
+
+            /// The concurrent writer may edit its own instance but cannot replace the one being downloaded.
+            @Override
+            public void onTaskStarted(Task<?> task, TaskStage.@Nullable Scope scope) {
+                if (task instanceof FileDownloadTask && scope != null && scope.stage().equals(InstallStages.MODPACK_DOWNLOAD)) {
+                    var draft = Objects.requireNonNull(other.get());
+                    assertThrows(IllegalStateException.class, () -> draft.remove(id));
+                    assertDoesNotThrow(() -> draft.put(new GameInstanceManifest(otherId)));
+                }
+            }
+        });
+        try {
+            install.run();
+            Objects.requireNonNull(other.get()).commit();
+            assertTrue(repository.hasInstance(otherId));
+            var instance = repository.getInstance(id);
+            assertEquals("2 settings.txt", Files.readString(instance.getInstanceRoot().resolve("settings.txt")));
+            assertEquals("1.21", readServerManifest(instance).getAddons().get(0).getVersion());
+        } finally {
+            @Nullable var draft = other.get();
+            if (draft != null)
+                draft.close();
+        }
+    }
+
+    /// A replacement published before the file stage keeps its own manifest and overrides.
+    @Test
+    void serverInstallPreservesReplacementBeforeFileSync(@TempDir Path directory) throws Exception {
+        var repository = new TestRepository(directory);
+        var id = new GameInstanceID("server");
+        var remote = publishServerRelease(directory.resolve("published"), "2", "1.21", List.of("settings.txt"));
+        var install = new ServerModpackRemoteInstallTask(createOfflineGameInstaller(repository, id, "1.21"), remote, id);
+        Path settings = repository.getLayout().getInstanceRoot(id).resolve("settings.txt");
+        install.addTaskListener(new TaskListener() {
+            /// Reuses the ID between component publication and the first file write.
+            @Override
+            public void onStageStarted(TaskStage.Scope scope) {
+                if (scope.stage().equals(InstallStages.MODPACK_DOWNLOAD)) {
+                    assertDoesNotThrow(() -> {
+                        assertTrue(repository.removeInstanceFromDisk(id));
+                        repository.save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
+                        Files.writeString(settings, "replacement");
+                    });
+                }
+            }
+        });
+        assertThrows(IllegalStateException.class, install::run);
+        assertEquals("replacement.Main", repository.getInstanceManifest(id).mainClass());
+        assertEquals("replacement", Files.readString(settings));
+        assertTrue(Files.notExists(repository.getLayout().getModpackConfigurationFile(id)));
+    }
+
+    /// Duplicate remote component IDs are rejected before preparing a new or existing instance.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void duplicateServerComponentsAreRejected(boolean update, @TempDir Path directory) throws IOException {
+        var repository = new TestRepository(directory);
+        var id = new GameInstanceID("server");
+        var selected = publishServerUpdate(directory, List.of(), List.of());
+        var addon = new ServerModpackManifest.Addon("game", "1.21");
+        var invalid = new ServerModpackManifest("pack", "", "2", "", selected.getManifest().getFileApi(),
+                List.of(), List.of(addon, addon));
+        JsonUtils.writeToJsonFile(directory.resolve("published/server-manifest.json"), invalid);
+        var manager = createOfflineGameInstaller(repository, id, "1.21");
+        if (update) {
+            repository.save(new GameInstanceManifest(id).withMainClass("original.Main"));
+            var instance = repository.getInstance(id);
+            JsonUtils.writeToJsonFile(instance.getModpackConfigurationFile(), selected);
+            assertThrows(IllegalStateException.class, new ServerModpackRemoteInstallTask(manager, selected.getManifest(), instance)::run);
+            assertSame(instance, repository.getInstance(id));
+            assertEquals("1.20", readServerManifest(instance).getAddons().get(0).getVersion());
+        } else {
+            assertThrows(IllegalStateException.class, new ServerModpackRemoteInstallTask(manager, selected.getManifest(), id)::run);
             assertTrue(Files.notExists(repository.getLayout().getInstanceRoot(id)));
         }
     }
