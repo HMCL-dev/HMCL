@@ -7,6 +7,7 @@ import com.sun.jna.Pointer;
 import com.sun.jna.WString;
 import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.ptr.PointerByReference;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jackhuang.hmcl.util.platform.NativeUtils;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
@@ -493,6 +494,8 @@ public sealed abstract class WinReg {
         /// Lists immediate child keys in the registry tool's enumeration order.
         @Override
         public List<String> querySubKeyNames(HKEY root, String key) {
+            // XP reg.exe appends a backslash before each child even when the parent already ends in one.
+            key = StringUtils.removeSuffix(key, "\\");
             @Nullable String output = run("query", root, key, null);
             if (output == null)
                 return List.of();

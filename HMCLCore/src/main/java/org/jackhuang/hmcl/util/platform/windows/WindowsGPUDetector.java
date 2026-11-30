@@ -237,7 +237,7 @@ final class WindowsGPUDetector {
     /// if both are missing or blank, leaves the name to the builder's fallback.
     private static List<GraphicsCard> detectByRegistry(WinReg reg) {
         final WinReg.HKEY hkey = WinReg.HKEY.HKEY_LOCAL_MACHINE;
-        final String displayDevices = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\";
+        final String displayDevices = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
         final Pattern graphicsCardPattern = Pattern.compile("\\\\[0-9]+\\\\?$");
 
         var result = new ArrayList<GraphicsCard>();

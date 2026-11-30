@@ -98,6 +98,9 @@ public final class WinRegTest {
 
         assertEquals(Stream.of(SUBKEYS).map(it -> key + "\\" + it).collect(Collectors.toList()),
                 reg.querySubKeys(hkey, key).stream().sorted().collect(Collectors.toList()));
+        assertEquals(Stream.of(SUBKEYS).sorted().toList(), reg.querySubKeyNames(hkey, key + "\\").stream().sorted().toList());
+        assertEquals(reg.querySubKeys(hkey, key).stream().sorted().toList(),
+                reg.querySubKeys(hkey, key + "\\").stream().sorted().toList());
         for (String subkey : SUBKEYS) {
             assertEquals(Collections.emptyList(), reg.querySubKeys(hkey, key + "\\" + subkey));
         }
