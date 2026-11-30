@@ -62,7 +62,7 @@ public final class WindowsHardwareDetector extends HardwareDetector {
     /// Detects Windows processors, using the default detector when native information is unavailable.
     @Override
     public @Unmodifiable List<CentralProcessor> detectCentralProcessors() {
-        @Unmodifiable List<CentralProcessor> processors = SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7) ? WindowsCPUDetector.detect() : List.of();
+        @Unmodifiable List<CentralProcessor> processors = WindowsCPUDetector.detect();
         return processors.isEmpty() ? super.detectCentralProcessors() : processors;
     }
 
@@ -74,14 +74,14 @@ public final class WindowsHardwareDetector extends HardwareDetector {
         return WindowsGPUDetector.detect();
     }
 
-    /// Reads `SystemProductName` from `HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS` using JNA.
+    /// Reads the system product name from the Windows BIOS registry key.
     ///
     /// Applies the shared hardware model name cleaning and placeholder filtering to produce a simple device identity.
-    /// Returns `null` outside Windows, when native access is disabled or unavailable, or if the value
+    /// Returns `null` outside Windows, when registry access is unavailable, or if the value
     /// is missing, not a string, invalid, or cannot be read.
     @Override
     public @Nullable DeviceInfo detectDeviceInfo() {
-        if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS || !NativeUtils.USE_JNA)
+        if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS)
             return null;
 
         try {
@@ -151,9 +151,6 @@ public final class WindowsHardwareDetector extends HardwareDetector {
     /// @see <a href="https://learn.microsoft.com/windows/win32/cimwin32prov/win32-pagefilesetting">Win32_PageFileSetting and its PagingFiles registry mapping</a>
     @Override
     public PageFileConfiguration getPageFileConfiguration() {
-        if (!NativeUtils.USE_JNA)
-            return PageFileConfiguration.UNKNOWN;
-
         try {
             @Nullable WinReg registry = WinReg.INSTANCE;
             if (registry == null)

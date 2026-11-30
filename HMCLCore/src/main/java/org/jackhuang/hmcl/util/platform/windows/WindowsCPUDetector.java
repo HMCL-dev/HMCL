@@ -6,6 +6,7 @@ import com.sun.jna.Memory;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.ptr.IntByReference;
+import org.jackhuang.hmcl.util.platform.OSVersion;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.hardware.CentralProcessor;
 import org.jackhuang.hmcl.util.platform.hardware.HardwareVendor;
@@ -115,10 +116,10 @@ final class WindowsCPUDetector {
         return List.copyOf(result);
     }
 
-    /// Detects package topology, retaining the registry identity with estimated counts if the native query fails.
+    /// Detects package topology when supported, falling back to a registry model and estimated core counts.
     static @Unmodifiable List<CentralProcessor> detect() {
         @Nullable WinReg reg = WinReg.INSTANCE;
-        @Nullable Kernel32 kernel32 = Kernel32.INSTANCE;
+        @Nullable Kernel32 kernel32 = SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7) ? Kernel32.INSTANCE : null;
         if (kernel32 != null) {
             try {
                 IntByReference length = new IntByReference();
@@ -140,8 +141,11 @@ final class WindowsCPUDetector {
         }
         if (reg == null)
             return List.of();
+        CentralProcessor.Builder processor = detectNameAndVendor(reg, 0);
+        if (processor.getName() == null && processor.getVendor() == null)
+            return List.of();
         int count = Runtime.getRuntime().availableProcessors();
-        return List.of(detectNameAndVendor(reg, 0).setCores(new CentralProcessor.Cores(count, count, 0)).build());
+        return List.of(processor.setCores(new CentralProcessor.Cores(count, count, 0)).build());
     }
 
     /// Prevents instantiation.
