@@ -5,6 +5,8 @@ package org.jackhuang.hmcl.task;
 import javafx.application.Platform;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.MathUtils;
+import org.jackhuang.hmcl.util.platform.Bits;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.invoke.MethodHandle;
@@ -27,7 +29,7 @@ public final class Schedulers {
     private static final @Nullable Function<String, ExecutorService> NEW_VIRTUAL_THREAD_PER_TASK_EXECUTOR;
 
     static {
-        if (Runtime.version().feature() >= 21) {
+        if (Runtime.version().feature() >= 21 && SystemInfo.CURRENT_ARCH.getBits() != Bits.BIT_32) {
             try {
                 MethodHandles.Lookup lookup = MethodHandles.publicLookup();
 
