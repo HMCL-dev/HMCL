@@ -8,12 +8,14 @@ import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.Property;
 import org.gradle.api.provider.Provider;
+import org.gradle.api.tasks.CacheableTask;
 import org.gradle.api.tasks.Input;
+import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.OutputFile;
 import org.gradle.api.tasks.TaskAction;
-import org.gradle.api.tasks.UntrackedTask;
 import org.jetbrains.annotations.NotNullByDefault;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -26,29 +28,34 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
-/// Downloads a build dependency from ordered HTTP(S) sources into a shared cache and verifies its SHA-256.
+/// Produces a verified dependency file in the project build directory, reusing downloads across builds.
 @NotNullByDefault
-@UntrackedTask(because = "Verifies the existing output on every invocation")
+@CacheableTask
 public abstract class DownloadDependencyFile extends DefaultTask {
     /// Whether this build must use an existing verified file without network access.
     private final boolean offline = getProject().getGradle().getStartParameter().isOffline();
 
-    /// The verified file shared by builds using the same Gradle user home.
+    /// The download cache entry shared by builds using the same Gradle user home.
+    private final Provider<File> cacheFile;
+
+    /// The project-local file that Gradle can restore from its build cache.
     private final Provider<RegularFile> outputFile;
 
-    /// Locates cached dependencies under the current Gradle user home.
+    /// Locates the shared download and the project-local output for this task.
     public DownloadDependencyFile() {
         Path cacheDirectory = getProject().getGradle().getGradleUserHomeDir().toPath().resolve("hmcl/dependencies");
-        RegularFileProperty cachedFile = getProject().getObjects().fileProperty();
-        cachedFile.fileProvider(getCachePath().map(name -> {
+        cacheFile = getCachePath().map(name -> {
             Path relative = Path.of(name).normalize();
             if (name.isBlank() || relative.getRoot() != null || relative.toString().isEmpty() || relative.startsWith("..")) {
                 throw new IllegalArgumentException("Expected a file path relative to the dependency cache: " + name);
             }
             return cacheDirectory.resolve(relative).toFile();
-        }));
-        cachedFile.disallowChanges();
-        outputFile = cachedFile;
+        });
+        String outputDirectory = "downloads/" + getName() + "/";
+        RegularFileProperty localFile = getProject().getObjects().fileProperty();
+        localFile.set(getProject().getLayout().getBuildDirectory().file(cacheFile.map(file -> outputDirectory + file.getName())));
+        localFile.disallowChanges();
+        outputFile = localFile;
     }
 
     /// Returns the expected hexadecimal SHA-256 digest of the file.
@@ -56,20 +63,20 @@ public abstract class DownloadDependencyFile extends DefaultTask {
     public abstract Property<String> getSha256();
 
     /// Returns the source URLs in the order they should be tried.
-    @Input
+    @Internal("The SHA-256 digest determines the contents regardless of the mirror")
     public abstract ListProperty<String> getUrls();
 
     /// Returns the required path relative to the dependency cache. Each path should identify one immutable file.
     @Input
     public abstract Property<String> getCachePath();
 
-    /// Returns the cache entry consumed by downstream tasks.
+    /// Returns the project-local dependency file consumed by downstream tasks.
     @OutputFile
     public Provider<RegularFile> getOutputFile() {
         return outputFile;
     }
 
-    /// Reuses a verified cache entry or downloads and atomically publishes a verified copy.
+    /// Publishes a verified copy from the shared cache or downloads it and populates both locations.
     @TaskAction
     public void download() throws IOException {
         Path output = getOutputFile().get().getAsFile().toPath().toAbsolutePath();
@@ -77,26 +84,39 @@ public abstract class DownloadDependencyFile extends DefaultTask {
         if (!expected.matches("[0-9a-fA-F]{64}")) {
             throw new IllegalArgumentException("Expected a 64-digit hexadecimal SHA-256 digest: " + expected);
         }
-        boolean cached = Files.isRegularFile(output);
-        if (cached && expected.equalsIgnoreCase(sha256(output))) {
-            return;
-        }
-
-        if (offline) {
-            throw new IOException("Cannot download in offline mode: " + output
-                    + (cached ? " has an incorrect SHA-256 digest" : " is missing"));
-        }
-
+        Path cache = cacheFile.get().toPath();
         Files.createDirectories(output.getParent());
         Path temporary = Files.createTempFile(output.getParent(), ".download-", ".tmp");
         try {
-            downloadFromMirrors(temporary, expected);
+            boolean cached = Files.isRegularFile(cache);
+            if (cached) {
+                Files.copy(cache, temporary, StandardCopyOption.REPLACE_EXISTING);
+            }
+            if (!cached || !expected.equalsIgnoreCase(sha256(temporary))) {
+                if (offline) {
+                    throw new IOException("Cannot download in offline mode: " + cache
+                            + (cached ? " has an incorrect SHA-256 digest" : " is missing"));
+                }
+                downloadFromMirrors(temporary, expected);
+                storeInCache(temporary, cache, expected);
+            }
+            Files.move(temporary, output, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
 
+    /// Publishes verified bytes atomically when multiple builds share the same download cache.
+    private static void storeInCache(Path verified, Path cache, String expected) throws IOException {
+        Files.createDirectories(cache.getParent());
+        Path temporary = Files.createTempFile(cache.getParent(), ".download-", ".tmp");
+        try {
+            Files.copy(verified, temporary, StandardCopyOption.REPLACE_EXISTING);
             try {
-                Files.move(temporary, output, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(temporary, cache, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException e) {
                 // Another build may already have published the file and opened it on Windows.
-                if (!Files.isRegularFile(output) || !expected.equalsIgnoreCase(sha256(output))) {
+                if (!Files.isRegularFile(cache) || !expected.equalsIgnoreCase(sha256(cache))) {
                     throw e;
                 }
             }
