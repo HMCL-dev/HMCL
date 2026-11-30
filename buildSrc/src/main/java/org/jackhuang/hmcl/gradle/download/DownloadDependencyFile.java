@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.gradle.download;
 
+import com.ibm.icu.util.TimeZone;
 import org.gradle.api.DefaultTask;
 import org.gradle.api.file.RegularFile;
 import org.gradle.api.file.RegularFileProperty;
@@ -26,7 +27,9 @@ import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.ZoneId;
 import java.util.HexFormat;
+import java.util.List;
 
 /// Produces a verified dependency file in the project build directory, reusing downloads across builds.
 @NotNullByDefault
@@ -65,6 +68,19 @@ public abstract class DownloadDependencyFile extends DefaultTask {
     /// Returns the source URLs in the order they should be tried.
     @Internal("The SHA-256 digest determines the contents regardless of the mirror")
     public abstract ListProperty<String> getUrls();
+
+    /// Sets both sources in fallback order, preferring the mainland China URL for JVM time zones
+    /// associated with region CN. Identical URLs are tried only once.
+    public void setRegionalUrls(String globalUrl, String mainlandChinaUrl) {
+        getUrls().set(getProject().getProviders().provider(() -> {
+            if (globalUrl.equals(mainlandChinaUrl)) {
+                return List.of(globalUrl);
+            }
+            boolean inMainlandChina = TimeZone.getAvailableIDs(TimeZone.SystemTimeZoneType.ANY, "CN", null)
+                    .contains(ZoneId.systemDefault().getId());
+            return inMainlandChina ? List.of(mainlandChinaUrl, globalUrl) : List.of(globalUrl, mainlandChinaUrl);
+        }));
+    }
 
     /// Returns the required path relative to the dependency cache. Each path should identify one immutable file.
     @Input
