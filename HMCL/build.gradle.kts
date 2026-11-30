@@ -2,6 +2,7 @@ import org.jackhuang.hmcl.gradle.addon.FormatJsonFile
 import org.jackhuang.hmcl.gradle.addon.UpdateAddonProjectInfos
 import org.jackhuang.hmcl.gradle.ci.GitHubActionUtils
 import org.jackhuang.hmcl.gradle.ci.JenkinsUtils
+import org.jackhuang.hmcl.gradle.download.DownloadDependencyFile
 import org.jackhuang.hmcl.gradle.l10n.*
 import org.jackhuang.hmcl.gradle.pack.CreateDeb
 import org.jackhuang.hmcl.gradle.pack.ReleaseType
@@ -51,6 +52,16 @@ if (buildNumber != null) {
 
 val embedResources = configurations.register("embedResources")
 
+val downloadLauncher = tasks.register<DownloadDependencyFile>("downloadLauncher") {
+    val releaseVersion = libs.versions.hmclauncher.get()
+    val github = "https://github.com/HMCL-dev/HMCLauncher-rs/releases/download"
+
+    val asset = "v$releaseVersion/HMCLauncher-$releaseVersion.exe"
+    cachePath.set("HMCLauncher-rs/$releaseVersion/HMCLauncher.exe")
+    urls.set(listOf("$github/$asset"))
+    sha256.set("eb8c9be439028386bb4fc2e9e5f8abaa4bb1b8a6c82ed8c5b51b38f592e9946e")
+}
+
 dependencies {
     implementation(project(":HMCLCore"))
     implementation(project(":HMCLBoot"))
@@ -63,10 +74,6 @@ dependencies {
     implementation(libs.uuid.tools)
 
     testImplementation(libs.jimfs)
-
-    if (launcherExe.isBlank()) {
-        implementation(libs.hmclauncher)
-    }
 
     embedResources(libs.authlib.injector)
     embedResources(libs.lwjgl.unsafe.agent)
@@ -174,12 +181,6 @@ tasks.shadowJar {
         "Enable-Final-Field-Mutation" to "ALL-UNNAMED",
     )
 
-    if (launcherExe.isNotBlank()) {
-        into("assets") {
-            from(file(launcherExe))
-        }
-    }
-
     val jarFileProvider = jarProvider
     val keyLocationProvider = providers.environmentVariable("HMCL_SIGNATURE_KEY")
 
@@ -203,6 +204,14 @@ tasks.processResources {
     into("assets/") {
         from(createPropertiesFile.flatMap { it.destinationFile })
         from(embedResources)
+        val launcher = if (launcherExe.isBlank()) {
+            downloadLauncher.flatMap { it.outputFile }
+        } else {
+            file(launcherExe).also {
+                require(it.isFile) { "HMCL_LAUNCHER_EXE is not a file: $it" }
+            }
+        }
+        from(launcher) { rename { "HMCLauncher.exe" } }
     }
 
     into("assets/lang") {
