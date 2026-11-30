@@ -69,8 +69,6 @@ public final class WindowsHardwareDetector extends HardwareDetector {
     /// Returns an immutable graphics card list, empty if detection is unsupported or fails.
     @Override
     public @Unmodifiable List<GraphicsCard> detectGraphicsCards() {
-        if (!SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7))
-            return List.of();
         return WindowsGPUDetector.detect();
     }
 

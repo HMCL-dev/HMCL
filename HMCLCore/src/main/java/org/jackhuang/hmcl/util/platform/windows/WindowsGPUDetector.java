@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.util.platform.windows;
 
 import org.jackhuang.hmcl.util.KeyValuePairUtils;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.platform.OSVersion;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
 import org.jackhuang.hmcl.util.platform.hardware.GraphicsCard;
@@ -269,7 +270,8 @@ final class WindowsGPUDetector {
         return result;
     }
 
-    /// Returns an immutable adapter list, empty if detection fails.
+    /// Reads display adapters from the registry, falling back to PowerShell on Windows 7 and later.
+    /// Returns an empty list if detection fails.
     static @NotNull @Unmodifiable List<GraphicsCard> detect() {
         try {
             @Nullable WinReg reg = WinReg.INSTANCE;
@@ -278,7 +280,7 @@ final class WindowsGPUDetector {
                 if (!res.isEmpty())
                     return List.copyOf(res);
             }
-            return List.copyOf(detectByCim());
+            return SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7) ? List.copyOf(detectByCim()) : List.of();
         } catch (Throwable e) {
             LOG.warning("Failed to get graphics cards", e);
             return List.of();
