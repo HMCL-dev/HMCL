@@ -1,5 +1,5 @@
 [versions]
-hmclauncher = "2026.1.1"
+hmclauncher = "2026.1.2"
 jetbrains-annotations = "26.1.0"
 kala-compress = "1.27.1-5"
 kala-encoding-detctor = "0.1.0"

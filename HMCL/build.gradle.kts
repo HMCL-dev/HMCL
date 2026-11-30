@@ -54,12 +54,14 @@ val embedResources = configurations.register("embedResources")
 
 val downloadLauncher = tasks.register<DownloadDependencyFile>("downloadLauncher") {
     val releaseVersion = libs.versions.hmclauncher.get()
-    val github = "https://github.com/HMCL-dev/HMCLauncher-rs/releases/download"
+    val asset = "v$releaseVersion/HMCLauncher-$releaseVersion-windows-x86.exe"
 
-    val asset = "v$releaseVersion/HMCLauncher-$releaseVersion.exe"
-    cachePath.set("HMCLauncher-rs/$releaseVersion/HMCLauncher.exe")
-    urls.set(listOf("$github/$asset"))
-    sha256.set("eb8c9be439028386bb4fc2e9e5f8abaa4bb1b8a6c82ed8c5b51b38f592e9946e")
+    cachePath.set("HMCLauncher-rs/$asset")
+    setRegionalUrls(
+        "https://github.com/HMCL-dev/HMCLauncher-rs/releases/download/$asset",
+        "https://cnb.cool/HMCL-dev/HMCLauncher-rs/-/releases/download/$asset",
+    )
+    sha256.set("961e915712165cdded9898d550346bda4db9f5c2d8ab5774a10291d9853327ff")
 }
 
 dependencies {
