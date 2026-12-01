@@ -26,7 +26,7 @@ final class PreferencesWinReg implements BasicWinReg {
         @Nullable PreferencesWinReg reg;
         try {
             reg = new PreferencesWinReg();
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+        } catch (Throwable e) {
             reg = null;
         }
         INSTANCE = reg;
@@ -51,7 +51,8 @@ final class PreferencesWinReg implements BasicWinReg {
         closeKey = lookup.findStatic(prefs, "WindowsRegCloseKey", methodType(int.class, long.class));
         queryValue = lookup.findStatic(prefs, "WindowsRegQueryValueEx", methodType(byte[].class, long.class, byte[].class));
         enumKey = lookup.findStatic(prefs, "WindowsRegEnumKeyEx", methodType(byte[].class, long.class, int.class, int.class));
-        charset = Charset.forName(System.getProperty("native.encoding"));
+        // OpenJDK derives sun.jnu.encoding from GetACP() on Windows.
+        charset = Charset.forName(System.getProperty("sun.jnu.encoding", System.getProperty("native.encoding")));
         // Load the JDK's prefs library only after verifying the bindings are accessible.
         lookup.ensureInitialized(prefs);
     }

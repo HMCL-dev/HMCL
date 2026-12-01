@@ -166,7 +166,7 @@ public final class WinRegTest {
     @Test
     public void testPreferencesEncoding() {
         BasicWinReg reg = assertInstanceOf(PreferencesWinReg.class, PreferencesWinReg.INSTANCE);
-        Charset charset = Charset.forName(System.getProperty("native.encoding"));
+        Charset charset = Charset.forName(System.getProperty("sun.jnu.encoding", System.getProperty("native.encoding")));
         var character = Stream.of("\u00e9", "\u65e5", "\u0416", "\u0628")
                 .filter(ch -> ch.equals(new String(ch.getBytes(charset), charset))).findFirst();
         assumeTrue(character.isPresent());
