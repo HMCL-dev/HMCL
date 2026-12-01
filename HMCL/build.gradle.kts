@@ -83,7 +83,6 @@ dependencies {
         implementation(libs.hmclauncher)
     }
 
-    embedResources(files(downloadAuthlibInjector.flatMap { it.outputFile }))
     embedResources(libs.lwjgl.unsafe.agent)
 }
 
@@ -217,6 +216,7 @@ tasks.processResources {
 
     into("assets/") {
         from(createPropertiesFile.flatMap { it.destinationFile })
+        from(downloadAuthlibInjector.flatMap { it.outputFile })
         from(embedResources)
     }
 
