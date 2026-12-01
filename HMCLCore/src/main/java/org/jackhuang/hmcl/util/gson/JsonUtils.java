@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.util.gson;
 
 import com.google.gson.*;
+import com.google.gson.annotations.Expose;
 import com.google.gson.reflect.TypeToken;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -59,6 +60,8 @@ public final class JsonUtils {
     /// - [ValidationTypeAdapterFactory]
     /// - [LowerCaseEnumTypeAdapter#FACTORY]
     public static final Gson UGLY_GSON = new GsonBuilder()
+            .addSerializationExclusionStrategy(ExposeAnnotationExclusionStrategy.SERIALIZE)
+            .addDeserializationExclusionStrategy(ExposeAnnotationExclusionStrategy.DESERIALIZE)
             .registerTypeAdapterFactory(JsonTypeAdapterFactory.INSTANCE)
             .registerTypeAdapterFactory(ValidationTypeAdapterFactory.INSTANCE)
             .registerTypeAdapterFactory(LowerCaseEnumTypeAdapter.FACTORY)
@@ -647,11 +650,38 @@ public final class JsonUtils {
         return new GsonBuilder()
                 .enableComplexMapKeySerialization()
                 .setPrettyPrinting()
+                .addSerializationExclusionStrategy(ExposeAnnotationExclusionStrategy.SERIALIZE)
+                .addDeserializationExclusionStrategy(ExposeAnnotationExclusionStrategy.DESERIALIZE)
                 .registerTypeAdapter(Instant.class, InstantTypeAdapter.INSTANCE)
                 .registerTypeAdapter(UUID.class, UUIDTypeAdapter.INSTANCE)
                 .registerTypeAdapter(Path.class, PathTypeAdapter.INSTANCE)
                 .registerTypeAdapterFactory(ValidationTypeAdapterFactory.INSTANCE)
                 .registerTypeAdapterFactory(LowerCaseEnumTypeAdapter.FACTORY)
                 .registerTypeAdapterFactory(JsonTypeAdapterFactory.INSTANCE);
+    }
+
+    private static final class ExposeAnnotationExclusionStrategy implements ExclusionStrategy {
+
+        public static final ExposeAnnotationExclusionStrategy SERIALIZE = new ExposeAnnotationExclusionStrategy(true);
+
+        public static final ExposeAnnotationExclusionStrategy DESERIALIZE = new ExposeAnnotationExclusionStrategy(false);
+
+        private final boolean serialise;
+
+        public ExposeAnnotationExclusionStrategy(boolean serialise) {
+            this.serialise = serialise;
+        }
+
+        @Override
+        public boolean shouldSkipField(FieldAttributes f) {
+            var expose = (Expose) f.getAnnotations().stream().filter(a -> a instanceof Expose).findFirst().orElse(null);
+            if (expose == null) return false;
+            return serialise ? !expose.serialize() : !expose.deserialize();
+        }
+
+        @Override
+        public boolean shouldSkipClass(Class<?> clazz) {
+            return false;
+        }
     }
 }
