@@ -229,13 +229,13 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
                 LOG.warning("Failed to calculate SHA-1 for '%s', will skip".formatted(file), e);
                 continue;
             }
-            hashes.put(sha1, file);
+            hashes.put(sha1.toLowerCase(Locale.ROOT), file);
         }
 
         Map<String, RemoteAddon.Version> hashToVersions = getRemoteVersionsBySHA1(hashes.keys());
         Map<Path, RemoteAddon.Version> result = Lang.newHashMap(hashToVersions.size());
         for (Map.Entry<String, RemoteAddon.Version> entry : hashToVersions.entrySet()) {
-            String s = entry.getKey();
+            String s = entry.getKey().toLowerCase(Locale.ROOT);
             RemoteAddon.Version version = entry.getValue();
             hashes.get(s).forEach(p -> result.put(p, version));
         }
