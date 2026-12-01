@@ -56,15 +56,6 @@ final class PreferencesWinReg implements BasicWinReg {
         lookup.ensureInitialized(prefs);
     }
 
-    /// Returns null on a stripped runtime, an incompatible JDK, or a closed preferences module.
-    private static @Nullable PreferencesWinReg create() {
-        try {
-            return new PreferencesWinReg();
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            return null;
-        }
-    }
-
     /// Encodes a literal registry name as a terminated ANSI string. Rejects lossy or truncated names.
     private byte @Nullable [] encodeName(String name) {
         byte @Unmodifiable [] bytes = name.getBytes(charset);
