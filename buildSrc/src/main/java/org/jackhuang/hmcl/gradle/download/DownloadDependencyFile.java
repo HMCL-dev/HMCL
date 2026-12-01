@@ -47,7 +47,7 @@ public abstract class DownloadDependencyFile extends DefaultTask {
 
     /// Locates the shared download and the project-local output for this task.
     public DownloadDependencyFile() {
-        Path cacheDirectory = getProject().getGradle().getGradleUserHomeDir().toPath().resolve("hmcl/dependencies");
+        Path cacheDirectory = getProject().getGradle().getGradleUserHomeDir().toPath().resolve("caches/hmcl/dependencies");
         cacheFile = getCachePath().map(name -> {
             Path relative = Path.of(name).normalize();
             if (name.isBlank() || relative.getRoot() != null || relative.toString().isEmpty() || relative.startsWith("..")) {
