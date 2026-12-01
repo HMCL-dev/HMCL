@@ -38,11 +38,11 @@ import org.jackhuang.hmcl.util.platform.hardware.GraphicsCard;
 import org.jackhuang.hmcl.util.platform.hardware.PageFileConfiguration;
 import org.jackhuang.hmcl.util.platform.macos.LibSystem;
 import org.jackhuang.hmcl.util.platform.macos.MacDeviceInfo;
+import org.jackhuang.hmcl.util.platform.windows.BasicWinReg;
 import org.jackhuang.hmcl.util.platform.windows.Gdi32;
 import org.jackhuang.hmcl.util.platform.windows.Shell32;
 import org.jackhuang.hmcl.util.platform.windows.User32;
-import org.jackhuang.hmcl.util.platform.windows.BasicWinReg;
-import org.jackhuang.hmcl.util.platform.windows.WinReg;
+import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
 import org.jackhuang.hmcl.util.platform.windows.WindowsShellLink;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -696,7 +696,7 @@ public final class Launcher extends Application {
                 if (reg == null)
                     return null;
                 try {
-                    return reg.exists(WinReg.HKEY.HKEY_USERS, "S-1-5-19");
+                    return reg.exists(WinRegRoot.HKEY_USERS, "S-1-5-19");
                 } catch (Exception e) {
                     LOG.warning("Failed to check Windows administrator privileges", e);
                     return null;

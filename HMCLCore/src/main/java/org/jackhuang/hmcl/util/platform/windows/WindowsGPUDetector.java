@@ -233,7 +233,7 @@ final class WindowsGPUDetector {
     }
 
     /// Reads native adapter data when available and accepts string-only registry readers.
-    private static @Nullable Object readAdapterValue(BasicWinReg reg, WinReg.HKEY root, String key, String name) {
+    private static @Nullable Object readAdapterValue(BasicWinReg reg, WinRegRoot root, String key, String name) {
         return reg instanceof WinReg full ? full.queryValue(root, key, name) : reg.queryString(root, key, name);
     }
 
@@ -241,7 +241,7 @@ final class WindowsGPUDetector {
     /// Uses the driver description when the adapter name is missing or blank;
     /// if both are missing or blank, leaves the name to the builder's fallback.
     private static List<GraphicsCard> detectByRegistry(BasicWinReg reg) {
-        final WinReg.HKEY hkey = WinReg.HKEY.HKEY_LOCAL_MACHINE;
+        final WinRegRoot hkey = WinRegRoot.HKEY_LOCAL_MACHINE;
         final String displayDevices = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\";
         final Pattern graphicsCardPattern = Pattern.compile("\\\\[0-9]+\\\\?$");
 

@@ -28,8 +28,8 @@ final class WindowsCPUDetector {
         if (reg == null)
             return builder;
         String key = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\" + index;
-        @Nullable String name = reg.queryString(WinReg.HKEY.HKEY_LOCAL_MACHINE, key, "ProcessorNameString");
-        @Nullable String vendor = reg.queryString(WinReg.HKEY.HKEY_LOCAL_MACHINE, key, "VendorIdentifier");
+        @Nullable String name = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, key, "ProcessorNameString");
+        @Nullable String vendor = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, key, "VendorIdentifier");
         if (name != null)
             builder.setName(CentralProcessor.cleanName(name));
         if (vendor != null)

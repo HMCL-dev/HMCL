@@ -51,7 +51,7 @@ public final class WindowsHardwareDetector extends HardwareDetector {
 
         @Nullable BasicWinReg reg = BasicWinReg.getInstance();
         if (version.isAtLeast(OSVersion.WINDOWS_10) && reg != null) {
-            @Nullable String displayVersion = reg.queryString(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            @Nullable String displayVersion = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
                     "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "DisplayVersion");
             if (displayVersion != null && displayVersion.matches("[0-9]{2}H[0-9]"))
                 systemName += " " + displayVersion;
@@ -87,7 +87,7 @@ public final class WindowsHardwareDetector extends HardwareDetector {
             if (registry == null)
                 return null;
 
-            @Nullable String value = registry.queryString(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            @Nullable String value = registry.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
                     "HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemProductName");
             @Nullable String name = value == null ? null : cleanDeviceName(value);
             return name == null ? null : new DeviceInfo.Simple(name);
@@ -154,7 +154,7 @@ public final class WindowsHardwareDetector extends HardwareDetector {
             if (registry == null)
                 return PageFileConfiguration.UNKNOWN;
 
-            @Nullable Object value = registry.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            @Nullable Object value = registry.queryValue(WinRegRoot.HKEY_LOCAL_MACHINE,
                     "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management", "PagingFiles");
             return value instanceof String[] entries ? parsePageFileConfiguration(entries) : PageFileConfiguration.UNKNOWN;
         } catch (RuntimeException | LinkageError e) {

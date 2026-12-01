@@ -19,17 +19,17 @@ public interface BasicWinReg {
     }
 
     /// Returns whether the key can be opened for reading.
-    boolean exists(WinReg.HKEY root, String key);
+    boolean exists(WinRegRoot root, String key);
 
     /// Reads a string value, or the default value for an empty name.
     /// Returns null for missing, unreadable or unsupported values. All backends support REG_SZ.
-    @Nullable String queryString(WinReg.HKEY root, String key, String valueName);
+    @Nullable String queryString(WinRegRoot root, String key, String valueName);
 
     /// Lists immediate child names. A missing or unreadable key yields an empty list.
-    List<String> querySubKeyNames(WinReg.HKEY root, String key);
+    List<String> querySubKeyNames(WinRegRoot root, String key);
 
     /// Lists immediate child paths relative to the hive, accepting a parent with or without a trailing backslash.
-    default List<String> querySubKeys(WinReg.HKEY root, String key) {
+    default List<String> querySubKeys(WinRegRoot root, String key) {
         String prefix = key.isEmpty() || key.endsWith("\\") ? key : key + "\\";
         List<String> paths = new ArrayList<>();
         for (String name : querySubKeyNames(root, key))

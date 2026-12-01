@@ -20,7 +20,17 @@ import static java.lang.invoke.MethodType.methodType;
 @NotNullByDefault
 final class PreferencesWinReg implements BasicWinReg {
     /// The reader, or null when the JDK does not expose the required bindings.
-    static final @Nullable PreferencesWinReg INSTANCE = create();
+    static final @Nullable PreferencesWinReg INSTANCE;
+
+    static {
+        @Nullable PreferencesWinReg reg;
+        try {
+            reg = new PreferencesWinReg();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            reg = null;
+        }
+        INSTANCE = reg;
+    }
 
     /// Encoding used by the ANSI registry functions in this JVM.
     private final Charset charset;
@@ -80,7 +90,7 @@ final class PreferencesWinReg implements BasicWinReg {
     }
 
     /// Opens the key with the requested access and releases the handle after reading.
-    private <T> @Nullable T readKey(WinReg.HKEY root, String key, int access, KeyReader<T> reader) {
+    private <T> @Nullable T readKey(WinRegRoot root, String key, int access, KeyReader<T> reader) {
         byte @Nullable [] path = encodeName(key);
         if (path == null)
             return null;
@@ -102,13 +112,13 @@ final class PreferencesWinReg implements BasicWinReg {
 
     /// {@inheritDoc}
     @Override
-    public boolean exists(WinReg.HKEY root, String key) {
+    public boolean exists(WinRegRoot root, String key) {
         return Boolean.TRUE.equals(readKey(root, key, WinConstants.KEY_READ, handle -> true));
     }
 
     /// {@inheritDoc}
     @Override
-    public @Nullable String queryString(WinReg.HKEY root, String key, String valueName) {
+    public @Nullable String queryString(WinRegRoot root, String key, String valueName) {
         byte @Nullable [] name = encodeName(valueName);
         if (name == null)
             return null;
@@ -120,7 +130,7 @@ final class PreferencesWinReg implements BasicWinReg {
 
     /// {@inheritDoc}
     @Override
-    public List<String> querySubKeyNames(WinReg.HKEY root, String key) {
+    public List<String> querySubKeyNames(WinRegRoot root, String key) {
         return Objects.requireNonNullElse(readKey(root, key, WinConstants.KEY_ENUMERATE_SUB_KEYS, handle -> {
             // A registry key component can contain up to 255 UTF-16 code units.
             int capacity = (int) Math.ceil(255 * charset.newEncoder().maxBytesPerChar()) + 1;

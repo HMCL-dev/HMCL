@@ -87,7 +87,7 @@ public final class WinRegTest {
     @Test
     @EnabledIf("hasFullRegistry")
     public void testQueryValue() {
-        WinReg.HKEY hkey = WinReg.HKEY.HKEY_CURRENT_USER;
+        WinRegRoot hkey = WinRegRoot.HKEY_CURRENT_USER;
         WinReg reg = WinReg.INSTANCE;
 
         assertArrayEquals(TEST_DATA, (byte[]) reg.queryValue(hkey, key, "BINARY"));
@@ -103,7 +103,7 @@ public final class WinRegTest {
 
     @Test
     public void testQuerySubKeys() {
-        WinReg.HKEY hkey = WinReg.HKEY.HKEY_CURRENT_USER;
+        WinRegRoot hkey = WinRegRoot.HKEY_CURRENT_USER;
         BasicWinReg reg = assertInstanceOf(BasicWinReg.class, BasicWinReg.getInstance());
 
         assertEquals(Stream.of(SUBKEYS).map(it -> key + "\\" + it).collect(Collectors.toList()),
@@ -122,7 +122,7 @@ public final class WinRegTest {
     public void testQueryLiteralWildcard() {
         BasicWinReg reg = assertInstanceOf(BasicWinReg.class, BasicWinReg.getInstance());
         String data = "first\r\n\r\nsecond\r\n";
-        WinReg.HKEY root = WinReg.HKEY.HKEY_CURRENT_USER;
+        WinRegRoot root = WinRegRoot.HKEY_CURRENT_USER;
         Advapi32Util.registrySetStringValue(ROOT_KEY, key, "*", data);
         Advapi32Util.registrySetStringValue(ROOT_KEY, key, "a?", "question mark");
         Advapi32Util.registrySetStringValue(ROOT_KEY, key, "ab", "another value");
@@ -137,14 +137,14 @@ public final class WinRegTest {
     public void testQueryMultiStringWithLiteralSeparator() {
         String @Unmodifiable [] paths = {"C:\\0cache\\pagefile.sys", "D:\\pagefile.sys"};
         Advapi32Util.registrySetStringArray(ROOT_KEY, key, "PagingFiles", paths);
-        assertArrayEquals(paths, (String[]) WinReg.INSTANCE.queryValue(WinReg.HKEY.HKEY_CURRENT_USER, key, "PagingFiles"));
+        assertArrayEquals(paths, (String[]) WinReg.INSTANCE.queryValue(WinRegRoot.HKEY_CURRENT_USER, key, "PagingFiles"));
     }
 
     /// Exercises the JDK reader directly, including literal names, default values and unsupported types.
     @Test
     public void testPreferencesReader() {
         BasicWinReg reg = assertInstanceOf(PreferencesWinReg.class, PreferencesWinReg.INSTANCE);
-        WinReg.HKEY root = WinReg.HKEY.HKEY_CURRENT_USER;
+        WinRegRoot root = WinRegRoot.HKEY_CURRENT_USER;
         Advapi32Util.registrySetStringValue(ROOT_KEY, key, "", "default");
         Advapi32Util.registrySetStringValue(ROOT_KEY, key, "empty", "");
         Advapi32Util.registrySetStringValue(ROOT_KEY, key, "literal*?", "line 1\r\nline 2");
@@ -173,6 +173,6 @@ public final class WinRegTest {
         String name = "Java" + character.orElseThrow();
         String path = "C:\\" + name + "\\java.exe";
         Advapi32Util.registrySetStringValue(ROOT_KEY, key, name, path);
-        assertEquals(path, reg.queryString(WinReg.HKEY.HKEY_CURRENT_USER, key, name));
+        assertEquals(path, reg.queryString(WinRegRoot.HKEY_CURRENT_USER, key, name));
     }
 }

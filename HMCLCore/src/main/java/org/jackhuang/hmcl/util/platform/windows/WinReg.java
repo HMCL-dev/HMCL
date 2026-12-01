@@ -8,7 +8,6 @@ import com.sun.jna.WString;
 import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.ptr.PointerByReference;
 import org.jackhuang.hmcl.util.platform.NativeUtils;
-import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -21,7 +20,7 @@ import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Accesses the local Windows registry. Key paths are relative to the supplied [HKEY]
+/// Accesses the local Windows registry. Key paths are relative to the supplied [WinRegRoot]
 /// and use backslashes between components. An empty value name selects the key's default value.
 ///
 /// @author Glavo
@@ -32,48 +31,9 @@ public sealed abstract class WinReg implements BasicWinReg {
     public static final @Nullable WinReg INSTANCE = NativeUtils.USE_JNA && Advapi32.INSTANCE != null
             ? new JNAWinReg(Advapi32.INSTANCE) : null;
 
-    /// [Predefined Windows registry handles](https://learn.microsoft.com/windows/win32/sysinfo/predefined-keys).
-    /// Availability depends on the Windows version and registry backend.
-    public enum HKEY {
-        /// File associations and COM class registrations.
-        HKEY_CLASSES_ROOT(0x80000000),
-        /// Settings for the current user.
-        HKEY_CURRENT_USER(0x80000001),
-        /// Machine-wide hardware and software settings.
-        HKEY_LOCAL_MACHINE(0x80000002),
-        /// User profile hives loaded on this machine.
-        HKEY_USERS(0x80000003),
-        /// Live data supplied by performance counter providers.
-        HKEY_PERFORMANCE_DATA(0x80000004),
-        /// US English performance counter names and descriptions.
-        HKEY_PERFORMANCE_TEXT(0x80000050),
-        /// Localized performance counter names and descriptions.
-        HKEY_PERFORMANCE_NLSTEXT(0x80000060),
-        /// The active hardware profile.
-        HKEY_CURRENT_CONFIG(0x80000005),
-        /// Dynamic hardware data on Windows 9x.
-        HKEY_DYN_DATA(0x80000006),
-        /// Current-user settings local to this machine.
-        HKEY_CURRENT_USER_LOCAL_SETTINGS(0x80000007);
-
-        /// The Win32 handle constant before sign extension to pointer size.
-        private final int value;
-
-        /// Associates the key with its predefined handle constant.
-        HKEY(int value) {
-            this.value = value;
-        }
-
-        /// Returns the 32-bit Win32 handle constant.
-        @Contract(pure = true)
-        public int getValue() {
-            return value;
-        }
-    }
-
     /// Returns the text of a string-valued registry entry.
     @Override
-    public final @Nullable String queryString(HKEY root, String key, String valueName) {
+    public final @Nullable String queryString(WinRegRoot root, String key, String valueName) {
         @Nullable Object value = queryValue(root, key, valueName);
         return value instanceof String text ? text : null;
     }
@@ -81,13 +41,13 @@ public sealed abstract class WinReg implements BasicWinReg {
     /// Returns text as a `String` and multi-string values as a `String[]`. Expandable text retains its variable references.
     /// DWORD and QWORD values retain their bit patterns in an `Integer` or `Long`. Binary and untyped data use `byte[]`.
     /// Returns `null` for missing, unreadable or unsupported values.
-    public abstract @Nullable Object queryValue(HKEY root, String key, String valueName);
+    public abstract @Nullable Object queryValue(WinRegRoot root, String key, String valueName);
 
     /// Creates the key if needed and writes or replaces a `REG_SZ` value. Returns whether the write succeeded.
-    public abstract boolean setValue(HKEY root, String key, String valueName, String value);
+    public abstract boolean setValue(WinRegRoot root, String key, String valueName, String value);
 
     /// Deletes the specified value and returns whether deletion succeeded. The containing key is preserved.
-    public abstract boolean deleteValue(HKEY root, String key, String valueName);
+    public abstract boolean deleteValue(WinRegRoot root, String key, String valueName);
 
     /// Accesses the registry through the Unicode Advapi32 functions.
     private static final class JNAWinReg extends WinReg {
@@ -101,13 +61,13 @@ public sealed abstract class WinReg implements BasicWinReg {
         }
 
         /// Sign-extends the predefined Win32 handle to pointer size.
-        private static Pointer toPointer(HKEY root) {
+        private static Pointer toPointer(WinRegRoot root) {
             return Pointer.createConstant((long) root.getValue());
         }
 
         /// {@inheritDoc}
         @Override
-        public boolean exists(HKEY root, String key) {
+        public boolean exists(WinRegRoot root, String key) {
             PointerByReference phkKey = new PointerByReference();
             int status = advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, WinConstants.KEY_READ, phkKey);
 
@@ -127,7 +87,7 @@ public sealed abstract class WinReg implements BasicWinReg {
 
         /// {@inheritDoc}
         @Override
-        public @Nullable Object queryValue(HKEY root, String key, String valueName) {
+        public @Nullable Object queryValue(WinRegRoot root, String key, String valueName) {
             PointerByReference phkKey = new PointerByReference();
             if (advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, WinConstants.KEY_READ, phkKey) != WinConstants.ERROR_SUCCESS)
                 return null;
@@ -223,7 +183,7 @@ public sealed abstract class WinReg implements BasicWinReg {
 
         /// Returns the names collected before enumeration finishes or the native enumerator reports an error.
         @Override
-        public List<String> querySubKeyNames(HKEY root, String key) {
+        public List<String> querySubKeyNames(WinRegRoot root, String key) {
             PointerByReference phkKey = new PointerByReference();
             if (advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, WinConstants.KEY_READ, phkKey) != WinConstants.ERROR_SUCCESS)
                 return Collections.emptyList();
@@ -261,7 +221,7 @@ public sealed abstract class WinReg implements BasicWinReg {
 
         /// {@inheritDoc}
         @Override
-        public boolean setValue(HKEY root, String key, String valueName, String value) {
+        public boolean setValue(WinRegRoot root, String key, String valueName, String value) {
             PointerByReference phkKey = new PointerByReference();
             int status = advapi32.RegCreateKeyExW(
                     toPointer(root),
@@ -301,7 +261,7 @@ public sealed abstract class WinReg implements BasicWinReg {
 
         /// {@inheritDoc}
         @Override
-        public boolean deleteValue(HKEY root, String key, String valueName) {
+        public boolean deleteValue(WinRegRoot root, String key, String valueName) {
             PointerByReference phkKey = new PointerByReference();
             int status = advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, WinConstants.KEY_SET_VALUE, phkKey);
 
