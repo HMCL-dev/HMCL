@@ -109,8 +109,8 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         if (installed == null || StringUtils.isBlank(installed.getManifest().getFileApi())) return null;
 
         if (builtManifest != null) {
-            var configuration = installed;
-            instance.getRepository().withInstanceFiles(instance, () -> syncFiles(context, configuration, builtManifest, true));
+            checkBuiltInstance();
+            syncFiles(context, installed, builtManifest, true);
             return null;
         }
         ServerModpackManifest remoteManifest = fetchManifest(context, installed.getManifest().getFileApi());
@@ -272,8 +272,17 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
     /// Persists the component versions and file hashes known to the installation.
     private void writeConfiguration(ModpackConfiguration<ServerModpackManifest> installed, ServerModpackManifest remote,
                                     List<FileInformation> overrides) throws IOException {
+        if (builtManifest != null)
+            checkBuiltInstance();
         Files.createDirectories(configurationFile.getParent());
         JsonUtils.writeToJsonFile(configurationFile, new ModpackConfiguration<>(remote, installed.getType(),
                 installed.getName(), installed.getVersion(), overrides));
+    }
+
+    /// Rejects a replaced installation target while accepting snapshot changes caused by unrelated instances.
+    private void checkBuiltInstance() {
+        @Nullable DefaultGameInstance current = instance.getRepository().getSnapshot().findInstance(instance.getId());
+        if (current == null || current.getManifest() != instance.getManifest())
+            throw new IllegalStateException("Game instance has changed: " + instance.getId());
     }
 }

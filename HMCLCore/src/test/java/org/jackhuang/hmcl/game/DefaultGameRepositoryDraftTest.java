@@ -651,16 +651,9 @@ public final class DefaultGameRepositoryDraftTest {
             /// Opens an unrelated draft after the game is published but before file synchronization starts.
             @Override
             public void onStageStarted(TaskStage.Scope scope) {
-                if (scope.stage().equals(InstallStages.MODPACK_DOWNLOAD))
-                    other.set(repository.openDraft());
-            }
-
-            /// The concurrent writer may edit its own instance but cannot replace the one being downloaded.
-            @Override
-            public void onTaskStarted(Task<?> task, TaskStage.@Nullable Scope scope) {
-                if (task instanceof FileDownloadTask && scope != null && scope.stage().equals(InstallStages.MODPACK_DOWNLOAD)) {
-                    var draft = Objects.requireNonNull(other.get());
-                    assertThrows(IllegalStateException.class, () -> draft.remove(id));
+                if (scope.stage().equals(InstallStages.MODPACK_DOWNLOAD)) {
+                    var draft = repository.openDraft();
+                    other.set(draft);
                     assertDoesNotThrow(() -> draft.put(new GameInstanceManifest(otherId)));
                 }
             }
@@ -679,25 +672,38 @@ public final class DefaultGameRepositoryDraftTest {
         }
     }
 
-    /// A replacement published before the file stage keeps its own manifest and overrides.
-    @Test
-    void serverInstallPreservesReplacementBeforeFileSync(@TempDir Path directory) throws Exception {
+    /// Rejects a replacement observed before synchronization or before saving the downloaded file list.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void serverInstallPreservesReplacement(boolean afterDownload, @TempDir Path directory) throws Exception {
         var repository = new TestRepository(directory);
         var id = new GameInstanceID("server");
         var remote = publishServerRelease(directory.resolve("published"), "2", "1.21", List.of("settings.txt"));
         var install = new ServerModpackRemoteInstallTask(createOfflineGameInstaller(repository, id, "1.21"), remote, id);
         Path settings = repository.getLayout().getInstanceRoot(id).resolve("settings.txt");
         install.addTaskListener(new TaskListener() {
-            /// Reuses the ID between component publication and the first file write.
+            /// Reuses the ID before the first file is downloaded.
             @Override
             public void onStageStarted(TaskStage.Scope scope) {
-                if (scope.stage().equals(InstallStages.MODPACK_DOWNLOAD)) {
-                    assertDoesNotThrow(() -> {
-                        assertTrue(repository.removeInstanceFromDisk(id));
-                        repository.save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
-                        Files.writeString(settings, "replacement");
-                    });
-                }
+                if (!afterDownload && scope.stage().equals(InstallStages.MODPACK_DOWNLOAD))
+                    replaceInstance();
+            }
+
+            /// Reuses the ID after the override is written and before the pack configuration is saved.
+            @Override
+            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                if (afterDownload && task instanceof FileDownloadTask && scope != null
+                        && scope.stage().equals(InstallStages.MODPACK_DOWNLOAD) && failure == null)
+                    replaceInstance();
+            }
+
+            /// Installs another instance with its own settings at the original path.
+            private void replaceInstance() {
+                assertDoesNotThrow(() -> {
+                    assertTrue(repository.removeInstanceFromDisk(id));
+                    repository.save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
+                    Files.writeString(settings, "replacement");
+                });
             }
         });
         assertThrows(IllegalStateException.class, install::run);

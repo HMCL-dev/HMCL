@@ -197,7 +197,6 @@ public abstract class Modpack {
     public static void restoreUpdateBackup(DefaultGameInstance instance, Path backup, @Nullable GameInstanceManifest published) throws IOException {
         var repository = instance.getRepository();
         try (var draft = repository.openDraft()) {
-            draft.reserveInstanceFiles(instance.getId());
             @Nullable DefaultGameInstance current = draft.getBaseSnapshot().findInstance(instance.getId());
             if (current == null || current.getManifest() != (published == null ? instance.getManifest() : published))
                 throw new IllegalStateException("Game instance changed before backup restoration: " + instance.getId());

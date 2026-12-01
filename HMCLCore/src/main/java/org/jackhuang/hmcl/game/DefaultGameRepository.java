@@ -10,7 +10,6 @@ import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.Lang;
-import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -82,9 +81,6 @@ public abstract class DefaultGameRepository implements GameRepository {
 
     /// Atomically holds the repository's sole open draft, or `null` when no draft is active.
     private final AtomicReference<@Nullable DefaultGameRepositoryDraft> activeDraft = new AtomicReference<>();
-
-    /// Instance directories reserved by a draft or, for a null value, a standalone file update.
-    private final Map<GameInstanceID, @Nullable DefaultGameRepositoryDraft> fileWriters = new HashMap<>();
 
     /// Whether at least one full refresh has completed since the base directory was set.
     private volatile boolean loaded;
@@ -188,35 +184,8 @@ public abstract class DefaultGameRepository implements GameRepository {
     /// @param draft the draft that completed, aborted, or failed
     /// @throws IllegalStateException if `draft` is not active
     void releaseDraft(DefaultGameRepositoryDraft draft) {
-        synchronized (fileWriters) {
-            if (!activeDraft.compareAndSet(draft, null))
-                throw new IllegalStateException("Draft is not the active repository draft");
-            fileWriters.values().removeIf(owner -> owner == draft);
-        }
-    }
-
-    /// Rejects an overlapping writer while allowing a draft to revisit its own instance.
-    void reserveInstanceFiles(GameInstanceID id, @Nullable DefaultGameRepositoryDraft draft) {
-        synchronized (fileWriters) {
-            if (fileWriters.containsKey(id) && (draft == null || fileWriters.get(id) != draft))
-                throw new IllegalStateException("Game instance is being modified: " + id);
-            fileWriters.put(id, draft);
-        }
-    }
-
-    /// Runs file updates for the selected published manifest while allowing writes to other instances.
-    public <E extends Exception> void withInstanceFiles(DefaultGameInstance instance, ExceptionalRunnable<E> action) throws E {
-        GameInstanceID id = instance.getId();
-        reserveInstanceFiles(id, null);
-        try {
-            @Nullable DefaultGameInstance current = getSnapshot().findInstance(id);
-            if (current == null || current.getManifest() != instance.getManifest() || instance.getRepository() != this)
-                throw new IllegalStateException("Game instance has changed: " + id);
-            action.run();
-        } finally {
-            synchronized (fileWriters) {
-                fileWriters.remove(id);
-            }
+        if (!activeDraft.compareAndSet(draft, null)) {
+            throw new IllegalStateException("Draft is not the active repository draft");
         }
     }
 

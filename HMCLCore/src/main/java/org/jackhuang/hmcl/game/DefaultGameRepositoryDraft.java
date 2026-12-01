@@ -99,16 +99,10 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         return state == GameRepositoryDraft.State.COMMITTED;
     }
 
-    /// Reserves an instance directory for file writes until this draft closes.
-    public void reserveInstanceFiles(GameInstanceID id) {
-        checkOpen();
-        repository.reserveInstanceFiles(id, this);
-    }
-
     /// {@inheritDoc}
     @Override
     public void put(GameInstanceManifest manifest) throws IOException {
-        reserveInstanceFiles(manifest.id());
+        checkOpen();
         putManifest(manifest, true);
     }
 
@@ -119,7 +113,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         if (!manifests.containsKey(instanceId)) {
             throw new NoSuchGameInstanceException(instanceId);
         }
-        reserveInstanceFiles(instanceId);
 
         Path normalizedSource = source.toAbsolutePath().normalize();
         if (!Files.isRegularFile(normalizedSource)) {
@@ -137,7 +130,7 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
     /// {@inheritDoc}
     @Override
     public void remove(GameInstanceID instanceId) {
-        reserveInstanceFiles(instanceId);
+        checkOpen();
         if (manifests.remove(instanceId) == null) {
             throw new NoSuchGameInstanceException(instanceId);
         }
@@ -166,13 +159,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         if (Files.exists(targetRoot)) {
             throw new FileAlreadyExistsException(targetRoot.toString());
         }
-
-        reserveInstanceFiles(from);
-        reserveInstanceFiles(to);
-        manifests.forEach((id, manifest) -> {
-            if (from.equals(manifest.inheritsFrom()))
-                reserveInstanceFiles(id);
-        });
 
         GameInstanceManifest renamedManifest = source;
         if (from.equals(renamedManifest.jar())) {
