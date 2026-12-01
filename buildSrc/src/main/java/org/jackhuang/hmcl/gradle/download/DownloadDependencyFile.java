@@ -131,7 +131,7 @@ public abstract class DownloadDependencyFile extends DefaultTask {
                 downloadFromMirrors(temporary, expected, output.getFileName().toString());
                 storeInCache(temporary, cache, expected);
             }
-            Files.move(temporary, output, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temporary, output, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -144,7 +144,7 @@ public abstract class DownloadDependencyFile extends DefaultTask {
         try {
             Files.copy(verified, temporary, StandardCopyOption.REPLACE_EXISTING);
             try {
-                Files.move(temporary, cache, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(temporary, cache, StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException e) {
                 // Another build may already have published the file and opened it on Windows.
                 if (!Files.isRegularFile(cache) || !expected.equalsIgnoreCase(sha256(cache))) {
