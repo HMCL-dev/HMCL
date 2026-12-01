@@ -269,13 +269,17 @@ public final class SystemInfo {
             int buildNumber = baseVersion.build();
             int revision = baseVersion.revision();
 
-            @Nullable String currentBuild = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
-                    "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "CurrentBuild");
-            if (currentBuild != null) {
+            // Compatibility mode can override CurrentBuildNumber. XP stores obsolete text in CurrentBuild.
+            for (String name : List.of("CurrentBuild", "CurrentBuildNumber")) {
+                @Nullable String value = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
+                        "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", name);
+                if (value == null)
+                    continue;
                 try {
-                    buildNumber = Integer.parseInt(currentBuild);
-                } catch (NumberFormatException e) {
-                    System.err.println("Invalid Windows build number: " + currentBuild);
+                    buildNumber = Integer.parseInt(value);
+                    break;
+                } catch (NumberFormatException ignored) {
+                    // Keep the JVM build number until a numeric registry value is found.
                 }
             }
 

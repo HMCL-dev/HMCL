@@ -275,17 +275,22 @@ final class WindowsGPUDetector {
         return result;
     }
 
-    /// Reads display adapters from the registry, falling back to PowerShell on Windows 7 and later.
+    /// Prefers typed registry values, then CIM on Windows 7 and later, then string-only registry data.
     /// Returns an empty list if detection fails.
     static @NotNull @Unmodifiable List<GraphicsCard> detect() {
         try {
             @Nullable BasicWinReg reg = BasicWinReg.getInstance();
-            if (reg != null) {
+            if (reg instanceof WinReg) {
                 List<GraphicsCard> res = detectByRegistry(reg);
                 if (!res.isEmpty())
                     return List.copyOf(res);
             }
-            return SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7) ? List.copyOf(detectByCim()) : List.of();
+            if (SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7)) {
+                List<GraphicsCard> cards = detectByCim();
+                if (!cards.isEmpty())
+                    return List.copyOf(cards);
+            }
+            return reg != null && !(reg instanceof WinReg) ? List.copyOf(detectByRegistry(reg)) : List.of();
         } catch (Throwable e) {
             LOG.warning("Failed to get graphics cards", e);
             return List.of();
