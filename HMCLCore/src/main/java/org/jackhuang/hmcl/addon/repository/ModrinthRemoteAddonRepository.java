@@ -220,7 +220,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
 
     @Override
     public Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
-        Map<String, Path> hashes = Lang.newHashMap(files.size());
+        SimpleMultimap<String, Path, List<Path>> hashes = new SimpleMultimap<>(Lang.newHashMap(files.size()), ArrayList::new);
         for (Path file : files) {
             String sha1;
             try {
@@ -232,9 +232,13 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
             hashes.put(sha1, file);
         }
 
-        Map<String, RemoteAddon.Version> hashToVersions = getRemoteVersionsBySHA1(hashes.keySet());
+        Map<String, RemoteAddon.Version> hashToVersions = getRemoteVersionsBySHA1(hashes.keys());
         Map<Path, RemoteAddon.Version> result = Lang.newHashMap(hashToVersions.size());
-        hashToVersions.forEach((s, version) -> result.put(hashes.get(s), version));
+        for (Map.Entry<String, RemoteAddon.Version> entry : hashToVersions.entrySet()) {
+            String s = entry.getKey();
+            RemoteAddon.Version version = entry.getValue();
+            hashes.get(s).forEach(p -> result.put(p, version));
+        }
 
         return result.isEmpty() ? Map.of() : Collections.unmodifiableMap(result);
     }
@@ -245,6 +249,8 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
     /// @return the matching remote versions
     /// @throws IOException if the Modrinth request fails
     public Map<String, RemoteAddon.Version> getRemoteVersionsBySHA1(Collection<String> sha1List) throws IOException {
+        if (sha1List.isEmpty()) return Map.of();
+
         SEMAPHORE.acquireUninterruptibly();
         try {
             Map<String, ProjectVersion> projectVersions = HttpRequest.POST(PREFIX + "/v2/version_files")
@@ -260,7 +266,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
             Map<String, RemoteAddon.Version> result = Lang.newHashMap(projectVersions.size());
             projectVersions.forEach((s, projectVersion) ->
                     projectVersion.toVersion().ifPresent(v -> result.put(s, v)));
-            return result;
+            return Collections.unmodifiableMap(result);
         } finally {
             SEMAPHORE.release();
         }

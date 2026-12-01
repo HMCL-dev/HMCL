@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.modpack.*;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.util.SimpleMultimap;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -20,9 +21,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Path;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -81,24 +80,25 @@ public final class ModrinthModpackProvider implements ModpackProvider {
     public ModpackManifest loadFiles(DownloadProvider downloadProvider, ModpackManifest manifest1) {
         if (!(manifest1 instanceof ModrinthManifest manifest))
             throw new IllegalArgumentException("Manifest is not a ModrinthManifest");
-        Map<String, ModrinthManifest.File> filesToFetch = new HashMap<>();
+        SimpleMultimap<String, ModrinthManifest.File, List<ModrinthManifest.File>> filesToFetch = new SimpleMultimap<>(HashMap::new, ArrayList::new);
         for (var file : manifest.files()) {
             if (file.optional() && !file.addonQueried()) {
                 String sha1 = file.hashes().get("sha1");
-                if (sha1 != null) filesToFetch.put(sha1, file);
+                if (sha1 != null) filesToFetch.put(sha1.toLowerCase(Locale.ROOT), file);
             }
         }
 
         Map<ModrinthManifest.File, RemoteAddon.Version> remoteVersions = new HashMap<>();
         try {
-            Map<String, RemoteAddon.Version> fetched = ModrinthRemoteAddonRepository.getInstance().getRemoteVersionsBySHA1(filesToFetch.keySet());
+            Map<String, RemoteAddon.Version> fetched = ModrinthRemoteAddonRepository.getInstance().getRemoteVersionsBySHA1(filesToFetch.keys());
             for (Map.Entry<String, RemoteAddon.Version> entry : fetched.entrySet()) {
-                String s = entry.getKey();
+                String s = entry.getKey().toLowerCase(Locale.ROOT);
                 RemoteAddon.Version version = entry.getValue();
-                remoteVersions.put(filesToFetch.get(s), version);
+                filesToFetch.get(s).forEach(f -> remoteVersions.put(f, version));
             }
-        } catch (IOException e) {
+        } catch (IOException | JsonParseException e) {
             LOG.warning("Failed to fetch mod ids", e);
+            return manifest;
         }
         return manifest.withFiles(manifest.files().parallelStream().map(file -> {
             if (file.optional() && !file.addonQueried()) {

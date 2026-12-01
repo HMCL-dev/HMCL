@@ -9,10 +9,7 @@ import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.util.Immutable;
-import org.jackhuang.hmcl.util.Lang;
-import org.jackhuang.hmcl.util.MurmurHash2;
-import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNull;
@@ -239,7 +236,7 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     /// Finds the remote CurseForge versions matching a set of local files.
     @Override
     public @Unmodifiable Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
-        Map<Long, Path> fingerprints = Lang.newHashMap(files.size());
+        SimpleMultimap<Long, Path, List<Path>> fingerprints = new SimpleMultimap<>(Lang.newHashMap(files.size()), ArrayList::new);
         for (Path file : files) {
             long hash;
             try {
@@ -253,11 +250,12 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
             }
         }
 
+        if (fingerprints.isEmpty()) return Map.of();
 
         SEMAPHORE.acquireUninterruptibly();
         try {
             Response<FingerprintMatchesResult> response = withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
-                    .json(mapOf(pair("fingerprints", new ArrayList<>(fingerprints.keySet()))))
+                    .json(mapOf(pair("fingerprints", new ArrayList<>(fingerprints.keys()))))
                     .retry(DEFAULT_RETRY_COUNT)
                     .getJson(Response.typeOf(FingerprintMatchesResult.class));
             FingerprintMatchesResult data = response.data();
@@ -268,7 +266,9 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
 
             Map<Path, RemoteAddon.Version> result = Lang.newHashMap(data.exactMatches().size());
             for (FingerprintMatch fingerprintMatch : data.exactMatches()) {
-                result.put(fingerprints.get(fingerprintMatch.file().fileFingerprint()), fingerprintMatch.file().toVersion());
+                var latestFile = fingerprintMatch.file();
+                var version = latestFile.toVersion();
+                fingerprints.get(latestFile.fileFingerprint()).forEach(p -> result.put(p, version));
             }
 
             return Collections.unmodifiableMap(result);
