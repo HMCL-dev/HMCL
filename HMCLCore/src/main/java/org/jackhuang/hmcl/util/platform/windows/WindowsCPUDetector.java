@@ -23,17 +23,17 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 final class WindowsCPUDetector {
 
     /// Reads the identity associated with a registry logical-processor index.
-    private static CentralProcessor.Builder detectNameAndVendor(@Nullable WinReg reg, int index) {
+    private static CentralProcessor.Builder detectNameAndVendor(@Nullable BasicWinReg reg, int index) {
         CentralProcessor.Builder builder = new CentralProcessor.Builder();
         if (reg == null)
             return builder;
         String key = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\" + index;
-        @Nullable Object name = reg.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE, key, "ProcessorNameString");
-        @Nullable Object vendor = reg.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE, key, "VendorIdentifier");
-        if (name instanceof String value)
-            builder.setName(CentralProcessor.cleanName(value));
-        if (vendor instanceof String value)
-            builder.setVendor(HardwareVendor.of(value));
+        @Nullable String name = reg.queryString(WinReg.HKEY.HKEY_LOCAL_MACHINE, key, "ProcessorNameString");
+        @Nullable String vendor = reg.queryString(WinReg.HKEY.HKEY_LOCAL_MACHINE, key, "VendorIdentifier");
+        if (name != null)
+            builder.setName(CentralProcessor.cleanName(name));
+        if (vendor != null)
+            builder.setVendor(HardwareVendor.of(vendor));
         return builder;
     }
 
@@ -43,7 +43,7 @@ final class WindowsCPUDetector {
     }
 
     /// Decodes native topology records and reads the corresponding processor names from the registry.
-    private static @Unmodifiable List<CentralProcessor> parseTopology(Pointer buffer, long length, @Nullable WinReg reg) {
+    private static @Unmodifiable List<CentralProcessor> parseTopology(Pointer buffer, long length, @Nullable BasicWinReg reg) {
         int pointerSize = Native.POINTER_SIZE;
         if (pointerSize != 4 && pointerSize != 8)
             throw new IllegalArgumentException("Invalid pointer size");
@@ -118,7 +118,7 @@ final class WindowsCPUDetector {
 
     /// Detects package topology when supported, falling back to a registry model and estimated core counts.
     static @Unmodifiable List<CentralProcessor> detect() {
-        @Nullable WinReg reg = WinReg.INSTANCE;
+        @Nullable BasicWinReg reg = BasicWinReg.getInstance();
         @Nullable Kernel32 kernel32 = SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7) ? Kernel32.INSTANCE : null;
         if (kernel32 != null) {
             try {

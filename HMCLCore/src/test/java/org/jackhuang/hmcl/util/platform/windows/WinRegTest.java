@@ -3,24 +3,33 @@
 package org.jackhuang.hmcl.util.platform.windows;
 
 import com.sun.jna.platform.win32.Advapi32Util;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 
+import java.nio.charset.Charset;
 import java.util.Collections;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * @author Glavo
  */
 @EnabledIf("isEnabled")
 public final class WinRegTest {
+    /// Whether the local registry can be used to create test fixtures.
     public static boolean isEnabled() {
+        return System.getProperty("os.name").startsWith("Windows");
+    }
+
+    /// Whether native typed registry operations can be tested.
+    public static boolean hasFullRegistry() {
         return WinReg.INSTANCE != null;
     }
 
@@ -76,6 +85,7 @@ public final class WinRegTest {
     }
 
     @Test
+    @EnabledIf("hasFullRegistry")
     public void testQueryValue() {
         WinReg.HKEY hkey = WinReg.HKEY.HKEY_CURRENT_USER;
         WinReg reg = WinReg.INSTANCE;
@@ -94,7 +104,7 @@ public final class WinRegTest {
     @Test
     public void testQuerySubKeys() {
         WinReg.HKEY hkey = WinReg.HKEY.HKEY_CURRENT_USER;
-        WinReg reg = WinReg.INSTANCE;
+        BasicWinReg reg = assertInstanceOf(BasicWinReg.class, BasicWinReg.getInstance());
 
         assertEquals(Stream.of(SUBKEYS).map(it -> key + "\\" + it).collect(Collectors.toList()),
                 reg.querySubKeys(hkey, key).stream().sorted().collect(Collectors.toList()));
@@ -105,5 +115,64 @@ public final class WinRegTest {
             assertEquals(Collections.emptyList(), reg.querySubKeys(hkey, key + "\\" + subkey));
         }
         assertEquals(Collections.emptyList(), reg.querySubKeys(hkey, key + "\\NOT_EXIST"));
+    }
+
+    /// Preserves multiline data and excludes other matches when the value name contains wildcards.
+    @Test
+    public void testQueryLiteralWildcard() {
+        BasicWinReg reg = assertInstanceOf(BasicWinReg.class, BasicWinReg.getInstance());
+        String data = "first\r\n\r\nsecond\r\n";
+        WinReg.HKEY root = WinReg.HKEY.HKEY_CURRENT_USER;
+        Advapi32Util.registrySetStringValue(ROOT_KEY, key, "*", data);
+        Advapi32Util.registrySetStringValue(ROOT_KEY, key, "a?", "question mark");
+        Advapi32Util.registrySetStringValue(ROOT_KEY, key, "ab", "another value");
+        assertEquals(data, reg.queryString(root, key, "*"));
+        assertEquals("question mark", reg.queryString(root, key, "A?"));
+        assertNull(reg.queryString(root, key, "a*"));
+    }
+
+    /// Distinguishes literal backslash-zero in a page file path from an element boundary.
+    @Test
+    @EnabledIf("hasFullRegistry")
+    public void testQueryMultiStringWithLiteralSeparator() {
+        String @Unmodifiable [] paths = {"C:\\0cache\\pagefile.sys", "D:\\pagefile.sys"};
+        Advapi32Util.registrySetStringArray(ROOT_KEY, key, "PagingFiles", paths);
+        assertArrayEquals(paths, (String[]) WinReg.INSTANCE.queryValue(WinReg.HKEY.HKEY_CURRENT_USER, key, "PagingFiles"));
+    }
+
+    /// Exercises the JDK reader directly, including literal names, default values and unsupported types.
+    @Test
+    public void testPreferencesReader() {
+        BasicWinReg reg = assertInstanceOf(PreferencesWinReg.class, PreferencesWinReg.INSTANCE);
+        WinReg.HKEY root = WinReg.HKEY.HKEY_CURRENT_USER;
+        Advapi32Util.registrySetStringValue(ROOT_KEY, key, "", "default");
+        Advapi32Util.registrySetStringValue(ROOT_KEY, key, "empty", "");
+        Advapi32Util.registrySetStringValue(ROOT_KEY, key, "literal*?", "line 1\r\nline 2");
+        assertTrue(reg.exists(root, key));
+        assertFalse(reg.exists(root, key + "\\missing"));
+        assertEquals("default", reg.queryString(root, key, ""));
+        assertEquals("", reg.queryString(root, key, "empty"));
+        assertEquals("line 1\r\nline 2", reg.queryString(root, key, "LITERAL*?"));
+        assertNull(reg.queryString(root, key, "literal*"));
+        assertNull(reg.queryString(root, key, "empty\0suffix"));
+        assertNull(reg.queryString(root, key, "BINARY"));
+        assertNull(reg.queryString(root, key, "DWORD"));
+        assertNull(reg.queryString(root, key, "REG_MULTI_SZ"));
+        assertEquals(Stream.of(SUBKEYS).sorted().toList(), reg.querySubKeyNames(root, key + "\\").stream().sorted().toList());
+        assertTrue(reg.querySubKeyNames(root, key + "\\missing").isEmpty());
+    }
+
+    /// Reads literal non-ASCII registry names and paths representable in the Windows ANSI code page.
+    @Test
+    public void testPreferencesEncoding() {
+        BasicWinReg reg = assertInstanceOf(PreferencesWinReg.class, PreferencesWinReg.INSTANCE);
+        Charset charset = Charset.forName(System.getProperty("native.encoding"));
+        var character = Stream.of("\u00e9", "\u65e5", "\u0416", "\u0628")
+                .filter(ch -> ch.equals(new String(ch.getBytes(charset), charset))).findFirst();
+        assumeTrue(character.isPresent());
+        String name = "Java" + character.orElseThrow();
+        String path = "C:\\" + name + "\\java.exe";
+        Advapi32Util.registrySetStringValue(ROOT_KEY, key, name, path);
+        assertEquals(path, reg.queryString(WinReg.HKEY.HKEY_CURRENT_USER, key, name));
     }
 }

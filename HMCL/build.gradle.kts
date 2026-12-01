@@ -86,6 +86,7 @@ val addOpens = listOf(
     "java.base/java.lang",
     "java.base/java.lang.reflect",
     "java.base/jdk.internal.loader",
+    "java.prefs/java.util.prefs",
     "javafx.base/com.sun.javafx.binding",
     "javafx.base/com.sun.javafx.event",
     "javafx.base/com.sun.javafx.runtime",

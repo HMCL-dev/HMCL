@@ -49,12 +49,12 @@ public final class WindowsHardwareDetector extends HardwareDetector {
         if (systemName.equals("Windows 10") && version.isAtLeast(OSVersion.WINDOWS_11))
             systemName = "Windows 11";
 
-        @Nullable WinReg reg = WinReg.INSTANCE;
+        @Nullable BasicWinReg reg = BasicWinReg.getInstance();
         if (version.isAtLeast(OSVersion.WINDOWS_10) && reg != null) {
-            @Nullable Object displayVersion = reg.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            @Nullable String displayVersion = reg.queryString(WinReg.HKEY.HKEY_LOCAL_MACHINE,
                     "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "DisplayVersion");
-            if (displayVersion instanceof String displayVersionStr && displayVersionStr.matches("[0-9]{2}H[0-9]"))
-                systemName += " " + displayVersionStr;
+            if (displayVersion != null && displayVersion.matches("[0-9]{2}H[0-9]"))
+                systemName += " " + displayVersion;
         }
         return new OperatingSystemInfo(systemName, systemName + ' ' + version.getVersion());
     }
@@ -83,13 +83,13 @@ public final class WindowsHardwareDetector extends HardwareDetector {
             return null;
 
         try {
-            @Nullable WinReg registry = WinReg.INSTANCE;
+            @Nullable BasicWinReg registry = BasicWinReg.getInstance();
             if (registry == null)
                 return null;
 
-            @Nullable Object value = registry.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            @Nullable String value = registry.queryString(WinReg.HKEY.HKEY_LOCAL_MACHINE,
                     "HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemProductName");
-            @Nullable String name = value instanceof String string ? cleanDeviceName(string) : null;
+            @Nullable String name = value == null ? null : cleanDeviceName(value);
             return name == null ? null : new DeviceInfo.Simple(name);
         } catch (RuntimeException | LinkageError e) {
             LOG.warning("Failed to detect device name", e);

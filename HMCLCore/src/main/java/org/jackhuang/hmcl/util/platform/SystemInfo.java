@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.util.platform.hardware.PageFileConfiguration;
 import org.jackhuang.hmcl.util.platform.hardware.PhysicalMemoryStatus;
 import org.jackhuang.hmcl.util.platform.linux.LinuxHardwareDetector;
 import org.jackhuang.hmcl.util.platform.macos.MacOSHardwareDetector;
+import org.jackhuang.hmcl.util.platform.windows.BasicWinReg;
 import org.jackhuang.hmcl.util.platform.windows.Kernel32;
 import org.jackhuang.hmcl.util.platform.windows.WinReg;
 import org.jackhuang.hmcl.util.platform.windows.WindowsHardwareDetector;
@@ -258,7 +259,7 @@ public final class SystemInfo {
 
         @Nullable OSVersion.Windows windowsVersion = null;
 
-        @Nullable WinReg reg = WinReg.INSTANCE;
+        @Nullable BasicWinReg reg = BasicWinReg.getInstance();
 
         if (reg != null) {
             var baseVersion = OSVersion.Windows.parse(System.getProperty("os.version", "Unknown"));
@@ -267,18 +268,18 @@ public final class SystemInfo {
             int buildNumber = baseVersion.build();
             int revision = baseVersion.revision();
 
-            @Nullable Object currentBuild = reg.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            @Nullable String currentBuild = reg.queryString(WinReg.HKEY.HKEY_LOCAL_MACHINE,
                     "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "CurrentBuild");
-            if (currentBuild instanceof String currentBuildStr) {
+            if (currentBuild != null) {
                 try {
-                    buildNumber = Integer.parseInt(currentBuildStr);
+                    buildNumber = Integer.parseInt(currentBuild);
                 } catch (NumberFormatException e) {
-                    System.err.println("Invalid Windows build number: " + currentBuildStr);
+                    System.err.println("Invalid Windows build number: " + currentBuild);
                 }
             }
 
-            if (majorVersion >= 10) {
-                @Nullable Object ubr = reg.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            if (majorVersion >= 10 && reg instanceof WinReg full) {
+                @Nullable Object ubr = full.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
                         "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "UBR");
 
                 if (ubr instanceof Integer ubrValue)

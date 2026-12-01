@@ -1,0 +1,136 @@
+// SPDX-FileCopyrightText: Copyright (C) 2025 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
+package org.jackhuang.hmcl.util.platform.windows;
+
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+
+import static java.lang.invoke.MethodType.methodType;
+
+/// Reads REG_SZ values and subkeys through OpenJDK's ANSI registry bindings on Windows.
+@NotNullByDefault
+final class PreferencesWinReg implements BasicWinReg {
+    /// The reader, or null when the JDK does not expose the required bindings.
+    static final @Nullable PreferencesWinReg INSTANCE = create();
+
+    /// Encoding used by the ANSI registry functions in this JVM.
+    private final Charset charset;
+    /// Opens a registry key and returns its handle and status.
+    private final MethodHandle openKey;
+    /// Releases an open registry handle.
+    private final MethodHandle closeKey;
+    /// Returns the bytes of a REG_SZ value.
+    private final MethodHandle queryValue;
+    /// Returns the name of the child at the supplied index.
+    private final MethodHandle enumKey;
+
+    /// Resolves all required methods before publishing the reader.
+    private PreferencesWinReg() throws ReflectiveOperationException {
+        Class<?> prefs = Class.forName("java.util.prefs.WindowsPreferences", false, ClassLoader.getPlatformClassLoader());
+        var lookup = MethodHandles.privateLookupIn(prefs, MethodHandles.lookup());
+        openKey = lookup.findStatic(prefs, "WindowsRegOpenKey", methodType(long[].class, long.class, byte[].class, int.class));
+        closeKey = lookup.findStatic(prefs, "WindowsRegCloseKey", methodType(int.class, long.class));
+        queryValue = lookup.findStatic(prefs, "WindowsRegQueryValueEx", methodType(byte[].class, long.class, byte[].class));
+        enumKey = lookup.findStatic(prefs, "WindowsRegEnumKeyEx", methodType(byte[].class, long.class, int.class, int.class));
+        charset = Charset.forName(System.getProperty("native.encoding"));
+        // Load the JDK's prefs library only after verifying the bindings are accessible.
+        lookup.ensureInitialized(prefs);
+    }
+
+    /// Returns null on a stripped runtime, an incompatible JDK, or a closed preferences module.
+    private static @Nullable PreferencesWinReg create() {
+        try {
+            return new PreferencesWinReg();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            return null;
+        }
+    }
+
+    /// Encodes a literal registry name as a terminated ANSI string. Rejects lossy or truncated names.
+    private byte @Nullable [] encodeName(String name) {
+        byte @Unmodifiable [] bytes = name.getBytes(charset);
+        if (name.indexOf('\0') >= 0 || !name.equals(new String(bytes, charset)))
+            return null;
+        return Arrays.copyOf(bytes, bytes.length + 1);
+    }
+
+    /// Decodes text up to the terminating NUL, or the full buffer if the value is unterminated.
+    private String decode(byte @Unmodifiable [] bytes) {
+        int end = 0;
+        while (end < bytes.length && bytes[end] != 0)
+            end++;
+        return new String(bytes, 0, end, charset);
+    }
+
+    /// An operation on a key handle valid only for the duration of the call.
+    @FunctionalInterface
+    @NotNullByDefault
+    private interface KeyReader<T> {
+        /// Reads from the open handle, returning null for an unavailable result.
+        @Nullable T read(long handle) throws Throwable;
+    }
+
+    /// Opens the key with the requested access and releases the handle after reading.
+    private <T> @Nullable T readKey(WinReg.HKEY root, String key, int access, KeyReader<T> reader) {
+        byte @Nullable [] path = encodeName(key);
+        if (path == null)
+            return null;
+        try {
+            long @Nullable [] result = (long[]) openKey.invokeExact((long) root.getValue(), path, access);
+            if (result == null || result[1] != WinConstants.ERROR_SUCCESS)
+                return null;
+            try {
+                return reader.read(result[0]);
+            } finally {
+                int ignored = (int) closeKey.invokeExact(result[0]);
+            }
+        } catch (Error e) {
+            throw e;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /// {@inheritDoc}
+    @Override
+    public boolean exists(WinReg.HKEY root, String key) {
+        return Boolean.TRUE.equals(readKey(root, key, WinConstants.KEY_READ, handle -> true));
+    }
+
+    /// {@inheritDoc}
+    @Override
+    public @Nullable String queryString(WinReg.HKEY root, String key, String valueName) {
+        byte @Nullable [] name = encodeName(valueName);
+        if (name == null)
+            return null;
+        return readKey(root, key, WinConstants.KEY_QUERY_VALUE, handle -> {
+            byte @Nullable [] bytes = (byte[]) queryValue.invokeExact(handle, name);
+            return bytes == null ? null : decode(bytes);
+        });
+    }
+
+    /// {@inheritDoc}
+    @Override
+    public List<String> querySubKeyNames(WinReg.HKEY root, String key) {
+        return Objects.requireNonNullElse(readKey(root, key, WinConstants.KEY_ENUMERATE_SUB_KEYS, handle -> {
+            // A registry key component can contain up to 255 UTF-16 code units.
+            int capacity = (int) Math.ceil(255 * charset.newEncoder().maxBytesPerChar()) + 1;
+            List<String> names = new ArrayList<>();
+            for (int index = 0; ; index++) {
+                byte @Nullable [] bytes = (byte[]) enumKey.invokeExact(handle, index, capacity);
+                if (bytes == null)
+                    return names;
+                names.add(decode(bytes));
+            }
+        }), List.of());
+    }
+}

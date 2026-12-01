@@ -41,6 +41,7 @@ import org.jackhuang.hmcl.util.platform.macos.MacDeviceInfo;
 import org.jackhuang.hmcl.util.platform.windows.Gdi32;
 import org.jackhuang.hmcl.util.platform.windows.Shell32;
 import org.jackhuang.hmcl.util.platform.windows.User32;
+import org.jackhuang.hmcl.util.platform.windows.BasicWinReg;
 import org.jackhuang.hmcl.util.platform.windows.WinReg;
 import org.jackhuang.hmcl.util.platform.windows.WindowsShellLink;
 import org.jetbrains.annotations.Nullable;
@@ -690,7 +691,7 @@ public final class Launcher extends Application {
     private static @Nullable Boolean isRootUser() {
         switch (SystemInfo.CURRENT_OS) {
             case WINDOWS -> {
-                WinReg reg = WinReg.INSTANCE;
+                @Nullable BasicWinReg reg = BasicWinReg.getInstance();
 
                 if (reg == null)
                     return null;
