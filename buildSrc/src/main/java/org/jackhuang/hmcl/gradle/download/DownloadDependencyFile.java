@@ -14,9 +14,12 @@ import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.OutputFile;
 import org.gradle.api.tasks.TaskAction;
+import org.gradle.internal.logging.progress.ProgressLogger;
+import org.gradle.internal.logging.progress.ProgressLoggerFactory;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import javax.inject.Inject;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -31,11 +34,16 @@ import java.security.NoSuchAlgorithmException;
 import java.time.ZoneId;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 /// Produces a verified dependency file in the project build directory, reusing downloads across builds.
 @NotNullByDefault
 @CacheableTask
 public abstract class DownloadDependencyFile extends DefaultTask {
+    /// Minimum time between byte-count updates sent to the Gradle console.
+    private static final long PROGRESS_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
+
     /// Whether this build must use an existing verified file without network access.
     private final boolean offline = getProject().getGradle().getStartParameter().isOffline();
 
@@ -86,6 +94,10 @@ public abstract class DownloadDependencyFile extends DefaultTask {
     /// Returns the required path relative to the dependency cache. Each path should identify one immutable file.
     @Input
     public abstract Property<String> getCachePath();
+
+    /// Returns the Gradle service that displays progress for individual mirror attempts.
+    @Inject
+    protected abstract ProgressLoggerFactory getProgressLoggerFactory();
 
     /// Returns the project-local dependency file consumed by downstream tasks.
     @OutputFile
@@ -147,21 +159,27 @@ public abstract class DownloadDependencyFile extends DefaultTask {
     /// Downloads the first response that matches the expected digest.
     private void downloadFromMirrors(Path temporary, String expected, String fileName) throws IOException {
         IOException failures = new IOException("Failed to download " + fileName);
+        String description = "Downloading " + fileName;
         int mirrorNumber = 0;
         for (String address : getUrls().get()) {
             String mirror = "mirror " + ++mirrorNumber;
             String reason;
             @Nullable IOException cause = null;
+            ProgressLogger progress = getProgressLoggerFactory().newOperation(DownloadDependencyFile.class);
+            progress.start(description, description);
+            boolean verified = false;
             try {
                 URL url = new URL(address);
                 if (!url.getHost().isEmpty()) {
                     mirror += " (" + url.getHost() + ")";
                 }
                 getLogger().lifecycle("Downloading {} from {}", fileName, mirror);
-                int status = fetch(url, temporary);
+                int status = fetch(url, temporary, progress);
                 if (status >= 200 && status < 300) {
+                    progress.progress("Verifying " + fileName);
                     String actual = sha256(temporary);
                     if (expected.equalsIgnoreCase(actual)) {
+                        verified = true;
                         return;
                     }
                     reason = "Expected SHA-256 " + expected + ", got " + actual;
@@ -172,6 +190,8 @@ public abstract class DownloadDependencyFile extends DefaultTask {
                 // URL and transport exceptions may include credentials in their messages.
                 reason = e.getClass().getSimpleName();
                 cause = e;
+            } finally {
+                progress.completed(verified ? "Downloaded" : "Failed", !verified);
             }
             String message = "Failed to download " + fileName + " from " + mirror + ": " + reason;
             getLogger().warn(message);
@@ -181,7 +201,7 @@ public abstract class DownloadDependencyFile extends DefaultTask {
     }
 
     /// Returns the HTTP status, writing the response to the temporary file only for a 2xx response.
-    private static int fetch(URL url, Path temporary) throws IOException {
+    private static int fetch(URL url, Path temporary, ProgressLogger progress) throws IOException {
         if (!(url.openConnection() instanceof HttpURLConnection connection)) {
             throw new IOException("Expected an HTTP or HTTPS download URL");
         }
@@ -190,14 +210,48 @@ public abstract class DownloadDependencyFile extends DefaultTask {
         try {
             int status = connection.getResponseCode();
             if (status >= 200 && status < 300) {
-                try (var input = connection.getInputStream(); var output = Files.newOutputStream(temporary)) {
-                    input.transferTo(output);
-                }
+                copyResponse(connection, temporary, progress);
             }
             return status;
         } finally {
             connection.disconnect();
         }
+    }
+
+    /// Copies the response body and reports bytes written, including a percentage for known positive lengths.
+    private static void copyResponse(HttpURLConnection connection, Path temporary, ProgressLogger progress) throws IOException {
+        long total = connection.getContentLengthLong();
+        String totalSize = total > 0 ? " / " + formatBytes(total) : "";
+        long written = 0;
+        long lastUpdate = System.nanoTime();
+        try (var input = connection.getInputStream(); var output = Files.newOutputStream(temporary)) {
+            byte[] buffer = new byte[16 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+                written += count;
+                long now = System.nanoTime();
+                if (now - lastUpdate >= PROGRESS_INTERVAL_NANOS) {
+                    String status = progress.getDescription() + " " + formatBytes(written) + totalSize;
+                    if (total > 0) {
+                        status += " (" + (long) (100.0 * written / total) + "%)";
+                    }
+                    progress.progress(status);
+                    lastUpdate = now;
+                }
+            }
+        }
+    }
+
+    /// Formats a byte count for display in a download progress update.
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        if (bytes < 1024 * 1024) {
+            return String.format(Locale.ROOT, "%.1f KiB", bytes / 1024.0);
+        }
+        return String.format(Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0));
     }
 
     /// Returns the lowercase hexadecimal SHA-256 digest of a file.
