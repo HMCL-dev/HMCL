@@ -9,6 +9,7 @@ import org.jetbrains.annotations.Unmodifiable;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.nio.charset.Charset;
+import java.nio.charset.UnsupportedCharsetException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -32,6 +33,21 @@ final class PreferencesWinReg implements BasicWinReg {
         INSTANCE = reg;
     }
 
+    /// Resolves the charset used by Win32 ANSI registry APIs on this JVM.
+    private static Charset detectAnsiCharset() {
+        // OpenJDK derives sun.jnu.encoding from GetACP() on Windows, mapping CP936 to GBK.
+        Charset charset = Charset.forName(System.getProperty("sun.jnu.encoding", System.getProperty("native.encoding")));
+        if ("GBK".equals(charset.name())) {
+            try {
+                // Windows CP936 maps U+20AC to 0x80 (x-mswin-936), whereas Java's GBK encodes it as 0xA2 0xE3.
+                return Charset.forName("MS936");
+            } catch (UnsupportedCharsetException ignored) {
+                // Keep GBK when jdk.charsets is absent from a custom runtime image.
+            }
+        }
+        return charset;
+    }
+
     /// Encoding used by the ANSI registry functions in this JVM.
     private final Charset charset;
     /// Opens a registry key and returns its handle and status.
@@ -51,10 +67,14 @@ final class PreferencesWinReg implements BasicWinReg {
         closeKey = lookup.findStatic(prefs, "WindowsRegCloseKey", methodType(int.class, long.class));
         queryValue = lookup.findStatic(prefs, "WindowsRegQueryValueEx", methodType(byte[].class, long.class, byte[].class));
         enumKey = lookup.findStatic(prefs, "WindowsRegEnumKeyEx", methodType(byte[].class, long.class, int.class, int.class));
-        // OpenJDK derives sun.jnu.encoding from GetACP() on Windows.
-        charset = Charset.forName(System.getProperty("sun.jnu.encoding", System.getProperty("native.encoding")));
+        charset = detectAnsiCharset();
         // Load the JDK's prefs library only after verifying the bindings are accessible.
         lookup.ensureInitialized(prefs);
+    }
+
+    /// Returns the ANSI charset used to encode registry names and decode text values.
+    Charset getCharset() {
+        return charset;
     }
 
     /// Encodes a literal registry name as a terminated ANSI string. Rejects lossy or truncated names.
@@ -98,7 +118,7 @@ final class PreferencesWinReg implements BasicWinReg {
             try {
                 return reader.read(result[0]);
             } finally {
-                if (!key.isEmpty()) {
+                if (result[0] != rootHandle) {
                     int ignored = (int) closeKey.invokeExact(result[0]);
                 }
             }

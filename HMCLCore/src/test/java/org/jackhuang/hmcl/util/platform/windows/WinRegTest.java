@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.platform.windows;
 
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.nio.charset.Charset;
@@ -18,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -38,6 +42,15 @@ public final class WinRegTest {
     /// Whether native typed registry operations can be tested.
     public static boolean hasFullRegistry() {
         return WinReg.INSTANCE != null;
+    }
+
+    /// Supplies all read-only registry backends available in this test JVM.
+    private static Stream<BasicWinReg> basicBackends() {
+        @Unmodifiable List<BasicWinReg> backends = Stream.<@Nullable BasicWinReg>of(WinReg.INSTANCE, PreferencesWinReg.INSTANCE)
+                .filter(Objects::nonNull)
+                .toList();
+        assertFalse(backends.isEmpty(), "Expected at least one Windows registry backend");
+        return backends.stream();
     }
 
     /// Unique HKCU subkey shared by the tests in this class.
@@ -119,6 +132,7 @@ public final class WinRegTest {
         runReg("delete", "HKCU\\" + KEY, "/f");
     }
 
+    /// Verifies typed registry reads and rejection of embedded NUL characters in keys, value names and string values.
     @Test
     @EnabledIf("hasFullRegistry")
     public void testQueryValue() {
@@ -133,14 +147,20 @@ public final class WinRegTest {
         assertArrayEquals(new String[0], (Object[]) reg.queryValue(hkey, KEY, "REG_MULTI_SZ_EMPTY"));
 
         assertNull(reg.queryValue(hkey, KEY, "UNKNOWN"));
-        assertEquals("Hello World!", reg.queryValue(hkey, KEY, "SZ\0suffix"));
+        assertNull(reg.queryValue(hkey, KEY, "SZ\0suffix"));
+        assertFalse(reg.setValue(hkey, KEY + "\0suffix", "SZ", "overwritten"));
+        assertFalse(reg.setValue(hkey, KEY, "SZ\0suffix", "overwritten"));
+        assertFalse(reg.setValue(hkey, KEY, "SZ", "over\0written"));
+        assertFalse(reg.deleteValue(hkey, KEY, "SZ\0suffix"));
+        assertEquals("Hello World!", reg.queryValue(hkey, KEY, "SZ"));
         assertNull(reg.queryValue(hkey, KEY + "\\NOT_EXIST", "UNKNOWN"));
     }
 
-    @Test
-    public void testQuerySubKeys() {
+    /// Verifies subkey enumeration with and without trailing backslashes across all backends.
+    @ParameterizedTest
+    @MethodSource("basicBackends")
+    public void testQuerySubKeys(BasicWinReg reg) {
         WinRegRoot hkey = WinRegRoot.HKEY_CURRENT_USER;
-        BasicWinReg reg = assertInstanceOf(BasicWinReg.class, BasicWinReg.getInstance());
 
         assertEquals(Stream.of(SUBKEYS).map(it -> KEY + "\\" + it).collect(Collectors.toList()),
                 reg.querySubKeys(hkey, KEY).stream().sorted().collect(Collectors.toList()));
@@ -154,9 +174,9 @@ public final class WinRegTest {
     }
 
     /// Reads the current-user root and then opens a subkey through the same predefined handle.
-    @Test
-    public void testReadRoot() {
-        BasicWinReg reg = assertInstanceOf(BasicWinReg.class, BasicWinReg.getInstance());
+    @ParameterizedTest
+    @MethodSource("basicBackends")
+    public void testReadRoot(BasicWinReg reg) {
         WinRegRoot root = WinRegRoot.HKEY_CURRENT_USER;
         assertTrue(reg.exists(root, ""));
         assertTrue(reg.querySubKeyNames(root, "").stream().anyMatch("Software"::equalsIgnoreCase));
@@ -165,9 +185,9 @@ public final class WinRegTest {
     }
 
     /// Preserves multiline data and excludes other matches when the value name contains wildcards.
-    @Test
-    public void testQueryLiteralWildcard() {
-        BasicWinReg reg = assertInstanceOf(BasicWinReg.class, BasicWinReg.getInstance());
+    @ParameterizedTest
+    @MethodSource("basicBackends")
+    public void testQueryLiteralWildcard(BasicWinReg reg) {
         String data = "first\r\n\r\nsecond\r\n";
         WinRegRoot root = WinRegRoot.HKEY_CURRENT_USER;
         assertEquals(data, reg.queryString(root, KEY, "*"));
@@ -205,13 +225,15 @@ public final class WinRegTest {
     /// Reads literal non-ASCII registry names and paths representable in the Windows ANSI code page.
     @Test
     public void testPreferencesEncoding() {
-        BasicWinReg reg = assertInstanceOf(PreferencesWinReg.class, PreferencesWinReg.INSTANCE);
-        Charset charset = Charset.forName(System.getProperty("sun.jnu.encoding", System.getProperty("native.encoding")));
+        PreferencesWinReg reg = assertInstanceOf(PreferencesWinReg.class, PreferencesWinReg.INSTANCE);
+        Charset charset = reg.getCharset();
         var character = ENCODING_SAMPLES.stream()
-                .filter(ch -> ch.equals(new String(ch.getBytes(charset), charset))).findFirst();
+                // Without jdk.charsets (MS936), Java's GBK maps U+20AC to 0xA2 0xE3 instead of Windows CP936's 0x80.
+                .filter(ch -> !("GBK".equals(charset.name()) && "\u20ac".equals(ch)))
+                .filter(ch -> ch.equals(new String(ch.getBytes(charset), charset)))
+                .findFirst();
         assumeTrue(character.isPresent());
-        // Windows CP936 represents the euro sign even on JDKs whose GBK encoder cannot.
-        String name = "Java" + (charset.name().equals("GBK") ? "\u20ac" : character.orElseThrow());
+        String name = "Java" + character.orElseThrow();
         String path = "C:\\" + name + "\\java.exe";
         assertEquals(path, reg.queryString(WinRegRoot.HKEY_CURRENT_USER, KEY, name));
     }

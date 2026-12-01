@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.util.platform.windows;
 
 import com.sun.jna.Memory;
+import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.WString;
 import com.sun.jna.ptr.IntByReference;
@@ -60,9 +61,17 @@ public sealed abstract class WinReg implements BasicWinReg {
             this.advapi32 = advapi32;
         }
 
-        /// Sign-extends the predefined Win32 handle to pointer size.
+        /// Converts the predefined Win32 handle to a constant pointer matching JNA's pointer-width representation.
         private static Pointer toPointer(WinRegRoot root) {
-            return Pointer.createConstant((long) root.getValue());
+            return Pointer.createConstant(Native.POINTER_SIZE == 8
+                    ? (long) root.getValue()
+                    : Integer.toUnsignedLong(root.getValue()));
+        }
+
+        /// Closes a registry handle unless it is the borrowed predefined root handle.
+        private void closeIfOpened(WinRegRoot root, Pointer hkey) {
+            if (!hkey.equals(toPointer(root)))
+                advapi32.RegCloseKey(hkey);
         }
 
         /// Borrows the predefined handle for an empty path, otherwise opens a subkey.
@@ -85,8 +94,7 @@ public sealed abstract class WinReg implements BasicWinReg {
             int status = advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, WinConstants.KEY_READ, phkKey);
 
             if (status == WinConstants.ERROR_SUCCESS) {
-                if (!key.isEmpty())
-                    advapi32.RegCloseKey(phkKey.getValue());
+                closeIfOpened(root, phkKey.getValue());
                 return true;
             } else
                 return false;
@@ -102,6 +110,8 @@ public sealed abstract class WinReg implements BasicWinReg {
         /// {@inheritDoc}
         @Override
         public @Nullable Object queryValue(WinRegRoot root, String key, String valueName) {
+            if (valueName.indexOf('\0') >= 0)
+                return null;
             @Nullable Pointer hkey = borrowOrOpenKey(root, key, WinConstants.KEY_READ);
             if (hkey == null)
                 return null;
@@ -188,8 +198,7 @@ public sealed abstract class WinReg implements BasicWinReg {
             } catch (Throwable e) {
                 LOG.warning("Failed to query value", e);
             } finally {
-                if (!key.isEmpty())
-                    advapi32.RegCloseKey(hkey);
+                closeIfOpened(root, hkey);
             }
 
             return null;
@@ -226,8 +235,7 @@ public sealed abstract class WinReg implements BasicWinReg {
             } catch (Throwable e) {
                 LOG.warning("Failed to query keys", e);
             } finally {
-                if (!key.isEmpty())
-                    advapi32.RegCloseKey(hkey);
+                closeIfOpened(root, hkey);
             }
 
             return Collections.emptyList();
@@ -236,6 +244,9 @@ public sealed abstract class WinReg implements BasicWinReg {
         /// {@inheritDoc}
         @Override
         public boolean setValue(WinRegRoot root, String key, String valueName, String value) {
+            if (key.indexOf('\0') >= 0 || valueName.indexOf('\0') >= 0 || value.indexOf('\0') >= 0)
+                return false;
+
             PointerByReference phkKey = new PointerByReference();
             int status = advapi32.RegCreateKeyExW(
                     toPointer(root),
@@ -269,13 +280,16 @@ public sealed abstract class WinReg implements BasicWinReg {
                 }
                 return status == WinConstants.ERROR_SUCCESS;
             } finally {
-                advapi32.RegCloseKey(hkey);
+                closeIfOpened(root, hkey);
             }
         }
 
         /// {@inheritDoc}
         @Override
         public boolean deleteValue(WinRegRoot root, String key, String valueName) {
+            if (valueName.indexOf('\0') >= 0)
+                return false;
+
             @Nullable Pointer hkey = borrowOrOpenKey(root, key, WinConstants.KEY_SET_VALUE);
             if (hkey == null)
                 return false;
@@ -284,8 +298,7 @@ public sealed abstract class WinReg implements BasicWinReg {
                 int status = advapi32.RegDeleteValueW(hkey, new WString(valueName));
                 return status == WinConstants.ERROR_SUCCESS;
             } finally {
-                if (!key.isEmpty())
-                    advapi32.RegCloseKey(hkey);
+                closeIfOpened(root, hkey);
             }
         }
     }
