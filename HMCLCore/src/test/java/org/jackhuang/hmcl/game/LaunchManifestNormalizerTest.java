@@ -89,4 +89,48 @@ public final class LaunchManifestNormalizerTest {
 
         assertEquals(List.of(main, newTests, archive), normalize(List.of(main, oldTests, archive, newTests)));
     }
+
+    /// Collapses equivalent version strings consistently regardless of declaration order.
+    @Test
+    public void testEquivalentVersionsCollapseBeforeHigherVersion() {
+        Library shortVersion = new Library("example", "library", "1.0");
+        Library paddedVersion = new Library("example", "library", "1.0.0");
+        Library newer = new Library("example", "library", "2.0");
+
+        assertEquals(List.of(newer), normalize(List.of(shortVersion, paddedVersion, newer)));
+        assertEquals(List.of(newer), normalize(List.of(newer, shortVersion, paddedVersion)));
+    }
+
+    /// Deduplicates active declarations across distinct rule spellings without letting inactive entries win.
+    @Test
+    public void testActiveRulesDeduplicateAndInactiveDoNotOverride() {
+        Library unruled = new Library("example", "library", "1.0");
+        Library explicitlyAllowed = new Library(new Artifact("example", "library", "2.0"),
+                null, null, null, null, null,
+                List.of(new CompatibilityRule(CompatibilityRule.Action.ALLOW, null)), null, null);
+        Library disabledNewer = new Library(new Artifact("example", "library", "3.0"),
+                null, null, null, null, null,
+                List.of(new CompatibilityRule(CompatibilityRule.Action.DISALLOW, null)), null, null);
+
+        assertEquals(List.of(explicitlyAllowed, disabledNewer),
+                normalize(List.of(unruled, explicitlyAllowed, disabledNewer)));
+    }
+
+    /// Prefers declarations with download and integrity metadata over bare URL-only duplicates.
+    @Test
+    public void testPrefersRicherDownloadMetadataForEqualVersion() {
+        Artifact artifact = new Artifact("example", "library", "1.0");
+        Library urlOnly = new Library(artifact,
+                "https://very-long-mirror-hostname.example.com/repository/maven-public/extra/path/",
+                null);
+        Library withDownload = new Library(artifact, null, new LibrariesDownloadInfo(
+                new LibraryDownloadInfo("example/library/1.0/library-1.0.jar",
+                        "https://example.com/lib.jar",
+                        "0123456789abcdef0123456789abcdef01234567",
+                        128)));
+
+        @Unmodifiable List<Library> result = normalize(List.of(urlOnly, withDownload));
+        assertEquals(1, result.size());
+        assertEquals(withDownload.downloads(), result.get(0).downloads());
+    }
 }
