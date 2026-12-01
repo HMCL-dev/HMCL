@@ -81,19 +81,26 @@ final class PreferencesWinReg implements BasicWinReg {
         @Nullable T read(long handle) throws Throwable;
     }
 
-    /// Opens the key with the requested access and releases the handle after reading.
+    /// Borrows the predefined handle for root reads and releases handles opened for subkeys.
     private <T> @Nullable T readKey(WinRegRoot root, String key, int access, KeyReader<T> reader) {
         byte @Nullable [] path = encodeName(key);
         if (path == null)
             return null;
         try {
-            long @Nullable [] result = (long[]) openKey.invokeExact((long) root.getValue(), path, access);
+            long rootHandle = root.getValue();
+            if (key.isEmpty() && access != WinConstants.KEY_READ)
+                return reader.read(rootHandle);
+
+            // exists checks KEY_READ even for a root. An empty path returns the shared handle.
+            long @Nullable [] result = (long[]) openKey.invokeExact(rootHandle, path, access);
             if (result == null || result[1] != WinConstants.ERROR_SUCCESS)
                 return null;
             try {
                 return reader.read(result[0]);
             } finally {
-                int ignored = (int) closeKey.invokeExact(result[0]);
+                if (!key.isEmpty()) {
+                    int ignored = (int) closeKey.invokeExact(result[0]);
+                }
             }
         } catch (Error e) {
             throw e;

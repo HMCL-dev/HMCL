@@ -117,6 +117,17 @@ public final class WinRegTest {
         assertEquals(Collections.emptyList(), reg.querySubKeys(hkey, key + "\\NOT_EXIST"));
     }
 
+    /// Reads the current-user root and then opens a subkey through the same predefined handle.
+    @Test
+    public void testReadRoot() {
+        BasicWinReg reg = assertInstanceOf(BasicWinReg.class, BasicWinReg.getInstance());
+        WinRegRoot root = WinRegRoot.HKEY_CURRENT_USER;
+        assertTrue(reg.exists(root, ""));
+        assertTrue(reg.querySubKeyNames(root, "").stream().anyMatch("Software"::equalsIgnoreCase));
+        assertNull(reg.queryString(root, "", UUID.randomUUID().toString()));
+        assertEquals("Hello World!", reg.queryString(root, key, "SZ"));
+    }
+
     /// Preserves multiline data and excludes other matches when the value name contains wildcards.
     @Test
     public void testQueryLiteralWildcard() {

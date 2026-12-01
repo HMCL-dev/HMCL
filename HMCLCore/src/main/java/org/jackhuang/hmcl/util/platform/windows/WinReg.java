@@ -65,14 +65,28 @@ public sealed abstract class WinReg implements BasicWinReg {
             return Pointer.createConstant((long) root.getValue());
         }
 
+        /// Borrows the predefined handle for an empty path, otherwise opens a subkey.
+        private @Nullable Pointer borrowOrOpenKey(WinRegRoot root, String key, int access) {
+            if (key.isEmpty())
+                return toPointer(root);
+            if (key.indexOf('\0') >= 0)
+                return null;
+            PointerByReference result = new PointerByReference();
+            int status = advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, access, result);
+            return status == WinConstants.ERROR_SUCCESS ? result.getValue() : null;
+        }
+
         /// {@inheritDoc}
         @Override
         public boolean exists(WinRegRoot root, String key) {
+            if (key.indexOf('\0') >= 0)
+                return false;
             PointerByReference phkKey = new PointerByReference();
             int status = advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, WinConstants.KEY_READ, phkKey);
 
             if (status == WinConstants.ERROR_SUCCESS) {
-                advapi32.RegCloseKey(phkKey.getValue());
+                if (!key.isEmpty())
+                    advapi32.RegCloseKey(phkKey.getValue());
                 return true;
             } else
                 return false;
@@ -88,11 +102,10 @@ public sealed abstract class WinReg implements BasicWinReg {
         /// {@inheritDoc}
         @Override
         public @Nullable Object queryValue(WinRegRoot root, String key, String valueName) {
-            PointerByReference phkKey = new PointerByReference();
-            if (advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, WinConstants.KEY_READ, phkKey) != WinConstants.ERROR_SUCCESS)
+            @Nullable Pointer hkey = borrowOrOpenKey(root, key, WinConstants.KEY_READ);
+            if (hkey == null)
                 return null;
 
-            Pointer hkey = phkKey.getValue();
             try {
                 IntByReference lpType = new IntByReference();
                 IntByReference lpcbData = new IntByReference();
@@ -175,7 +188,8 @@ public sealed abstract class WinReg implements BasicWinReg {
             } catch (Throwable e) {
                 LOG.warning("Failed to query value", e);
             } finally {
-                advapi32.RegCloseKey(hkey);
+                if (!key.isEmpty())
+                    advapi32.RegCloseKey(hkey);
             }
 
             return null;
@@ -184,11 +198,10 @@ public sealed abstract class WinReg implements BasicWinReg {
         /// Returns the names collected before enumeration finishes or the native enumerator reports an error.
         @Override
         public List<String> querySubKeyNames(WinRegRoot root, String key) {
-            PointerByReference phkKey = new PointerByReference();
-            if (advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, WinConstants.KEY_READ, phkKey) != WinConstants.ERROR_SUCCESS)
+            @Nullable Pointer hkey = borrowOrOpenKey(root, key, WinConstants.KEY_READ);
+            if (hkey == null)
                 return Collections.emptyList();
 
-            Pointer hkey = phkKey.getValue();
             try {
                 ArrayList<String> res = new ArrayList<>();
                 int maxKeyLength = 256;
@@ -213,7 +226,8 @@ public sealed abstract class WinReg implements BasicWinReg {
             } catch (Throwable e) {
                 LOG.warning("Failed to query keys", e);
             } finally {
-                advapi32.RegCloseKey(hkey);
+                if (!key.isEmpty())
+                    advapi32.RegCloseKey(hkey);
             }
 
             return Collections.emptyList();
@@ -262,19 +276,16 @@ public sealed abstract class WinReg implements BasicWinReg {
         /// {@inheritDoc}
         @Override
         public boolean deleteValue(WinRegRoot root, String key, String valueName) {
-            PointerByReference phkKey = new PointerByReference();
-            int status = advapi32.RegOpenKeyExW(toPointer(root), new WString(key), 0, WinConstants.KEY_SET_VALUE, phkKey);
-
-            if (status != WinConstants.ERROR_SUCCESS) {
+            @Nullable Pointer hkey = borrowOrOpenKey(root, key, WinConstants.KEY_SET_VALUE);
+            if (hkey == null)
                 return false;
-            }
 
-            Pointer hkey = phkKey.getValue();
             try {
-                status = advapi32.RegDeleteValueW(hkey, new WString(valueName));
+                int status = advapi32.RegDeleteValueW(hkey, new WString(valueName));
                 return status == WinConstants.ERROR_SUCCESS;
             } finally {
-                advapi32.RegCloseKey(hkey);
+                if (!key.isEmpty())
+                    advapi32.RegCloseKey(hkey);
             }
         }
     }
