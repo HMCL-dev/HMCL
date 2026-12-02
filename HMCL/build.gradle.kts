@@ -52,6 +52,20 @@ if (buildNumber != null) {
 
 val embedResources = configurations.register("embedResources")
 
+val authlibInjectorVersion = "1.2.8"
+val authlibInjectorBuildNumber = 56
+val authlibInjectorSha256 = "9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10"
+val downloadAuthlibInjector = tasks.register<DownloadDependencyFile>("downloadAuthlibInjector") {
+    sha256.set(authlibInjectorSha256)
+
+    val fileName = "authlib-injector-$authlibInjectorVersion.jar"
+    cachePath.set("authlib-injector/$fileName")
+    setRegionalUrls(
+        "https://github.com/yushijinhun/authlib-injector/releases/download/v$authlibInjectorVersion/$fileName",
+        "https://bmclapi2.bangbang93.com/mirrors/authlib-injector/artifact/$authlibInjectorBuildNumber/$fileName",
+    )
+}
+
 val downloadLauncher = tasks.register<DownloadDependencyFile>("downloadLauncher") {
     val releaseVersion = "2026.1.2"
     sha256.set("961e915712165cdded9898d550346bda4db9f5c2d8ab5774a10291d9853327ff")
@@ -77,7 +91,6 @@ dependencies {
 
     testImplementation(libs.jimfs)
 
-    embedResources(libs.authlib.injector)
     embedResources(libs.lwjgl.unsafe.agent)
 }
 
@@ -95,6 +108,7 @@ val addOpens = listOf(
     "java.base/java.lang",
     "java.base/java.lang.reflect",
     "java.base/jdk.internal.loader",
+    "java.prefs/java.util.prefs",
     "javafx.base/com.sun.javafx.binding",
     "javafx.base/com.sun.javafx.event",
     "javafx.base/com.sun.javafx.runtime",
@@ -129,7 +143,7 @@ val createPropertiesFile = tasks.register<WriteProperties>("createPropertiesFile
     property("hmcl.version.type", versionType)
     property("hmcl.microsoft.auth.id", microsoftAuthId)
     property("hmcl.curseforge.apikey", curseForgeApiKey)
-    property("hmcl.authlib-injector.version", libs.authlib.injector.get().version!!)
+    property("hmcl.authlib-injector.version", authlibInjectorVersion)
     property("hmcl.lwjgl-unsafe-agent.version", libs.lwjgl.unsafe.agent.get().version!!)
     property("hmcl.official", providers.of(OfficialBuildValueSource::class) {
         parameters.publicKeyFile.set(layout.projectDirectory.file("src/main/resources/assets/hmcl_signature_publickey.der"))
@@ -205,6 +219,7 @@ tasks.processResources {
 
     into("assets/") {
         from(createPropertiesFile.flatMap { it.destinationFile })
+        from(downloadAuthlibInjector.flatMap { it.outputFile })
         from(embedResources)
         val launcher = if (launcherExe.isBlank()) {
             downloadLauncher.flatMap { it.outputFile }
