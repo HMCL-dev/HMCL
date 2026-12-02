@@ -70,6 +70,9 @@ val downloadLauncher = tasks.register<DownloadDependencyFile>("downloadLauncher"
     val releaseVersion = "2026.1.3"
     sha256.set("cae648350b9308b8c0b14302a711b1bb7923a114b785e6a3b9f01bea80241e4e")
 
+    // The 32-bit x86 HMCLauncher.exe can run on Windows x86-64/arm64 platforms through WoW64 and x86 emulation,
+    // and it has been specifically adapted internally to select an appropriate Java to launch HMCL based on
+    // the system's actual architecture. Therefore, we only need to package a 32-bit x86 HMCLauncher.exe.
     val asset = "v$releaseVersion/HMCLauncher-$releaseVersion-windows-x86.exe"
     cachePath.set("HMCLauncher-rs/$asset")
     setRegionalUrls(
