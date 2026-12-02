@@ -6,8 +6,10 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.*;
+import java.util.function.Predicate;
 
 /// Launch-manifest library and argument adjustments used at resolve time and launch time.
 ///
@@ -17,14 +19,18 @@ import java.util.*;
 /// `DefaultLauncher`.
 @NotNullByDefault
 public final class LaunchManifestNormalizer {
-    /// The first OSHI version where shared hardware interfaces moved from `oshi-core` to `oshi-common`.
-    private static final VersionNumber OSHI_SPLIT_VERSION = VersionNumber.asVersion("6.12.0");
-
-    /// The legacy JNA platform module key superseded by `net.java.dev.jna:jna-platform`.
-    private static final LibraryKey FORMER_JNA_PLATFORM = LibraryKey.plainJar("net.java.dev.jna", "platform");
-
-    /// The legacy OSHI module key superseded by `com.github.oshi` artifacts.
-    private static final LibraryKey FORMER_OSHI_CORE = LibraryKey.plainJar("oshi-project", "oshi-core");
+    /// Rules that drop legacy coordinates when a superseding plain-JAR coordinate is active.
+    private static final @Unmodifiable List<SupersessionRule> SUPERSESSION_RULES = List.of(
+            SupersessionRule.supersedes("com.ibm.icu", "icu4j", "com.ibm.icu", "icu4j-core-mojang"),
+            SupersessionRule.supersedes("net.java.dev.jna", "jna-platform", "net.java.dev.jna", "platform"),
+            SupersessionRule.supersedes("com.github.oshi", "oshi-common", "oshi-project", "oshi-core"),
+            // From 6.12.0 onward, the shared hardware interfaces reside in oshi-common.
+            SupersessionRule.supersedesBefore("com.github.oshi", "oshi-core", "6.12.0", "oshi-project", "oshi-core"),
+            SupersessionRule.supersedesBefore("com.github.oshi", "oshi-core-java11", "6.12.0", "oshi-project", "oshi-core"),
+            SupersessionRule.supersedesBefore("com.github.oshi", "oshi-core-java25", "6.12.0", "oshi-project", "oshi-core"),
+            // LWJGL 3 replaces the entire LWJGL 2 artifact group (including platform natives).
+            SupersessionRule.supersedesGroup("org.lwjgl", "lwjgl", "org.lwjgl.lwjgl")
+    );
 
     /// Prevents construction of this utility class.
     private LaunchManifestNormalizer() {
@@ -68,10 +74,6 @@ public final class LaunchManifestNormalizer {
             // LegacyFabric adds higher-version ASM dependencies such as org.ow2.asm:asm,
             // which conflict with the original org.ow2.asm:asm-all and cause launch failure.
             repaired = repairDuplicateAsm(repaired, analyzer);
-        }
-
-        if (analyzer.has(GameComponentType.CLEANROOM)) {
-            repaired = repairCleanroomLibraries(repaired, analyzer);
         }
 
         // Vanilla and Fabric/Quilt need no loader-specific argument repair here.
@@ -234,28 +236,6 @@ public final class LaunchManifestNormalizer {
                 : manifest;
     }
 
-    private static GameInstanceManifest repairCleanroomLibraries(GameInstanceManifest manifest, GameComponentAnalyzer analyzer) {
-        if (!analyzer.has(GameComponentType.CLEANROOM)) {
-            return manifest;
-        }
-
-        List<Library> libraries = manifest.getLibraries();
-
-        libraries = libraries.stream().filter(it -> {
-            var group = it.artifact().getGroup();
-            var name = it.artifact().getName();
-            var version = it.artifact().getVersion();
-
-            return !(
-                ("com.ibm.icu".equals(group) && "icu4j-core-mojang".equals(name) && "51.2".equals(version))
-                || ("org.lwjgl.lwjgl".equals(group) && "2.9.4-nightly-20150209".equals(version))
-                || ("net.java.dev.jna".equals(group) && "platform".equals(name) && "3.4.0".equals(version))
-            );
-        }).toList();
-
-        return manifest.withLibraries(libraries);
-    }
-
     /// Returns whether a comma-separated list contains the exact requested value.
     private static boolean containsCommaSeparatedValue(String values, String target) {
         for (String value : values.split(",")) {
@@ -291,72 +271,77 @@ public final class LaunchManifestNormalizer {
     /// Declarations that do not apply to the current environment are kept unchanged. Active
     /// entries with the same group, artifact, classifier, extension, and native status collapse
     /// into one slot at their first occurrence, keeping the highest version (or the entry with
-    /// richer download and integrity metadata when versions compare equal). A plain classpath JAR
-    /// at a former coordinate is dropped when the current environment selects a known successor
-    /// JAR of equal or greater version.
+    /// richer download and integrity metadata when versions compare equal). Active legacy
+    /// coordinates (such as renamed JARs or LWJGL 2 artifacts superseded by LWJGL 3) are then
+    /// dropped when the current environment selects a matching successor JAR of equal or greater
+    /// version.
     private static GameInstanceManifest uniqueLibraries(GameInstanceManifest manifest) {
         List<Library> original = manifest.getLibraries();
         if (original.size() <= 1) {
             return manifest;
         }
 
-        List<@Nullable LibraryEntry> entries = new ArrayList<>(original.size());
-        Map<LibraryKey, Integer> indexByKey = new HashMap<>();
+        List<Library> libraries = new ArrayList<>(original.size());
+        Map<LibraryKey, ActiveLibrary> activeByKey = new HashMap<>();
         boolean modified = false;
 
         for (Library library : original) {
             if (!library.appliesToCurrentEnvironment()) {
-                entries.add(new LibraryEntry(library, null, null));
+                libraries.add(library);
                 continue;
             }
 
             LibraryKey key = LibraryKey.of(library);
             VersionNumber version = VersionNumber.asVersion(library.version());
-            @Nullable Integer existingIndex = indexByKey.get(key);
-            if (existingIndex == null) {
-                indexByKey.put(key, entries.size());
-                entries.add(new LibraryEntry(library, key, version));
+            @Nullable ActiveLibrary existing = activeByKey.get(key);
+            if (existing == null) {
+                activeByKey.put(key, new ActiveLibrary(libraries.size(), version));
+                libraries.add(library);
                 continue;
             }
 
             modified = true;
-            LibraryEntry existing = Objects.requireNonNull(entries.get(existingIndex));
-            int comparison = version.compareTo(Objects.requireNonNull(existing.version()));
-            if (comparison > 0 || (comparison == 0 && hasRicherMetadata(library, existing.library()))) {
-                entries.set(existingIndex, new LibraryEntry(library, key, version));
+            int comparison = version.compareTo(existing.version());
+            if (comparison > 0 || (comparison == 0 && hasRicherMetadata(library, libraries.get(existing.index())))) {
+                libraries.set(existing.index(), library);
+                activeByKey.put(key, new ActiveLibrary(existing.index(), version));
             }
         }
 
-        // Drop legacy plain-JAR coordinates when a known successor of equal or greater version is selected.
-        for (int i = 0; i < entries.size(); i++) {
-            @Nullable LibraryEntry entry = entries.get(i);
-            if (entry == null || entry.key() == null || !entry.key().isPlainJar()) {
+        // Drop legacy coordinates superseded by an active newer coordinate.
+        @Nullable BitSet removed = null;
+        for (SupersessionRule rule : SUPERSESSION_RULES) {
+            @Nullable ActiveLibrary successor = activeByKey.get(rule.successor());
+            if (successor == null || !rule.acceptsSuccessor(successor.version())) {
                 continue;
             }
 
-            VersionNumber version = Objects.requireNonNull(entry.version());
-            @Nullable LibraryKey formerKey = supersededKey(entry.key(), version);
-            @Nullable Integer formerIndex = formerKey != null ? indexByKey.get(formerKey) : null;
-            if (formerIndex == null) {
-                continue;
-            }
-
-            @Nullable LibraryEntry former = entries.get(formerIndex);
-            if (former != null && version.compareTo(Objects.requireNonNull(former.version())) >= 0) {
-                entries.set(formerIndex, null);
-                modified = true;
+            Iterator<Map.Entry<LibraryKey, ActiveLibrary>> iterator = activeByKey.entrySet().iterator();
+            while (iterator.hasNext()) {
+                Map.Entry<LibraryKey, ActiveLibrary> entry = iterator.next();
+                if (rule.formerMatcher().test(entry.getKey())
+                        && successor.version().compareTo(entry.getValue().version()) >= 0) {
+                    if (removed == null) {
+                        removed = new BitSet(libraries.size());
+                    }
+                    removed.set(entry.getValue().index());
+                    iterator.remove();
+                    modified = true;
+                }
             }
         }
 
         if (!modified) {
             return manifest;
         }
-
-        List<Library> libraries = new ArrayList<>(entries.size());
-        for (@Nullable LibraryEntry entry : entries) {
-            if (entry != null) {
-                libraries.add(entry.library());
+        if (removed != null) {
+            List<Library> filtered = new ArrayList<>(libraries.size() - removed.cardinality());
+            for (int i = 0; i < libraries.size(); i++) {
+                if (!removed.get(i)) {
+                    filtered.add(libraries.get(i));
+                }
             }
+            libraries = filtered;
         }
         return manifest.withLibraries(libraries);
     }
@@ -403,25 +388,6 @@ public final class LaunchManifestNormalizer {
         return score;
     }
 
-    /// Returns the former plain-JAR key superseded by this library, or `null` if no mapping applies.
-    private static @Nullable LibraryKey supersededKey(LibraryKey key, VersionNumber version) {
-        String group = key.groupId();
-        String artifact = key.artifactId();
-        if ("net.java.dev.jna".equals(group) && "jna-platform".equals(artifact)) {
-            return FORMER_JNA_PLATFORM;
-        }
-        if ("com.github.oshi".equals(group)) {
-            return switch (artifact) {
-                case "oshi-common" -> FORMER_OSHI_CORE;
-                // From 6.12.0 onward, the shared hardware interfaces reside in oshi-common.
-                case "oshi-core", "oshi-core-java11", "oshi-core-java25" ->
-                        version.compareTo(OSHI_SPLIT_VERSION) < 0 ? FORMER_OSHI_CORE : null;
-                default -> null;
-            };
-        }
-        return null;
-    }
-
     /// Identifies a library variant whose active declarations compete by version.
     ///
     /// @param groupId    the Maven group ID
@@ -449,21 +415,56 @@ public final class LaunchManifestNormalizer {
         static LibraryKey plainJar(String groupId, String artifactId) {
             return new LibraryKey(groupId, artifactId, null, "jar", false);
         }
-
-        /// Returns whether this key represents an unclassified, non-native classpath JAR.
-        boolean isPlainJar() {
-            return !isNative && classifier == null && "jar".equals(extension);
-        }
     }
 
-    /// Tracks a retained library declaration and, when active, its deduplication key and parsed version.
+    /// Tracks the list slot and parsed version of the winning active library for a [LibraryKey].
     ///
-    /// @param library the retained library declaration
-    /// @param key     the variant key when active in the current environment, or `null` when inactive
-    /// @param version the parsed version when active in the current environment, or `null` when inactive
-    private record LibraryEntry(
-            Library library,
-            @Nullable LibraryKey key,
-            @Nullable VersionNumber version) {
+    /// @param index   the index in the deduplicated library list
+    /// @param version the parsed version of the currently selected declaration
+    private record ActiveLibrary(int index, VersionNumber version) {
+    }
+
+    /// Declares that an active successor library supersedes matching legacy coordinates.
+    ///
+    /// @param successor       the newer coordinate that provides the superseded API
+    /// @param formerMatcher   predicate selecting active legacy keys to drop when superseded
+    /// @param successorBefore exclusive upper bound on the successor version, or `null` when unbounded
+    private record SupersessionRule(
+            LibraryKey successor,
+            Predicate<LibraryKey> formerMatcher,
+            @Nullable VersionNumber successorBefore) {
+        /// Creates a rule where `newGroup:newArtifact` supersedes `oldGroup:oldArtifact` at any equal or newer version.
+        static SupersessionRule supersedes(String newGroup, String newArtifact, String oldGroup, String oldArtifact) {
+            LibraryKey former = LibraryKey.plainJar(oldGroup, oldArtifact);
+            return new SupersessionRule(LibraryKey.plainJar(newGroup, newArtifact), former::equals, null);
+        }
+
+        /// Creates a rule where `newGroup:newArtifact` supersedes `oldGroup:oldArtifact` only below `maxExclusiveVersion`.
+        static SupersessionRule supersedesBefore(
+                String newGroup,
+                String newArtifact,
+                String maxExclusiveVersion,
+                String oldGroup,
+                String oldArtifact) {
+            LibraryKey former = LibraryKey.plainJar(oldGroup, oldArtifact);
+            return new SupersessionRule(
+                    LibraryKey.plainJar(newGroup, newArtifact),
+                    former::equals,
+                    VersionNumber.asVersion(maxExclusiveVersion));
+        }
+
+        /// Creates a rule where `newGroup:newArtifact` supersedes all active artifacts in `oldGroup`
+        /// (including classifiers and native archives) of equal or lesser version.
+        static SupersessionRule supersedesGroup(String newGroup, String newArtifact, String oldGroup) {
+            return new SupersessionRule(
+                    LibraryKey.plainJar(newGroup, newArtifact),
+                    key -> oldGroup.equals(key.groupId()),
+                    null);
+        }
+
+        /// Returns whether `successorVersion` falls within the version range where this rule applies.
+        boolean acceptsSuccessor(VersionNumber successorVersion) {
+            return successorBefore == null || successorVersion.compareTo(successorBefore) < 0;
+        }
     }
 }

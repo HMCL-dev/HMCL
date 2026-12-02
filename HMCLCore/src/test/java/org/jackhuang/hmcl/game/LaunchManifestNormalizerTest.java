@@ -7,6 +7,7 @@ import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -132,5 +133,56 @@ public final class LaunchManifestNormalizerTest {
         @Unmodifiable List<Library> result = normalize(List.of(urlOnly, withDownload));
         assertEquals(1, result.size());
         assertEquals(withDownload.downloads(), result.get(0).downloads());
+    }
+
+    /// Drops active LWJGL 2 artifacts (including platform natives) when LWJGL 3 is active.
+    @Test
+    public void testLwjgl3SupersedesLwjgl2() {
+        Library lwjgl2 = new Library("org.lwjgl.lwjgl", "lwjgl", "2.9.4-nightly-20150209");
+        Library lwjgl2Util = new Library("org.lwjgl.lwjgl", "lwjgl_util", "2.9.4-nightly-20150209");
+        Library lwjgl2Natives = new Library(
+                new Artifact("org.lwjgl.lwjgl", "lwjgl-platform", "2.9.4-nightly-20150209"),
+                null, null, null, null,
+                Map.of("linux", "natives-linux", "windows", "natives-windows", "osx", "natives-osx"),
+                null, null, null);
+        Library inactiveLwjgl2 = new Library(
+                new Artifact("org.lwjgl.lwjgl", "lwjgl", "2.9.2-nightly-20140822"),
+                null, null, null, null, null,
+                List.of(new CompatibilityRule(CompatibilityRule.Action.DISALLOW, null)),
+                null, null);
+
+        Library lwjgl3 = new Library("org.lwjgl", "lwjgl", "3.3.3");
+        Library lwjgl3OpenGl = new Library("org.lwjgl", "lwjgl-opengl", "3.3.3");
+        Library lwjgl3NativesOnly = new Library("org.lwjgl", "lwjgl", "3.3.3", "natives-linux");
+        Library disabledLwjgl3 = new Library(
+                lwjgl3.artifact(), null, null, null, null, null,
+                List.of(new CompatibilityRule(CompatibilityRule.Action.DISALLOW, null)),
+                null, null);
+
+        assertEquals(
+                List.of(inactiveLwjgl2, lwjgl3, lwjgl3OpenGl),
+                normalize(List.of(lwjgl2, lwjgl2Util, lwjgl2Natives, inactiveLwjgl2, lwjgl3, lwjgl3OpenGl)));
+        assertEquals(
+                List.of(lwjgl3, lwjgl3OpenGl),
+                normalize(List.of(lwjgl3, lwjgl2, lwjgl3OpenGl, lwjgl2Util, lwjgl2Natives)));
+
+        // Without an active LWJGL 3 plain JAR, LWJGL 2 must remain intact.
+        for (var libraries : List.of(
+                List.of(lwjgl2, lwjgl2Util, lwjgl2Natives, disabledLwjgl3),
+                List.of(lwjgl2, lwjgl2Util, lwjgl2Natives, lwjgl3NativesOnly))) {
+            assertEquals(libraries, normalize(libraries));
+        }
+    }
+
+    /// Drops `icu4j-core-mojang` when a newer or equal `icu4j` JAR is active.
+    @Test
+    public void testIcu4jSupersedesMojangCore() {
+        Library legacy = new Library("com.ibm.icu", "icu4j-core-mojang", "51.2");
+        Library successor = new Library("com.ibm.icu", "icu4j", "76.1");
+        Library older = new Library("com.ibm.icu", "icu4j", "50.1");
+
+        assertEquals(List.of(successor), normalize(List.of(legacy, successor)));
+        assertEquals(List.of(successor), normalize(List.of(successor, legacy)));
+        assertEquals(List.of(legacy, older), normalize(List.of(legacy, older)));
     }
 }
