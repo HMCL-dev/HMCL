@@ -67,8 +67,8 @@ val downloadAuthlibInjector = tasks.register<DownloadDependencyFile>("downloadAu
 }
 
 val downloadLauncher = tasks.register<DownloadDependencyFile>("downloadLauncher") {
-    val releaseVersion = "2026.1.2"
-    sha256.set("961e915712165cdded9898d550346bda4db9f5c2d8ab5774a10291d9853327ff")
+    val releaseVersion = "2026.1.3"
+    sha256.set("cae648350b9308b8c0b14302a711b1bb7923a114b785e6a3b9f01bea80241e4e")
 
     val asset = "v$releaseVersion/HMCLauncher-$releaseVersion-windows-x86.exe"
     cachePath.set("HMCLauncher-rs/$asset")
