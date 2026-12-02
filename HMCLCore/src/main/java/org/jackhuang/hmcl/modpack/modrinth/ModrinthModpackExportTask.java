@@ -129,7 +129,7 @@ public class ModrinthModpackExportTask extends Task<Void> {
                 }
             }
 
-            Map<Path, String> filesToProcess = Lang.newHashMap(paths.size());
+            Map<Path, String> filesToProcess = Lang.newLinkedHashMap(paths.size());
             for (Path file : paths) {
                 String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
 
@@ -147,7 +147,7 @@ public class ModrinthModpackExportTask extends Task<Void> {
                     updateProgress(0.1);
                 }
 
-                if (!info.isSkipCurseForgeRemoteFiles() && CurseForgeRemoteAddonRepository.isAvailable()) {
+                if (!info.isSkipCurseForgeRemoteFiles() && CurseForgeRemoteAddonRepository.hasApiKey()) {
                     try {
                         curseForgeVersion = CurseForgeRemoteAddonRepository.getInstance().getRemoteVersionsByLocalFiles(filesToProcess.keySet());
                     } catch (IOException e) {
@@ -164,7 +164,7 @@ public class ModrinthModpackExportTask extends Task<Void> {
 
             long current = 0;
             for (Map.Entry<Path, String> entry : filesToProcess.entrySet()) {
-                updateProgress(0.2 + 0.5 * ++current / paths.size());
+                updateProgress(0.2 + 0.3 * ++current / paths.size());
 
                 Path file = entry.getKey();
                 String relativePath = entry.getValue();

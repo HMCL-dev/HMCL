@@ -17,6 +17,8 @@ import java.util.stream.Stream;
 
 public interface RemoteAddonRepository {
 
+    boolean isAvailable();
+
     String getApiBaseUrl();
 
     String getBaseUrl();

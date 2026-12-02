@@ -46,7 +46,7 @@ public final class HMCLLocalizedDownloadListPage extends DownloadListPage {
 
         supportChinese.set(true);
 
-        boolean supportedCurseForge = curseForge && CurseForgeRemoteAddonRepository.isAvailable();
+        boolean supportedCurseForge = curseForge && CurseForgeRemoteAddonRepository.hasApiKey();
 
         downloadSources.setAll("addon.modrinth");
         if (supportedCurseForge) {
@@ -78,6 +78,11 @@ public final class HMCLLocalizedDownloadListPage extends DownloadListPage {
         }
 
         public final StringProperty downloadSource = new SimpleStringProperty();
+
+        @Override
+        public boolean isAvailable() {
+            return true;
+        }
 
         @Override
         protected RemoteAddonRepository getBackedRemoteModRepository() {

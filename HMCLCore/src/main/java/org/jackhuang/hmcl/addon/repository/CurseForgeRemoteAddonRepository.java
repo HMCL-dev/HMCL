@@ -52,11 +52,16 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
         return request;
     }
 
-    public static boolean isAvailable() {
+    public static boolean hasApiKey() {
         return !API_KEY.isEmpty();
     }
 
     public CurseForgeRemoteAddonRepository() {
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return hasApiKey();
     }
 
     @Override

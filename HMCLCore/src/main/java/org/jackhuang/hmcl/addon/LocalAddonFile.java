@@ -2,10 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon;
 
-import org.jackhuang.hmcl.addon.update.AddonUpdate;
 import org.jackhuang.hmcl.addon.update.AddonUpdateConditions;
-import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
@@ -15,7 +12,6 @@ import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -45,35 +41,8 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
 
     /// @return the update target version restrictions for this addon file, or null if not upgradable.
     @Nullable
-    protected AddonUpdateConditions getTargetVersionRestrictions() {
+    public AddonUpdateConditions getTargetVersionRestrictions() {
         return null;
-    }
-
-    /// @return A pair of addon update info, the first for all versions and the second for release versions only (might be null).
-    @Nullable
-    public Pair<AddonUpdate, @Nullable AddonUpdate> checkUpdates(DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source, @Nullable RemoteAddon.Version currentVersion) throws IOException {
-        if (currentVersion == null) return null;
-
-        var restrictions = getTargetVersionRestrictions();
-        if (restrictions == null) return null;
-
-        var stream = source.getRepository().getRemoteVersionsById(downloadProvider, currentVersion.projectId())
-                .filter(version -> version.gameVersions().contains(gameVersion));
-        if (currentVersion.gameVersions().contains(gameVersion)) // Otherwise it means we are upgrading from another game version
-            stream = stream.filter(version -> version.datePublished().isAfter(currentVersion.datePublished()));
-        for (var p : restrictions.restrictions())
-            stream = stream.filter(p);
-
-        List<RemoteAddon.Version> remoteVersions = stream.sorted(Comparator.comparing(RemoteAddon.Version::datePublished).reversed()).toList();
-        if (remoteVersions.isEmpty()) return null;
-        var release = remoteVersions.stream()
-                .filter(v -> v.versionType() == RemoteAddon.VersionType.Release)
-                .findFirst().orElse(null);
-
-        return Pair.pair(
-                new AddonUpdate(this, currentVersion, remoteVersions.get(0)), // All channels
-                release != null ? new AddonUpdate(this, currentVersion, release) : null // Release channel
-        );
     }
 
     public void onUpdated(String newFileNameWithExt) {

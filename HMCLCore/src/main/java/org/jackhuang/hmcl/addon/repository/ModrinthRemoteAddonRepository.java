@@ -111,6 +111,11 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
     }
 
     @Override
+    public boolean isAvailable() {
+        return true;
+    }
+
+    @Override
     public String getApiBaseUrl() {
         return PREFIX;
     }

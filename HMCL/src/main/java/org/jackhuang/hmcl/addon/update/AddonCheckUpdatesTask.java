@@ -9,12 +9,14 @@ import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.Pair;
+import org.jackhuang.hmcl.util.SimpleMultimap;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
 
+import static org.jackhuang.hmcl.util.Pair.pair;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -23,22 +25,27 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
 
     public AddonCheckUpdatesTask(DownloadProvider downloadProvider, String gameVersion, Collection<? extends LocalAddonFile<?>> addons) {
         dependent = Task.supplyAsync(Schedulers.io(), () -> {
-            Map<Path, LocalAddonFile<?>> localAddons = Lang.newHashMap(addons.size());
+            SimpleMultimap<Path, Pair<LocalAddonFile<?>, AddonUpdateConditions>, List<Pair<LocalAddonFile<?>, AddonUpdateConditions>>> addonsToUpdate
+                    = new SimpleMultimap<>(Lang.newHashMap(addons.size()), ArrayList::new);
             for (var addon : addons) {
-                localAddons.put(addon.getFile(), addon);
+                var condition = addon.getTargetVersionRestrictions();
+                if (condition != null) addonsToUpdate.put(addon.getFile(), pair(addon, condition));
             }
 
-            EnumMap<RemoteAddon.Source, Map<LocalAddonFile<?>, RemoteAddon.Version>> result = new EnumMap<>(RemoteAddon.Source.class);
+            EnumMap<RemoteAddon.Source, Map<LocalAddonFile<?>, Pair<AddonUpdateConditions, RemoteAddon.Version>>> result = new EnumMap<>(RemoteAddon.Source.class);
             for (RemoteAddon.Source source : RemoteAddon.Source.values()) {
-                Map<LocalAddonFile<?>, RemoteAddon.Version> remoteVersions = Map.of();
-                try {
-                    var fetched = source.getRepository().getRemoteVersionsByLocalFiles(localAddons.keySet());
-                    remoteVersions = Lang.newHashMap(fetched.size());
-                    for (var entry : fetched.entrySet()) {
-                        remoteVersions.put(localAddons.get(entry.getKey()), entry.getValue());
+                Map<LocalAddonFile<?>, Pair<AddonUpdateConditions, RemoteAddon.Version>> remoteVersions = new HashMap<>();
+
+                if (source.getRepository().isAvailable()) {
+                    try {
+                        var fetched = source.getRepository().getRemoteVersionsByLocalFiles(addonsToUpdate.keys());
+                        for (var entry : fetched.entrySet()) {
+                            addonsToUpdate.get(entry.getKey()).forEach(addonAndCondition ->
+                                    remoteVersions.put(addonAndCondition.key(), pair(addonAndCondition.value(), entry.getValue())));
+                        }
+                    } catch (IOException e) {
+                        LOG.warning("Failed to get remote file from " + source.getFancyName(), e);
                     }
-                } catch (IOException e) {
-                    LOG.warning("Failed to get remote file from " + source.getFancyName(), e);
                 }
 
                 result.put(source, remoteVersions);
@@ -53,7 +60,9 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
                         AddonUpdate update = null;
                         AddonUpdate updateRelease = null;
                         try {
-                            var u = addon.checkUpdates(downloadProvider, gameVersion, source, result.get(source).get(addon));
+                            var conditionsAndVersion = result.get(source).get(addon);
+                            if (conditionsAndVersion == null) continue;
+                            var u = checkAddonUpdates(addon, downloadProvider, gameVersion, source, conditionsAndVersion.key(), conditionsAndVersion.value());
                             if (u != null) {
                                 update = u.key();
                                 updateRelease = u.value();
@@ -71,7 +80,7 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
                     }
 
                     if (candidate == null) return null; // If there's no candidate for all channels, then no candidate for release channel
-                    return Pair.pair(candidate, candidateRelease);
+                    return pair(candidate, candidateRelease);
                 }).setName(addon.getFileName()).setSignificance(TaskSignificance.MAJOR).withCounter("update.checking")).toList(),false)
         );
 
@@ -103,5 +112,30 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
                     if (pair.value() != null) releaseUpdates.add(pair.value());
                 });
         setResult(new AddonUpdates(commonUpdates, releaseUpdates));
+    }
+
+    /// @return A pair of addon update info, the first for all versions and the second for release versions only (might be null).
+    @Nullable
+    private static Pair<AddonUpdate, @Nullable AddonUpdate> checkAddonUpdates(LocalAddonFile<?> addon, DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source, AddonUpdateConditions restrictions, @Nullable RemoteAddon.Version currentVersion) throws IOException {
+        if (currentVersion == null) return null;
+
+        if (!source.getRepository().isAvailable()) return null;
+        var stream = source.getRepository().getRemoteVersionsById(downloadProvider, currentVersion.projectId())
+                .filter(version -> version.gameVersions().contains(gameVersion));
+        if (currentVersion.gameVersions().contains(gameVersion)) // Otherwise it means we are upgrading from another game version
+            stream = stream.filter(version -> version.datePublished().isAfter(currentVersion.datePublished()));
+        for (var p : restrictions.restrictions())
+            stream = stream.filter(p);
+
+        List<RemoteAddon.Version> remoteVersions = stream.sorted(Comparator.comparing(RemoteAddon.Version::datePublished).reversed()).toList();
+        if (remoteVersions.isEmpty()) return null;
+        var release = remoteVersions.stream()
+                .filter(v -> v.versionType() == RemoteAddon.VersionType.Release)
+                .findFirst().orElse(null);
+
+        return Pair.pair(
+                new AddonUpdate(addon, currentVersion, remoteVersions.get(0)), // All channels
+                release != null ? new AddonUpdate(addon, currentVersion, release) : null // Release channel
+        );
     }
 }
