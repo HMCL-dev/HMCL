@@ -409,11 +409,9 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
                     Path root = getRootPath(fs).resolve("jarmods");
 
                     try (FileSystem mc = CompressingUtils.writable(getPrimaryJarFile()).build()) {
-                        Set<Path> appliedPaths = new HashSet<>((int) Math.ceil(files.size() / 0.75D));
-
                         for (Library file : files) {
-                            Path path = file.filename() != null
-                                    ? root.resolve(file.filename())
+                            Path path = file.getLocalFilename() != null
+                                    ? root.resolve(file.getLocalFilename())
                                     : remoteJarmods.get(file);
                             Objects.requireNonNull(path, "Jar mod file not found");
                             if (!Files.isRegularFile(path))

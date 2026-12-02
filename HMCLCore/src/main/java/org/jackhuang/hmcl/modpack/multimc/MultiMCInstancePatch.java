@@ -176,13 +176,11 @@ public final class MultiMCInstancePatch {
     }
 
     private static List<Library> dropDuplicateJarMods(List<Library> original) {
-        // TODO: Maybe new ArrayList(new LinkedHashSet(original)) ?
-
         Set<Pair<Library, String>> values = new HashSet<>();
         List<Library> result = new ArrayList<>();
 
         for (Library item : original) {
-            if (values.add(Pair.pair(item, item.filename()))) {
+            if (values.add(Pair.pair(item, item.getLocalFilename()))) {
                 result.add(item);
             }
         }
