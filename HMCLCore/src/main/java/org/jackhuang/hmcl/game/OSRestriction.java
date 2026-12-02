@@ -5,7 +5,10 @@ package org.jackhuang.hmcl.game;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.platform.Architecture;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
+import org.jetbrains.annotations.Nullable;
 
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
@@ -50,11 +53,13 @@ public final class OSRestriction {
                 Architecture arch = Architecture.parseArchName(parts[1]);
 
                 if (os != OperatingSystem.UNKNOWN && arch != Architecture.UNKNOWN) {
-                    if (os != OperatingSystem.CURRENT_OS && !(os == OperatingSystem.LINUX && OperatingSystem.CURRENT_OS.isLinuxOrBSD())) {
+                    if (os != SystemInfo.CURRENT_OS
+                            && !(os == OperatingSystem.LINUX && SystemInfo.CURRENT_OS.isUnixLike()
+                            && SystemInfo.CURRENT_OS != OperatingSystem.MACOS)) {
                         return false;
                     }
 
-                    if (arch != Architecture.SYSTEM_ARCH) {
+                    if (arch != SystemInfo.SYSTEM_ARCH) {
                         return false;
                     }
 
@@ -65,17 +70,34 @@ public final class OSRestriction {
 
         OperatingSystem os = OperatingSystem.parseOSName(name);
         if (os != OperatingSystem.UNKNOWN
-                && os != OperatingSystem.CURRENT_OS
-                && !(os == OperatingSystem.LINUX && OperatingSystem.CURRENT_OS.isLinuxOrBSD()))
+                && os != SystemInfo.CURRENT_OS
+                && !(os == OperatingSystem.LINUX && SystemInfo.CURRENT_OS.isUnixLike()
+                && SystemInfo.CURRENT_OS != OperatingSystem.MACOS))
             return false;
 
         if (version != null)
-            if (Lang.test(() -> !Pattern.compile(version).matcher(OperatingSystem.SYSTEM_VERSION.getVersion()).matches()))
+            if (Lang.test(() -> !Pattern.compile(version).matcher(SystemInfo.SYSTEM_VERSION.getVersion()).matches()))
                 return false;
 
         if (arch != null)
-            return !Lang.test(() -> !Pattern.compile(arch).matcher(Architecture.SYSTEM_ARCH.getCheckedName()).matches());
+            return !Lang.test(() -> !Pattern.compile(arch).matcher(SystemInfo.SYSTEM_ARCH.getCheckedName()).matches());
 
         return true;
+    }
+
+    /// Returns whether the other object is an OS restriction with the same declared
+    /// OS name, version pattern, and architecture pattern.
+    @Override
+    public boolean equals(@Nullable Object obj) {
+        return obj instanceof OSRestriction other
+                && Objects.equals(name, other.name)
+                && Objects.equals(version, other.version)
+                && Objects.equals(arch, other.arch);
+    }
+
+    /// Returns a hash code derived from the declared OS name, version pattern, and architecture pattern.
+    @Override
+    public int hashCode() {
+        return Objects.hash(name, version, arch);
     }
 }
