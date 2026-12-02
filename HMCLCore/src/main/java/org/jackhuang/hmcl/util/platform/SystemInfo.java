@@ -11,7 +11,6 @@ import org.jackhuang.hmcl.util.platform.hardware.PageFileConfiguration;
 import org.jackhuang.hmcl.util.platform.hardware.PhysicalMemoryStatus;
 import org.jackhuang.hmcl.util.platform.linux.LinuxHardwareDetector;
 import org.jackhuang.hmcl.util.platform.macos.MacOSHardwareDetector;
-import org.jackhuang.hmcl.util.platform.windows.BasicWinReg;
 import org.jackhuang.hmcl.util.platform.windows.Kernel32;
 import org.jackhuang.hmcl.util.platform.windows.WinReg;
 import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
@@ -260,7 +259,7 @@ public final class SystemInfo {
 
         @Nullable OSVersion.Windows windowsVersion = null;
 
-        @Nullable BasicWinReg reg = BasicWinReg.getInstance();
+        @Nullable WinReg reg = WinReg.INSTANCE;
 
         if (reg != null) {
             var baseVersion = OSVersion.Windows.parse(System.getProperty("os.version", "Unknown"));
@@ -283,8 +282,8 @@ public final class SystemInfo {
                 }
             }
 
-            if (majorVersion >= 10 && reg instanceof WinReg full) {
-                @Nullable Object ubr = full.queryValue(WinRegRoot.HKEY_LOCAL_MACHINE,
+            if (majorVersion >= 10) {
+                @Nullable Object ubr = reg.queryValue(WinRegRoot.HKEY_LOCAL_MACHINE,
                         "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "UBR");
 
                 if (ubr instanceof Integer ubrValue)
@@ -299,7 +298,7 @@ public final class SystemInfo {
                 Process process = Runtime.getRuntime().exec(new String[]{"cmd", "ver"});
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), NATIVE_CHARSET))) {
                     @Nullable String line = reader.readLine();
-                    Matcher matcher = Pattern.compile("(?<version>\\d+\\.\\d+\\.\\d+\\.\\d+?)]$")
+                    Matcher matcher = Pattern.compile("(?<version>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?)]$")
                             .matcher(line == null ? "" : line.trim());
                     if (matcher.find())
                         windowsVersion = OSVersion.Windows.parse(matcher.group("version"));
