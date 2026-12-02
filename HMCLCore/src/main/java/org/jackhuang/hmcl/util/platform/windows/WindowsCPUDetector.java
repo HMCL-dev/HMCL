@@ -6,6 +6,7 @@ import com.sun.jna.Memory;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.ptr.IntByReference;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.platform.OSVersion;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.hardware.CentralProcessor;
@@ -28,10 +29,10 @@ final class WindowsCPUDetector {
         if (reg == null)
             return builder;
         String key = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\" + index;
-        @Nullable String name = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, key, "ProcessorNameString");
+        @Nullable String name = CentralProcessor.cleanName(reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, key, "ProcessorNameString"));
         @Nullable String vendor = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, key, "VendorIdentifier");
-        if (name != null)
-            builder.setName(CentralProcessor.cleanName(name));
+        if (StringUtils.isNotBlank(name))
+            builder.setName(name);
         if (vendor != null)
             builder.setVendor(HardwareVendor.of(vendor));
         return builder;

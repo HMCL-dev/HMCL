@@ -126,10 +126,22 @@ public final class WinRegTest {
         runReg("import", file.toString());
     }
 
-    /// Removes only the generated HKCU subtree.
+    /// Returns whether the generated HKCU fixture key currently exists.
+    private static boolean fixtureKeyExists() throws IOException, InterruptedException {
+        Process process = new ProcessBuilder(
+                Path.of(System.getenv("SystemRoot"), "System32", "reg.exe").toString(),
+                "query", "HKCU\\" + KEY)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        return process.waitFor() == 0;
+    }
+
+    /// Removes only the generated HKCU subtree if it exists.
     @AfterAll
     public static void cleanUp() throws IOException, InterruptedException {
-        runReg("delete", "HKCU\\" + KEY, "/f");
+        if (fixtureKeyExists())
+            runReg("delete", "HKCU\\" + KEY, "/f");
     }
 
     /// Verifies typed registry reads and rejection of embedded NUL characters in keys, value names and string values.
