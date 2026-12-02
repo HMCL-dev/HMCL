@@ -984,7 +984,7 @@ public abstract class Task<T> {
      * then the returned Task also does so.  Otherwise, the results, if
      * any, of the given Tasks are not reflected in the returned Task,
      * but may be obtained by inspecting them individually. If no Tasks
-     * are provided, returns a Task completed with the value {@code null}.
+     * are provided, returns a Task completed with an empty list.
      *
      * @param tasks the Tasks
      * @return a new Task that is completed when all of the given Tasks complete
@@ -1000,7 +1000,7 @@ public abstract class Task<T> {
      * then the returned Task also does so.  Otherwise, the results, if
      * any, of the given Tasks are not reflected in the returned Task,
      * but may be obtained by inspecting them individually. If no Tasks
-     * are provided, returns a Task completed with the value {@code null}.
+     * are provided, returns a Task completed with an empty list.
      *
      * @param tasks the Tasks
      * @return a new Task that is completed when all of the given Tasks complete
@@ -1015,10 +1015,10 @@ public abstract class Task<T> {
      * the value {@code null}.
      *
      * @param tasks the Tasks
-     * @param failFast whether to fail the returned Task if some of the given tasks complete exceptionally
+     * @param failOnError whether to fail the returned Task if some of the given tasks complete exceptionally
      * @return a new Task that is completed when all of the given Tasks complete
      */
-    public static <T> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks, boolean failFast) {
+    public static <T> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks, boolean failOnError) {
         return new Task<>() {
             {
                 setSignificance(TaskSignificance.MINOR);
@@ -1036,7 +1036,7 @@ public abstract class Task<T> {
 
             @Override
             public boolean isRelyingOnDependents() {
-                return failFast;
+                return failOnError;
             }
         };
     }

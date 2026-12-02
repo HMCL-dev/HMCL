@@ -81,7 +81,8 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
 
                     if (candidate == null) return null; // If there's no candidate for all channels, then no candidate for release channel
                     return pair(candidate, candidateRelease);
-                }).setName(addon.getFileName()).setSignificance(TaskSignificance.MAJOR).withCounter("update.checking")).toList(),false)
+                }).setName(addon.getFileName()).setSignificance(TaskSignificance.MAJOR).withCounter("update.checking")).toList(),
+                        false)
         );
 
         setStage("update.checking");
