@@ -48,6 +48,10 @@ public record ModrinthManifest(String game, int formatVersion, String versionId,
         if (summary == null) summary = "";
     }
 
+    public String summary() {
+        return summary != null ? summary : "";
+    }
+
     /// Returns a copy with a different file list.
     ///
     /// @param files the new files
