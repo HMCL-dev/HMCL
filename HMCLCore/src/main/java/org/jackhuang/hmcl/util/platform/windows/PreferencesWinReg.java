@@ -101,6 +101,12 @@ final class PreferencesWinReg implements BasicWinReg {
         @Nullable T read(long handle) throws Throwable;
     }
 
+    /// Returns whether the native handle matches the predefined root in either sign- or zero-extended form.
+    static boolean isPredefinedRootHandle(WinRegRoot root, long handle) {
+        int raw = root.getValue();
+        return handle == raw || handle == Integer.toUnsignedLong(raw);
+    }
+
     /// Borrows the predefined handle for root reads and releases handles opened for subkeys.
     private <T> @Nullable T readKey(WinRegRoot root, String key, int access, KeyReader<T> reader) {
         byte @Nullable [] path = encodeName(key);
@@ -118,7 +124,7 @@ final class PreferencesWinReg implements BasicWinReg {
             try {
                 return reader.read(result[0]);
             } finally {
-                if (result[0] != rootHandle) {
+                if (!isPredefinedRootHandle(root, result[0])) {
                     int ignored = (int) closeKey.invokeExact(result[0]);
                 }
             }

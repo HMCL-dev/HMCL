@@ -249,4 +249,14 @@ public final class WinRegTest {
         String path = "C:\\" + name + "\\java.exe";
         assertEquals(path, reg.queryString(WinRegRoot.HKEY_CURRENT_USER, KEY, name));
     }
+
+    /// Recognizes predefined root handles in both sign- and zero-extended 64-bit representations.
+    @Test
+    public void testPreferencesPredefinedRootHandle() {
+        WinRegRoot root = WinRegRoot.HKEY_CURRENT_USER;
+        assertTrue(PreferencesWinReg.isPredefinedRootHandle(root, (long) root.getValue()));
+        assertTrue(PreferencesWinReg.isPredefinedRootHandle(root, Integer.toUnsignedLong(root.getValue())));
+        assertFalse(PreferencesWinReg.isPredefinedRootHandle(root, (long) WinRegRoot.HKEY_LOCAL_MACHINE.getValue()));
+        assertFalse(PreferencesWinReg.isPredefinedRootHandle(root, 0x1234L));
+    }
 }
