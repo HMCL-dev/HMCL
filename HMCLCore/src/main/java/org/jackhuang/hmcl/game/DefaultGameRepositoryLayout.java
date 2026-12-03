@@ -71,7 +71,7 @@ public class DefaultGameRepositoryLayout implements GameRepositoryLayout {
     @Override
     public Path getLibraryFile(GameInstanceID owner, Library library) {
         if (library.isLocal()) {
-            return getInstanceRoot(owner).resolve("libraries").resolve(library.getLocalFilename());
+            return getInstanceRoot(owner).resolve("libraries").resolve(Objects.requireNonNull(library.getLocalFilename()));
         }
 
         return getLibrariesDirectory().resolve(library.getPath());

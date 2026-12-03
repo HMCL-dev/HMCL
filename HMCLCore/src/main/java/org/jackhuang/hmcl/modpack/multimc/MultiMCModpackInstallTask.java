@@ -60,7 +60,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
     private final List<Task<?>> dependencies = new ArrayList<>();
     private final DefaultDependencyManager dependencyManager;
 
-    private final Map<Library, Path> remoteJarmods = new HashMap<>();
+    private final Map<Library, Path> remoteJarMods = new IdentityHashMap<>();
 
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<MultiMCInstanceConfiguration> config;
@@ -366,9 +366,9 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             ));
 
             for (var jarModFile : artifact.jarModFiles()) {
-                if (jarModFile.filename() == null) {
+                if (jarModFile.isLocal()) {
                     Path tempPath = Files.createTempFile("hmcl-mmc-jarmod-", ".zip");
-                    remoteJarmods.put(jarModFile, tempPath);
+                    remoteJarMods.put(jarModFile, tempPath);
                     dependencies.add(new LibraryDownloadTask(dependencyManager, tempPath, jarModFile));
                 }
             }
@@ -411,9 +411,9 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
 
                     try (FileSystem mc = CompressingUtils.writable(getPrimaryJarFile()).build()) {
                         for (Library file : files) {
-                            Path path = file.getLocalFilename() != null
-                                    ? root.resolve(file.getLocalFilename())
-                                    : remoteJarmods.get(file);
+                            Path path = file.isLocal()
+                                    ? root.resolve(Objects.requireNonNull(file.getLocalFilename()))
+                                    : remoteJarMods.get(file);
                             Objects.requireNonNull(path, "Jar mod file not found");
                             if (!Files.isRegularFile(path))
                                 throw new IOException("Jar mod file does not exist or is not a regular file: " + path);
@@ -476,13 +476,13 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
     }
 
     private void cleanupDownloadedJarmods() {
-        for (Path path : remoteJarmods.values()) {
+        for (Path path : remoteJarMods.values()) {
             try {
                 Files.deleteIfExists(path);
             } catch (IOException ignored) {
             }
         }
-        remoteJarmods.clear();
+        remoteJarMods.clear();
     }
 
     private static boolean testPath(Path root) {

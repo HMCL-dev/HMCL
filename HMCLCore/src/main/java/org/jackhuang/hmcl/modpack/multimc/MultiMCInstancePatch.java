@@ -8,7 +8,6 @@ import com.google.gson.annotations.SerializedName;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.util.Immutable;
 import org.jackhuang.hmcl.util.Lang;
-import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
@@ -176,12 +175,19 @@ public final class MultiMCInstancePatch {
     }
 
     private static List<Library> dropDuplicateJarMods(List<Library> original) {
-        Set<Pair<Library, String>> values = new HashSet<>();
+        Set<Library> remote = new HashSet<>();
+        Set<String> local = new HashSet<>();
         List<Library> result = new ArrayList<>();
 
         for (Library item : original) {
-            if (values.add(Pair.pair(item, item.getLocalFilename()))) {
-                result.add(item);
+            if (item.isLocal()) {
+                if (local.add(item.getLocalFilename())) {
+                    result.add(item);
+                }
+            } else {
+                if (remote.add(item)) {
+                    result.add(item);
+                }
             }
         }
 
