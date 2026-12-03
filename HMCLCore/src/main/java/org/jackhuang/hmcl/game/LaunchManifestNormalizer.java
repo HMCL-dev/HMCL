@@ -6,10 +6,8 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.*;
-import java.util.function.Predicate;
 
 /// Launch-manifest library and argument adjustments used at resolve time and launch time.
 ///
@@ -19,18 +17,8 @@ import java.util.function.Predicate;
 /// `DefaultLauncher`.
 @NotNullByDefault
 public final class LaunchManifestNormalizer {
-    /// Rules that drop legacy coordinates when a superseding plain-JAR coordinate is active.
-    private static final @Unmodifiable List<SupersessionRule> SUPERSESSION_RULES = List.of(
-            SupersessionRule.supersedes("com.ibm.icu", "icu4j", "com.ibm.icu", "icu4j-core-mojang"),
-            SupersessionRule.supersedes("net.java.dev.jna", "jna-platform", "net.java.dev.jna", "platform"),
-            SupersessionRule.supersedes("com.github.oshi", "oshi-common", "oshi-project", "oshi-core"),
-            // From 6.12.0 onward, the shared hardware interfaces reside in oshi-common.
-            SupersessionRule.supersedesBefore("com.github.oshi", "oshi-core", "6.12.0", "oshi-project", "oshi-core"),
-            SupersessionRule.supersedesBefore("com.github.oshi", "oshi-core-java11", "6.12.0", "oshi-project", "oshi-core"),
-            SupersessionRule.supersedesBefore("com.github.oshi", "oshi-core-java25", "6.12.0", "oshi-project", "oshi-core"),
-            // LWJGL 3 replaces the entire LWJGL 2 artifact group (including platform natives).
-            SupersessionRule.supersedesGroup("org.lwjgl", "lwjgl", "org.lwjgl.lwjgl")
-    );
+    /// The OSHI version from which shared hardware interfaces moved from `oshi-core*` into `oshi-common`.
+    private static final VersionNumber OSHI_SPLIT_VERSION = VersionNumber.asVersion("6.12.0");
 
     /// Prevents construction of this utility class.
     private LaunchManifestNormalizer() {
@@ -310,24 +298,14 @@ public final class LaunchManifestNormalizer {
 
         // Drop legacy coordinates superseded by an active newer coordinate.
         @Nullable BitSet removed = null;
-        for (SupersessionRule rule : SUPERSESSION_RULES) {
-            @Nullable ActiveLibrary successor = activeByKey.get(rule.successor());
-            if (successor == null || !rule.acceptsSuccessor(successor.version())) {
-                continue;
-            }
-
-            Iterator<Map.Entry<LibraryKey, ActiveLibrary>> iterator = activeByKey.entrySet().iterator();
-            while (iterator.hasNext()) {
-                Map.Entry<LibraryKey, ActiveLibrary> entry = iterator.next();
-                if (rule.formerMatcher().test(entry.getKey())
-                        && successor.version().compareTo(entry.getValue().version()) >= 0) {
-                    if (removed == null) {
-                        removed = new BitSet(libraries.size());
-                    }
-                    removed.set(entry.getValue().index());
-                    iterator.remove();
-                    modified = true;
+        for (Map.Entry<LibraryKey, ActiveLibrary> entry : activeByKey.entrySet()) {
+            ActiveLibrary active = entry.getValue();
+            if (isSuperseded(entry.getKey(), active.version(), activeByKey)) {
+                if (removed == null) {
+                    removed = new BitSet(libraries.size());
                 }
+                removed.set(active.index());
+                modified = true;
             }
         }
 
@@ -344,6 +322,52 @@ public final class LaunchManifestNormalizer {
             libraries = filtered;
         }
         return manifest.withLibraries(libraries);
+    }
+
+    /// Returns whether an active library is superseded by another active coordinate in `activeByKey`.
+    private static boolean isSuperseded(
+            LibraryKey key,
+            VersionNumber version,
+            Map<LibraryKey, ActiveLibrary> activeByKey) {
+        if ("org.lwjgl.lwjgl".equals(key.groupId())) {
+            // LWJGL 3 replaces the entire LWJGL 2 artifact group (including platform natives).
+            return hasActiveSuccessor(activeByKey, "org.lwjgl", "lwjgl", version, null);
+        }
+
+        if (!key.isPlainJar()) {
+            return false;
+        }
+
+        return switch (key.groupId()) {
+            case "com.ibm.icu" -> "icu4j-core-mojang".equals(key.artifactId())
+                    && hasActiveSuccessor(activeByKey, "com.ibm.icu", "icu4j", version, null);
+            case "net.java.dev.jna" -> "platform".equals(key.artifactId())
+                    && hasActiveSuccessor(activeByKey, "net.java.dev.jna", "jna-platform", version, null);
+            case "oshi-project" -> "oshi-core".equals(key.artifactId())
+                    && (hasActiveSuccessor(activeByKey, "com.github.oshi", "oshi-common", version, null)
+                    // From 6.12.0 onward, the shared hardware interfaces reside in oshi-common.
+                    || hasActiveSuccessor(activeByKey, "com.github.oshi", "oshi-core", version, OSHI_SPLIT_VERSION)
+                    || hasActiveSuccessor(activeByKey, "com.github.oshi", "oshi-core-java11", version, OSHI_SPLIT_VERSION)
+                    || hasActiveSuccessor(activeByKey, "com.github.oshi", "oshi-core-java25", version, OSHI_SPLIT_VERSION));
+            default -> false;
+        };
+    }
+
+    /// Returns whether an active plain JAR at `groupId:artifactId` has a version at least `minVersion`
+    /// and, when `maxExclusiveVersion` is non-null, strictly below `maxExclusiveVersion`.
+    private static boolean hasActiveSuccessor(
+            Map<LibraryKey, ActiveLibrary> activeByKey,
+            String groupId,
+            String artifactId,
+            VersionNumber minVersion,
+            @Nullable VersionNumber maxExclusiveVersion) {
+        @Nullable ActiveLibrary successor = activeByKey.get(LibraryKey.plainJar(groupId, artifactId));
+        if (successor == null) {
+            return false;
+        }
+        VersionNumber successorVersion = successor.version();
+        return successorVersion.compareTo(minVersion) >= 0
+                && (maxExclusiveVersion == null || successorVersion.compareTo(maxExclusiveVersion) < 0);
     }
 
     /// Returns whether `candidate` provides more complete download and integrity metadata than `current`.
@@ -415,6 +439,11 @@ public final class LaunchManifestNormalizer {
         static LibraryKey plainJar(String groupId, String artifactId) {
             return new LibraryKey(groupId, artifactId, null, "jar", false);
         }
+
+        /// Returns whether this key represents an unclassified, non-native classpath JAR.
+        boolean isPlainJar() {
+            return classifier == null && "jar".equals(extension) && !isNative;
+        }
     }
 
     /// Tracks the list slot and parsed version of the winning active library for a [LibraryKey].
@@ -422,49 +451,5 @@ public final class LaunchManifestNormalizer {
     /// @param index   the index in the deduplicated library list
     /// @param version the parsed version of the currently selected declaration
     private record ActiveLibrary(int index, VersionNumber version) {
-    }
-
-    /// Declares that an active successor library supersedes matching legacy coordinates.
-    ///
-    /// @param successor       the newer coordinate that provides the superseded API
-    /// @param formerMatcher   predicate selecting active legacy keys to drop when superseded
-    /// @param successorBefore exclusive upper bound on the successor version, or `null` when unbounded
-    private record SupersessionRule(
-            LibraryKey successor,
-            Predicate<LibraryKey> formerMatcher,
-            @Nullable VersionNumber successorBefore) {
-        /// Creates a rule where `newGroup:newArtifact` supersedes `oldGroup:oldArtifact` at any equal or newer version.
-        static SupersessionRule supersedes(String newGroup, String newArtifact, String oldGroup, String oldArtifact) {
-            LibraryKey former = LibraryKey.plainJar(oldGroup, oldArtifact);
-            return new SupersessionRule(LibraryKey.plainJar(newGroup, newArtifact), former::equals, null);
-        }
-
-        /// Creates a rule where `newGroup:newArtifact` supersedes `oldGroup:oldArtifact` only below `maxExclusiveVersion`.
-        static SupersessionRule supersedesBefore(
-                String newGroup,
-                String newArtifact,
-                String maxExclusiveVersion,
-                String oldGroup,
-                String oldArtifact) {
-            LibraryKey former = LibraryKey.plainJar(oldGroup, oldArtifact);
-            return new SupersessionRule(
-                    LibraryKey.plainJar(newGroup, newArtifact),
-                    former::equals,
-                    VersionNumber.asVersion(maxExclusiveVersion));
-        }
-
-        /// Creates a rule where `newGroup:newArtifact` supersedes all active artifacts in `oldGroup`
-        /// (including classifiers and native archives) of equal or lesser version.
-        static SupersessionRule supersedesGroup(String newGroup, String newArtifact, String oldGroup) {
-            return new SupersessionRule(
-                    LibraryKey.plainJar(newGroup, newArtifact),
-                    key -> oldGroup.equals(key.groupId()),
-                    null);
-        }
-
-        /// Returns whether `successorVersion` falls within the version range where this rule applies.
-        boolean acceptsSuccessor(VersionNumber successorVersion) {
-            return successorBefore == null || successorVersion.compareTo(successorBefore) < 0;
-        }
     }
 }
