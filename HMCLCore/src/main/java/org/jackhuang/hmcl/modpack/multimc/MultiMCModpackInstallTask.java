@@ -148,6 +148,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         this.config = config;
 
         onDone().register(event -> {
+            cleanupDownloadedJarmods();
             abortOpenDraft();
             if (event.isFailed() && newInstallationReserved)
                 repository.removeInstanceFromDisk(instanceId);
@@ -426,7 +427,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
 
             requireDraft().commit();
         } finally {
-            cleanup();
+            cleanupDownloadedJarmods();
         }
     }
 
@@ -474,13 +475,14 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         return CompressingUtils.readonly(zipFile).build();
     }
 
-    private void cleanup() {
+    private void cleanupDownloadedJarmods() {
         for (Path path : remoteJarmods.values()) {
             try {
                 Files.deleteIfExists(path);
             } catch (IOException ignored) {
             }
         }
+        remoteJarmods.clear();
     }
 
     private static boolean testPath(Path root) {
