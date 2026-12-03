@@ -238,8 +238,9 @@
     -fx-fill: -monet-on-surface;
 }
 
-.class-title Rectangle {
-    -fx-fill: -monet-on-surface-variant;
+.class-title > VBox {
+    -fx-border-color: -monet-on-surface-variant;
+    -fx-border-width: 0 0 1 0;
 }
 
 .advanced-list-box-item {

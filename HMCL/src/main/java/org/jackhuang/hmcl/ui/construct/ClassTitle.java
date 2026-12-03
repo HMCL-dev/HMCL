@@ -3,10 +3,8 @@
 package org.jackhuang.hmcl.ui.construct;
 
 import javafx.scene.Node;
-import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
-import javafx.scene.shape.Rectangle;
 import javafx.scene.text.Text;
 import org.jetbrains.annotations.NotNullByDefault;
 
@@ -18,71 +16,16 @@ public class ClassTitle extends StackPane {
     /// The header content displayed above the underline.
     private final Node content;
 
-    /// Creates a section header wrapping the given content node above a full-width underline.
+    /// Creates a section header displaying the given text above a full-width underline.
     public ClassTitle(String text) {
         this.content = new Text(text);
 
-        VBox vbox = new VBox();
-        vbox.getChildren().addAll(content, new Divider());
-        getChildren().setAll(vbox);
+        getChildren().setAll(new VBox(content));
         getStyleClass().add("class-title");
     }
 
     /// Returns the header content node displayed above the underline.
     public Node getContent() {
         return content;
-    }
-
-    /// Hosts the underline [Rectangle] without feeding its stretched width back into layout minimums.
-    @NotNullByDefault
-    private static final class Divider extends Region {
-        /// The logical thickness of the underline, in pixels.
-        private static final double HEIGHT = 1.0;
-
-        /// The unmanaged underline shape styled by `.class-title Rectangle`.
-        private final Rectangle line = new Rectangle();
-
-        /// Creates a 1-pixel underline that tracks the allocated width during layout.
-        private Divider() {
-            line.setManaged(false);
-            line.setHeight(HEIGHT);
-            getChildren().add(line);
-        }
-
-        /// Returns zero so the underline never prevents the header from shrinking.
-        @Override
-        protected double computeMinWidth(double height) {
-            return 0;
-        }
-
-        /// Returns zero so the header's preferred width is determined solely by its content.
-        @Override
-        protected double computePrefWidth(double height) {
-            return 0;
-        }
-
-        /// Returns the fixed underline thickness.
-        @Override
-        protected double computeMinHeight(double width) {
-            return HEIGHT;
-        }
-
-        /// Returns the fixed underline thickness.
-        @Override
-        protected double computePrefHeight(double width) {
-            return HEIGHT;
-        }
-
-        /// Returns the fixed underline thickness.
-        @Override
-        protected double computeMaxHeight(double width) {
-            return HEIGHT;
-        }
-
-        /// Stretches the unmanaged underline to match this region's allocated width.
-        @Override
-        protected void layoutChildren() {
-            line.setWidth(getWidth());
-        }
     }
 }
