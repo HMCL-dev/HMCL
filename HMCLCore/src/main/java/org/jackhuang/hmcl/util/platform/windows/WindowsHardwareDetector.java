@@ -58,7 +58,12 @@ public final class WindowsHardwareDetector extends HardwareDetector {
                 switch (winVer.minor()) {
                     case 0 -> systemName = "Windows 2000";
                     case 1 -> systemName = "Windows XP";
-                    case 2 -> systemName = "WinNT".equalsIgnoreCase(productType) ? "Windows XP" : "Windows Server 2003";
+                    case 2 -> {
+                        if (productType != null)
+                            systemName = "WinNT".equalsIgnoreCase(productType)
+                                    ? "Windows XP"
+                                    : "Windows Server 2003";
+                    }
                 }
             } else if (winVer.major() == 6) {
                 boolean isServer = "ServerNT".equalsIgnoreCase(productType) || "LanmanNT".equalsIgnoreCase(productType);
