@@ -27,7 +27,8 @@ import org.jackhuang.hmcl.util.platform.NativePlatform;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.UnsupportedPlatformException;
-import org.jackhuang.hmcl.util.platform.windows.WinReg;
+import org.jackhuang.hmcl.util.platform.windows.BasicWinReg;
+import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
 
@@ -390,10 +391,10 @@ public final class JavaManager {
 
         switch (SystemInfo.CURRENT_OS) {
             case WINDOWS:
-                searcher.queryJavaInRegistryKey(WinReg.HKEY.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\Java Runtime Environment");
-                searcher.queryJavaInRegistryKey(WinReg.HKEY.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\Java Development Kit");
-                searcher.queryJavaInRegistryKey(WinReg.HKEY.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\JRE");
-                searcher.queryJavaInRegistryKey(WinReg.HKEY.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\JDK");
+                searcher.queryJavaInRegistryKey(WinRegRoot.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\Java Runtime Environment");
+                searcher.queryJavaInRegistryKey(WinRegRoot.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\Java Development Kit");
+                searcher.queryJavaInRegistryKey(WinRegRoot.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\JRE");
+                searcher.queryJavaInRegistryKey(WinRegRoot.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\JDK");
 
                 searcher.searchJavaInProgramFiles("ProgramFiles", "C:\\Program Files");
                 searcher.searchJavaInProgramFiles("ProgramFiles(x86)", "C:\\Program Files (x86)");
@@ -863,15 +864,16 @@ public final class JavaManager {
         }
 
         // ==== Windows Registry Support ====
-        void queryJavaInRegistryKey(WinReg.HKEY hkey, String location) {
-            WinReg reg = WinReg.INSTANCE;
+        void queryJavaInRegistryKey(WinRegRoot hkey, String location) {
+            @Nullable BasicWinReg reg = BasicWinReg.getInstance();
             if (reg == null)
                 return;
 
             for (String java : reg.querySubKeys(hkey, location)) {
                 if (!reg.querySubKeys(hkey, java).contains(java + "\\MSI"))
                     continue;
-                if (reg.queryValue(hkey, java, "JavaHome") instanceof String home) {
+                @Nullable String home = reg.queryString(hkey, java, "JavaHome");
+                if (home != null) {
                     try {
                         tryAddJavaHome(Path.of(home));
                     } catch (InvalidPathException e) {
