@@ -43,18 +43,17 @@ public final class WindowsHardwareDetector extends HardwareDetector {
         if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS)
             return super.detectOperatingSystemInfo();
 
-        String osName = System.getProperty("os.name", "Unknown");
-        @Nullable BasicWinReg reg = BasicWinReg.getInstance();
-        String systemName = osName;
+        String systemName = System.getProperty("os.name", "Unknown");
+        OSVersion version = SystemInfo.SYSTEM_VERSION;
         // Older Java releases identify Windows 11 as Windows 10.
-        if (systemName.equals("Windows 10") && SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_11))
+        if (systemName.equals("Windows 10") && version.isAtLeast(OSVersion.WINDOWS_11))
             systemName = "Windows 11";
         // https://github.com/HMCL-dev/HMCL/issues/7399
-        else if (systemName.startsWith("Windows NT") && SystemInfo.SYSTEM_VERSION instanceof OSVersion.Windows winVer) {
+        else if (systemName.startsWith("Windows NT") && version instanceof OSVersion.Windows winVer) {
+            @Nullable BasicWinReg reg = BasicWinReg.getInstance();
             @Nullable String productType = reg != null
                     ? reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\ProductOptions", "ProductType")
                     : null;
-            boolean isServer = "ServerNT".equalsIgnoreCase(productType) || "LanmanNT".equalsIgnoreCase(productType);
             if (winVer.major() == 5) {
                 switch (winVer.minor()) {
                     case 0 -> systemName = "Windows 2000";
@@ -62,6 +61,7 @@ public final class WindowsHardwareDetector extends HardwareDetector {
                     case 2 -> systemName = "WinNT".equalsIgnoreCase(productType) ? "Windows XP" : "Windows Server 2003";
                 }
             } else if (winVer.major() == 6) {
+                boolean isServer = "ServerNT".equalsIgnoreCase(productType) || "LanmanNT".equalsIgnoreCase(productType);
                 switch (winVer.minor()) {
                     case 0 -> systemName = isServer ? "Windows Server 2008" : "Windows Vista";
                     case 1 -> systemName = isServer ? "Windows Server 2008 R2" : "Windows 7";
@@ -71,13 +71,14 @@ public final class WindowsHardwareDetector extends HardwareDetector {
             }
         }
 
-        if (SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_10) && reg != null) {
+        @Nullable BasicWinReg reg = BasicWinReg.getInstance();
+        if (version.isAtLeast(OSVersion.WINDOWS_10) && reg != null) {
             @Nullable String displayVersion = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
                     "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "DisplayVersion");
             if (displayVersion != null && displayVersion.matches("[0-9]{2}H[0-9]"))
                 systemName += " " + displayVersion;
         }
-        return new OperatingSystemInfo(systemName, systemName + ' ' + SystemInfo.SYSTEM_VERSION.getVersion());
+        return new OperatingSystemInfo(systemName, systemName + ' ' + version.getVersion());
     }
 
     /// Detects Windows processors, using the default detector when native information is unavailable.
