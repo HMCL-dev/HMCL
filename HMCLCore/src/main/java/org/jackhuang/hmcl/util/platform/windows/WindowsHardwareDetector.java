@@ -43,21 +43,14 @@ public final class WindowsHardwareDetector extends HardwareDetector {
         if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS)
             return super.detectOperatingSystemInfo();
 
-        return detectOperatingSystemInfo(
-                System.getProperty("os.name", "Unknown"),
-                SystemInfo.SYSTEM_VERSION,
-                BasicWinReg.getInstance()
-        );
-    }
-
-    /// Resolves the Windows display name and version from JVM properties, version numbers, and registry metadata.
-    static OperatingSystemInfo detectOperatingSystemInfo(String osName, OSVersion version, @Nullable BasicWinReg reg) {
+        String osName = System.getProperty("os.name", "Unknown");
+        @Nullable BasicWinReg reg = BasicWinReg.getInstance();
         String systemName = osName;
         // Older Java releases identify Windows 11 as Windows 10.
-        if (systemName.equals("Windows 10") && version.isAtLeast(OSVersion.WINDOWS_11))
+        if (systemName.equals("Windows 10") && SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_11))
             systemName = "Windows 11";
         // https://github.com/HMCL-dev/HMCL/issues/7399
-        else if (systemName.startsWith("Windows NT") && version instanceof OSVersion.Windows winVer) {
+        else if (systemName.startsWith("Windows NT") && SystemInfo.SYSTEM_VERSION instanceof OSVersion.Windows winVer) {
             @Nullable String productType = reg != null
                     ? reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\ProductOptions", "ProductType")
                     : null;
@@ -78,13 +71,13 @@ public final class WindowsHardwareDetector extends HardwareDetector {
             }
         }
 
-        if (version.isAtLeast(OSVersion.WINDOWS_10) && reg != null) {
+        if (SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_10) && reg != null) {
             @Nullable String displayVersion = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
                     "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "DisplayVersion");
             if (displayVersion != null && displayVersion.matches("[0-9]{2}H[0-9]"))
                 systemName += " " + displayVersion;
         }
-        return new OperatingSystemInfo(systemName, systemName + ' ' + version.getVersion());
+        return new OperatingSystemInfo(systemName, systemName + ' ' + SystemInfo.SYSTEM_VERSION.getVersion());
     }
 
     /// Detects Windows processors, using the default detector when native information is unavailable.
