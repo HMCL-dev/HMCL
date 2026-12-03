@@ -3,13 +3,11 @@
 package org.jackhuang.hmcl.ui.construct;
 
 import javafx.scene.Node;
-import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.shape.Rectangle;
 import javafx.scene.text.Text;
-import org.jackhuang.hmcl.util.Lang;
 import org.jetbrains.annotations.NotNullByDefault;
 
 /// Displays a section header with a full-width horizontal underline.
@@ -20,27 +18,14 @@ public class ClassTitle extends StackPane {
     /// The header content displayed above the underline.
     private final Node content;
 
-    /// Creates a section header containing plain text.
-    public ClassTitle(String text) {
-        this(new Text(text));
-    }
-
     /// Creates a section header wrapping the given content node above a full-width underline.
-    public ClassTitle(Node content) {
-        this.content = content;
+    public ClassTitle(String text) {
+        this.content = new Text(text);
 
         VBox vbox = new VBox();
         vbox.getChildren().addAll(content, new Divider());
         getChildren().setAll(vbox);
         getStyleClass().add("class-title");
-    }
-
-    /// Creates a section header with text on the left and an auxiliary node on the right.
-    public ClassTitle(String text, Node rightNode) {
-        this(Lang.apply(new BorderPane(), borderPane -> {
-            borderPane.setLeft(Lang.apply(new VBox(), vBox -> vBox.getChildren().setAll(new Text(text))));
-            borderPane.setRight(rightNode);
-        }));
     }
 
     /// Returns the header content node displayed above the underline.
