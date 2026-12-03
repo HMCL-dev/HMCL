@@ -31,25 +31,13 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 @NotNullByDefault
 public final class WindowsHardwareDetector extends HardwareDetector {
 
-    /// Registry path storing Windows version and release metadata.
-    private static final String CURRENT_VERSION_REG_KEY = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-
-    /// Registry path storing the Windows product type (`WinNT`, `ServerNT`, or `LanmanNT`).
-    private static final String PRODUCT_OPTIONS_REG_KEY = "SYSTEM\\CurrentControlSet\\Control\\ProductOptions";
-
-    /// Pattern matching Windows half-year display versions such as `22H2` or `24H2`.
-    private static final Pattern DISPLAY_VERSION_PATTERN = Pattern.compile("[0-9]{2}H[0-9]");
-
-    /// Pattern matching legacy Windows 10 four-digit release identifiers such as `1809` or `2004`.
-    private static final Pattern RELEASE_ID_PATTERN = Pattern.compile("[0-9]{4}");
-
     /// A page file path followed by its initial and maximum sizes in MiB.
     private static final Pattern PAGE_FILE_SETTING = Pattern.compile("^(.+)\\s+([0-9]+)\\s+([0-9]+)$");
 
     /// An absolute drive path, including the wildcard drive used by automatic management.
     private static final Pattern PAGE_FILE_PATH = Pattern.compile("(?i)^[a-z?]:\\\\[^\\r\\n]+$");
 
-    /// Returns the Windows name and version, normalizing outdated or generic JVM names and appending the display release when available.
+    /// Returns the Windows name and version, correcting Windows 11 and legacy Windows names and including the display release when available.
     @Override
     public OperatingSystemInfo detectOperatingSystemInfo() {
         if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS)
@@ -58,184 +46,45 @@ public final class WindowsHardwareDetector extends HardwareDetector {
         return detectOperatingSystemInfo(
                 System.getProperty("os.name", "Unknown"),
                 SystemInfo.SYSTEM_VERSION,
-                BasicWinReg.getInstance(),
-                Kernel32.INSTANCE
+                BasicWinReg.getInstance()
         );
     }
 
-    /// Resolves Windows display information from JVM properties, version numbers, registry metadata, and native fallback queries.
-    static OperatingSystemInfo detectOperatingSystemInfo(
-            String osName,
-            OSVersion version,
-            @Nullable BasicWinReg reg,
-            @Nullable Kernel32 kernel32
-    ) {
-        String systemName = version instanceof OSVersion.Windows winVer
-                ? resolveWindowsName(osName, winVer, reg, kernel32)
-                : osName;
+    /// Resolves the Windows display name and version from JVM properties, version numbers, and registry metadata.
+    static OperatingSystemInfo detectOperatingSystemInfo(String osName, OSVersion version, @Nullable BasicWinReg reg) {
+        String systemName = osName;
+        // Older Java releases identify Windows 11 as Windows 10.
+        if (systemName.equals("Windows 10") && version.isAtLeast(OSVersion.WINDOWS_11))
+            systemName = "Windows 11";
+        // https://github.com/HMCL-dev/HMCL/issues/7399
+        else if (systemName.startsWith("Windows NT") && version instanceof OSVersion.Windows winVer) {
+            @Nullable String productType = reg != null
+                    ? reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\ProductOptions", "ProductType")
+                    : null;
+            boolean isServer = "ServerNT".equalsIgnoreCase(productType) || "LanmanNT".equalsIgnoreCase(productType);
+            if (winVer.major() == 5) {
+                switch (winVer.minor()) {
+                    case 0 -> systemName = "Windows 2000";
+                    case 1 -> systemName = "Windows XP";
+                    case 2 -> systemName = "WinNT".equalsIgnoreCase(productType) ? "Windows XP" : "Windows Server 2003";
+                }
+            } else if (winVer.major() == 6) {
+                switch (winVer.minor()) {
+                    case 0 -> systemName = isServer ? "Windows Server 2008" : "Windows Vista";
+                    case 1 -> systemName = isServer ? "Windows Server 2008 R2" : "Windows 7";
+                    case 2 -> systemName = isServer ? "Windows Server 2012" : "Windows 8";
+                    case 3 -> systemName = isServer ? "Windows Server 2012 R2" : "Windows 8.1";
+                }
+            }
+        }
 
         if (version.isAtLeast(OSVersion.WINDOWS_10) && reg != null) {
-            @Nullable String displayRelease = queryWindowsDisplayRelease(version, reg);
-            if (displayRelease != null)
-                systemName += " " + displayRelease;
+            @Nullable String displayVersion = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
+                    "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "DisplayVersion");
+            if (displayVersion != null && displayVersion.matches("[0-9]{2}H[0-9]"))
+                systemName += " " + displayVersion;
         }
         return new OperatingSystemInfo(systemName, systemName + ' ' + version.getVersion());
-    }
-
-    /// Normalizes outdated or generic Windows names reported by the JVM using the version numbers and edition type.
-    private static String resolveWindowsName(
-            String systemName,
-            OSVersion.Windows version,
-            @Nullable BasicWinReg reg,
-            @Nullable Kernel32 kernel32
-    ) {
-        int major = version.major();
-        int minor = version.minor();
-        int build = version.build();
-
-        // Older Java releases identify Windows 11 as Windows 10.
-        if (systemName.equals("Windows 10")) {
-            return version.isAtLeast(OSVersion.WINDOWS_11) ? "Windows 11" : systemName;
-        }
-
-        // Older Java releases identify newer Windows Server releases as an earlier Server version.
-        if (major == 10 && minor == 0
-                && (systemName.equals("Windows Server 2016")
-                || systemName.equals("Windows Server 2019")
-                || systemName.equals("Windows Server 2022"))) {
-            if (build >= 26040)
-                return "Windows Server 2025";
-            if (build >= 20348)
-                return "Windows Server 2022";
-            if (build >= 17763 && systemName.equals("Windows Server 2016"))
-                return "Windows Server 2019";
-            return systemName;
-        }
-
-        // OpenJDK historically reported Windows Server 2003 as "Windows 2003".
-        if (systemName.equals("Windows 2003")) {
-            return "Windows Server 2003";
-        }
-
-        // Newer Java releases (e.g. JDK 25.0.3+) dropped legacy Windows name detection and report "Windows NT (unknown)".
-        // https://github.com/HMCL-dev/HMCL/issues/7399
-        if (systemName.startsWith("Windows NT")) {
-            if (major > 0 && major <= 4) {
-                return "Windows NT";
-            } else if (major == 5) {
-                return switch (minor) {
-                    case 0 -> "Windows 2000";
-                    case 1 -> "Windows XP";
-                    case 2 -> Boolean.FALSE.equals(detectServerEdition(reg, kernel32))
-                            ? "Windows XP"
-                            : "Windows Server 2003";
-                    default -> systemName;
-                };
-            } else if (major == 6 && minor >= 0 && minor <= 3) {
-                boolean server = Boolean.TRUE.equals(detectServerEdition(reg, kernel32));
-                return switch (minor) {
-                    case 0 -> server ? "Windows Server 2008" : "Windows Vista";
-                    case 1 -> server ? "Windows Server 2008 R2" : "Windows 7";
-                    case 2 -> server ? "Windows Server 2012" : "Windows 8";
-                    case 3 -> server ? "Windows Server 2012 R2" : "Windows 8.1";
-                    default -> systemName;
-                };
-            } else if (major == 10 && minor == 0) {
-                if (Boolean.TRUE.equals(detectServerEdition(reg, kernel32))) {
-                    if (build >= 26040)
-                        return "Windows Server 2025";
-                    if (build >= 20348)
-                        return "Windows Server 2022";
-                    if (build >= 17763)
-                        return "Windows Server 2019";
-                    return "Windows Server 2016";
-                }
-                return version.isAtLeast(OSVersion.WINDOWS_11) ? "Windows 11" : "Windows 10";
-            }
-        }
-
-        return systemName;
-    }
-
-    /// Determines whether the Windows installation is a server edition.
-    /// Returns `true` for server or domain controller installations, `false` for workstation installations,
-    /// or `null` when neither the registry nor `GetVersionExW` provides a recognized product type.
-    private static @Nullable Boolean detectServerEdition(@Nullable BasicWinReg reg, @Nullable Kernel32 kernel32) {
-        if (reg != null) {
-            try {
-                @Nullable String productType = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
-                        PRODUCT_OPTIONS_REG_KEY, "ProductType");
-                if (productType != null) {
-                    productType = productType.strip();
-                    if (productType.equalsIgnoreCase("WinNT"))
-                        return false;
-                    if (productType.equalsIgnoreCase("ServerNT") || productType.equalsIgnoreCase("LanmanNT"))
-                        return true;
-                }
-
-                @Nullable String installationType = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
-                        CURRENT_VERSION_REG_KEY, "InstallationType");
-                if (installationType != null) {
-                    installationType = installationType.strip();
-                    if (installationType.equalsIgnoreCase("Client"))
-                        return false;
-                    if (installationType.equalsIgnoreCase("Server")
-                            || installationType.equalsIgnoreCase("Server Core")
-                            || installationType.equalsIgnoreCase("Nano Server"))
-                        return true;
-                }
-            } catch (RuntimeException | LinkageError e) {
-                LOG.warning("Failed to detect Windows product type from registry", e);
-            }
-        }
-
-        if (kernel32 != null) {
-            try {
-                var versionInfo = new WinTypes.OSVERSIONINFOEXW();
-                if (kernel32.GetVersionExW(versionInfo)) {
-                    if (versionInfo.wProductType == WinConstants.VER_NT_WORKSTATION)
-                        return false;
-                    if (versionInfo.wProductType == WinConstants.VER_NT_SERVER
-                            || versionInfo.wProductType == WinConstants.VER_NT_DOMAIN_CONTROLLER)
-                        return true;
-                }
-            } catch (RuntimeException | LinkageError e) {
-                LOG.warning("Failed to detect Windows product type using GetVersionExW", e);
-            }
-        }
-
-        return null;
-    }
-
-    /// Reads the Windows display release identifier (such as `24H2` or legacy `1809`) from the registry.
-    private static @Nullable String queryWindowsDisplayRelease(OSVersion version, BasicWinReg reg) {
-        try {
-            @Nullable String displayVersion = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
-                    CURRENT_VERSION_REG_KEY, "DisplayVersion");
-            if (displayVersion != null) {
-                displayVersion = displayVersion.strip();
-                if (DISPLAY_VERSION_PATTERN.matcher(displayVersion).matches())
-                    return displayVersion;
-            }
-
-            // Windows 10 versions 1511 through 2004 (up to build 19041) store the release in ReleaseId.
-            // Starting with 20H2 (build 19042), ReleaseId is frozen at "2009" and superseded by DisplayVersion.
-            if (version instanceof OSVersion.Windows winVer
-                    && winVer.major() == 10
-                    && winVer.minor() == 0
-                    && winVer.build() <= 19041) {
-                @Nullable String releaseId = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
-                        CURRENT_VERSION_REG_KEY, "ReleaseId");
-                if (releaseId != null) {
-                    releaseId = releaseId.strip();
-                    if (RELEASE_ID_PATTERN.matcher(releaseId).matches() && !"2009".equals(releaseId))
-                        return releaseId;
-                }
-            }
-        } catch (RuntimeException | LinkageError e) {
-            LOG.warning("Failed to query Windows display version", e);
-        }
-        return null;
     }
 
     /// Detects Windows processors, using the default detector when native information is unavailable.

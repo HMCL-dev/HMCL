@@ -103,19 +103,4 @@ public interface WinConstants {
 
     // https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regcreatekeyexw
     int REG_OPTION_NON_VOLATILE = 0x0000;
-
-    /// Product type value for Windows workstation editions in `OSVERSIONINFOEXW.wProductType`.
-    ///
-    /// @see <a href="https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-osversioninfoexw">OSVERSIONINFOEXW structure</a>
-    byte VER_NT_WORKSTATION = 1;
-
-    /// Product type value for Windows domain controllers in `OSVERSIONINFOEXW.wProductType`.
-    ///
-    /// @see <a href="https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-osversioninfoexw">OSVERSIONINFOEXW structure</a>
-    byte VER_NT_DOMAIN_CONTROLLER = 2;
-
-    /// Product type value for Windows server editions in `OSVERSIONINFOEXW.wProductType`.
-    ///
-    /// @see <a href="https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-osversioninfoexw">OSVERSIONINFOEXW structure</a>
-    byte VER_NT_SERVER = 3;
 }
