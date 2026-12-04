@@ -3,12 +3,12 @@
 package org.jackhuang.hmcl.modpack.curse;
 
 import com.google.gson.JsonParseException;
-import com.google.gson.annotations.Expose;
 import com.google.gson.annotations.SerializedName;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.modpack.ModpackFile;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.util.Pair;
+import org.jackhuang.hmcl.util.gson.JsonIgnore;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.Validation;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -42,8 +42,8 @@ public record CurseManifestFile(
         @SerializedName("url") @Nullable String url,
         @SerializedName("required") boolean required,
         @SerializedName("hashes") @Nullable Map<String, @Nullable String> hashes,
-        @Expose(serialize = false, deserialize = false) @Nullable RemoteAddon remoteAddon,
-        @Expose(serialize = false, deserialize = false) boolean addonQueried) implements Validation, ModpackFile {
+        @JsonIgnore @Nullable RemoteAddon remoteAddon,
+        @JsonIgnore boolean addonQueried) implements Validation, ModpackFile {
 
     /// Supported manifest hash names and digest algorithms, in selection order.
     private static final @Unmodifiable List<Pair<String, String>> HASH_ALGORITHMS = List.of(

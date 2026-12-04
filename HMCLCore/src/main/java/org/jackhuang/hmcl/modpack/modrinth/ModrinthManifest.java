@@ -3,13 +3,13 @@
 package org.jackhuang.hmcl.modpack.modrinth;
 
 import com.google.gson.JsonParseException;
-import com.google.gson.annotations.Expose;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.modpack.ModpackFile;
 import org.jackhuang.hmcl.modpack.ModpackManifest;
 import org.jackhuang.hmcl.modpack.ModpackProvider;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.gson.JsonIgnore;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.TolerableValidationException;
 import org.jackhuang.hmcl.util.gson.Validation;
@@ -149,8 +149,8 @@ public class ModrinthManifest implements ModpackManifest, ModpackManifest.Suppor
             @Nullable Map<String, String> env,
             List<String> downloads,
             int fileSize,
-            @Expose(serialize = false, deserialize = false) @Nullable RemoteAddon remoteAddon,
-            @Expose(serialize = false, deserialize = false) boolean addonQueried) implements Validation, ModpackFile {
+            @JsonIgnore @Nullable RemoteAddon remoteAddon,
+            @JsonIgnore boolean addonQueried) implements Validation, ModpackFile {
 
         /// Creates a file entry that has not been queried for remote addon metadata.
         ///
