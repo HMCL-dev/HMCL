@@ -51,7 +51,10 @@ public record ModLocalization(Set<String> languages, String name, String descrip
                 if (name.isEmpty())
                     name = translation(translations, modId, "fml.menu.mods.info.displayname.", "modmenu.nameTranslation.");
                 if (description.isEmpty())
-                    description = translation(translations, modId, "fml.menu.mods.info.description.", "modmenu.descriptionTranslation.");
+                    description = translation(translations, modId,
+                            "fml.menu.mods.info.description.",
+                            "modmenu.descriptionTranslation.",
+                            "neoforge.screen.mods.info.description.");
             }
             return new ModLocalization(languages, name, description);
         } catch (IOException | JsonParseException e) {
@@ -60,9 +63,13 @@ public record ModLocalization(Set<String> languages, String name, String descrip
         }
     }
 
-    private static String translation(JsonObject json, String modId, String firstPrefix, String secondPrefix) {
-        String value = string(json, firstPrefix + modId);
-        return value.isEmpty() ? string(json, secondPrefix + modId) : value;
+    private static String translation(JsonObject json, String modId, String... prefixes) {
+        for (String prefix : prefixes) {
+            String value = string(json, prefix + modId);
+            if (!value.isEmpty())
+                return value;
+        }
+        return "";
     }
 
     private static String string(JsonObject json, String key) {
