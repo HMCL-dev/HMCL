@@ -318,13 +318,13 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
 
     @Override
     public void closeSearch() {
-        changeToolbar(normalToolbar);
-
         searchField.clear();
         searchPause.stop();
 
         isSearching.set(false);
         filteredItems.setPredicate(null);
+
+        changeToolbar(getListView().getSelectionModel().getSelectedItem() == null ? normalToolbar : selectingToolbar);
     }
 
     /// Shows the requested toolbar and focuses the search input when appropriate.

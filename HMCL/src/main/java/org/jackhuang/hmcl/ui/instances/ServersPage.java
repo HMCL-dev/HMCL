@@ -957,11 +957,11 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> implem
 
     @Override
     public void closeSearch() {
-        changeToolbar(toolbarNormal);
         searchField.clear();
         searchPause.stop();
         isSearching.set(false);
         filteredItems.setPredicate(null);
+        changeToolbar(getListView().getSelectionModel().getSelectedItem() == null ? toolbarNormal : toolbarSelecting);
     }
 
     /// Shows the requested toolbar and focuses the search input when appropriate.
