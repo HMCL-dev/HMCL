@@ -35,19 +35,6 @@ public record ModrinthManifest(String game, int formatVersion, String versionId,
                                Map<String, String> dependencies)
         implements ModpackManifest, ModpackManifest.SupportOptional, Validation {
 
-    /// Creates a Modrinth index.
-    ///
-    /// @param game          the game id
-    /// @param formatVersion the format version
-    /// @param versionId     the pack version id
-    /// @param name          the pack name
-    /// @param summary       the summary, or `null`
-    /// @param files         the files
-    /// @param dependencies  the dependency map
-    public ModrinthManifest {
-        if (summary == null) summary = "";
-    }
-
     public String summary() {
         return summary != null ? summary : "";
     }
