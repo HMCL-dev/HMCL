@@ -531,7 +531,6 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             filteredItems.setPredicate(item -> {
                 LocalModFile modInfo = item.getModInfo();
                 return predicate.test(item.localization.name())
-                        || predicate.test(String.join(" ", item.localization.languages()))
                         || predicate.test(modInfo.getFileName())
                         || predicate.test(modInfo.getName())
                         || predicate.test(modInfo.getVersion())
@@ -587,11 +586,12 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 displayName = projectInfo.subName();
             if (StringUtils.isBlank(displayName))
                 displayName = localModFile.getFileName();
-            String localizedName = localization.name();
-            if (!localizedName.isEmpty())
-                return (abbreviation.isEmpty() ? "" : "[" + abbreviation.trim() + "] ")
+            boolean useChinese = I18n.isUseChinese();
+            String localizedName = localization.name().trim();
+            if (!localizedName.isEmpty() && !displayName.equalsIgnoreCase(localizedName))
+                return (useChinese && !abbreviation.isEmpty() ? "[" + abbreviation.trim() + "] " : "")
                         + localizedName + " (" + displayName + ")";
-            if (projectInfo != null && I18n.isUseChinese()) {
+            if (projectInfo != null && useChinese) {
                 String chineseName = projectInfo.mainName();
                 if (StringUtils.containsChinese(chineseName) && StringUtils.isNotBlank(chineseName)
                         && !displayName.equalsIgnoreCase(chineseName))

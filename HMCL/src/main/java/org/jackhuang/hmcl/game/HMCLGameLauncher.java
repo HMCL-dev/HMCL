@@ -151,7 +151,7 @@ public final class HMCLGameLauncher extends DefaultLauncher {
         String language = normalizedLanguageTag(locale, gameVersion);
         if (!language.isEmpty()) return language;
 
-        language = locale.getLanguage();
+        language = LocaleUtils.normalizeLanguage(locale.getLanguage());
         String region = locale.getCountry();
         return language + "_" + (region.isEmpty() ? ("en".equals(language) ? "US" : language) : region);
     }
