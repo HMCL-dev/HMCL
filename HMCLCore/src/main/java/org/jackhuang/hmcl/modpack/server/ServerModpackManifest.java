@@ -14,12 +14,15 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.gson.TolerableValidationException;
 import org.jackhuang.hmcl.util.gson.Validation;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 public class ServerModpackManifest implements ModpackManifest, Validation {
     private final String name;
@@ -68,8 +71,18 @@ public class ServerModpackManifest implements ModpackManifest, Validation {
         return files;
     }
 
+    /// Returns this pack's metadata with the supplied file list.
+    ServerModpackManifest withFiles(List<ModpackConfiguration.FileInformation> files) {
+        return new ServerModpackManifest(name, author, version, description, fileApi, files, addons);
+    }
+
     public List<Addon> getAddons() {
         return addons;
+    }
+
+    /// Returns the component versions, rejecting duplicate IDs even when both versions agree.
+    @Unmodifiable Map<String, String> componentVersions() {
+        return addons.stream().collect(Collectors.toUnmodifiableMap(Addon::getId, Addon::getVersion));
     }
 
     @Override
