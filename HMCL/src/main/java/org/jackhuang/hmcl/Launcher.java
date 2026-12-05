@@ -63,6 +63,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.DecimalFormat;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -298,6 +299,7 @@ public final class Launcher extends Application {
             if (SystemInfo.CODE_PAGE >= 0) {
                 LOG.info("Code Page: " + SystemInfo.CODE_PAGE);
             }
+            LOG.info("Time Zone: " + ZoneId.systemDefault());
             LOG.info("Java Architecture: " + SystemInfo.CURRENT_ARCH.getDisplayName());
             LOG.info("Java Version: " + System.getProperty("java.version") + ", " + System.getProperty("java.vendor"));
             LOG.info("Java VM Version: " + System.getProperty("java.vm.name") + " (" + System.getProperty("java.vm.info") + "), " + System.getProperty("java.vm.vendor"));
