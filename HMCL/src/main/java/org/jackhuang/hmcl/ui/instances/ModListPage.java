@@ -441,7 +441,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         }
 
         Path modDirectory = gameInstance.getModManager().getDirectory();
-        Runnable action = () -> Controllers.taskDialog(Task
+        Controllers.taskDialog(Task
                         .composeAsync(() -> {
                             GameVersionNumber version = gameInstance.getVersion();
                             if (version != GameVersionNumber.unknown()) {
@@ -459,20 +459,12 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                             } else if (result.commonUpdates().isEmpty()) {
                                 Controllers.dialog(i18n("addon.check_update.empty"));
                             } else {
-                                Controllers.navigateForward(new AddonUpdatesPage(DownloadProviders.getDownloadProvider(), modDirectory, result));
+                                @Nullable String warning = gameInstance.isModpack() ? i18n("mods.update_modpack_mod.warning") : null;
+                                Controllers.navigateForward(new AddonUpdatesPage(DownloadProviders.getDownloadProvider(), modDirectory, result, warning));
                             }
                         })
                         .withStagesHints("update.checking"),
                 i18n("addon.check_update"), TaskCancellationAction.NORMAL);
-
-        if (gameInstance.isModpack()) {
-            Controllers.confirm(
-                    i18n("mods.update_modpack_mod.warning"), null,
-                    MessageDialogPane.MessageType.WARNING,
-                    action, null);
-        } else {
-            action.run();
-        }
     }
 
     public void download() {

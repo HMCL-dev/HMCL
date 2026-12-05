@@ -70,7 +70,13 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
 
     private final JFXListView<AddonUpdateObject> listView;
 
+    /// Shows available updates that can be applied without an extra confirmation.
     public AddonUpdatesPage(DownloadProvider downloadProvider, Path localAddonDirectory, AddonUpdates updates) {
+        this(downloadProvider, localAddonDirectory, updates, null);
+    }
+
+    /// Shows available updates and, if supplied, the warning before applying the user's selection.
+    public AddonUpdatesPage(DownloadProvider downloadProvider, Path localAddonDirectory, AddonUpdates updates, @Nullable String updateWarning) {
         this.downloadProvider = downloadProvider;
         this.localAddonDirectory = localAddonDirectory;
 
@@ -141,7 +147,13 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             exportListButton.setOnAction(e -> exportList());
 
             JFXButton nextButton = FXUtils.newRaisedButton(i18n("addon.check_update.confirm"));
-            nextButton.setOnAction(e -> updateFiles());
+            nextButton.setOnAction(e -> {
+                if (updateWarning == null) {
+                    updateFiles();
+                } else {
+                    Controllers.confirm(updateWarning, null, MessageDialogPane.MessageType.WARNING, this::updateFiles, null);
+                }
+            });
 
             JFXButton cancelButton = FXUtils.newRaisedButton(i18n("button.cancel"));
             cancelButton.setOnAction(e -> fireEvent(new PageCloseEvent()));
@@ -154,6 +166,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         }
     }
 
+    /// Starts an update task for the files currently checked in the list.
     private void updateFiles() {
         AddonUpdateTask task = new AddonUpdateTask(
                 downloadProvider,
