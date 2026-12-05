@@ -756,6 +756,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             imageContainer.setImage(GameInstanceIconType.COMMAND.getIcon());
 
             FXUtils.installFastTooltip(restoreButton, i18n("mods.restore"));
+            FXUtils.installFastTooltip(revealButton, i18n("reveal.in_file_manager"));
 
             // free up space when not visible
             restoreButton.managedProperty().bind(restoreButton.visibleProperty());
@@ -858,9 +859,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
                 popup.get().show(restoreButton, JFXPopup.PopupVPosition.TOP, JFXPopup.PopupHPosition.RIGHT, 0, restoreButton.getHeight());
             });
-            FXUtils.installFastTooltip(revealButton, i18n("reveal.in_file_manager"));
             revealButton.setOnAction(e -> FXUtils.showFileInExplorer(modInfo.getFile()));
-
             infoButton.setOnAction(e -> page.showModInfo(dataItem));
 
             if (!warning.isEmpty()) {
