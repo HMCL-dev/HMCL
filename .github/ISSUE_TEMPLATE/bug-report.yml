@@ -36,8 +36,8 @@ body:
             I have verified that the issue is of HMCL rather than Minecraft exiting abnormally.
           required: true
         - label: |
-            我确认该问题在最新快照版本的 HMCL 中仍然存在。
-            I have verified that the issue persists in the latest snapshot version of the HMCL.
+            我确认该问题在最新预览版本的 HMCL 中仍然存在。
+            I have verified that the issue persists in the latest nightly build of the HMCL.
           required: true
   - type: textarea
     id: bug-report
