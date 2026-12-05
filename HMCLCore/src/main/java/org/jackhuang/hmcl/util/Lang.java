@@ -23,6 +23,18 @@ public final class Lang {
         return value != null ? value : defaultValue;
     }
 
+    private static int capacity(int expectedSize) {
+        return (int) Math.ceil(expectedSize / 0.75D);
+    }
+
+    public static <K, V> Map<K, V> newHashMap(int expectedSize) {
+        return new HashMap<>(capacity(expectedSize));
+    }
+
+    public static <K, V> Map<K, V> newLinkedHashMap(int expectedSize) {
+        return new LinkedHashMap<>(capacity(expectedSize));
+    }
+
     /**
      * Construct a mutable map by given key-value pairs.
      *

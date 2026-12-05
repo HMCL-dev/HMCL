@@ -381,7 +381,7 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         return FileUtils.getName(file).endsWith(OLD_EXTENSION);
     }
 
-    public boolean isDisabled(Path file) {
+    public static boolean isDisabled(Path file) {
         return FileUtils.getName(file).endsWith(DISABLED_EXTENSION);
     }
 

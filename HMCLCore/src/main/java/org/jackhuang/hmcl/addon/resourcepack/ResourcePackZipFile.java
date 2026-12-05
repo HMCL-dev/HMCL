@@ -60,7 +60,7 @@ final class ResourcePackZipFile extends ResourcePackFile {
     }
 
     @Override
-    protected AddonUpdateConditions getTargetVersionRestrictions() {
+    public AddonUpdateConditions getTargetVersionRestrictions() {
         return new AddonUpdateConditions();
     }
 

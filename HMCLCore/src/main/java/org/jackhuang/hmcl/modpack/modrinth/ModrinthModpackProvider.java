@@ -12,18 +12,20 @@ import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.modpack.*;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.util.SimpleMultimap;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Path;
-import java.util.Set;
+import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+@NotNullByDefault
 public final class ModrinthModpackProvider implements ModpackProvider {
     public static final ModrinthModpackProvider INSTANCE = new ModrinthModpackProvider();
 
@@ -55,7 +57,7 @@ public final class ModrinthModpackProvider implements ModpackProvider {
         try {
             ModrinthManifest manifest = JsonUtils.fromNonNullJson(CompressingUtils.readTextZipEntry(zip, "modrinth.index.json"), ModrinthManifest.class);
 
-            return new Modpack(manifest.getName(), "", manifest.getVersionId(), manifest.getGameVersion(), manifest.getSummary(), manifest) {
+            return new Modpack(manifest.name(), "", manifest.versionId(), manifest.getGameVersion(), manifest.summary(), manifest) {
                 @Override
                 public Task<?> getInstallTask(
                         DefaultDependencyManager dependencyManager,
@@ -78,29 +80,39 @@ public final class ModrinthModpackProvider implements ModpackProvider {
     public ModpackManifest loadFiles(DownloadProvider downloadProvider, ModpackManifest manifest1) {
         if (!(manifest1 instanceof ModrinthManifest manifest))
             throw new IllegalArgumentException("Manifest is not a ModrinthManifest");
-        return manifest.withFiles(manifest.getFiles().parallelStream().map(file -> {
+        SimpleMultimap<String, ModrinthManifest.File, List<ModrinthManifest.File>> filesToFetch = new SimpleMultimap<>(HashMap::new, ArrayList::new);
+        for (var file : manifest.files()) {
             if (file.optional() && !file.addonQueried()) {
-                try {
-                    String sha1 = file.hashes().get("sha1");
-                    if (sha1 == null) {
-                        return file.withAddon(null);
-                    }
-                    RemoteAddon.Version version = ModrinthRemoteAddonRepository.getInstance().getRemoteVersionBySHA1(sha1).orElse(null);
-                    if (version == null) {
-                        return file.withAddon(null);
-                    }
-                    RemoteAddon addon = ModrinthRemoteAddonRepository.getInstance().getAddonById(downloadProvider, version.projectId());
-                    return file.withAddon(addon);
-                } catch (FileNotFoundException fof) {
-                    LOG.warning("Could not query modrinth for deleted mods: " + file.fileName(), fof);
-                    return file;
-                } catch (IOException | JsonParseException e) {
-                    LOG.warning("Unable to fetch the modid for " + file.fileName(), e);
-                    return file;
-                }
-            } else {
-                return file;
+                String sha1 = file.hashes().get("sha1");
+                if (sha1 != null) filesToFetch.put(sha1.toLowerCase(Locale.ROOT), file);
             }
+        }
+
+        Map<ModrinthManifest.File, RemoteAddon.Version> remoteVersions = new HashMap<>();
+        try {
+            Map<String, RemoteAddon.Version> fetched = ModrinthRemoteAddonRepository.getInstance().getRemoteVersionsBySHA1(filesToFetch.keys());
+            for (Map.Entry<String, RemoteAddon.Version> entry : fetched.entrySet()) {
+                String s = entry.getKey().toLowerCase(Locale.ROOT);
+                RemoteAddon.Version version = entry.getValue();
+                filesToFetch.get(s).forEach(f -> remoteVersions.put(f, version));
+            }
+        } catch (IOException | JsonParseException e) {
+            LOG.warning("Failed to fetch mod ids", e);
+            return manifest;
+        }
+        return manifest.withFiles(manifest.files().parallelStream().map(file -> {
+            if (file.optional() && !file.addonQueried()) {
+                if (!remoteVersions.containsKey(file)) return file.withAddon(null);
+                try {
+                    return file.withAddon(ModrinthRemoteAddonRepository.getInstance().getAddonById(
+                            downloadProvider,
+                            remoteVersions.get(file).projectId()
+                    ));
+                } catch (IOException | JsonParseException e) {
+                    LOG.warning("Unable to fetch the mod id for " + file.fileName(), e);
+                }
+            }
+            return file;
         }).toList());
     }
 }

@@ -124,17 +124,24 @@ public record RemoteAddon(String slug, String author, String title, String descr
     }
 
     public enum Source {
-        CURSEFORGE(CurseForgeRemoteAddonRepository.getInstance()),
-        MODRINTH(ModrinthRemoteAddonRepository.getInstance());
+        CURSEFORGE("CurseForge", CurseForgeRemoteAddonRepository.getInstance()),
+        MODRINTH("Modrinth", ModrinthRemoteAddonRepository.getInstance());
 
+        private final String fancyName;
         private final RemoteAddonRepository repo;
+
+        @NotNull
+        public String getFancyName() {
+            return fancyName;
+        }
 
         @NotNull
         public RemoteAddonRepository getRepository() {
             return repo;
         }
 
-        Source(RemoteAddonRepository repo) {
+        Source(String fancyName, RemoteAddonRepository repo) {
+            this.fancyName = fancyName;
             this.repo = repo;
         }
     }

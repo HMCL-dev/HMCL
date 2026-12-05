@@ -120,6 +120,11 @@ public abstract class LocalizedRemoteAddonRepository implements RemoteAddonRepos
     }
 
     @Override
+    public Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
+        return getBackedRemoteModRepository().getRemoteVersionsByLocalFiles(files);
+    }
+
+    @Override
     public RemoteAddon getAddonById(DownloadProvider downloadProvider, String id) throws IOException {
         return getBackedRemoteModRepository().getAddonById(downloadProvider, id);
     }
