@@ -314,6 +314,15 @@ public class GameCrashWindow extends Stage {
                 titlePane.getChildren().setAll(title);
             }
 
+            HBox importantPane = new HBox();
+            {
+                Label important = new Label(i18n("game.crash.important"));
+                important.getStyleClass().add("important");
+
+                importantPane.setPadding(new Insets(8));
+                importantPane.getChildren().setAll(important);
+            }
+
             HBox infoPane = new HBox(8);
             {
                 infoPane.setPadding(new Insets(8));
@@ -455,7 +464,7 @@ public class GameCrashWindow extends Stage {
                 toolBar.getChildren().setAll(exportButtonPane, logButton, helpButton);
             }
 
-            getChildren().setAll(titlePane, infoPane, moddedPane, gameDirPane, toolBar);
+            getChildren().setAll(titlePane, importantPane, infoPane, moddedPane, gameDirPane, toolBar);
         }
 
     }

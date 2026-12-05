@@ -369,6 +369,12 @@
     -fx-fill: -monet-primary;
 }
 
+.game-crash-window .important {
+    -fx-text-fill: -monet-error;
+    -fx-font-weight: bold;
+    -fx-font-size: 22;
+}
+
 .wrap-text > .subtitle {
     -fx-wrap-text: true;
 }
