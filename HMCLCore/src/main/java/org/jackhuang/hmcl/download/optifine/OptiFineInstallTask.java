@@ -258,6 +258,9 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
             List<String> constants = new ArrayList<>();
             pool.list(Utf8Constant.class).forEach(utf8 -> constants.add(utf8.get()));
             String mcVersion = getOrDefault(constants, constants.indexOf("MC_VERSION") + 1, null);
+            if ("OF_EDITION".equals(mcVersion)) {
+                mcVersion = getOrDefault(constants, constants.indexOf("minecraftVersionInt") + 1, null);
+            }
             String ofEdition = getOrDefault(constants, constants.indexOf("OF_EDITION") + 1, null);
             String ofRelease = getOrDefault(constants, constants.indexOf("OF_RELEASE") + 1, null);
 
