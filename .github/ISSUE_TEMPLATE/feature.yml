@@ -7,6 +7,9 @@ body:
     id: check-list
     attributes:
       label: 请确认 | Please Confirm
+      description: |
+        请认真检查并逐项确认以下内容。与实际情况不符的 Issue 可能会被关闭。
+        Please carefully review and confirm each of the following items. Issues that do not match the actual situation may be closed.
       options:
         - label: |
             我已经在 Issues 列表中搜索并确认此问题没有与已有项目重复。

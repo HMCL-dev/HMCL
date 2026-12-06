@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提交前请确认：
+        开始前请确认：
 
         * Issues 列表无重复的项目。
         * 该问题确实是 **HMCL 的错误**，而**不是 Minecraft 非正常退出**。如果你的 Minecraft 非正常退出，请前往 [QQ 群](https://docs.hmcl.net/groups.html)/[Discord 服务器](https://discord.gg/jVvC7HfM6U) 获取帮助。
@@ -15,7 +15,7 @@ body:
 
         如果你的问题并不满足上述条件，你可以选取另一种 Issue 类型，或者直接前往 [QQ 群](https://docs.hmcl.net/groups.html)/[Discord 服务器](https://discord.gg/jVvC7HfM6U) 获取帮助。
 
-        Before submitting, please confirm:
+        Before starting, please confirm:
 
         * No duplicate issues have already been submitted.
         * The issue is indeed **a bug of HMCL**, not **Minecraft abnormal exit**. If your Minecraft exits abnormally, please go to the [QQ group](https://docs.hmcl.net/groups.html) or [Discord server](https://discord.gg/jVvC7HfM6U) for help.
@@ -26,6 +26,9 @@ body:
     id: check-list
     attributes:
       label: 请确认 | Please Confirm
+      description: |
+        请认真检查并逐项确认以下内容。与实际情况不符的 Issue 可能会被关闭。
+        Please carefully review and confirm each of the following items. Issues that do not match the actual situation may be closed.
       options:
         - label: |
             我已经在 Issues 列表中搜索并确认此问题没有与已有项目重复。
