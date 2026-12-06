@@ -1,7 +1,7 @@
 name: 新功能 | Feature Request
 description: 为 HMCL 提出新功能。| Suggest a new feature or enhancement for HMCL.
 title: "[Feature] "
-labels: enhancement
+labels: [enhancement]
 body:
   - type: checkboxes
     id: check-list

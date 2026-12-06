@@ -2,7 +2,7 @@ name: Bug 反馈 | Bug Report
 description: 
   反馈一个 HMCL 错误。| File a bug report for HMCL.
 title: "[Bug] "
-labels: bug
+labels: [bug]
 body:
   - type: markdown
     attributes:
