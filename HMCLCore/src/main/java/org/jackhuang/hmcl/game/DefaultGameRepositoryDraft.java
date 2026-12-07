@@ -27,9 +27,9 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// Default exclusive [GameRepositoryDraft] implementation.
 ///
 /// Manifest changes are retained in memory until commit. A successful commit writes the final
-/// manifests, staged modpack configurations and primary JARs, applies removals and renames, and
-/// publishes one new immutable snapshot. Missing new-instance roots are created while committing.
-/// Shared library and asset cache writes are outside the rollback boundary. Instances of this class are not thread-safe.
+/// manifests and primary JARs, applies removals and renames, and publishes one new immutable
+/// snapshot. Missing new-instance roots are created while committing. Shared library and asset
+/// cache writes are outside the rollback boundary. Instances of this class are not thread-safe.
 @NotNullByDefault
 public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
@@ -47,9 +47,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
     /// Completed primary JAR sources to copy into instance roots during commit.
     private final Map<GameInstanceID, Path> primaryJarSources = new TreeMap<>();
-
-    /// Modpack configurations to publish with their instances.
-    private final Map<GameInstanceID, ModpackConfiguration<?>> modpackConfigurations = new TreeMap<>();
 
     /// Instance ids whose root directories were absent before this draft first added them.
     private final Set<GameInstanceID> createdIds = new TreeSet<>();
@@ -131,14 +128,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         }
     }
 
-    /// Stages the modpack configuration for an instance present in this draft.
-    public void putModpackConfiguration(GameInstanceID instanceId, ModpackConfiguration<?> configuration) {
-        checkOpen();
-        if (!manifests.containsKey(instanceId))
-            throw new NoSuchGameInstanceException(instanceId);
-        modpackConfigurations.put(instanceId, configuration);
-    }
-
     /// {@inheritDoc}
     @Override
     public void remove(GameInstanceID instanceId) {
@@ -149,7 +138,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
         modifiedIds.remove(instanceId);
         primaryJarSources.remove(instanceId);
-        modpackConfigurations.remove(instanceId);
         removedIds.add(instanceId);
     }
 
@@ -188,9 +176,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         if (primaryJarSource != null) {
             primaryJarSources.put(to, primaryJarSource);
         }
-        @Nullable ModpackConfiguration<?> configuration = modpackConfigurations.remove(from);
-        if (configuration != null)
-            modpackConfigurations.put(to, configuration);
 
         manifests.replaceAll((id, manifest) -> {
             if (!from.equals(manifest.inheritsFrom())) {
@@ -234,7 +219,19 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
     /// {@inheritDoc}
     @Override
     public DefaultGameRepositorySnapshot commit() throws IOException {
+        return commit(null);
+    }
+
+    /// Publishes the given instance's modpack configuration in the same commit as its components.
+    public DefaultGameRepositorySnapshot commit(GameInstanceID instanceId, ModpackConfiguration<?> configuration) throws IOException {
+        return commit(Map.entry(instanceId, configuration));
+    }
+
+    /// Applies the draft and optional modpack configuration before publishing the snapshot.
+    private DefaultGameRepositorySnapshot commit(Map.@Nullable Entry<GameInstanceID, ModpackConfiguration<?>> modpack) throws IOException {
         checkOpen();
+        if (modpack != null && !manifests.containsKey(modpack.getKey()))
+            throw new NoSuchGameInstanceException(modpack.getKey());
         repository.checkActiveDraft(this);
         state = GameRepositoryDraft.State.COMMITTING;
 
@@ -252,7 +249,7 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
             }
             materializeCreatedInstanceRoots();
 
-            if (!removedIds.isEmpty() || !modifiedIds.isEmpty() || !primaryJarSources.isEmpty() || !modpackConfigurations.isEmpty()) {
+            if (!removedIds.isEmpty() || !modifiedIds.isEmpty() || !primaryJarSources.isEmpty() || modpack != null) {
                 Path currentRollbackDirectory = createRollbackDirectory();
                 rollbackDirectory = currentRollbackDirectory;
                 for (GameInstanceID id : removedIds) {
@@ -272,12 +269,12 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
                     }
                     applyJsonFile(id, getManifestTarget(id), manifest, currentRollbackDirectory, appliedFiles);
                 }
-                for (var entry : modpackConfigurations.entrySet()) {
-                    GameInstanceID id = entry.getKey();
+                if (modpack != null) {
+                    GameInstanceID id = modpack.getKey();
                     Path target = committedSnapshot.getInstance(id).getModpackConfigurationFile().toAbsolutePath().normalize();
                     if (Files.exists(target) && !Files.isRegularFile(target))
                         throw new IOException("Modpack configuration is not a regular file: " + target);
-                    applyJsonFile(id, target, entry.getValue(), currentRollbackDirectory, appliedFiles);
+                    applyJsonFile(id, target, modpack.getValue(), currentRollbackDirectory, appliedFiles);
                 }
             }
 

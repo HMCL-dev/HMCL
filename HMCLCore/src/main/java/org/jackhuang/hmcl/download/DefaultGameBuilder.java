@@ -101,22 +101,22 @@ public class DefaultGameBuilder extends GameBuilder {
 
     /// Builds with an optional installation ID for operations that continue after publication.
     public DefaultGameInstance build(TaskExecutionContext context, @Nullable UUID installationId) throws Exception {
-        return build(context, context::checkCancellation, installationId);
+        return build(context, context::checkCancellation, installationId, null);
     }
 
     /// Publishes the instance as the task's result, accepting cancellation until publication begins.
     public DefaultGameInstance buildAsTaskResult(TaskExecutionContext context) throws Exception {
-        return build(context, context::commit, null);
+        return build(context, context::commit, null, null);
     }
 
     /// Publishes the modpack configuration in the same draft as the completed build.
     public DefaultGameInstance buildAsTaskResult(TaskExecutionContext context, ModpackConfiguration<?> configuration) throws Exception {
-        draft.putModpackConfiguration(instanceId, configuration);
-        return buildAsTaskResult(context);
+        return build(context, context::commit, null, configuration);
     }
 
     /// Prepares the manifest and client JAR, then checks cancellation before publishing both.
-    private DefaultGameInstance build(TaskExecutionContext context, Runnable beforePublication, @Nullable UUID installationId) throws Exception {
+    private DefaultGameInstance build(TaskExecutionContext context, Runnable beforePublication, @Nullable UUID installationId,
+                                      @Nullable ModpackConfiguration<?> configuration) throws Exception {
         checkOpen();
         buildStarted = true;
         try (draft) {
@@ -176,7 +176,8 @@ public class DefaultGameBuilder extends GameBuilder {
             draft.put(installationId == null ? published : published.withInstallationId(installationId));
             draft.putPrimaryJar(instanceId, minecraftJar);
             beforePublication.run();
-            DefaultGameInstance instance = draft.commit().getInstance(instanceId);
+            DefaultGameRepositorySnapshot snapshot = configuration == null ? draft.commit() : draft.commit(instanceId, configuration);
+            DefaultGameInstance instance = snapshot.getInstance(instanceId);
             committedManifest = instance.getManifest();
             onInstanceCommitted(instance);
             return instance;
