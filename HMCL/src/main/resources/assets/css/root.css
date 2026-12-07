@@ -1132,7 +1132,7 @@
 
 .mod-info-list-cell:inactive .image-container,
 .mod-info-list-cell:inactive .two-line-list-item {
-    -fx-opacity: 0.5;
+    -fx-opacity: 0.4;
 }
 
 .mod-info-list-cell:inactive .tag {
