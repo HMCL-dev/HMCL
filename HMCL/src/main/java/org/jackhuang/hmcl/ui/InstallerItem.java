@@ -356,6 +356,7 @@ public class InstallerItem extends Control {
             buttonsContainer.getChildren().add(removeButton);
 
             JFXButton installButton = new JFXButton();
+            installButton.setMouseTransparent(true);
             installButton.graphicProperty().bind(Bindings.createObjectBinding(() ->
                             control.resolvedStateProperty.get() instanceof InstallableState ?
                                     SVG.ARROW_FORWARD.createIcon() :

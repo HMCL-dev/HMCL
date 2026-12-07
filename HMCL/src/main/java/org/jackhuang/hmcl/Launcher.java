@@ -63,6 +63,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.DecimalFormat;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -298,6 +299,7 @@ public final class Launcher extends Application {
             if (SystemInfo.CODE_PAGE >= 0) {
                 LOG.info("Code Page: " + SystemInfo.CODE_PAGE);
             }
+            LOG.info("Time Zone: " + ZoneId.systemDefault());
             LOG.info("Java Architecture: " + SystemInfo.CURRENT_ARCH.getDisplayName());
             LOG.info("Java Version: " + System.getProperty("java.version") + ", " + System.getProperty("java.vendor"));
             LOG.info("Java VM Version: " + System.getProperty("java.vm.name") + " (" + System.getProperty("java.vm.info") + "), " + System.getProperty("java.vm.vendor"));
@@ -471,7 +473,7 @@ public final class Launcher extends Application {
         }
     }
 
-    /// Removes the specified Windows shortcut if its recorded local target is missing on an accessible volume.
+    /// Removes the specified Windows shortcut if its recorded local target or icon file is missing on an accessible volume.
     ///
     /// @param shortcut the path to the Shell link file to check
     /// @throws IOException if an I/O error prevents reading or deleting the shortcut
@@ -480,19 +482,29 @@ public final class Launcher extends Application {
             return;
 
         try {
-            @Nullable String storedPath = WindowsShellLink.readLocalTarget(shortcut);
-            if (storedPath == null)
-                return;
-            @Nullable Path target = FileUtils.tryGetPath(storedPath).filter(Path::isAbsolute).orElse(null);
-            if (target == null || !Files.notExists(target) || !Files.isDirectory(target.getRoot()))
+            @Nullable WindowsShellLink link = WindowsShellLink.read(shortcut);
+            if (link == null)
                 return;
 
-            if (Files.deleteIfExists(shortcut)) {
-                LOG.info("Removed stale implicit taskbar shortcut to " + target);
+            @Nullable Path missing = findMissingLocalFile(link.localTarget());
+            if (missing == null) {
+                missing = findMissingLocalFile(link.localIconLocation());
+            }
+            if (missing != null && Files.deleteIfExists(shortcut)) {
+                LOG.info("Removed stale implicit taskbar shortcut referencing missing file " + missing);
             }
         } catch (NoSuchFileException ignored) {
             // The shell creates the shortcut on demand.
         }
+    }
+
+    private static @Nullable Path findMissingLocalFile(@Nullable String storedPath) {
+        if (storedPath == null)
+            return null;
+        @Nullable Path path = FileUtils.tryGetPath(storedPath).filter(Path::isAbsolute).orElse(null);
+        if (path == null || !Files.notExists(path) || !Files.isDirectory(path.getRoot()))
+            return null;
+        return path;
     }
 
     /// Sets JavaFX VM options before the toolkit starts.
