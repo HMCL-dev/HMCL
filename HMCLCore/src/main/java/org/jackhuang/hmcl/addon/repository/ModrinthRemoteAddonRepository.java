@@ -250,19 +250,26 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
 
     /// Looks up Modrinth versions by a set of file SHA-1 hash.
     ///
-    /// @param sha1List the SHA-1 digests of the files
+    /// @param sha1Collection the SHA-1 digests of the files
     /// @return the matching remote versions
     /// @throws IOException if the Modrinth request fails
-    public @Unmodifiable Map<String, RemoteAddon.Version> getRemoteVersionsBySHA1(Collection<String> sha1List) throws IOException {
-        if (sha1List.isEmpty()) return Map.of();
+    public @Unmodifiable Map<String, RemoteAddon.Version> getRemoteVersionsBySHA1(Collection<String> sha1Collection) throws IOException {
+        if (sha1Collection.isEmpty()) return Map.of();
 
         SEMAPHORE.acquireUninterruptibly();
         try {
-            Map<String, ProjectVersion> projectVersions = HttpRequest.POST(PREFIX + "/v2/version_files")
-                    .json(mapOf(pair("algorithm", "sha1"), pair("hashes", new ArrayList<>(new LinkedHashSet<>(sha1List)))))
-                    .retry(3)
-                    .getJson(new TypeToken<>() {
-                    });
+            List<String> sha1List = new ArrayList<>(new LinkedHashSet<>(sha1Collection));
+            Map<String, ProjectVersion> projectVersions = Lang.newHashMap(sha1List.size());
+
+            int index = 0;
+            while (index < sha1List.size()) {
+                var list = sha1List.subList(index, index = Math.min(index + 400, sha1List.size()));
+                projectVersions.putAll(HttpRequest.POST(PREFIX + "/v2/version_files")
+                        .json(mapOf(pair("algorithm", "sha1"), pair("hashes", list)))
+                        .retry(3)
+                        .getJson(new TypeToken<>() {
+                        }));
+            }
 
             if (projectVersions.isEmpty()) {
                 return Map.of();

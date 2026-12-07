@@ -259,21 +259,32 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
 
         SEMAPHORE.acquireUninterruptibly();
         try {
-            Response<FingerprintMatchesResult> response = withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
-                    .json(mapOf(pair("fingerprints", new ArrayList<>(fingerprints.keys()))))
-                    .retry(DEFAULT_RETRY_COUNT)
-                    .getJson(Response.typeOf(FingerprintMatchesResult.class));
-            FingerprintMatchesResult data = response.data();
+            List<Long> fingerprintList = new ArrayList<>(fingerprints.keys());
+            Map<Path, RemoteAddon.Version> result = Lang.newHashMap(fingerprintList.size());
 
-            if (data.exactMatches() == null || data.exactMatches().isEmpty()) {
-                return Map.of();
-            }
+            int index = 0;
+            while (index < fingerprintList.size()) {
+                var list = fingerprintList.subList(index, index = Math.min(index + 400, fingerprintList.size()));
+                Response<FingerprintMatchesResult> response = withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
+                        .json(mapOf(pair("fingerprints", list)))
+                        .retry(DEFAULT_RETRY_COUNT)
+                        .getJson(Response.typeOf(FingerprintMatchesResult.class));
+                FingerprintMatchesResult data = response.data();
 
-            Map<Path, RemoteAddon.Version> result = Lang.newHashMap(data.exactMatches().size());
-            for (FingerprintMatch fingerprintMatch : data.exactMatches()) {
-                var latestFile = fingerprintMatch.file();
-                var version = latestFile.toVersion();
-                fingerprints.get(latestFile.fileFingerprint()).forEach(p -> result.put(p, version));
+                if (data == null || data.exactMatches() == null || data.exactMatches().isEmpty()) {
+                    continue;
+                }
+
+                for (FingerprintMatch fingerprintMatch : data.exactMatches()) {
+                    CurseAddon.LatestFile latestFile = fingerprintMatch.file();
+                    if (latestFile != null) {
+                        try {
+                            var version = latestFile.toVersion();
+                            fingerprints.get(latestFile.fileFingerprint()).forEach(p -> result.putIfAbsent(p, version));
+                        } catch (IllegalStateException ignored) {
+                        }
+                    }
+                }
             }
 
             return Collections.unmodifiableMap(result);
