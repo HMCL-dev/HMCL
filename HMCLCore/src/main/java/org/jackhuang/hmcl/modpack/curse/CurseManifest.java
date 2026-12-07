@@ -28,11 +28,6 @@ public record CurseManifest(@SerializedName("manifestType") String manifestType,
     }
 
     @Override
-    public @Unmodifiable @NotNull List<CurseManifestFile> files() {
-        return files;
-    }
-
-    @Override
     public @NotNull ModpackProvider getProvider() {
         return CurseModpackProvider.INSTANCE;
     }

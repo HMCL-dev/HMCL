@@ -259,7 +259,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
         SEMAPHORE.acquireUninterruptibly();
         try {
             Map<String, ProjectVersion> projectVersions = HttpRequest.POST(PREFIX + "/v2/version_files")
-                    .json(mapOf(pair("algorithm", "sha1"), pair("hashes", new ArrayList<>(sha1List))))
+                    .json(mapOf(pair("algorithm", "sha1"), pair("hashes", new ArrayList<>(new LinkedHashSet<>(sha1List)))))
                     .retry(3)
                     .getJson(new TypeToken<>() {
                     });
@@ -269,8 +269,16 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
             }
 
             Map<String, RemoteAddon.Version> result = Lang.newHashMap(projectVersions.size());
-            projectVersions.forEach((s, projectVersion) ->
-                    projectVersion.toVersion().ifPresent(v -> result.put(s, v)));
+            for (Map.Entry<String, ProjectVersion> entry : projectVersions.entrySet()) {
+                String s = entry.getKey();
+                ProjectVersion projectVersion = entry.getValue();
+                if (projectVersion != null) {
+                    try {
+                        projectVersion.toVersion().ifPresent(v -> result.put(s, v));
+                    } catch (IllegalStateException ignored) {
+                    }
+                }
+            }
             return Collections.unmodifiableMap(result);
         } finally {
             SEMAPHORE.release();

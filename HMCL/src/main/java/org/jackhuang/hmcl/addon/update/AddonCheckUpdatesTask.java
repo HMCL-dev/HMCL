@@ -25,25 +25,26 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
 
     public AddonCheckUpdatesTask(DownloadProvider downloadProvider, String gameVersion, Collection<? extends LocalAddonFile<?>> addons) {
         dependent = Task.supplyAsync(Schedulers.io(), () -> {
-            SimpleMultimap<Path, Pair<LocalAddonFile<?>, AddonUpdateConditions>, List<Pair<LocalAddonFile<?>, AddonUpdateConditions>>> addonsToUpdate
+            SimpleMultimap<Path, AddonUpdateConditions, List<AddonUpdateConditions>> addonsToUpdate
                     = new SimpleMultimap<>(Lang.newHashMap(addons.size()), ArrayList::new);
             for (var addon : addons) {
                 var condition = addon.getTargetVersionRestrictions();
-                if (condition != null) addonsToUpdate.put(addon.getFile(), pair(addon, condition));
+                if (condition != null) addonsToUpdate.put(addon.getFile(), condition);
             }
 
-            EnumMap<RemoteAddon.Source, Map<LocalAddonFile<?>, Pair<AddonUpdateConditions, RemoteAddon.Version>>> result = new EnumMap<>(RemoteAddon.Source.class);
+            EnumMap<RemoteAddon.Source, Map<Path, Pair<AddonUpdateConditions, RemoteAddon.Version>>> result = new EnumMap<>(RemoteAddon.Source.class);
             for (RemoteAddon.Source source : RemoteAddon.Source.values()) {
-                Map<LocalAddonFile<?>, Pair<AddonUpdateConditions, RemoteAddon.Version>> remoteVersions = new HashMap<>();
+                Map<Path, Pair<AddonUpdateConditions, RemoteAddon.Version>> remoteVersions = new HashMap<>();
 
                 if (source.getRepository().isAvailable()) {
                     try {
                         var fetched = source.getRepository().getRemoteVersionsByLocalFiles(addonsToUpdate.keys());
                         for (var entry : fetched.entrySet()) {
-                            addonsToUpdate.get(entry.getKey()).forEach(addonAndCondition ->
-                                    remoteVersions.put(addonAndCondition.key(), pair(addonAndCondition.value(), entry.getValue())));
+                            Path path = entry.getKey();
+                            addonsToUpdate.get(path).forEach(addonAndCondition ->
+                                    remoteVersions.put(path, pair(addonAndCondition, entry.getValue())));
                         }
-                    } catch (IOException e) {
+                    } catch (Exception e) {
                         LOG.warning("Failed to get remote file from " + source.getFancyName(), e);
                     }
                 }
@@ -60,7 +61,8 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
                         AddonUpdate update = null;
                         AddonUpdate updateRelease = null;
                         try {
-                            var conditionsAndVersion = result.get(source).get(addon);
+                            Pair<AddonUpdateConditions, RemoteAddon.Version> conditionsAndVersion
+                                    = result.get(source).get(addon.getFile());
                             if (conditionsAndVersion == null) continue;
                             var u = checkAddonUpdates(addon, downloadProvider, gameVersion, source, conditionsAndVersion.key(), conditionsAndVersion.value());
                             if (u != null) {

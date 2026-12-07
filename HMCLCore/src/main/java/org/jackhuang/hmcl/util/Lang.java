@@ -27,11 +27,11 @@ public final class Lang {
         return (int) Math.ceil(expectedSize / 0.75D);
     }
 
-    public static <K, V> Map<K, V> newHashMap(int expectedSize) {
+    public static <K, V> HashMap<K, V> newHashMap(int expectedSize) {
         return new HashMap<>(capacity(expectedSize));
     }
 
-    public static <K, V> Map<K, V> newLinkedHashMap(int expectedSize) {
+    public static <K, V> LinkedHashMap<K, V> newLinkedHashMap(int expectedSize) {
         return new LinkedHashMap<>(capacity(expectedSize));
     }
 

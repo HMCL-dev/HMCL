@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.modpack.*;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.SimpleMultimap;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
@@ -84,7 +85,7 @@ public final class ModrinthModpackProvider implements ModpackProvider {
         for (var file : manifest.files()) {
             if (file.optional() && !file.addonQueried()) {
                 String sha1 = file.hashes().get("sha1");
-                if (sha1 != null) filesToFetch.put(sha1.toLowerCase(Locale.ROOT), file);
+                if (DigestUtils.isSha1Digest(sha1)) filesToFetch.put(sha1.toLowerCase(Locale.ROOT), file);
             }
         }
 

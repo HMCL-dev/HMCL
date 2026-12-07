@@ -1012,7 +1012,7 @@ public abstract class Task<T> {
     /**
      * Returns a new Task that is completed when all of the given Tasks
      * complete. If no Tasks are provided, returns a Task completed with
-     * the value {@code null}.
+     * an empty list.
      *
      * @param tasks the Tasks
      * @param failOnError whether to fail the returned Task if some of the given tasks complete exceptionally
@@ -1026,6 +1026,7 @@ public abstract class Task<T> {
 
             @Override
             public void execute() {
+                if (!failOnError) setException(null);
                 setResult(tasks.stream().map(Task::getResult).collect(Collectors.toList()));
             }
 

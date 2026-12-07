@@ -164,7 +164,7 @@ public class ModrinthModpackExportTask extends Task<Void> {
 
             long current = 0;
             for (Map.Entry<Path, String> entry : filesToProcess.entrySet()) {
-                updateProgress(0.2 + 0.3 * ++current / paths.size());
+                updateProgress(0.2 + 0.3 * ++current / filesToProcess.size());
 
                 Path file = entry.getKey();
                 String relativePath = entry.getValue();

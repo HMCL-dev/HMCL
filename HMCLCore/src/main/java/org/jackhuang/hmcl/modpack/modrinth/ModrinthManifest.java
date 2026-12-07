@@ -14,6 +14,7 @@ import org.jackhuang.hmcl.util.gson.TolerableValidationException;
 import org.jackhuang.hmcl.util.gson.Validation;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -31,12 +32,17 @@ import java.util.Objects;
 /// @param dependencies  Dependency versions such as `minecraft` and loaders.
 @NotNullByDefault
 public record ModrinthManifest(String game, int formatVersion, String versionId, String name, @Nullable String summary,
-                               List<File> files,
+                               @Unmodifiable List<File> files,
                                Map<String, String> dependencies)
         implements ModpackManifest, ModpackManifest.SupportOptional, Validation {
 
+    public ModrinthManifest {
+        if (summary == null) summary = "";
+    }
+
     public String summary() {
-        return summary != null ? summary : "";
+        if (summary == null) throw new AssertionError();
+        return summary;
     }
 
     /// Returns a copy with a different file list.
