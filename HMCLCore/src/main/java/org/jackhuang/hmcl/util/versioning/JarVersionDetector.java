@@ -113,9 +113,8 @@ final class JarVersionDetector {
             for (int i = 1; i < reader.getItemCount(); ) {
                 int offset = reader.getItem(i);
                 int tag = reader.readByte(offset - 1);
-                // CONSTANT_Long (5) and CONSTANT_Double (6) occupy two constant pool slots.
-                i += (tag == 5 || tag == 6) ? 2 : 1;
-                if (tag != 8) // CONSTANT_String
+                i += (tag == ASMUtils.CONSTANT_LONG_TAG || tag == ASMUtils.CONSTANT_DOUBLE_TAG) ? 2 : 1;
+                if (tag != ASMUtils.CONSTANT_STRING_TAG)
                     continue;
                 @Nullable String value = reader.readUTF8(offset, buffer);
                 if (value == null)

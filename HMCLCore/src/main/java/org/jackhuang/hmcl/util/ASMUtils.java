@@ -12,6 +12,57 @@ import java.lang.invoke.MethodType;
 /// Utilities for reading class files with ASM.
 @NotNullByDefault
 public final class ASMUtils {
+    /// The tag value of CONSTANT\_Class\_info JVMS structures.
+    public static final int CONSTANT_CLASS_TAG = 7;
+
+    /// The tag value of CONSTANT\_Fieldref\_info JVMS structures.
+    public static final int CONSTANT_FIELDREF_TAG = 9;
+
+    /// The tag value of CONSTANT\_Methodref\_info JVMS structures.
+    public static final int CONSTANT_METHODREF_TAG = 10;
+
+    /// The tag value of CONSTANT\_InterfaceMethodref\_info JVMS structures.
+    public static final int CONSTANT_INTERFACE_METHODREF_TAG = 11;
+
+    /// The tag value of CONSTANT\_String\_info JVMS structures.
+    public static final int CONSTANT_STRING_TAG = 8;
+
+    /// The tag value of CONSTANT\_Integer\_info JVMS structures.
+    public static final int CONSTANT_INTEGER_TAG = 3;
+
+    /// The tag value of CONSTANT\_Float\_info JVMS structures.
+    public static final int CONSTANT_FLOAT_TAG = 4;
+
+    /// The tag value of CONSTANT\_Long\_info JVMS structures.
+    public static final int CONSTANT_LONG_TAG = 5;
+
+    /// The tag value of CONSTANT\_Double\_info JVMS structures.
+    public static final int CONSTANT_DOUBLE_TAG = 6;
+
+    /// The tag value of CONSTANT\_NameAndType\_info JVMS structures.
+    public static final int CONSTANT_NAME_AND_TYPE_TAG = 12;
+
+    /// The tag value of CONSTANT\_Utf8\_info JVMS structures.
+    public static final int CONSTANT_UTF8_TAG = 1;
+
+    /// The tag value of CONSTANT\_MethodHandle\_info JVMS structures.
+    public static final int CONSTANT_METHOD_HANDLE_TAG = 15;
+
+    /// The tag value of CONSTANT\_MethodType\_info JVMS structures.
+    public static final int CONSTANT_METHOD_TYPE_TAG = 16;
+
+    /// The tag value of CONSTANT\_Dynamic\_info JVMS structures.
+    public static final int CONSTANT_DYNAMIC_TAG = 17;
+
+    /// The tag value of CONSTANT\_InvokeDynamic\_info JVMS structures.
+    public static final int CONSTANT_INVOKE_DYNAMIC_TAG = 18;
+
+    /// The tag value of CONSTANT\_Module\_info JVMS structures.
+    public static final int CONSTANT_MODULE_TAG = 19;
+
+    /// The tag value of CONSTANT\_Package\_info JVMS structures.
+    public static final int CONSTANT_PACKAGE_TAG = 20;
+
     /// The ASM constructor that accepts the version-check flag.
     private static final MethodHandle CLASS_READER_CONSTRUCTOR;
 
