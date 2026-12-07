@@ -1007,6 +1007,18 @@ final class TaskExecutionContextTest {
         }
     }
 
+    /// A synchronous executor throwing after running a child cannot overwrite the child's outcome.
+    @Test
+    void keepsCompletedChildResultAfterDispatchThrows() throws Exception {
+        Executor executor = command -> {
+            command.run();
+            throw new RejectedExecutionException("Already ran");
+        };
+        Task<Integer> child = Task.supplyAsync(executor, () -> 42);
+        assertEquals(42, task(context -> context.run(child)).run());
+        assertEquals(42, child.resultNow());
+    }
+
     /// Recovery runs on the current executor after the executor for a leaf or callback rejects its work.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

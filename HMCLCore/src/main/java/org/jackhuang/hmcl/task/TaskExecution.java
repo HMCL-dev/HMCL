@@ -272,8 +272,10 @@ final class TaskExecution {
             root.binding().setWork(work);
             work.submit();
         } catch (Throwable failure) {
-            finishTask(root, null, null, failure);
-            notifyExecutionFinished(root);
+            if (root.getState() == Task.State.READY) {
+                finishTask(root, null, null, failure);
+                notifyExecutionFinished(root);
+            }
             throw failure;
         }
     }
@@ -475,9 +477,11 @@ final class TaskExecution {
 
         /// Runs on the current worker when possible, otherwise submits and waits.
         private void runReady(boolean propagateWaitInterruption) throws Exception {
-            if (executor != currentExecutor() || (executor instanceof UnboundedExecutorService
-                    || executor == Schedulers.tasks()) && atInlineLimit()) {
-                submit(null).await(propagateWaitInterruption);
+            boolean sameExecutor = executor == currentExecutor();
+            boolean stackHandoff = sameExecutor && (executor instanceof UnboundedExecutorService
+                    || executor == Schedulers.tasks()) && atInlineLimit();
+            if (!sameExecutor || stackHandoff) {
+                submit(null, !stackHandoff).await(propagateWaitInterruption);
                 return;
             }
             @Nullable Work<?> current = CURRENT_WORK.get();
@@ -486,7 +490,7 @@ final class TaskExecution {
                 execute();
             } else {
                 // A root entered from another tree or directly on JavaFX needs its own helping index.
-                Work<?> inline = newWork(null);
+                Work<?> inline = newWork(null, true);
                 task.binding().setWork(inline);
                 inline.runInContext(false);
                 inline.completedOutcome();
@@ -494,16 +498,16 @@ final class TaskExecution {
         }
 
         /// Creates a submission that publishes its outcome on the task.
-        private Work<@Nullable Void> newWork(@Nullable BatchWindow window) {
+        private Work<@Nullable Void> newWork(@Nullable BatchWindow window, boolean allowHelping) {
             return new Work<>(executor, () -> {
                 execute();
                 return null;
-            }, window);
+            }, window, allowHelping);
         }
 
         /// Submits the prepared task and publishes any rejection to its waiters.
-        private Work<?> submit(@Nullable BatchWindow window) {
-            Work<?> work = newWork(window);
+        private Work<?> submit(@Nullable BatchWindow window, boolean allowHelping) {
+            Work<?> work = newWork(window, allowHelping);
             Binding binding = task.binding();
             binding.enter();
             try {
@@ -511,8 +515,10 @@ final class TaskExecution {
                 binding.setWork(work);
                 work.submit();
             } catch (Throwable failure) {
-                fail(failure);
-                work.reject(failure);
+                if (task.getState() == Task.State.READY) {
+                    fail(failure);
+                    work.reject(failure);
+                }
             } finally {
                 binding.leave();
             }
@@ -555,7 +561,11 @@ final class TaskExecution {
         private R invokeBody() throws Exception {
             checkCancellation();
             if (task.getSignificance().shouldLog()) {
-                LOG.trace("Executing task: " + task.displayName());
+                try {
+                    LOG.trace("Executing task: " + task.displayName());
+                } catch (Throwable failure) {
+                    LOG.warning("Failed to log task start", failure);
+                }
                 checkCancellation();
             }
             task.markRunning();
@@ -696,7 +706,7 @@ final class TaskExecution {
                         throw new IllegalStateException("Duplicate task in batch");
                     submissions.put(child, null);
                     if (child.tryMarkReadyAsChild(parent, false))
-                        submissions.put(child, prepare(child, executor, stageScope).submit(window));
+                        submissions.put(child, prepare(child, executor, stageScope).submit(window, true));
                     admitted.add(child);
                 } catch (Throwable e) {
                     failure = batchFailure(failure, e);
@@ -825,7 +835,7 @@ final class TaskExecution {
                     WAIT_LOCK.unlock();
                 }
                 if (next != null)
-                    next.runInContext(false);
+                    next.runWhileWaiting();
             }
         }
 
@@ -870,10 +880,7 @@ final class TaskExecution {
                 } else {
                     WAIT_LOCK.unlock();
                     try {
-                        // Keep an interrupt already pending on the observer out of the helped work.
-                        if (Thread.interrupted())
-                            interrupted = true;
-                        next.runInContext(false);
+                        next.runWhileWaiting();
                     } finally {
                         if (Thread.interrupted())
                             interrupted = true;
@@ -971,17 +978,14 @@ final class TaskExecution {
 
         /// Creates a submission for the given executor.
         Work(Executor executor, Callable<T> action) {
-            this(executor, action, null);
+            this(executor, action, null, true);
         }
 
         /// Creates a submission and associates it with its batch window, when present.
-        Work(Executor executor, Callable<T> action, @Nullable BatchWindow window) {
+        Work(Executor executor, Callable<T> action, @Nullable BatchWindow window, boolean allowHelping) {
             super(action);
             this.executor = executor;
-            // At the inline limit the task pool compensates the waiting worker. Leave this
-            // submission to the new worker so it cannot be taken back on the original stack.
-            this.canBeHelped = !(executor instanceof UnboundedExecutorService)
-                    && !(executor == Schedulers.tasks() && ForkJoinTask.getPool() == executor && atInlineLimit());
+            this.canBeHelped = allowHelping && !(executor instanceof UnboundedExecutorService);
             this.window = window;
             this.changed = window == null ? null : window.changed;
             @Nullable Work<?> current = CURRENT_WORK.get();
@@ -1113,50 +1117,62 @@ final class TaskExecution {
             @Nullable Executor current = currentExecutor();
             boolean interrupted = false;
             boolean stackHandoff = !canBeHelped && current == executor && ForkJoinTask.getPool() == executor;
-            if (stackHandoff || current instanceof UnboundedExecutorService || current == null) {
+            try {
+                if (stackHandoff || current instanceof UnboundedExecutorService || current == null) {
+                    while (!isDone()) {
+                        try {
+                            ForkJoinPool.managedBlock(this);
+                        } catch (InterruptedException e) {
+                            interrupted = true;
+                        } catch (RejectedExecutionException saturated) {
+                            // A pool at its compensation limit cannot supply a fresh stack.
+                            if (stackHandoff) {
+                                runWhileWaiting();
+                                interrupted |= Thread.interrupted();
+                            }
+                            break;
+                        }
+                    }
+                }
                 while (!isDone()) {
+                    @Nullable Work<?> next = null;
+                    WAIT_LOCK.lock();
                     try {
-                        ForkJoinPool.managedBlock(this);
+                        if (isDone())
+                            break;
+                        next = window == null ? availableFor(current, true) : window.availableFor(current, true);
+                        if (next == null) {
+                            if (changed == null)
+                                changed = WAIT_LOCK.newCondition();
+                            if (!isDone())
+                                changed.await();
+                        }
                     } catch (InterruptedException e) {
                         interrupted = true;
-                    } catch (RejectedExecutionException saturated) {
-                        // A pool at its compensation limit cannot supply a fresh stack.
-                        if (stackHandoff)
-                            runInContext(false);
-                        break;
+                    } finally {
+                        WAIT_LOCK.unlock();
+                    }
+                    if (next != null) {
+                        next.runWhileWaiting();
+                        interrupted |= Thread.interrupted();
                     }
                 }
+            } finally {
+                if (interrupted)
+                    Thread.currentThread().interrupt();
             }
-            while (!isDone()) {
-                @Nullable Work<?> next = null;
-                WAIT_LOCK.lock();
-                try {
-                    if (isDone())
-                        break;
-                    next = window == null ? availableFor(current, true) : window.availableFor(current, true);
-                    if (next == null) {
-                        if (changed == null)
-                            changed = WAIT_LOCK.newCondition();
-                        if (!isDone())
-                            changed.await();
-                    }
-                } catch (InterruptedException e) {
-                    interrupted = true;
-                } finally {
-                    WAIT_LOCK.unlock();
-                }
-                if (next != null) {
-                    if (Thread.interrupted())
-                        interrupted = true;
-                    next.runInContext(false);
-                    if (Thread.interrupted())
-                        interrupted = true;
-                }
-            }
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-                if (propagateWaitInterruption)
-                    throw new InterruptedException();
+            if (interrupted && propagateWaitInterruption)
+                throw new InterruptedException();
+        }
+
+        /// Keeps a waiter's pending interrupt out of the work it helps, then restores it.
+        private void runWhileWaiting() {
+            boolean interrupted = Thread.interrupted();
+            try {
+                runInContext(false);
+            } finally {
+                if (interrupted)
+                    Thread.currentThread().interrupt();
             }
         }
 

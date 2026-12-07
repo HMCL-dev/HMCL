@@ -25,12 +25,10 @@ import static org.junit.jupiter.api.Assertions.*;
 final class TaskSharedWaitTest {
     /// The first caller and later observers get the same published result if a display name fails to render.
     @Test
-    void completionLoggingPreservesSharedOutcome() throws Exception {
-        Task<Integer> task = Task.completed(42);
+    void traceLoggingPreservesSharedOutcome() throws Exception {
+        Task<Integer> task = Task.completed(42).setSignificance(TaskSignificance.MODERATE);
         task.setName(() -> {
-            if (task.getState() == Task.State.SUCCEEDED)
-                throw new IllegalStateException("Cannot render completed task");
-            return "shared";
+            throw new IllegalStateException("Cannot render task name");
         });
         assertEquals(42, task.run());
         assertEquals(42, task.run());
