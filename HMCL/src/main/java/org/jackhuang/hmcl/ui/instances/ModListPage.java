@@ -756,6 +756,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             imageContainer.setImage(GameInstanceIconType.COMMAND.getIcon());
 
             FXUtils.installFastTooltip(restoreButton, i18n("mods.restore"));
+            FXUtils.installFastTooltip(revealButton, i18n("reveal.in_file_manager"));
 
             // free up space when not visible
             restoreButton.managedProperty().bind(restoreButton.visibleProperty());
