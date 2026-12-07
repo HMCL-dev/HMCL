@@ -80,11 +80,6 @@ public final class HMCLLocalizedDownloadListPage extends DownloadListPage {
         public final StringProperty downloadSource = new SimpleStringProperty();
 
         @Override
-        public boolean isAvailable() {
-            return true;
-        }
-
-        @Override
         protected RemoteAddonRepository getBackedRemoteModRepository() {
             if ("addon.modrinth".equals(downloadSource.get())) {
                 return ModrinthRemoteAddonRepository.getInstance();
