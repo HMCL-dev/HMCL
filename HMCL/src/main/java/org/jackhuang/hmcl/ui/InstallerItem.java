@@ -355,21 +355,26 @@ public class InstallerItem extends Control {
             });
             buttonsContainer.getChildren().add(removeButton);
 
-            Label installIcon = new Label();
-            installIcon.setMouseTransparent(true);
-            installIcon.graphicProperty().bind(Bindings.createObjectBinding(() ->
-                            control.resolvedStateProperty.get() instanceof InstallableState ?
-                                    SVG.ARROW_FORWARD.createIcon() :
-                                    SVG.UPDATE.createIcon(),
-                    control.resolvedStateProperty
-            ));
-            installIcon.getStyleClass().add("toggle-icon4");
-            installIcon.visibleProperty().bind(Bindings.createBooleanBinding(
-                    control::canInstall, control.resolvedStateProperty, control.onInstall));
-            installIcon.managedProperty().bind(installIcon.visibleProperty());
-            buttonsContainer.getChildren().add(installIcon);
+            SVGContainer installIcon = new SVGContainer();
+            FXUtils.onChangeAndOperate(control.resolvedStateProperty, state ->
+                    installIcon.setIcon(state instanceof InstallableState ? SVG.ARROW_FORWARD : SVG.UPDATE));
 
-            FXUtils.onChangeAndOperate(installIcon.visibleProperty(), clickable -> {
+            JFXButton installButton = new JFXButton();
+            // Let mouse events pass through to the enclosing row/card while keeping the button focusable for keyboard activation.
+            installButton.setMouseTransparent(true);
+            installButton.setGraphic(installIcon);
+            installButton.getStyleClass().add("toggle-icon4");
+            installButton.visibleProperty().bind(Bindings.createBooleanBinding(
+                    control::canInstall, control.resolvedStateProperty, control.onInstall));
+            installButton.managedProperty().bind(installButton.visibleProperty());
+            installButton.setOnAction(e -> {
+                @Nullable Runnable onInstall = control.getOnInstall();
+                if (onInstall != null && control.canInstall())
+                    onInstall.run();
+            });
+            buttonsContainer.getChildren().add(installButton);
+
+            FXUtils.onChangeAndOperate(installButton.visibleProperty(), clickable -> {
                 if (clickable) {
                     container.setOnMouseClicked(control::handleInstallClick);
                     pane.setCursor(Cursor.HAND);
