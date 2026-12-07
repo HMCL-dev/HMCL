@@ -37,7 +37,7 @@ public final class WindowsHardwareDetector extends HardwareDetector {
     /// An absolute drive path, including the wildcard drive used by automatic management.
     private static final Pattern PAGE_FILE_PATH = Pattern.compile("(?i)^[a-z?]:\\\\[^\\r\\n]+$");
 
-    /// Returns the Windows name and version, correcting Windows 11 names and including the display release when available.
+    /// Returns the Windows name and version, correcting Windows 11 and legacy Windows names and including the display release when available.
     @Override
     public OperatingSystemInfo detectOperatingSystemInfo() {
         if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS)
@@ -48,13 +48,40 @@ public final class WindowsHardwareDetector extends HardwareDetector {
         // Older Java releases identify Windows 11 as Windows 10.
         if (systemName.equals("Windows 10") && version.isAtLeast(OSVersion.WINDOWS_11))
             systemName = "Windows 11";
+        // https://github.com/HMCL-dev/HMCL/issues/7399
+        else if (systemName.startsWith("Windows NT") && version instanceof OSVersion.Windows winVer) {
+            @Nullable BasicWinReg reg = BasicWinReg.getInstance();
+            @Nullable String productType = reg != null
+                    ? reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\ProductOptions", "ProductType")
+                    : null;
+            if (winVer.major() == 5) {
+                switch (winVer.minor()) {
+                    case 0 -> systemName = "Windows 2000";
+                    case 1 -> systemName = "Windows XP";
+                    case 2 -> {
+                        if (productType != null)
+                            systemName = "WinNT".equalsIgnoreCase(productType)
+                                    ? "Windows XP"
+                                    : "Windows Server 2003";
+                    }
+                }
+            } else if (winVer.major() == 6) {
+                boolean isServer = "ServerNT".equalsIgnoreCase(productType) || "LanmanNT".equalsIgnoreCase(productType);
+                switch (winVer.minor()) {
+                    case 0 -> systemName = isServer ? "Windows Server 2008" : "Windows Vista";
+                    case 1 -> systemName = isServer ? "Windows Server 2008 R2" : "Windows 7";
+                    case 2 -> systemName = isServer ? "Windows Server 2012" : "Windows 8";
+                    case 3 -> systemName = isServer ? "Windows Server 2012 R2" : "Windows 8.1";
+                }
+            }
+        }
 
-        @Nullable WinReg reg = WinReg.INSTANCE;
+        @Nullable BasicWinReg reg = BasicWinReg.getInstance();
         if (version.isAtLeast(OSVersion.WINDOWS_10) && reg != null) {
-            @Nullable Object displayVersion = reg.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            @Nullable String displayVersion = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
                     "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "DisplayVersion");
-            if (displayVersion instanceof String displayVersionStr && displayVersionStr.matches("[0-9]{2}H[0-9]"))
-                systemName += " " + displayVersionStr;
+            if (displayVersion != null && displayVersion.matches("[0-9]{2}H[0-9]"))
+                systemName += " " + displayVersion;
         }
         return new OperatingSystemInfo(systemName, systemName + ' ' + version.getVersion());
     }
@@ -62,36 +89,34 @@ public final class WindowsHardwareDetector extends HardwareDetector {
     /// Detects Windows processors, using the default detector when native information is unavailable.
     @Override
     public @Unmodifiable List<CentralProcessor> detectCentralProcessors() {
-        @Unmodifiable List<CentralProcessor> processors = SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7) ? WindowsCPUDetector.detect() : List.of();
+        @Unmodifiable List<CentralProcessor> processors = WindowsCPUDetector.detect();
         return processors.isEmpty() ? super.detectCentralProcessors() : processors;
     }
 
     /// Returns an immutable graphics card list, empty if detection is unsupported or fails.
     @Override
     public @Unmodifiable List<GraphicsCard> detectGraphicsCards() {
-        if (!SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7))
-            return List.of();
         return WindowsGPUDetector.detect();
     }
 
-    /// Reads `SystemProductName` from `HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS` using JNA.
+    /// Reads the system product name from the Windows BIOS registry key.
     ///
     /// Applies the shared hardware model name cleaning and placeholder filtering to produce a simple device identity.
-    /// Returns `null` outside Windows, when native access is disabled or unavailable, or if the value
+    /// Returns `null` outside Windows, when registry access is unavailable, or if the value
     /// is missing, not a string, invalid, or cannot be read.
     @Override
     public @Nullable DeviceInfo detectDeviceInfo() {
-        if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS || !NativeUtils.USE_JNA)
+        if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS)
             return null;
 
         try {
-            @Nullable WinReg registry = WinReg.INSTANCE;
+            @Nullable BasicWinReg registry = BasicWinReg.getInstance();
             if (registry == null)
                 return null;
 
-            @Nullable Object value = registry.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            @Nullable String value = registry.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
                     "HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemProductName");
-            @Nullable String name = value instanceof String string ? cleanDeviceName(string) : null;
+            @Nullable String name = value == null ? null : cleanDeviceName(value);
             return name == null ? null : new DeviceInfo.Simple(name);
         } catch (RuntimeException | LinkageError e) {
             LOG.warning("Failed to detect device name", e);
@@ -151,15 +176,12 @@ public final class WindowsHardwareDetector extends HardwareDetector {
     /// @see <a href="https://learn.microsoft.com/windows/win32/cimwin32prov/win32-pagefilesetting">Win32_PageFileSetting and its PagingFiles registry mapping</a>
     @Override
     public PageFileConfiguration getPageFileConfiguration() {
-        if (!NativeUtils.USE_JNA)
-            return PageFileConfiguration.UNKNOWN;
-
         try {
             @Nullable WinReg registry = WinReg.INSTANCE;
             if (registry == null)
                 return PageFileConfiguration.UNKNOWN;
 
-            @Nullable Object value = registry.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+            @Nullable Object value = registry.queryValue(WinRegRoot.HKEY_LOCAL_MACHINE,
                     "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management", "PagingFiles");
             return value instanceof String[] entries ? parsePageFileConfiguration(entries) : PageFileConfiguration.UNKNOWN;
         } catch (RuntimeException | LinkageError e) {

@@ -238,8 +238,9 @@
     -fx-fill: -monet-on-surface;
 }
 
-.class-title Rectangle {
-    -fx-fill: -monet-on-surface-variant;
+.class-title > VBox {
+    -fx-border-color: -monet-on-surface-variant;
+    -fx-border-width: 0 0 1 0;
 }
 
 .advanced-list-box-item {
@@ -2127,6 +2128,16 @@
     -fx-text-fill: -monet-on-surface;
 }
 
+.date-picker-popup .year-spinner .spinner-label {
+    -fx-font-weight: bold;
+    -fx-font-size: 14px;
+}
+
+.date-picker-popup .date-spinner .spinner-label {
+    -fx-font-weight: bold;
+    -fx-font-size: 32px;
+}
+
 .date-picker-popup .month-year-pane,
 .date-picker-popup .content {
     -fx-background-color: transparent;
@@ -2142,12 +2153,19 @@
     -fx-text-fill: -monet-on-surface;
 }
 
+.date-picker-popup .content .spinner-label {
+    -fx-font-weight: bold;
+    -fx-font-size: 13px;
+}
+
 .date-picker-popup .data-picker-list-cell:selected {
     -fx-background-color: -monet-secondary-container;
 }
 
 .date-picker-popup .date-cell {
     -fx-text-fill: -monet-on-surface;
+    -fx-font-weight: bold;
+    -fx-font-size: 12px;
 }
 
 .date-picker-popup .day-cell {
@@ -2184,4 +2202,5 @@
 
 .date-picker-popup .title {
     -fx-text-fill: -monet-on-surface-variant;
+    -fx-font-size: 12px;
 }

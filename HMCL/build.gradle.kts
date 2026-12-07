@@ -2,6 +2,7 @@ import org.jackhuang.hmcl.gradle.addon.FormatJsonFile
 import org.jackhuang.hmcl.gradle.addon.UpdateAddonProjectInfos
 import org.jackhuang.hmcl.gradle.ci.GitHubActionUtils
 import org.jackhuang.hmcl.gradle.ci.JenkinsUtils
+import org.jackhuang.hmcl.gradle.download.DownloadDependencyFile
 import org.jackhuang.hmcl.gradle.l10n.*
 import org.jackhuang.hmcl.gradle.pack.CreateDeb
 import org.jackhuang.hmcl.gradle.pack.ReleaseType
@@ -19,6 +20,7 @@ plugins {
 }
 
 val projectConfig = PropertiesUtils.load(providers.fileContents(rootProject.layout.projectDirectory.file("config/project.properties")))
+val minimumJavaVersion = projectConfig.getProperty("minimumJavaVersion").toInt()
 
 val isOfficial = JenkinsUtils.IS_ON_CI || GitHubActionUtils.IS_ON_OFFICIAL_REPO
 
@@ -50,6 +52,20 @@ if (buildNumber != null) {
 
 val embedResources = configurations.register("embedResources")
 
+val authlibInjectorVersion = "1.2.8"
+val authlibInjectorBuildNumber = 56
+val authlibInjectorSha256 = "9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10"
+val downloadAuthlibInjector = tasks.register<DownloadDependencyFile>("downloadAuthlibInjector") {
+    sha256.set(authlibInjectorSha256)
+
+    val fileName = "authlib-injector-$authlibInjectorVersion.jar"
+    cachePath.set("authlib-injector/$fileName")
+    setRegionalUrls(
+        "https://github.com/yushijinhun/authlib-injector/releases/download/v$authlibInjectorVersion/$fileName",
+        "https://bmclapi2.bangbang93.com/mirrors/authlib-injector/artifact/$authlibInjectorBuildNumber/$fileName",
+    )
+}
+
 dependencies {
     implementation(project(":HMCLCore"))
     implementation(project(":HMCLBoot"))
@@ -67,13 +83,12 @@ dependencies {
         implementation(libs.hmclauncher)
     }
 
-    embedResources(libs.authlib.injector)
     embedResources(libs.lwjgl.unsafe.agent)
 }
 
 tasks.withType<JavaCompile> {
-    sourceCompatibility = "17"
-    targetCompatibility = "17"
+    sourceCompatibility = minimumJavaVersion.toString()
+    targetCompatibility = minimumJavaVersion.toString()
 }
 
 tasks.checkstyleMain {
@@ -85,6 +100,7 @@ val addOpens = listOf(
     "java.base/java.lang",
     "java.base/java.lang.reflect",
     "java.base/jdk.internal.loader",
+    "java.prefs/java.util.prefs",
     "javafx.base/com.sun.javafx.binding",
     "javafx.base/com.sun.javafx.event",
     "javafx.base/com.sun.javafx.runtime",
@@ -113,12 +129,13 @@ val createPropertiesFile = tasks.register<WriteProperties>("createPropertiesFile
     encoding = "UTF-8"
 
     property("hmcl.version", project.version.toString())
+    property("hmcl.java.version.minimum", minimumJavaVersion)
     property("hmcl.add-opens", addOpens.joinToString(" "))
     providers.environmentVariable("GITHUB_SHA").orNull?.let { property("hmcl.version.hash", it) }
     property("hmcl.version.type", versionType)
     property("hmcl.microsoft.auth.id", microsoftAuthId)
     property("hmcl.curseforge.apikey", curseForgeApiKey)
-    property("hmcl.authlib-injector.version", libs.authlib.injector.get().version!!)
+    property("hmcl.authlib-injector.version", authlibInjectorVersion)
     property("hmcl.lwjgl-unsafe-agent.version", libs.lwjgl.unsafe.agent.get().version!!)
     property("hmcl.official", providers.of(OfficialBuildValueSource::class) {
         parameters.publicKeyFile.set(layout.projectDirectory.file("src/main/resources/assets/hmcl_signature_publickey.der"))
@@ -200,6 +217,7 @@ tasks.processResources {
 
     into("assets/") {
         from(createPropertiesFile.flatMap { it.destinationFile })
+        from(downloadAuthlibInjector.flatMap { it.outputFile })
         from(embedResources)
     }
 
