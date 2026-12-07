@@ -12,11 +12,11 @@ import javafx.css.PseudoClass;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Cursor;
-import javafx.scene.Node;
 import javafx.scene.control.Control;
 import javafx.scene.control.Label;
 import javafx.scene.control.Skin;
 import javafx.scene.control.SkinBase;
+import javafx.scene.Node;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
@@ -355,21 +355,21 @@ public class InstallerItem extends Control {
             });
             buttonsContainer.getChildren().add(removeButton);
 
-            SVGContainer installIcon = new SVGContainer();
-            FXUtils.onChangeAndOperate(control.resolvedStateProperty, state ->
-                    installIcon.setIcon(state instanceof InstallableState ? SVG.ARROW_FORWARD : SVG.UPDATE));
-
             JFXButton installButton = new JFXButton();
-            // Let mouse events pass through to the enclosing row/card while keeping the button focusable for keyboard activation.
             installButton.setMouseTransparent(true);
-            installButton.setGraphic(installIcon);
+            installButton.graphicProperty().bind(Bindings.createObjectBinding(() ->
+                            control.resolvedStateProperty.get() instanceof InstallableState ?
+                                    SVG.ARROW_FORWARD.createIcon() :
+                                    SVG.UPDATE.createIcon(),
+                    control.resolvedStateProperty
+            ));
             installButton.getStyleClass().add("toggle-icon4");
             installButton.visibleProperty().bind(Bindings.createBooleanBinding(
                     control::canInstall, control.resolvedStateProperty, control.onInstall));
             installButton.managedProperty().bind(installButton.visibleProperty());
             installButton.setOnAction(e -> {
-                @Nullable Runnable onInstall = control.getOnInstall();
-                if (onInstall != null && control.canInstall())
+                Runnable onInstall = control.getOnInstall();
+                if (onInstall != null)
                     onInstall.run();
             });
             buttonsContainer.getChildren().add(installButton);
