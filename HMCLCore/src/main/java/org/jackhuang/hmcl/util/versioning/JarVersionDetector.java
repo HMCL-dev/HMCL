@@ -180,7 +180,7 @@ final class JarVersionDetector {
                     return version != null ? GameVersionNumber.asGameVersion(version) : null;
                 }
             }
-        } catch (IOException ignored) {
+        } catch (Throwable ignored) {
         }
 
         return getKnownVersion(file);
