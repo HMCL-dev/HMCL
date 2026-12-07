@@ -9,6 +9,7 @@ tomlj = "1.1.1"
 xz = "1.12"
 lz4 = "1.10.4.1"
 fx-gson = "5.0.0"
+asm = "9.11.1"
 constant-pool-scanner = "1.2"
 hello-nbt = "0.4.0"
 nanohttpd = "2.3.1"
@@ -49,6 +50,7 @@ tomlj = { module = "org.tomlj:tomlj", version.ref = "tomlj" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }
 lz4 = { module = "org.glavo:lz4-java", version.ref = "lz4" }
 fx-gson = { module = "org.hildan.fxgson:fx-gson", version.ref = "fx-gson" }
+asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 constant-pool-scanner = { module = "org.jenkins-ci:constant-pool-scanner", version.ref = "constant-pool-scanner" }
 hello-nbt = { module = "org.glavo:HelloNBT", version.ref = "hello-nbt" }
 nanohttpd = { module = "org.nanohttpd:nanohttpd", version.ref = "nanohttpd" }

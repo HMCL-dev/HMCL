@@ -30,6 +30,7 @@ dependencies {
     api(libs.xz)
     api(libs.lz4)
     api(libs.fx.gson)
+    api(libs.asm)
     api(libs.constant.pool.scanner)
     api(libs.nanohttpd)
     api(libs.jsoup)
