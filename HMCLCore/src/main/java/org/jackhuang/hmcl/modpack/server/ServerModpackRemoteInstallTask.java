@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Map;
+import java.util.UUID;
 
 /// Installs or updates a remote server modpack using the mode selected at construction.
 public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
@@ -100,6 +101,8 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
         ServerModpackManifest target = StringUtils.isBlank(manifest.getFileApi())
                 ? manifest : ServerModpackCompletionTask.fetchManifest(context, manifest.getFileApi());
         @Unmodifiable Map<String, String> versions = target.componentVersions();
+        if (!versions.containsKey(GameComponentType.GAME.getPatchId()))
+            throw new IllegalStateException("Cannot find game version in server modpack manifest");
         Modpack.installWithGameBuilder(context, dependency, instanceId, updateTarget, false, builder -> {
             builder.enableIsolation();
             versions.forEach((id, version) -> {
@@ -107,7 +110,7 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
                 if (componentType != null)
                     builder.component(componentType, version);
             });
-            DefaultGameInstance instance = builder.build(context);
+            DefaultGameInstance instance = builder.build(context, UUID.randomUUID());
             context.run(new ServerModpackCompletionTask(
                     dependency,
                     instance,

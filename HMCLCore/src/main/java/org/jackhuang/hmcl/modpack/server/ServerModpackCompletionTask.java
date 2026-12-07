@@ -115,9 +115,9 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         }
         ServerModpackManifest remoteManifest = fetchManifest(context, installed.getManifest().getFileApi());
         @Unmodifiable Map<String, String> components = remoteManifest.componentVersions();
-        if (!components.containsKey(GameComponentType.GAME.getPatchId()))
-            throw new IOException("Cannot find game version in server modpack manifest");
         if (!installed.getManifest().componentVersions().equals(components)) {
+            if (!components.containsKey(GameComponentType.GAME.getPatchId()))
+                throw new IOException("Cannot find game version in server modpack manifest");
             try (var builder = dependencyManager.newGameBuilder(instance)) {
                 for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
                     @Nullable GameComponentType type = GameComponentType.fromPatchId(addon.getId());
@@ -125,13 +125,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
                         builder.component(type, addon.getVersion());
                 }
                 syncFiles(context, installed, remoteManifest, false);
-                DefaultGameInstance updated = builder.buildAsTaskResult(context);
-                try (var draft = instance.getRepository().openDraft()) {
-                    @Nullable DefaultGameInstance current = draft.getBaseSnapshot().findInstance(instance.getId());
-                    // Unrelated saves rebind the instance to a new snapshot but retain its manifest.
-                    if (current != null && current.getManifest() == updated.getManifest())
-                        writeConfiguration(installed, remoteManifest, remoteManifest.getFiles());
-                }
+                builder.buildAsTaskResult(context, installed.setManifest(remoteManifest).setOverrides(remoteManifest.getFiles()));
             }
         } else {
             syncFiles(context, installed, remoteManifest, true);

@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 
 /// Installs or updates a local server modpack using the mode selected at construction.
 public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
@@ -132,7 +133,7 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
             Task<?> overrides = new ModpackInstallTask<>(zipFile, run, Collections.singletonList("/overrides"), any -> true, config);
             Task<?> instance = new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, ServerModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), repository.getLayout().getModpackConfigurationFile(instanceId));
             context.runAll(List.of(overrides.withStage(InstallStages.MODPACK), instance.withStage(InstallStages.MODPACK)));
-            builder.build(context);
+            builder.build(context, UUID.randomUUID());
         });
         return null;
     }

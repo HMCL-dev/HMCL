@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
+import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -26,9 +27,9 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// Default exclusive [GameRepositoryDraft] implementation.
 ///
 /// Manifest changes are retained in memory until commit. A successful commit writes the final
-/// manifests and primary JARs, applies removals and renames, and publishes one new immutable
-/// snapshot. Missing new-instance roots are created while committing. Shared library and asset
-/// cache writes are outside the rollback boundary. Instances of this class are not thread-safe.
+/// manifests, staged modpack configurations and primary JARs, applies removals and renames, and
+/// publishes one new immutable snapshot. Missing new-instance roots are created while committing.
+/// Shared library and asset cache writes are outside the rollback boundary. Instances of this class are not thread-safe.
 @NotNullByDefault
 public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
@@ -46,6 +47,9 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
     /// Completed primary JAR sources to copy into instance roots during commit.
     private final Map<GameInstanceID, Path> primaryJarSources = new TreeMap<>();
+
+    /// Modpack configurations to publish with their instances.
+    private final Map<GameInstanceID, ModpackConfiguration<?>> modpackConfigurations = new TreeMap<>();
 
     /// Instance ids whose root directories were absent before this draft first added them.
     private final Set<GameInstanceID> createdIds = new TreeSet<>();
@@ -127,6 +131,14 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         }
     }
 
+    /// Stages the modpack configuration for an instance present in this draft.
+    public void putModpackConfiguration(GameInstanceID instanceId, ModpackConfiguration<?> configuration) {
+        checkOpen();
+        if (!manifests.containsKey(instanceId))
+            throw new NoSuchGameInstanceException(instanceId);
+        modpackConfigurations.put(instanceId, configuration);
+    }
+
     /// {@inheritDoc}
     @Override
     public void remove(GameInstanceID instanceId) {
@@ -137,6 +149,7 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
         modifiedIds.remove(instanceId);
         primaryJarSources.remove(instanceId);
+        modpackConfigurations.remove(instanceId);
         removedIds.add(instanceId);
     }
 
@@ -175,6 +188,9 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         if (primaryJarSource != null) {
             primaryJarSources.put(to, primaryJarSource);
         }
+        @Nullable ModpackConfiguration<?> configuration = modpackConfigurations.remove(from);
+        if (configuration != null)
+            modpackConfigurations.put(to, configuration);
 
         manifests.replaceAll((id, manifest) -> {
             if (!from.equals(manifest.inheritsFrom())) {
@@ -236,7 +252,7 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
             }
             materializeCreatedInstanceRoots();
 
-            if (!removedIds.isEmpty() || !modifiedIds.isEmpty() || !primaryJarSources.isEmpty()) {
+            if (!removedIds.isEmpty() || !modifiedIds.isEmpty() || !primaryJarSources.isEmpty() || !modpackConfigurations.isEmpty()) {
                 Path currentRollbackDirectory = createRollbackDirectory();
                 rollbackDirectory = currentRollbackDirectory;
                 for (GameInstanceID id : removedIds) {
@@ -254,7 +270,14 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
                     if (manifest == null) {
                         throw new IllegalStateException("Modified manifest is missing: " + id);
                     }
-                    applyManifest(id, manifest, currentRollbackDirectory, appliedFiles);
+                    applyJsonFile(id, getManifestTarget(id), manifest, currentRollbackDirectory, appliedFiles);
+                }
+                for (var entry : modpackConfigurations.entrySet()) {
+                    GameInstanceID id = entry.getKey();
+                    Path target = committedSnapshot.getInstance(id).getModpackConfigurationFile().toAbsolutePath().normalize();
+                    if (Files.exists(target) && !Files.isRegularFile(target))
+                        throw new IOException("Modpack configuration is not a regular file: " + target);
+                    applyJsonFile(id, target, entry.getValue(), currentRollbackDirectory, appliedFiles);
                 }
             }
 
@@ -511,24 +534,17 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         removed.add(new RemovedRoot(root, rollbackRoot));
     }
 
-    /// Writes one manifest while retaining a rollback copy.
-    ///
-    /// @param id                the instance whose manifest will be replaced
-    /// @param manifest          the final manifest
-    /// @param rollbackDirectory the directory owned by the current commit attempt
-    /// @param applied           rollback records for changes already started
-    /// @throws IOException if the target cannot be backed up or replaced
-    private void applyManifest(
+    /// Writes an instance JSON file and retains its previous contents for rollback.
+    private void applyJsonFile(
             GameInstanceID id,
-            GameInstanceManifest manifest,
+            Path target,
+            Object value,
             Path rollbackDirectory,
             List<AppliedFile> applied) throws IOException {
-        String json = JsonUtils.GSON.toJson(manifest);
-        Path target = getManifestTarget(id);
-        validateInstanceFileTarget(id, target, "Manifest");
-
+        validateInstanceFileTarget(id, target, "JSON file");
+        String json = JsonUtils.GSON.toJson(value);
         Files.createDirectories(target.getParent());
-        @Nullable Path backup = backupFile(target, rollbackDirectory, "manifest-", ".json");
+        @Nullable Path backup = backupFile(target, rollbackDirectory, "json-", ".json");
         applied.add(new AppliedFile(target, backup));
         Files.writeString(target, json);
     }

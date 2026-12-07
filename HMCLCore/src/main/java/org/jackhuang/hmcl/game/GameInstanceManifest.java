@@ -51,11 +51,11 @@ public record GameInstanceManifest(
     /// Identifies a builder publication across repository refreshes.
     private static final String INSTALLATION_ID = "hmclInstallationId";
 
-    /// Returns the manifest for a new installation or update, with a fresh on-disk identity.
-    public GameInstanceManifest forNewInstallation() {
+    /// Returns the manifest with the given installation identity.
+    public GameInstanceManifest withInstallationId(UUID installationId) {
         Builder builder = new Builder(this);
         JsonObject json = JsonUtils.GSON.toJsonTree(this).getAsJsonObject();
-        json.addProperty(INSTALLATION_ID, UUID.randomUUID().toString());
+        json.addProperty(INSTALLATION_ID, installationId.toString());
         builder.rawJson = json;
         return builder.toManifest();
     }

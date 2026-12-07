@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.game;
 
 import com.google.common.jimfs.Configuration;
 import com.google.common.jimfs.Jimfs;
+import com.google.gson.JsonObject;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
@@ -65,6 +66,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -85,9 +87,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @NotNullByDefault
 public final class DefaultGameRepositoryDraftTest {
 
-    /// An invalid component change must not advance the file list or remove existing overrides.
-    @Test
-    void missingServerGameLeavesInstalledFilesUntouched(@TempDir Path directory) throws IOException {
+    /// Ordinary builds omit the installation marker, including when replacing a previously tracked build.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ordinaryBuildOmitsInstallationId(boolean update, @TempDir Path directory) throws Exception {
+        var repository = new TestRepository(directory);
+        var id = new GameInstanceID("game");
+        var manager = createOfflineGameInstaller(repository, id, "1.21");
+        if (update)
+            repository.save(new GameInstanceManifest(id).withInstallationId(UUID.randomUUID()));
+        try (var builder = update ? manager.newGameBuilder(repository.getInstance(id)) : manager.newGameBuilder(id)) {
+            buildTask(builder.component(GameComponentType.GAME, "1.21")).run();
+        }
+        var json = JsonUtils.fromNonNullJson(Files.readString(repository.getInstance(id).getManifestFile()), JsonObject.class);
+        assertFalse(json.has("hmclInstallationId"));
+    }
+
+    /// A game component is required before rebuilding, while a file-only update can reuse the installed game.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void serverUpdateWithoutGameComponent(boolean rebuild, @TempDir Path directory) throws Exception {
         var repository = new TestRepository(directory);
         var id = new GameInstanceID("server");
         repository.save(new GameInstanceManifest(id));
@@ -96,15 +115,26 @@ public final class DefaultGameRepositoryDraftTest {
         var oldFile = new ModpackConfiguration.FileInformation("settings.txt", DigestUtils.digestToString("SHA-1", file));
         var installed = publishServerUpdate(directory, List.of(oldFile), List.of());
         Path configuration = instance.getModpackConfigurationFile();
-        JsonUtils.writeToJsonFile(configuration, installed);
-        String original = Files.readString(configuration);
         var remote = new ServerModpackManifest("pack", "", "2", "", installed.getManifest().getFileApi(),
                 List.of(), List.of());
         JsonUtils.writeToJsonFile(directory.resolve("published/server-manifest.json"), remote);
+        if (!rebuild) {
+            var previous = new ServerModpackManifest("pack", "", "1", "", remote.getFileApi(), List.of(oldFile), List.of());
+            installed = new ModpackConfiguration<>(previous, "Server", "pack", "1", List.of(oldFile));
+        }
+        JsonUtils.writeToJsonFile(configuration, installed);
 
-        assertThrows(IOException.class, new ServerModpackCompletionTask(createDependencyManager(repository), instance)::run);
-        assertEquals("old", Files.readString(file));
-        assertEquals(original, Files.readString(configuration));
+        var update = new ServerModpackCompletionTask(createDependencyManager(repository), instance);
+        if (rebuild) {
+            String original = Files.readString(configuration);
+            assertThrows(IOException.class, update::run);
+            assertEquals("old", Files.readString(file));
+            assertEquals(original, Files.readString(configuration));
+        } else {
+            update.run();
+            assertTrue(Files.notExists(file));
+            assertEquals("2", readServerManifest(instance).getVersion());
+        }
     }
 
     /// Failed server file downloads leave component updates available for a later attempt.
@@ -222,28 +252,35 @@ public final class DefaultGameRepositoryDraftTest {
         assertEquals("replacement config", Files.readString(config));
     }
 
-    /// A save after the build only prevents publication if it replaced the updated instance.
+    /// A writer acquiring the next draft sees the complete update and may replace the instance.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void serverUpdatePublishesToCurrentInstanceAfterBuild(boolean replaceTarget, @TempDir Path directory) throws Exception {
+    void serverUpdatePublishesConfigurationWithComponents(boolean replaceTarget, @TempDir Path directory) throws Exception {
         GameInstanceID id = new GameInstanceID("server");
         var repository = new TestRepository(directory) {
-            /// Enables one intervening save after the build releases its draft.
+            /// Enables one intervening writer after the build releases its draft.
             private boolean saveOnCommit;
 
-            /// Saves either the replacement or an unrelated instance before the task resumes.
+            /// An unrelated writer that holds the next draft until the update returns.
+            private @Nullable DefaultGameRepositoryDraft nextDraft;
+
+            /// Captures the published configuration before another writer can change the instance.
             @Override
             void releaseDraft(DefaultGameRepositoryDraft draft) {
                 super.releaseDraft(draft);
                 if (saveOnCommit && draft.getState() == GameRepositoryDraft.State.COMMITTED) {
                     saveOnCommit = false;
                     assertDoesNotThrow(() -> {
+                        var updated = getInstance(id);
+                        assertEquals("1.21", updated.getVersion().toString());
+                        assertEquals("1.21", readServerManifest(updated).getAddons().get(0).getVersion());
                         if (replaceTarget) {
                             assertTrue(removeInstanceFromDisk(id));
                             save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
                             Files.writeString(getInstance(id).getModpackConfigurationFile(), "replacement config");
                         } else {
-                            save(new GameInstanceManifest(new GameInstanceID("other")));
+                            nextDraft = openDraft();
+                            nextDraft.put(new GameInstanceManifest(new GameInstanceID("other")));
                         }
                     });
                 }
@@ -255,13 +292,38 @@ public final class DefaultGameRepositoryDraftTest {
 
         var update = new ServerModpackCompletionTask(createOfflineGameInstaller(repository, id, "1.21"), instance);
         repository.saveOnCommit = true;
-        update.run();
+        try {
+            update.run();
+        } finally {
+            if (repository.nextDraft != null)
+                repository.nextDraft.close();
+        }
         if (replaceTarget) {
             assertEquals("replacement.Main", repository.getInstanceManifest(id).mainClass());
             assertEquals("replacement config", Files.readString(repository.getInstance(id).getModpackConfigurationFile()));
         } else {
             assertEquals("1.21", readServerManifest(repository.getInstance(id)).getAddons().get(0).getVersion());
         }
+    }
+
+    /// Failure to replace the pack configuration restores the previous manifest and primary JAR.
+    @Test
+    void serverUpdateRollsBackComponentsOnConfigurationFailure(@TempDir Path directory) throws Exception {
+        var repository = new TestRepository(directory);
+        var id = new GameInstanceID("server");
+        repository.save(new GameInstanceManifest(id));
+        var instance = repository.getInstance(id);
+        String previousManifest = Files.readString(instance.getManifestFile());
+        Path jar = Files.writeString(instance.getOwnJarFile(), "previous jar");
+        var installed = publishServerUpdate(directory, List.of(), List.of());
+        Path configuration = Files.createDirectory(instance.getModpackConfigurationFile());
+        var update = new ServerModpackCompletionTask(createOfflineGameInstaller(repository, id, "1.21"), instance, installed);
+
+        assertThrows(IOException.class, update::run);
+        assertEquals(instance.getManifest(), repository.getInstanceManifest(id));
+        assertEquals(previousManifest, Files.readString(instance.getManifestFile()));
+        assertEquals("previous jar", Files.readString(jar));
+        assertTrue(Files.isDirectory(configuration));
     }
 
     /// Publishes a local 1.20 to 1.21 server update and returns its previously installed configuration.
@@ -754,7 +816,7 @@ public final class DefaultGameRepositoryDraftTest {
                     if (afterDownload) {
                         // A second installation can publish exactly the same game components.
                         var current = repository.getInstance(id);
-                        JsonUtils.writeToJsonFile(current.getManifestFile(), current.getManifest().forNewInstallation());
+                        JsonUtils.writeToJsonFile(current.getManifestFile(), current.getManifest().withInstallationId(UUID.randomUUID()));
                         repository.refresh();
                     } else {
                         assertTrue(repository.removeInstanceFromDisk(id));
@@ -770,16 +832,16 @@ public final class DefaultGameRepositoryDraftTest {
         assertTrue(Files.notExists(repository.getLayout().getModpackConfigurationFile(id)));
     }
 
-    /// Duplicate remote component IDs are rejected before preparing a new or existing instance.
+    /// An invalid remote component list is rejected before reserving or backing up the target.
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void duplicateServerComponentsAreRejected(boolean update, @TempDir Path directory) throws IOException {
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void invalidServerComponentsAreRejected(boolean update, boolean duplicate, @TempDir Path directory) throws IOException {
         var repository = new TestRepository(directory);
         var id = new GameInstanceID("server");
         var selected = publishServerUpdate(directory, List.of(), List.of());
         var addon = new ServerModpackManifest.Addon("game", "1.21");
         var invalid = new ServerModpackManifest("pack", "", "2", "", selected.getManifest().getFileApi(),
-                List.of(), List.of(addon, addon));
+                List.of(), duplicate ? List.of(addon, addon) : List.of());
         JsonUtils.writeToJsonFile(directory.resolve("published/server-manifest.json"), invalid);
         var manager = createOfflineGameInstaller(repository, id, "1.21");
         if (update) {
@@ -787,6 +849,7 @@ public final class DefaultGameRepositoryDraftTest {
             var instance = repository.getInstance(id);
             JsonUtils.writeToJsonFile(instance.getModpackConfigurationFile(), selected);
             assertThrows(IllegalStateException.class, new ServerModpackRemoteInstallTask(manager, selected.getManifest(), instance)::run);
+            assertTrue(Files.notExists(directory.resolve("backup")));
             assertSame(instance, repository.getInstance(id));
             assertEquals("1.20", readServerManifest(instance).getAddons().get(0).getVersion());
         } else {

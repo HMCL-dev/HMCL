@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.download;
 
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskStage;
@@ -16,6 +17,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.UUID;
 
 /// Publishes the manifest and primary JAR together. Replacement builds retain the existing run
 /// directory unless isolation is enabled. Shared libraries, assets, and caches may remain after failure.
@@ -94,16 +96,27 @@ public class DefaultGameBuilder extends GameBuilder {
     /// {@inheritDoc}
     @Override
     public DefaultGameInstance build(TaskExecutionContext context) throws Exception {
-        return build(context, context::checkCancellation);
+        return build(context, null);
+    }
+
+    /// Builds with an optional installation ID for operations that continue after publication.
+    public DefaultGameInstance build(TaskExecutionContext context, @Nullable UUID installationId) throws Exception {
+        return build(context, context::checkCancellation, installationId);
     }
 
     /// Publishes the instance as the task's result, accepting cancellation until publication begins.
     public DefaultGameInstance buildAsTaskResult(TaskExecutionContext context) throws Exception {
-        return build(context, context::commit);
+        return build(context, context::commit, null);
+    }
+
+    /// Publishes the modpack configuration in the same draft as the completed build.
+    public DefaultGameInstance buildAsTaskResult(TaskExecutionContext context, ModpackConfiguration<?> configuration) throws Exception {
+        draft.putModpackConfiguration(instanceId, configuration);
+        return buildAsTaskResult(context);
     }
 
     /// Prepares the manifest and client JAR, then checks cancellation before publishing both.
-    private DefaultGameInstance build(TaskExecutionContext context, Runnable beforePublication) throws Exception {
+    private DefaultGameInstance build(TaskExecutionContext context, Runnable beforePublication, @Nullable UUID installationId) throws Exception {
         checkOpen();
         buildStarted = true;
         try (draft) {
@@ -159,7 +172,8 @@ public class DefaultGameBuilder extends GameBuilder {
             GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
             Path minecraftJar = context.run(new GameDownloadTask(dependencyManager, resolved)
                     .withStage(InstallStages.component(GameComponentType.GAME, gameVersion)));
-            draft.put(resolved.withPatches(manifest.patches()).forNewInstallation());
+            GameInstanceManifest published = resolved.withPatches(manifest.patches());
+            draft.put(installationId == null ? published : published.withInstallationId(installationId));
             draft.putPrimaryJar(instanceId, minecraftJar);
             beforePublication.run();
             DefaultGameInstance instance = draft.commit().getInstance(instanceId);
