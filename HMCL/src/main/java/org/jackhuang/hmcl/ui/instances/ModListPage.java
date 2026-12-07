@@ -21,7 +21,6 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.*;
-import javafx.scene.effect.ColorAdjust;
 import javafx.scene.image.Image;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
@@ -724,10 +723,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
     private static final class ModCell extends ItemCell<ModInfoObject> {
         private static final PseudoClass WARNING = PseudoClass.getPseudoClass("warning");
-        /// Marks disabled mod rows so CSS can dim their icon, content, and action buttons.
+        /// Marks disabled mod rows so CSS can style their inactive appearance.
         private static final PseudoClass INACTIVE = PseudoClass.getPseudoClass("inactive");
-        /// Desaturates disabled mod icons without darkening them across light and dark themes.
-        private static final ColorAdjust INACTIVE_ICON_EFFECT = new ColorAdjust(0.0, -0.75, 0.0, 0.0);
 
         private final ModListPage page;
 
@@ -804,7 +801,6 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             if (dataItem == null) {
                 pseudoClassStateChanged(INACTIVE, false);
-                imageContainer.setEffect(null);
                 return;
             }
 
@@ -890,10 +886,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             }
         }
 
-        /// Updates the row's inactive styling, icon desaturation, and switch selection for the given active state.
+        /// Updates the row's inactive pseudo-class and switch selection for the given active state.
         private void updateActiveState(boolean active) {
             pseudoClassStateChanged(INACTIVE, !active);
-            imageContainer.setEffect(active ? null : INACTIVE_ICON_EFFECT);
             activeSwitch.setSelected(active);
         }
     }
