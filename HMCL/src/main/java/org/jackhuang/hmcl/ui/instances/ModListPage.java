@@ -724,10 +724,13 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
     private static final class ModCell extends ItemCell<ModInfoObject> {
         private static final PseudoClass WARNING = PseudoClass.getPseudoClass("warning");
+        /// Marks disabled mod rows so CSS can dim their icon, content, and action buttons.
+        private static final PseudoClass INACTIVE = PseudoClass.getPseudoClass("inactive");
+        /// Desaturates disabled mod icons without darkening them across light and dark themes.
+        private static final ColorAdjust INACTIVE_ICON_EFFECT = new ColorAdjust(0.0, -0.75, 0.0, 0.0);
 
         private final ModListPage page;
 
-        private final ColorAdjust colorAdjust = new ColorAdjust();
         private final ImageContainer imageContainer = new ImageContainer(32);
         private final TwoLineListItem content = new TwoLineListItem();
         private final JFXButton restoreButton = FXUtils.newToggleButton4(SVG.RESTORE);
@@ -735,7 +738,13 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         private final JFXButton infoButton = FXUtils.newToggleButton4(SVG.INFO);
         private final JFXSwitch activeSwitch = new JFXSwitch();
 
-        private final InvalidationListener activeListener = obs -> updateActiveState(getItem().getModInfo().isActive());
+        /// Synchronizes row visuals and switch selection when the observed mod's active state changes.
+        private final InvalidationListener activeListener = obs -> {
+            @Nullable ModInfoObject item = getItem();
+            if (item != null) {
+                updateActiveState(item.getModInfo().isActive());
+            }
+        };
         private final WeakInvalidationListener weakActiveListener = new WeakInvalidationListener(activeListener);
         private @Nullable ReadOnlyBooleanProperty observedActiveProperty;
 
@@ -756,9 +765,6 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             setSelectable();
 
             imageContainer.setImage(GameInstanceIconType.COMMAND.getIcon());
-            imageContainer.setEffect(colorAdjust);
-
-            content.setEffect(colorAdjust);
 
             FXUtils.installFastTooltip(restoreButton, i18n("mods.restore"));
             FXUtils.installFastTooltip(revealButton, i18n("reveal.in_file_manager"));
@@ -782,11 +788,13 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             setContent(container);
         }
 
-        /// Updates mod details, warnings, and tags while retaining reusable tag labels.
+        /// Updates mod details, active state, warnings, and tags while retaining reusable tag labels.
         @Override
         protected void updateListItem(@Nullable ModInfoObject dataItem) {
-            if (observedActiveProperty != null)
+            if (observedActiveProperty != null) {
                 observedActiveProperty.removeListener(weakActiveListener);
+                observedActiveProperty = null;
+            }
 
             pseudoClassStateChanged(WARNING, false);
             if (warningTooltip != null) {
@@ -794,7 +802,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 warningTooltip = null;
             }
 
-            if (dataItem == null) return;
+            if (dataItem == null) {
+                pseudoClassStateChanged(INACTIVE, false);
+                imageContainer.setEffect(null);
+                return;
+            }
 
             List<String> warning = new ArrayList<>();
 
@@ -840,9 +852,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             content.getTags().setAll(tags);
 
             (observedActiveProperty = modInfo.activeProperty()).addListener(weakActiveListener);
-            updateActiveState(modInfo.isActive());
             activeSwitch.setDisableAnimation(true);
-            activeSwitch.setSelected(modInfo.isActive());
+            updateActiveState(modInfo.isActive());
             activeSwitch.setOnAction(event -> {
                 try {
                     modInfo.setActive(activeSwitch.isSelected());
@@ -879,11 +890,10 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             }
         }
 
+        /// Updates the row's inactive styling, icon desaturation, and switch selection for the given active state.
         private void updateActiveState(boolean active) {
-            colorAdjust.setSaturation(active ? 0.0 : -0.75);
-            colorAdjust.setBrightness(active ? 0.0 : -0.50);
-            content.getTitleLabel().setOpacity(active ? 1.0 : 0.5);
-            content.getSubtitleLabel().setOpacity(active ? 1.0 : 0.5);
+            pseudoClassStateChanged(INACTIVE, !active);
+            imageContainer.setEffect(active ? null : INACTIVE_ICON_EFFECT);
             activeSwitch.setSelected(active);
         }
     }

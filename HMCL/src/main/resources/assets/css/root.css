@@ -1130,6 +1130,12 @@
     -fx-background-color: -monet-error-container;
 }
 
+.mod-info-list-cell:inactive .image-container,
+.mod-info-list-cell:inactive .two-line-list-item,
+.mod-info-list-cell:inactive .jfx-button {
+    -fx-opacity: 0.5;
+}
+
 .resource-pack-list-cell:warning {
     -fx-background-color: -monet-error-container;
 }
