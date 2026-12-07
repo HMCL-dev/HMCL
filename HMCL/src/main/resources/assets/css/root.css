@@ -1131,9 +1131,13 @@
 }
 
 .mod-info-list-cell:inactive .image-container,
-.mod-info-list-cell:inactive .two-line-list-item,
-.mod-info-list-cell:inactive .jfx-button {
+.mod-info-list-cell:inactive .two-line-list-item {
     -fx-opacity: 0.5;
+}
+
+.mod-info-list-cell:inactive .tag {
+    -fx-text-fill: -monet-on-surface;
+    -fx-background-color: -monet-outline-variant;
 }
 
 .resource-pack-list-cell:warning {
