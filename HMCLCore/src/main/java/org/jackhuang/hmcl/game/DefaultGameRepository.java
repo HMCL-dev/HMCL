@@ -250,7 +250,8 @@ public abstract class DefaultGameRepository implements GameRepository {
 
     /// Reloads and publishes repository state while the caller owns the direct-write session.
     private void refreshRepository() {
-        DefaultGameRepositorySnapshot newSnapshot = createSnapshot(getSnapshot().getLayout());
+        DefaultGameRepositorySnapshot previous = getSnapshot();
+        DefaultGameRepositorySnapshot newSnapshot = createSnapshot(previous.getLayout());
         DefaultGameRepositoryLayout layout = newSnapshot.getLayout();
 
         if (hasClassicInstance(layout.getBaseDirectory())) {
@@ -264,7 +265,7 @@ public abstract class DefaultGameRepository implements GameRepository {
                 List<CompletableFuture<@Nullable DefaultGameInstance>> futures = stream
                         .filter(Files::isDirectory)
                         .map(dir -> CompletableFuture.supplyAsync(
-                                Lang.wrap(() -> loadInstanceDirectory(newSnapshot, dir)),
+                                Lang.wrap(() -> loadInstanceDirectory(newSnapshot, dir, previous)),
                                 POOL))
                         .toList();
 
@@ -300,8 +301,10 @@ public abstract class DefaultGameRepository implements GameRepository {
     ///
     /// @param snapshot the unsealed snapshot that will own the instance
     /// @param dir      the instance directory under `versions/`
+    /// @param previous the published snapshot before this refresh
     /// @return the loaded instance, or `null` when the directory should be ignored
-    private @Nullable DefaultGameInstance loadInstanceDirectory(DefaultGameRepositorySnapshot snapshot, Path dir) {
+    private @Nullable DefaultGameInstance loadInstanceDirectory(DefaultGameRepositorySnapshot snapshot, Path dir,
+                                                                 DefaultGameRepositorySnapshot previous) {
         GameInstanceID id;
         try {
             id = new GameInstanceID(FileUtils.getName(dir));
@@ -336,7 +339,7 @@ public abstract class DefaultGameRepository implements GameRepository {
 
         GameInstanceManifest manifest;
         try {
-            manifest = readInstanceManifest(json, id);
+            manifest = readInstanceManifest(json, id, previous.findInstance(id));
         } catch (Exception e) {
             LOG.warning("Malformed instance json " + id + " (" + json + ")", e);
             return null;
@@ -354,7 +357,7 @@ public abstract class DefaultGameRepository implements GameRepository {
     private static @Nullable Path findInstanceManifest(List<Path> jsons, GameInstanceID id) {
         for (Path json : jsons.stream().sorted(Comparator.comparing(FileUtils::getName)).toList()) {
             try {
-                GameInstanceManifest manifest = readInstanceManifest(json, id);
+                GameInstanceManifest manifest = readInstanceManifest(json, id, null);
                 @Nullable String mainClass = manifest.mainClass();
                 if ((mainClass != null && !mainClass.isBlank())
                         || manifest.inheritsFrom() != null
@@ -374,16 +377,24 @@ public abstract class DefaultGameRepository implements GameRepository {
     ///
     /// @param json the manifest file
     /// @param id the directory-derived instance identity
+    /// @param previous the previous snapshot member whose manifest can be reused if unchanged
     /// @return the parsed manifest with the supplied identity
     /// @throws IOException if the file cannot be read
     /// @throws JsonParseException if the JSON is malformed, is not an object, or cannot be parsed as a manifest
-    private static GameInstanceManifest readInstanceManifest(Path json, GameInstanceID id) throws IOException, JsonParseException {
+    private static GameInstanceManifest readInstanceManifest(Path json, GameInstanceID id, @Nullable DefaultGameInstance previous)
+            throws IOException, JsonParseException {
         @Nullable JsonObject object = JsonUtils.fromJsonFile(json, JsonObject.class);
         if (object == null) {
             throw new JsonParseException("Manifest is null");
         }
         // Supply the repository identity before the manifest parser validates the required ID.
         object.addProperty("id", id.toString());
+        if (previous != null && json.equals(previous.getManifestFile())) {
+            GameInstanceManifest manifest = previous.getManifest();
+            // Installation and rollback use the published manifest as their ownership token.
+            if (manifest.matchesInstalledJson(object))
+                return manifest;
+        }
         return GameInstanceManifest.fromJson(object, false);
     }
 

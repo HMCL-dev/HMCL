@@ -32,6 +32,8 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -432,6 +434,36 @@ final class TaskExecutionContextTest {
         assertTrue(root.isCancellationRequested());
     }
 
+    /// Only the final delegated task supplies the composition's cancellation boundary.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void compositionPreservesOnlyTheTailCommit(boolean mapResult) throws Exception {
+        CountDownLatch committed = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Task<Integer> child = task(Schedulers.io(), context -> {
+            context.commit();
+            committed.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return 42;
+        });
+        Task<Integer> composed = Task.composeAsync(() -> Task.completed(0).thenCompose(i -> child)).withCounter();
+        Task<Integer> root = mapResult ? composed.thenApply(i -> i + 1) : composed;
+        root.start();
+        try {
+            assertTrue(committed.await(10, TimeUnit.SECONDS));
+            root.cancel();
+        } finally {
+            release.countDown();
+        }
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            if (mapResult)
+                assertThrows(CancellationException.class, root::run);
+            else
+                assertEquals(42, root.run());
+            assertEquals(42, composed.resultNow());
+        });
+    }
+
     /// Cancellation retains the interruption, including any cleanup failures attached to it.
     @Test
     void interruptedTaskPreservesCause() {
@@ -456,6 +488,34 @@ final class TaskExecutionContextTest {
             assertFalse(nextInterrupted.get(10, TimeUnit.SECONDS));
         } finally {
             pool.shutdownNow();
+        }
+    }
+
+    /// A task dispatched onto JavaFX leaves the event thread available for the next event.
+    @Test
+    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
+    void javaFxDoesNotPassInterruptionToNextEvent() throws Exception {
+        Task<?> task = Task.runAsync(Schedulers.javafx(), () -> Thread.currentThread().interrupt());
+        assertThrows(CancellationException.class, task::run);
+        FutureTask<Boolean> next = new FutureTask<>(Thread::interrupted);
+        Platform.runLater(next);
+        assertFalse(next.get(10, TimeUnit.SECONDS));
+    }
+
+    /// A child reporting its own interruption leaves the helping parent able to recover.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void recoversFromReinterruptedChild(boolean batch) throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Task<?> child = Task.runAsync(() -> {
+                Thread.currentThread().interrupt();
+                throw new InterruptedException();
+            });
+            assertFalse(task(worker, context -> batch ? context.tryRunAll(List.of(child)) : context.tryRun(child)).run());
+            assertInstanceOf(InterruptedException.class, child.exceptionNow().getCause());
+        } finally {
+            worker.shutdownNow();
         }
     }
 
@@ -532,6 +592,25 @@ final class TaskExecutionContextTest {
         });
         assertSame(failure, assertThrows(IOException.class, batch::run));
         assertEquals(2, second.resultNow());
+    }
+
+    /// A waiting batch worker can run a later sibling while the first admitted child is blocked.
+    @ParameterizedTest
+    @ValueSource(ints = {2, 3})
+    void helpsLaterBatchBranches(int limit) throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            CompletableFuture<Integer> result = new CompletableFuture<>();
+            Task<Integer> first = Task.supplyAsync(Schedulers.io(), () -> result.get(10, TimeUnit.SECONDS));
+            Task<Integer> second = Task.supplyAsync(worker, () -> {
+                result.complete(1);
+                return 2;
+            });
+            assertEquals(List.of(1, 2, 3), task(worker, context ->
+                    context.runAll(List.of(first, second, Task.completed(3)), limit)).run());
+        } finally {
+            worker.shutdownNow();
+        }
     }
 
     /// A dispatch failure reaches the decorated child and allows the remaining siblings to run.
@@ -750,6 +829,23 @@ final class TaskExecutionContextTest {
         }
         Task<Integer> root = chain;
         assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(length, root.run()));
+    }
+
+    /// Children confined to one worker can finish even when its executor has no queue.
+    @Test
+    void nestedChildrenOnQueueLessExecutor() throws Exception {
+        ExecutorService worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new SynchronousQueue<>());
+        try {
+            Task<Integer> chain = Task.completed(0);
+            for (int i = 0; i < 64; i++) {
+                Task<Integer> child = chain;
+                chain = task(worker, context -> context.run(child) + 1);
+            }
+            Task<Integer> root = chain;
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(64, root.run()));
+        } finally {
+            worker.shutdownNow();
+        }
     }
 
     /// A long chain started as a root runs each mapping on its requested single-thread executor.

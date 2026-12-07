@@ -48,6 +48,23 @@ public record GameInstanceManifest(
         @Nullable @Unmodifiable JsonObject rawJson
 ) {
 
+    /// Identifies a builder publication across repository refreshes.
+    private static final String INSTALLATION_ID = "hmclInstallationId";
+
+    /// Returns the manifest for a new installation or update, with a fresh on-disk identity.
+    public GameInstanceManifest forNewInstallation() {
+        Builder builder = new Builder(this);
+        JsonObject json = JsonUtils.GSON.toJsonTree(this).getAsJsonObject();
+        json.addProperty(INSTALLATION_ID, UUID.randomUUID().toString());
+        builder.rawJson = json;
+        return builder.toManifest();
+    }
+
+    /// Returns whether the file still contains this installation's complete published manifest.
+    boolean matchesInstalledJson(JsonObject json) {
+        return rawJson != null && rawJson.has(INSTALLATION_ID) && rawJson.equals(json);
+    }
+
     GameInstanceManifest merge(GameInstanceManifest parent) {
         return new GameInstanceManifest(
                 id,

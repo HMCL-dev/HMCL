@@ -114,7 +114,10 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             return null;
         }
         ServerModpackManifest remoteManifest = fetchManifest(context, installed.getManifest().getFileApi());
-        if (!installed.getManifest().componentVersions().equals(remoteManifest.componentVersions())) {
+        @Unmodifiable Map<String, String> components = remoteManifest.componentVersions();
+        if (!components.containsKey(GameComponentType.GAME.getPatchId()))
+            throw new IOException("Cannot find game version in server modpack manifest");
+        if (!installed.getManifest().componentVersions().equals(components)) {
             try (var builder = dependencyManager.newGameBuilder(instance)) {
                 for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
                     @Nullable GameComponentType type = GameComponentType.fromPatchId(addon.getId());

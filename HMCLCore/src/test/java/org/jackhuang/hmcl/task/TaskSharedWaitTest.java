@@ -58,6 +58,54 @@ final class TaskSharedWaitTest {
         }
     }
 
+    /// An outer waiter can service a callback from an independently started, transitively awaited root.
+    @Test
+    void helpsPreviouslyStartedRootThroughAnotherWorker() {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Task<Thread> nested = Task.supplyAsync(worker, Thread::currentThread);
+            Task<Thread> bridge = Task.supplyAsync(Schedulers.io(), nested::run);
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> Task.runAsync(worker, () -> {
+                nested.start();
+                bridge.start();
+                assertSame(Thread.currentThread(), Task.supplyAsync(Schedulers.io(), bridge::run).run());
+            }).run());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    /// A nested root rejects a wait on the caller underneath a shared task helped on its worker.
+    @Test
+    void rejectsWaitOnCallerOfHelpedTask() {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        ExecutorService other = Executors.newSingleThreadExecutor();
+        try {
+            Task<Boolean> outer = new Task<>() {
+                /// Keeps this worker occupied until the shared submission can be helped.
+                @Override
+                protected Executor getExecutor() {
+                    return worker;
+                }
+
+                /// Observes a task that synchronously enters a third execution.
+                @Override
+                public Boolean execute(TaskExecutionContext context) throws Exception {
+                    Task<Boolean> shared = Task.supplyAsync(worker, () -> Task.supplyAsync(other, () -> {
+                        assertThrows(IllegalStateException.class, this::run);
+                        return true;
+                    }).run());
+                    shared.start();
+                    return shared.run();
+                }
+            };
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertTrue(outer.run()));
+        } finally {
+            worker.shutdownNow();
+            other.shutdownNow();
+        }
+    }
+
     /// A shared wait ends when the child finishes, even if the caller was interrupted or the parent is still active.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

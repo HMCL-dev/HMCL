@@ -34,8 +34,41 @@ final class TaskExecution {
     /// Handler for unexpected runtime exceptions from a root task.
     private static volatile Thread.@Nullable UncaughtExceptionHandler uncaughtExceptionHandler;
 
-    /// Guards the waiting threads and the work they can execute without losing thread affinity.
-    private final ReentrantLock lock = new ReentrantLock();
+    /// Guards queued work and waits, which can link independently started executions.
+    private static final ReentrantLock WAIT_LOCK = new ReentrantLock();
+
+    /// Other task bodies or lifecycle callbacks currently observing a result in this execution.
+    private @Nullable Set<SharedWait> observers;
+
+    /// Links an observed task to the binding and submission blocked on its result.
+    private record SharedWait(Task<?> target, Binding binding, Binding @Unmodifiable [] callers, @Nullable Work<?> waiter) {
+        /// Indexes the dependency for cycle checks and for the workers blocked on the caller.
+        void register() {
+            TaskExecution execution = binding.owner();
+            if (execution.observers == null)
+                execution.observers = Collections.newSetFromMap(new IdentityHashMap<>());
+            execution.observers.add(this);
+            for (@Nullable Work<?> node = waiter; node != null; node = node.parent) {
+                if (node.dependencies == null)
+                    node.dependencies = Collections.newSetFromMap(new IdentityHashMap<>());
+                node.dependencies.add(this);
+            }
+            execution.signalObservers();
+        }
+
+        /// Removes the dependency when the caller leaves the shared wait.
+        void unregister() {
+            TaskExecution execution = binding.owner();
+            Objects.requireNonNull(execution.observers).remove(this);
+            if (execution.observers.isEmpty())
+                execution.observers = null;
+            for (@Nullable Work<?> node = waiter; node != null; node = node.parent) {
+                Objects.requireNonNull(node.dependencies).remove(this);
+                if (node.dependencies.isEmpty())
+                    node.dependencies = null;
+            }
+        }
+    }
 
     /// Condition for shared observers, created under the lock on the first shared wait.
     private @Nullable Condition sharedChanged;
@@ -66,11 +99,11 @@ final class TaskExecution {
     /// Whether cancellation has been requested.
     private volatile boolean cancellationRequested;
 
-    /// The task waiting for this root's synchronous submission, through its completion callbacks.
-    private volatile @Nullable Binding synchronousCaller;
+    /// Task frames blocked by this root's synchronous submission, including while helping another root.
+    private volatile Binding @Unmodifiable @Nullable [] synchronousCallers;
 
     /// Work blocked in the call that submitted this root synchronously.
-    private @Nullable Work<?> synchronousParent;
+    private volatile @Nullable Work<?> synchronousParent;
 
     /// The execution and logical parent of an admitted task. A completed child drops both references.
     @NotNullByDefault
@@ -151,16 +184,31 @@ final class TaskExecution {
                 ACTIVE_TASKS.remove();
         }
 
-        /// Rejects a synchronous wait for a task that depends on the caller returning.
+        /// Rejects cycles through parents, synchronously started roots and existing shared waits.
         private void checkWait() {
             @Nullable ArrayDeque<Binding> active = ACTIVE_TASKS.get();
             if (active == null)
                 return;
-            for (Binding frame : active) {
-                for (@Nullable Binding b = frame; b != null; b = b.parent != null ? b.parent : b.owner().synchronousCaller) {
-                    // An enclosing decorator cannot enter its inline source until its callback returns.
-                    if (b.dispatch == dispatch)
-                        throw new IllegalStateException("Cannot wait for the current task, an ancestor, or its inline source");
+            var pending = new ArrayDeque<>(active);
+            var seen = new HashSet<Binding>();
+            while (!pending.isEmpty()) {
+                Binding b = pending.pop();
+                if (b.dispatch == dispatch)
+                    throw new IllegalStateException("Cannot wait for the current task, an ancestor, or its inline source");
+                if (!seen.add(b))
+                    continue;
+                if (b.parent != null) {
+                    pending.push(b.parent);
+                } else {
+                    Binding @Unmodifiable @Nullable [] callers = b.owner().synchronousCallers;
+                    if (callers != null)
+                        Collections.addAll(pending, callers);
+                }
+                if (b.owner().observers != null) {
+                    for (SharedWait wait : b.owner().observers) {
+                        if (wait.binding.dispatch == b.dispatch && !wait.target.isDone())
+                            Collections.addAll(pending, wait.callers);
+                    }
                 }
             }
         }
@@ -201,7 +249,12 @@ final class TaskExecution {
 
     /// Notifies a snapshot in registration order and reports each listener's failure independently.
     private void notifyListeners(Consumer<TaskListener> notification) {
-        for (TaskListener listener : taskListeners) {
+        notifyListeners(taskListeners, notification);
+    }
+
+    /// Delivers one event to the registrations in its snapshot.
+    private static void notifyListeners(TaskListener @Unmodifiable [] listeners, Consumer<TaskListener> notification) {
+        for (TaskListener listener : listeners) {
             try {
                 notification.accept(listener);
             } catch (Throwable e) {
@@ -227,16 +280,14 @@ final class TaskExecution {
 
     /// Runs a ready root and returns its outcome, preserving the waiting thread's interrupt status.
     boolean test(Task<?> root) {
-        synchronousCaller = currentTask();
-        synchronousParent = CURRENT_WORK.get();
+        captureSynchronousCaller();
         notifyExecutionStarted(root);
         return runToCompletion(root);
     }
 
     /// Runs a ready root synchronously and propagates its failure to the caller.
     <T extends @Nullable Object> T run(Task<T> root) throws Exception {
-        synchronousCaller = currentTask();
-        synchronousParent = CURRENT_WORK.get();
+        captureSynchronousCaller();
         notifyExecutionStarted(root);
         try {
             return runRoot(root, true);
@@ -291,10 +342,10 @@ final class TaskExecution {
     private void notifyExecutionFinished(Task<?> root) {
         boolean success = root.getState() == Task.State.SUCCEEDED;
         try {
-            notifyListeners(listener -> listener.onExecutionFinished(root, success));
+            var listeners = (TaskListener @Unmodifiable []) TASK_LISTENERS.getAndSet(this, FINISHED);
+            notifyListeners(listeners, listener -> listener.onExecutionFinished(root, success));
         } finally {
-            taskListeners = FINISHED;
-            synchronousCaller = null;
+            synchronousCallers = null;
             synchronousParent = null;
         }
     }
@@ -309,10 +360,11 @@ final class TaskExecution {
         return cancellationRequested;
     }
 
-    /// Returns the innermost task whose user code is running on this thread.
-    private static @Nullable Binding currentTask() {
+    /// Captures the caller before this root can dispatch any work to another thread.
+    private void captureSynchronousCaller() {
         @Nullable ArrayDeque<Binding> active = ACTIVE_TASKS.get();
-        return active == null ? null : active.peek();
+        synchronousCallers = active == null ? null : active.toArray(Binding[]::new);
+        synchronousParent = CURRENT_WORK.get();
     }
 
     /// Returns whether the next nested task needs a new submission.
@@ -403,6 +455,9 @@ final class TaskExecution {
         /// Whether the task body has already made its final cancellation check.
         private boolean committed;
 
+        /// Whether the last delegated child committed the outcome forwarded by this body.
+        private boolean delegatedCommit;
+
         /// Stage scope opened by the running task or inherited from its parent.
         private final TaskStage.@Nullable Scope stageScope;
 
@@ -420,7 +475,8 @@ final class TaskExecution {
 
         /// Runs on the current worker when possible, otherwise submits and waits.
         private void runReady(boolean propagateWaitInterruption) throws Exception {
-            if (executor != currentExecutor() || atInlineLimit()) {
+            if (executor != currentExecutor() || (executor instanceof UnboundedExecutorService
+                    || executor == Schedulers.tasks()) && atInlineLimit()) {
                 submit(null).await(propagateWaitInterruption);
                 return;
             }
@@ -432,7 +488,7 @@ final class TaskExecution {
                 // A root entered from another tree or directly on JavaFX needs its own helping index.
                 Work<?> inline = newWork(null);
                 task.binding().setWork(inline);
-                inline.run();
+                inline.runInContext(false);
                 inline.completedOutcome();
             }
         }
@@ -473,8 +529,12 @@ final class TaskExecution {
                     result = invokeBody();
                 } catch (Throwable failure) {
                     Throwable cause = Objects.requireNonNullElse(Lang.resolveException(failure), failure);
-                    if (cause instanceof InterruptedException)
+                    if (cause instanceof InterruptedException) {
+                        // The child publishes its interruption as its own cancellation.
+                        if (!binding.isRoot())
+                            Thread.interrupted();
                         cause = new CancellationException(cause.getMessage()).initCause(cause);
+                    }
                     fail(cause);
                     return;
                 }
@@ -506,16 +566,21 @@ final class TaskExecution {
                 if (preparedSource != null) {
                     preparedSource.execute();
                     resultExecutor = preparedSource.resultExecutor;
-                    committed = preparedSource.committed;
+                    delegatedCommit = preparedSource.hasCommittedOutcome();
                 }
                 result = decorator.source.completedOutcome();
                 decorator.onSourceSuccess(this);
             } else {
                 result = task.execute(this);
             }
-            if (!committed)
+            if (!hasCommittedOutcome())
                 checkCancellation();
             return result;
+        }
+
+        /// A body may commit its own result or forward a committed child's result.
+        private boolean hasCommittedOutcome() {
+            return committed || delegatedCommit;
         }
 
         /// Closes any prepared sources whose bodies were skipped before reporting this task's failure.
@@ -578,18 +643,23 @@ final class TaskExecution {
         public <T extends @Nullable Object> T delegateTo(Task<T> child) throws Exception {
             // A failed dispatch or interrupted wait produces its failure on the calling worker.
             resultExecutor = executor;
-            resultExecutor = runChild(child);
-            return child.completedOutcome();
+            delegatedCommit = false;
+            @Nullable Context<?> prepared = runChild(child);
+            if (prepared != null)
+                resultExecutor = prepared.resultExecutor;
+            T result = child.completedOutcome();
+            delegatedCommit = prepared != null && prepared.hasCommittedOutcome();
+            return result;
         }
 
-        /// Returns a new child's result executor, or this task's executor if the child already completed.
-        private Executor runChild(Task<?> child) throws Exception {
+        /// Returns the newly executed child's context, or null when reusing its published result.
+        private @Nullable Context<?> runChild(Task<?> child) throws Exception {
             checkCancellation();
             if (!child.tryMarkReadyAsChild(task.binding(), false))
-                return executor;
+                return null;
             Context<?> prepared = prepare(child, executor, stageScope);
             prepared.runReady(true);
-            return prepared.resultExecutor;
+            return prepared;
         }
 
         /// {@inheritDoc}
@@ -606,7 +676,9 @@ final class TaskExecution {
             if (isCancelled())
                 throw batchCancellation();
             @Unmodifiable List<? extends Task<? extends T>> batch = List.copyOf(tasks);
-            @Nullable BatchWindow window = batch.size() > maxConcurrency ? new BatchWindow(maxConcurrency) : null;
+            boolean bounded = batch.size() > maxConcurrency;
+            boolean helpSiblings = batch.size() > 1 && !(executor instanceof UnboundedExecutorService);
+            @Nullable BatchWindow window = bounded || helpSiblings ? new BatchWindow(maxConcurrency) : null;
             Binding parent = task.binding();
             // Every encountered instance gets one entry. Only newly scheduled children have work to await.
             Map<Task<? extends T>, @Nullable Work<?>> submissions = new IdentityHashMap<>(batch.size());
@@ -614,7 +686,7 @@ final class TaskExecution {
             @Nullable Throwable failure = null;
             for (Task<? extends T> child : batch) {
                 try {
-                    if (window != null)
+                    if (bounded && window != null)
                         window.awaitSlot();
                     if (isCancelled()) {
                         failure = batchFailure(failure, batchCancellation());
@@ -683,6 +755,7 @@ final class TaskExecution {
         /// {@inheritDoc}
         @Override
         public <T extends @Nullable Object> T delegateTo(@Nullable Executor requested, Callable<T> action) throws Exception {
+            delegatedCommit = false;
             Executor target = requested != null ? requested : resultExecutor;
             resultExecutor = executor;
             if (target != currentExecutor()) {
@@ -719,13 +792,13 @@ final class TaskExecution {
         /// Maximum number of admitted branches.
         private final int limit;
 
-        /// Accepted branches tracked until completion, in submission order and guarded by the execution lock.
+        /// Accepted branches tracked until completion, in submission order and guarded by the wait lock.
         private final Set<Work<?>> active = new LinkedHashSet<>();
 
         /// Wakes the submitting worker on branch completion or arrival of runnable descendants.
-        private final Condition changed = lock.newCondition();
+        private final Condition changed = WAIT_LOCK.newCondition();
 
-        /// Creates a window for a batch larger than its limit.
+        /// Tracks a batch through admission and completion.
         BatchWindow(int limit) {
             this.limit = limit;
         }
@@ -738,26 +811,32 @@ final class TaskExecution {
             boolean helpQueuedBranches = current != Schedulers.tasks();
             while (true) {
                 @Nullable Work<?> next = null;
-                lock.lock();
+                WAIT_LOCK.lock();
                 try {
                     if (active.size() < limit || isCancelledOrInterrupted())
                         return;
-                    for (Work<?> branch : active) {
-                        next = branch.availableFor(current, helpQueuedBranches);
-                        if (next != null)
-                            break;
-                    }
+                    next = availableFor(current, helpQueuedBranches);
                     if (next == null)
                         changed.await();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
                 } finally {
-                    lock.unlock();
+                    WAIT_LOCK.unlock();
                 }
                 if (next != null)
-                    next.run();
+                    next.runInContext(false);
             }
+        }
+
+        /// Finds work for the waiting worker across all admitted branches.
+        private @Nullable Work<?> availableFor(@Nullable Executor worker, boolean includeBranches) {
+            for (Work<?> branch : active) {
+                @Nullable Work<?> next = branch.availableFor(worker, includeBranches);
+                if (next != null)
+                    return next;
+            }
+            return null;
         }
     }
 
@@ -765,14 +844,20 @@ final class TaskExecution {
     boolean awaitShared(Task<?> task, Binding binding) {
         @Nullable Executor worker = currentExecutor();
         boolean interrupted = false;
-        lock.lock();
+        @Nullable SharedWait dependency = null;
+        WAIT_LOCK.lock();
         try {
             sharedWaiters++;
             if (task.isDone())
                 return false;
             binding.checkWait();
             if (sharedChanged == null)
-                sharedChanged = lock.newCondition();
+                sharedChanged = WAIT_LOCK.newCondition();
+            @Nullable ArrayDeque<Binding> active = ACTIVE_TASKS.get();
+            if (active != null) {
+                dependency = new SharedWait(task, binding, active.toArray(Binding[]::new), CURRENT_WORK.get());
+                dependency.register();
+            }
             while (!task.isDone()) {
                 @Nullable Work<?> anchor = binding.dispatch.work;
                 @Nullable Work<?> next = anchor == null ? null : anchor.availableFor(worker, true);
@@ -783,22 +868,24 @@ final class TaskExecution {
                         interrupted = true;
                     }
                 } else {
-                    lock.unlock();
+                    WAIT_LOCK.unlock();
                     try {
                         // Keep an interrupt already pending on the observer out of the helped work.
                         if (Thread.interrupted())
                             interrupted = true;
-                        next.run();
+                        next.runInContext(false);
                     } finally {
                         if (Thread.interrupted())
                             interrupted = true;
-                        lock.lock();
+                        WAIT_LOCK.lock();
                     }
                 }
             }
         } finally {
             sharedWaiters--;
-            lock.unlock();
+            if (dependency != null)
+                dependency.unregister();
+            WAIT_LOCK.unlock();
             if (interrupted)
                 Thread.currentThread().interrupt();
         }
@@ -809,18 +896,45 @@ final class TaskExecution {
     private void signalSharedWaiters() {
         if (sharedWaiters == 0)
             return;
-        lock.lock();
+        WAIT_LOCK.lock();
         try {
-            if (sharedChanged != null)
-                sharedChanged.signalAll();
+            signalObservers();
         } finally {
-            lock.unlock();
+            WAIT_LOCK.unlock();
+        }
+    }
+
+    /// Wakes direct observers and workers that can now service a transitive callback.
+    private void signalObservers() {
+        if (sharedChanged != null)
+            sharedChanged.signalAll();
+        if (observers == null)
+            return;
+        var seen = new HashSet<TaskExecution>();
+        var pending = new ArrayDeque<TaskExecution>();
+        seen.add(this);
+        pending.push(this);
+        while (!pending.isEmpty()) {
+            TaskExecution tree = pending.pop();
+            for (SharedWait wait : Objects.requireNonNull(tree.observers)) {
+                for (@Nullable Work<?> node = wait.waiter; node != null; node = node.parent) {
+                    if (node.changed != null)
+                        node.changed.signalAll();
+                    TaskExecution caller = node.owner();
+                    if (caller.sharedWaiters != 0 && seen.add(caller)) {
+                        assert caller.sharedChanged != null;
+                        caller.sharedChanged.signalAll();
+                        if (caller.observers != null)
+                            pending.push(caller);
+                    }
+                }
+            }
         }
     }
 
     /// A submission that can be claimed once, either by its executor or by a waiting worker of that executor.
     @NotNullByDefault
-    private final class Work<T extends @Nullable Object> extends FutureTask<T> {
+    private final class Work<T extends @Nullable Object> extends FutureTask<T> implements ForkJoinPool.ManagedBlocker {
         /// Executor whose workers may run this submission.
         private final Executor executor;
 
@@ -831,15 +945,18 @@ final class TaskExecution {
         private final @Nullable BatchWindow window;
 
         /// Shared with the batch window or created on the first wait for this submission.
-        private @Nullable Condition changed;
+        private volatile @Nullable Condition changed;
 
         /// Enclosing submission, including one synchronously running this root.
         private final @Nullable Work<?> parent;
 
-        /// Accepted, unclaimed descendants on constrained executors, guarded by the enclosing lock.
+        /// Accepted, unclaimed descendants on constrained executors, guarded by the wait lock.
         private @Nullable Map<Executor, Set<Work<?>>> pending;
 
-        /// Registration state of a helpable submission, guarded by the execution lock.
+        /// Shared results currently awaited by this submission or a descendant.
+        private @Nullable Set<SharedWait> dependencies;
+
+        /// Registration state of a helpable submission, guarded by the wait lock.
         private DispatchState dispatchState = DispatchState.UNREGISTERED;
 
         /// A worker can start a submission before its submitter registers it for helping.
@@ -880,6 +997,32 @@ final class TaskExecution {
         private @Nullable Work<?> availableFor(@Nullable Executor worker, boolean includeSelf) {
             if (worker == null)
                 return null;
+            @Nullable Work<?> next = queuedFor(worker, includeSelf);
+            if (next != null || dependencies == null || worker instanceof UnboundedExecutorService)
+                return next;
+            // Follow only waits inside this branch. Inline tasks can share an anchor.
+            var seen = new HashSet<Work<?>>();
+            var branches = new ArrayDeque<Work<?>>();
+            branches.push(this);
+            while (!branches.isEmpty()) {
+                Work<?> branch = branches.pop();
+                if (!seen.add(branch) || branch.dependencies == null)
+                    continue;
+                for (SharedWait wait : branch.dependencies) {
+                    @Nullable Work<?> target = wait.binding.dispatch.work;
+                    if (target == null || wait.target.isDone())
+                        continue;
+                    next = target.queuedFor(worker, true);
+                    if (next != null)
+                        return next;
+                    branches.push(target);
+                }
+            }
+            return null;
+        }
+
+        /// Looks up accepted work on this branch without following shared waits.
+        private @Nullable Work<?> queuedFor(Executor worker, boolean includeSelf) {
             if (includeSelf && dispatchState == DispatchState.QUEUED && executor == worker)
                 return this;
             @Nullable Set<Work<?>> available = pending == null ? null : pending.get(worker);
@@ -891,7 +1034,7 @@ final class TaskExecution {
             executor.execute(this);
             if ((!canBeHelped && window == null) || isDone())
                 return;
-            lock.lock();
+            WAIT_LOCK.lock();
             try {
                 // Only the submitter admits branches. Completion may race with registration.
                 if (window != null && !isDone())
@@ -900,40 +1043,29 @@ final class TaskExecution {
                     return;
                 dispatchState = DispatchState.QUEUED;
                 updateAncestors(true);
-                if (sharedChanged != null)
-                    sharedChanged.signalAll();
+                signalObservers();
             } finally {
-                lock.unlock();
+                WAIT_LOCK.unlock();
             }
         }
 
-        /// Updates each ancestor's index under its own lock. Cross-tree locks are acquired only
-        /// from a synchronously started root toward its caller, never in the opposite direction.
+        /// Updates the index of each enclosing submission, including synchronous callers in other trees.
         private void updateAncestors(boolean enqueue) {
             for (@Nullable Work<?> node = parent; node != null; node = node.parent) {
-                TaskExecution ancestor = node.owner();
-                boolean foreign = ancestor != TaskExecution.this;
-                if (foreign)
-                    ancestor.lock.lock();
-                try {
-                    if (enqueue) {
-                        if (node.pending == null)
-                            node.pending = new IdentityHashMap<>();
-                        node.pending.computeIfAbsent(executor, ignored -> new LinkedHashSet<>()).add(this);
-                        if (node.changed != null)
-                            node.changed.signal();
-                        if (foreign && ancestor.sharedChanged != null)
-                            ancestor.sharedChanged.signalAll();
-                    } else {
-                        var index = Objects.requireNonNull(node.pending);
-                        var available = Objects.requireNonNull(index.get(executor));
-                        available.remove(this);
-                        if (available.isEmpty())
-                            index.remove(executor);
-                    }
-                } finally {
-                    if (foreign)
-                        ancestor.lock.unlock();
+                if (enqueue) {
+                    if (node.pending == null)
+                        node.pending = new IdentityHashMap<>();
+                    node.pending.computeIfAbsent(executor, ignored -> new LinkedHashSet<>()).add(this);
+                    if (node.changed != null)
+                        node.changed.signal();
+                    if (node.owner() != TaskExecution.this && node.owner().sharedWaiters != 0)
+                        node.owner().signalObservers();
+                } else {
+                    var index = Objects.requireNonNull(node.pending);
+                    var available = Objects.requireNonNull(index.get(executor));
+                    available.remove(this);
+                    if (available.isEmpty())
+                        index.remove(executor);
                 }
             }
         }
@@ -958,32 +1090,65 @@ final class TaskExecution {
             return completedOutcome();
         }
 
+        /// A fresh stack or an unbounded executor can finish this work without the waiting worker.
+        @Override
+        public boolean isReleasable() {
+            return isDone();
+        }
+
+        /// Waits for publication. The caller reads the result and its exception separately.
+        @Override
+        public boolean block() throws InterruptedException {
+            try {
+                get();
+            } catch (ExecutionException ignored) {
+                // completedOutcome propagates the original failure.
+            }
+            return true;
+        }
+
         /// Waits for completion while allowing a constrained worker to run other work for its executor.
         /// Restores the interrupt status after the work stops and reports a wait interruption if requested.
         void awaitCompletion(boolean propagateWaitInterruption) throws InterruptedException {
             @Nullable Executor current = currentExecutor();
             boolean interrupted = false;
+            boolean stackHandoff = !canBeHelped && current == executor && ForkJoinTask.getPool() == executor;
+            if (stackHandoff || current instanceof UnboundedExecutorService || current == null) {
+                while (!isDone()) {
+                    try {
+                        ForkJoinPool.managedBlock(this);
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    } catch (RejectedExecutionException saturated) {
+                        // A pool at its compensation limit cannot supply a fresh stack.
+                        if (stackHandoff)
+                            runInContext(false);
+                        break;
+                    }
+                }
+            }
             while (!isDone()) {
                 @Nullable Work<?> next = null;
-                lock.lock();
+                WAIT_LOCK.lock();
                 try {
                     if (isDone())
                         break;
-                    next = availableFor(current, true);
+                    next = window == null ? availableFor(current, true) : window.availableFor(current, true);
                     if (next == null) {
                         if (changed == null)
-                            changed = lock.newCondition();
-                        changed.await();
+                            changed = WAIT_LOCK.newCondition();
+                        if (!isDone())
+                            changed.await();
                     }
                 } catch (InterruptedException e) {
                     interrupted = true;
                 } finally {
-                    lock.unlock();
+                    WAIT_LOCK.unlock();
                 }
                 if (next != null) {
                     if (Thread.interrupted())
                         interrupted = true;
-                    next.run();
+                    next.runInContext(false);
                     if (Thread.interrupted())
                         interrupted = true;
                 }
@@ -997,7 +1162,7 @@ final class TaskExecution {
 
         /// Claims work eligible for helping and removes it from its ancestors' indexes.
         private boolean tryStart() {
-            lock.lock();
+            WAIT_LOCK.lock();
             try {
                 DispatchState previous = dispatchState;
                 if (previous == DispatchState.STARTED)
@@ -1008,27 +1173,35 @@ final class TaskExecution {
                 updateAncestors(false);
                 return true;
             } finally {
-                lock.unlock();
+                WAIT_LOCK.unlock();
             }
         }
 
         /// Runs this submission once in its assigned executor context.
         @Override
         public void run() {
+            runInContext(true);
+        }
+
+        /// Executor dispatches restore the thread for its next event. Inline calls retain wait interruptions.
+        private void runInContext(boolean restoreInterrupt) {
             if (canBeHelped && !tryStart())
                 return;
+            boolean interrupted = restoreInterrupt && Thread.currentThread().isInterrupted();
             @Nullable Work<?> previous = CURRENT_WORK.get();
             CURRENT_WORK.set(this);
             try {
                 super.run();
             } finally {
-                if (previous == null) {
+                if (previous == null)
                     CURRENT_WORK.remove();
-                    // A pool worker may run another local submission before it checks for interruption again.
-                    if (ForkJoinTask.getPool() == executor)
-                        Thread.interrupted();
-                } else {
+                else
                     CURRENT_WORK.set(previous);
+                if (restoreInterrupt) {
+                    if (interrupted)
+                        Thread.currentThread().interrupt();
+                    else
+                        Thread.interrupted();
                 }
             }
         }
@@ -1036,14 +1209,16 @@ final class TaskExecution {
         /// Wakes the parent waiting for this submission.
         @Override
         protected void done() {
-            lock.lock();
+            if (window == null && changed == null)
+                return;
+            WAIT_LOCK.lock();
             try {
                 if (window != null)
                     window.active.remove(this);
                 if (changed != null)
                     changed.signal();
             } finally {
-                lock.unlock();
+                WAIT_LOCK.unlock();
             }
         }
     }

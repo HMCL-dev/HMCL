@@ -159,7 +159,7 @@ public class DefaultGameBuilder extends GameBuilder {
             GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
             Path minecraftJar = context.run(new GameDownloadTask(dependencyManager, resolved)
                     .withStage(InstallStages.component(GameComponentType.GAME, gameVersion)));
-            draft.put(resolved.withPatches(manifest.patches()));
+            draft.put(resolved.withPatches(manifest.patches()).forNewInstallation());
             draft.putPrimaryJar(instanceId, minecraftJar);
             beforePublication.run();
             DefaultGameInstance instance = draft.commit().getInstance(instanceId);

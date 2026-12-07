@@ -67,6 +67,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -83,6 +84,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// Tests exclusive repository drafts and their filesystem visibility boundary.
 @NotNullByDefault
 public final class DefaultGameRepositoryDraftTest {
+
+    /// An invalid component change must not advance the file list or remove existing overrides.
+    @Test
+    void missingServerGameLeavesInstalledFilesUntouched(@TempDir Path directory) throws IOException {
+        var repository = new TestRepository(directory);
+        var id = new GameInstanceID("server");
+        repository.save(new GameInstanceManifest(id));
+        var instance = repository.getInstance(id);
+        Path file = Files.writeString(instance.getInstanceRoot().resolve("settings.txt"), "old");
+        var oldFile = new ModpackConfiguration.FileInformation("settings.txt", DigestUtils.digestToString("SHA-1", file));
+        var installed = publishServerUpdate(directory, List.of(oldFile), List.of());
+        Path configuration = instance.getModpackConfigurationFile();
+        JsonUtils.writeToJsonFile(configuration, installed);
+        String original = Files.readString(configuration);
+        var remote = new ServerModpackManifest("pack", "", "2", "", installed.getManifest().getFileApi(),
+                List.of(), List.of());
+        JsonUtils.writeToJsonFile(directory.resolve("published/server-manifest.json"), remote);
+
+        assertThrows(IOException.class, new ServerModpackCompletionTask(createDependencyManager(repository), instance)::run);
+        assertEquals("old", Files.readString(file));
+        assertEquals(original, Files.readString(configuration));
+    }
 
     /// Failed server file downloads leave component updates available for a later attempt.
     @Test
@@ -592,7 +615,7 @@ public final class DefaultGameRepositoryDraftTest {
         assertTrue(Files.notExists(directory.resolve("backup")));
     }
 
-    /// Cancellation after synchronizing a newer server manifest restores the state before installation.
+    /// Cancellation after a repository refresh still restores the state before installation.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void cancellationDuringFinalInstallNotificationRollsBack(boolean update, @TempDir Path directory) throws IOException {
@@ -613,8 +636,10 @@ public final class DefaultGameRepositoryDraftTest {
             /// Requests cancellation after the final child has published success.
             @Override
             public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
-                if (task instanceof ServerModpackCompletionTask && failure == null)
+                if (task instanceof ServerModpackCompletionTask && failure == null) {
+                    repository.refresh();
                     install.cancel();
+                }
             }
         });
         assertThrows(CancellationException.class, install::run);
@@ -672,6 +697,32 @@ public final class DefaultGameRepositoryDraftTest {
         }
     }
 
+    /// Refreshing after an override download preserves the installation that publishes its file list.
+    @Test
+    void serverInstallSurvivesRefreshDuringDownload(@TempDir Path directory) throws Exception {
+        var repository = new TestRepository(directory);
+        var id = new GameInstanceID("server");
+        var remote = publishServerRelease(directory.resolve("published"), "2", "1.21", List.of("settings.txt"));
+        var install = new ServerModpackRemoteInstallTask(createOfflineGameInstaller(repository, id, "1.21"), remote, id);
+        var refreshed = new AtomicBoolean();
+        install.addTaskListener(new TaskListener() {
+            /// Reloads the instance between downloading the override and publishing the configuration.
+            @Override
+            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                if (task instanceof FileDownloadTask && scope != null && scope.stage().equals(InstallStages.MODPACK_DOWNLOAD)
+                        && failure == null) {
+                    repository.refresh();
+                    refreshed.set(true);
+                }
+            }
+        });
+        install.run();
+        assertTrue(refreshed.get());
+        var instance = repository.getInstance(id);
+        assertEquals("2 settings.txt", Files.readString(instance.getInstanceRoot().resolve("settings.txt")));
+        assertEquals("2", readServerManifest(instance).getVersion());
+    }
+
     /// Rejects a replacement observed before synchronization or before saving the downloaded file list.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -700,14 +751,21 @@ public final class DefaultGameRepositoryDraftTest {
             /// Installs another instance with its own settings at the original path.
             private void replaceInstance() {
                 assertDoesNotThrow(() -> {
-                    assertTrue(repository.removeInstanceFromDisk(id));
-                    repository.save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
+                    if (afterDownload) {
+                        // A second installation can publish exactly the same game components.
+                        var current = repository.getInstance(id);
+                        JsonUtils.writeToJsonFile(current.getManifestFile(), current.getManifest().forNewInstallation());
+                        repository.refresh();
+                    } else {
+                        assertTrue(repository.removeInstanceFromDisk(id));
+                        repository.save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
+                    }
                     Files.writeString(settings, "replacement");
                 });
             }
         });
         assertThrows(IllegalStateException.class, install::run);
-        assertEquals("replacement.Main", repository.getInstanceManifest(id).mainClass());
+        assertTrue(repository.hasInstance(id));
         assertEquals("replacement", Files.readString(settings));
         assertTrue(Files.notExists(repository.getLayout().getModpackConfigurationFile(id)));
     }

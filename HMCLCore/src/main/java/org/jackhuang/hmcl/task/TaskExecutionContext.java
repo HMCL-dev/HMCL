@@ -68,8 +68,9 @@ public interface TaskExecutionContext {
 
     /// Runs the child and selects its outcome's executor for this task's continuations,
     /// even if the child throws. Use `return context.delegateTo(child)` when the child
-    /// supplies this task's result. A cached outcome, failed dispatch, or interrupted
-    /// wait selects this task's body executor.
+    /// supplies this task's result. Forwarding a newly executed child's successful, committed
+    /// outcome also preserves its cancellation boundary until the next delegation.
+    /// A cached outcome, failed dispatch, or interrupted wait selects this task's body executor.
     ///
     /// @implSpec The default delegates to [#run(Task)] for contexts that do not track result executors.
     default <T extends @Nullable Object> T delegateTo(Task<T> task) throws Exception {
