@@ -224,7 +224,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
     }
 
     @Override
-    public Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
+    public @Unmodifiable Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
         SimpleMultimap<String, Path, List<Path>> hashes = new SimpleMultimap<>(Lang.newHashMap(files.size()), ArrayList::new);
         for (Path file : files) {
             String sha1;
@@ -253,7 +253,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
     /// @param sha1List the SHA-1 digests of the files
     /// @return the matching remote versions
     /// @throws IOException if the Modrinth request fails
-    public Map<String, RemoteAddon.Version> getRemoteVersionsBySHA1(Collection<String> sha1List) throws IOException {
+    public @Unmodifiable Map<String, RemoteAddon.Version> getRemoteVersionsBySHA1(Collection<String> sha1List) throws IOException {
         if (sha1List.isEmpty()) return Map.of();
 
         SEMAPHORE.acquireUninterruptibly();
