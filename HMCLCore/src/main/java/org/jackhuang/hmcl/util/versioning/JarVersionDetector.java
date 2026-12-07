@@ -3,27 +3,26 @@
 package org.jackhuang.hmcl.util.versioning;
 
 import com.google.gson.JsonParseException;
+import org.jackhuang.hmcl.util.ASMUtils;
 import org.jackhuang.hmcl.util.ByteArrayKey;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jenkinsci.constant_pool_scanner.ConstantPool;
-import org.jenkinsci.constant_pool_scanner.ConstantPoolScanner;
-import org.jenkinsci.constant_pool_scanner.ConstantType;
-import org.jenkinsci.constant_pool_scanner.StringConstant;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
+import org.objectweb.asm.ClassReader;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
-import java.util.stream.StreamSupport;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -100,15 +99,36 @@ final class JarVersionDetector {
         }
     }
 
+    /// Returns string literals in constant pool order, including literals unused by instructions.
+    private static @Unmodifiable List<String> readStringConstants(InputStream bytecode) throws IOException {
+        byte[] bytes = bytecode.readAllBytes();
+        try {
+            ClassReader reader = ASMUtils.newClassReaderWithoutVersionCheck(bytes);
+            char[] buffer = new char[reader.getMaxStringLength()];
+            var strings = new ArrayList<String>();
+            for (int i = 1; i < reader.getItemCount(); i++) {
+                // getItem points past the tag and is zero for the extra slot after a long or double.
+                int offset = reader.getItem(i);
+                if (offset != 0 && reader.readByte(offset - 1) == 8) { // CONSTANT_String
+                    @Nullable String value = reader.readUTF8(offset, buffer);
+                    if (value == null)
+                        throw new IOException("Invalid class string constant");
+                    strings.add(value);
+                }
+            }
+            return Collections.unmodifiableList(strings);
+        } catch (RuntimeException e) {
+            throw new IOException("Malformed class constant pool", e);
+        }
+    }
+
     /// Scans client class constants for the first legacy Minecraft version marker without closing the stream.
     ///
     /// @return the text after the marker, or `null` if no marker is found
     /// @throws IOException if the class cannot be read
     private static @Nullable String getVersionOfClassMinecraft(InputStream bytecode) throws IOException {
         final String constantPrefix = "Minecraft Minecraft ";
-        ConstantPool pool = ConstantPoolScanner.parse(bytecode, ConstantType.STRING);
-        for (StringConstant constant : pool.list(StringConstant.class)) {
-            String value = constant.get();
+        for (String value : readStringConstants(bytecode)) {
             if (value.startsWith(constantPrefix)) {
                 return value.substring(constantPrefix.length());
             }
@@ -121,25 +141,14 @@ final class JarVersionDetector {
     ///
     /// @throws IOException if the class cannot be read
     private static @Nullable String getVersionFromClassMinecraftServer(InputStream bytecode) throws IOException {
-        ConstantPool pool = ConstantPoolScanner.parse(bytecode, ConstantType.STRING);
-
-        @Unmodifiable List<String> list = StreamSupport.stream(pool.list(StringConstant.class).spliterator(), false)
-                .map(StringConstant::get)
-                .toList();
-
-        int idx = -1;
-
-        for (int i = 0; i < list.size(); ++i)
-            if (list.get(i).startsWith("Can't keep up!")) {
-                idx = i;
-                break;
-            }
-
         Pattern pattern = Pattern.compile(".*[0-9].*");
-        for (int i = idx - 1; i >= 0; --i)
-            if (pattern.matcher(list.get(i)).matches())
-                return list.get(i);
-
+        @Nullable String candidate = null;
+        for (String value : readStringConstants(bytecode)) {
+            if (value.startsWith("Can't keep up!"))
+                return candidate;
+            if (pattern.matcher(value).matches())
+                candidate = value;
+        }
         return null;
     }
 
