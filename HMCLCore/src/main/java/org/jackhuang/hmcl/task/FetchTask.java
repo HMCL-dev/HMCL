@@ -126,14 +126,15 @@ public abstract class FetchTask<T extends @UnknownNullability Object> extends Ta
         }
     }
 
-    /// RFC 7232: entity-tag = [ weak ] opaque-tag; opaque-tag = DQUOTE *etagc DQUOTE。
-    /// 不带引号的 ETag（如 piston-data 的 0x8DF131C92002158）不是合法的强校验器。
+
+    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
+    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
+
+    /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
+    @VisibleForTesting
+    @Contract(value = "null -> false", pure = true)
     static boolean isStrongETag(@Nullable String eTag) {
-        if (StringUtils.isBlank(eTag))
-            return false;
-        if (eTag.regionMatches(true, 0, "W/", 0, 2))
-            return false;
-        return eTag.length() >= 2 && eTag.charAt(0) == '"' && eTag.charAt(eTag.length() - 1) == '"';
+        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
     }
 
     private static final class HttpResumeContext {
@@ -155,11 +156,10 @@ public abstract class FetchTask<T extends @UnknownNullability Object> extends Ta
             if (contentLength < 0)
                 return null;
 
-            String eTag = response.headers().firstValue("etag").orElse(null);
-            String strongETag = isStrongETag(eTag) ? eTag : null;
-            String entityTag = StringUtils.isNotBlank(eTag) ? eTag : null;
-            String lastModified = response.headers().firstValue("last-modified").orElse(null);
-            // 没有强 ETag 也没有 Last-Modified 时无法安全续传（If-Range 无从取值）。
+            @Nullable String eTag = response.headers().firstValue("etag").orElse(null);
+            @Nullable String strongETag = isStrongETag(eTag) ? eTag : null;
+            @Nullable String entityTag = StringUtils.isNotBlank(eTag) ? eTag : null;
+            @Nullable String lastModified = response.headers().firstValue("last-modified").orElse(null);
             if (strongETag == null && StringUtils.isBlank(lastModified))
                 return null;
 
@@ -170,6 +170,7 @@ public abstract class FetchTask<T extends @UnknownNullability Object> extends Ta
         private final WebURL url;
         private final long contentLength;
         private final @Nullable String strongETag;
+        /// Non-blank raw ETag header retained to verify continuity across resumed responses.
         private final @Nullable String entityTag;
         private final @Nullable String lastModified;
 
@@ -201,10 +202,8 @@ public abstract class FetchTask<T extends @UnknownNullability Object> extends Ta
             if (this.contentLength != contentLength + this.countUncompressed)
                 return false;
 
-            // RFC 7232: 即使 ETag 不是强校验器（如未加引号），也应在续传响应中保持一致，
-            // 避免同一时间窗口内的等长修改被拼接到旧内容后面。
             if (entityTag != null) {
-                String eTag = response.headers().firstValue("etag").orElse(null);
+                @Nullable String eTag = response.headers().firstValue("etag").orElse(null);
                 if (!entityTag.equals(eTag))
                     return false;
             }
