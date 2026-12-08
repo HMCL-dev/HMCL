@@ -321,7 +321,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
                 FileUtils.copyDirectory(libraries, repository.getLayout().getInstanceRoot(instanceId).resolve("libraries"));
 
             for (Library library : artifact.manifest().getLibraries()) {
-                if ("local".equals(library.hint())) {
+                if (library.isLocal()) {
                     /* TODO: Determine whether we should erase community fields, like 'hint' and 'filename' from version json.
                         Retain them will facilitate compatibility, as some embedded libraries may check where their JAR is.
                         Meanwhile, potential compatibility issue with other launcher which never supports these fields might occur.
@@ -366,7 +366,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             ));
 
             for (var jarModFile : artifact.jarModFiles()) {
-                if (jarModFile.isLocal()) {
+                if (!jarModFile.isLocal()) {
                     Path tempPath = Files.createTempFile("hmcl-mmc-jarmod-", ".zip");
                     remoteJarMods.put(jarModFile, tempPath);
                     dependencies.add(new LibraryDownloadTask(dependencyManager, tempPath, jarModFile));
@@ -406,22 +406,27 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             List<Library> files = artifact.jarModFiles();
             if (!files.isEmpty()) {
                 // Stage #7: Apply jar mods.
-                try (FileSystem fs = openModpack()) {
-                    Path root = getRootPath(fs).resolve("jarmods");
-
-                    try (FileSystem mc = CompressingUtils.writable(getPrimaryJarFile()).build()) {
-                        for (Library file : files) {
-                            Path path = file.isLocal()
-                                    ? root.resolve(Objects.requireNonNull(file.getLocalFilename()))
-                                    : remoteJarMods.get(file);
-                            Objects.requireNonNull(path, "Jar mod file not found");
-                            if (!Files.isRegularFile(path))
-                                throw new IOException("Jar mod file does not exist or is not a regular file: " + path);
-                            try (FileSystem jm = CompressingUtils.readonly(path).build()) {
-                                FileUtils.copyDirectory(jm.getPath("/"), mc.getPath("/"));
-                            }
+                FileSystem modpackFs = null;
+                try (FileSystem mc = CompressingUtils.writable(getPrimaryJarFile()).build()) {
+                    Path root = null;
+                    for (Library file : files) {
+                        Path path;
+                        if (file.isLocal()) {
+                            if (modpackFs == null) modpackFs = openModpack();
+                            if (root == null) root = getRootPath(modpackFs).resolve("jarmods");
+                            path = root.resolve(Objects.requireNonNull(file.getLocalFilename()));
+                        } else {
+                            path = remoteJarMods.get(file);
+                        }
+                        Objects.requireNonNull(path, "Jar mod file not found");
+                        if (!Files.isRegularFile(path))
+                            throw new IOException("Jar mod file does not exist or is not a regular file: " + path);
+                        try (FileSystem jm = CompressingUtils.readonly(path).build()) {
+                            FileUtils.copyDirectory(jm.getPath("/"), mc.getPath("/"));
                         }
                     }
+                } finally {
+                    if (modpackFs != null) modpackFs.close();
                 }
             }
 
