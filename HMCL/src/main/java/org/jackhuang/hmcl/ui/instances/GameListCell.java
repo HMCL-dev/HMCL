@@ -157,7 +157,9 @@ public final class GameListCell extends ListPaneBase.ItemCell<GameListItem> {
                 return;
 
             if (e.getButton() == MouseButton.PRIMARY) {
-                if (e.getClickCount() == 1) {
+                if (item.selectedProperty().get()) {
+                    item.modifyGameSettings();
+                } else {
                     item.getRepository().setSelectedInstance(item.getGameInstance());
                 }
             } else if (e.getButton() == MouseButton.SECONDARY) {
