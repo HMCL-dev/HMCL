@@ -563,6 +563,8 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
             HBox.setHgrow(content, Priority.ALWAYS);
 
+            FXUtils.installFastTooltip(btnReveal, i18n("reveal.in_file_manager"));
+
             HBox actions = new HBox();
             actions.setAlignment(Pos.CENTER);
             actions.getChildren().setAll(btnReveal, btnInfo, activeSwitch);
@@ -595,7 +597,6 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                 content.setSubtitle(description != null ? description.toStringSingleLine() : "");
             }
 
-            FXUtils.installFastTooltip(btnReveal, i18n("reveal.in_file_manager"));
             btnReveal.setOnAction(event -> FXUtils.showFileInExplorer(file.getFile()));
 
             btnInfo.setOnAction(e -> page.showResourcePackInfo(item));

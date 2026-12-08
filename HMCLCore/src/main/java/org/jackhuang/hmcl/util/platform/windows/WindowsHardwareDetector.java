@@ -37,7 +37,7 @@ public final class WindowsHardwareDetector extends HardwareDetector {
     /// An absolute drive path, including the wildcard drive used by automatic management.
     private static final Pattern PAGE_FILE_PATH = Pattern.compile("(?i)^[a-z?]:\\\\[^\\r\\n]+$");
 
-    /// Returns the Windows name and version, correcting Windows 11 names and including the display release when available.
+    /// Returns the Windows name and version, correcting Windows 11 and legacy Windows names and including the display release when available.
     @Override
     public OperatingSystemInfo detectOperatingSystemInfo() {
         if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS)
@@ -48,6 +48,33 @@ public final class WindowsHardwareDetector extends HardwareDetector {
         // Older Java releases identify Windows 11 as Windows 10.
         if (systemName.equals("Windows 10") && version.isAtLeast(OSVersion.WINDOWS_11))
             systemName = "Windows 11";
+        // https://github.com/HMCL-dev/HMCL/issues/7399
+        else if (systemName.startsWith("Windows NT") && version instanceof OSVersion.Windows winVer) {
+            @Nullable BasicWinReg reg = BasicWinReg.getInstance();
+            @Nullable String productType = reg != null
+                    ? reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\ProductOptions", "ProductType")
+                    : null;
+            if (winVer.major() == 5) {
+                switch (winVer.minor()) {
+                    case 0 -> systemName = "Windows 2000";
+                    case 1 -> systemName = "Windows XP";
+                    case 2 -> {
+                        if (productType != null)
+                            systemName = "WinNT".equalsIgnoreCase(productType)
+                                    ? "Windows XP"
+                                    : "Windows Server 2003";
+                    }
+                }
+            } else if (winVer.major() == 6) {
+                boolean isServer = "ServerNT".equalsIgnoreCase(productType) || "LanmanNT".equalsIgnoreCase(productType);
+                switch (winVer.minor()) {
+                    case 0 -> systemName = isServer ? "Windows Server 2008" : "Windows Vista";
+                    case 1 -> systemName = isServer ? "Windows Server 2008 R2" : "Windows 7";
+                    case 2 -> systemName = isServer ? "Windows Server 2012" : "Windows 8";
+                    case 3 -> systemName = isServer ? "Windows Server 2012 R2" : "Windows 8.1";
+                }
+            }
+        }
 
         @Nullable BasicWinReg reg = BasicWinReg.getInstance();
         if (version.isAtLeast(OSVersion.WINDOWS_10) && reg != null) {
