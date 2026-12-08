@@ -70,7 +70,6 @@ public final class SettingsPage extends ScrollPane {
         {
             ComponentList updatePaneList = new ComponentList();
             {
-                SimpleBooleanProperty selfVerificationFailedProperty = new SimpleBooleanProperty(false);
                 ObjectProperty<UpdateChannel> updateChannel;
                 {
 
@@ -105,7 +104,6 @@ public final class SettingsPage extends ScrollPane {
                             } else if (UpdateChecker.errorProperty().get() != null) {
                                 Throwable t = UpdateChecker.errorProperty().get();
                                 if (t instanceof SelfVerificationException) {
-                                    selfVerificationFailedProperty.set(true);
                                     lblUpdateSubProperty.set(i18n("update.unverified"));
                                 } else {
                                     String msg = t.getClass().getSimpleName() + ": " + t.getLocalizedMessage();
@@ -132,7 +130,6 @@ public final class SettingsPage extends ScrollPane {
                     previewPane.selectedProperty().bindBidirectional(settings().acceptPreviewUpdateProperty());
 
                     InvalidationListener checkUpdateListener = e -> {
-                        if (selfVerificationFailedProperty.get()) return;
                         UpdateChecker.requestCheckUpdate(updateChannel.get(), previewPane.isSelected());
                     };
                     updateChannel.addListener(checkUpdateListener);
