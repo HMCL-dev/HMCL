@@ -14,7 +14,6 @@ import org.jackhuang.hmcl.setting.GameSettings;
 import org.jackhuang.hmcl.setting.GameInstanceIconType;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.RipplerContainer;
 import org.jetbrains.annotations.Nullable;
@@ -38,9 +37,9 @@ public class GameInstanceIconDialog extends JFXDialogLayout {
 
         setHeading(new Label(i18n("settings.icon")));
 
-        FlowPane pane = new FlowPane();
+        FlowPane pane = new FlowPane(8, 8);
+        pane.setPrefWrapLength(384);
         pane.getChildren().setAll(
-                createCustomIcon(),
                 createIcon(GameInstanceIconType.GRASS),
                 createIcon(GameInstanceIconType.CHEST),
                 createIcon(GameInstanceIconType.CHICKEN),
@@ -63,7 +62,11 @@ public class GameInstanceIconDialog extends JFXDialogLayout {
         cancelButton.setOnAction(event -> fireEvent(new DialogCloseEvent()));
         onEscPressed(this, cancelButton::fire);
 
-        setActions(cancelButton);
+        JFXButton chooseFileButton = new JFXButton(i18n("selector.choose_file") + "…");
+        chooseFileButton.getStyleClass().add("dialog-accept");
+        chooseFileButton.setOnAction(event -> exploreIcon());
+
+        setActions(cancelButton, chooseFileButton);
     }
 
     private void exploreIcon() {
@@ -85,22 +88,12 @@ public class GameInstanceIconDialog extends JFXDialogLayout {
         }
     }
 
-    private Node createCustomIcon() {
-        Node shape = SVG.ADD_CIRCLE.createIcon(32);
-        shape.setMouseTransparent(true);
-        RipplerContainer container = new RipplerContainer(shape);
-        FXUtils.setLimitWidth(container, 36);
-        FXUtils.setLimitHeight(container, 36);
-        container.setOnAction(event -> exploreIcon());
-        return container;
-    }
-
     private Node createIcon(GameInstanceIconType type) {
         ImageView imageView = new ImageView(type.getIcon());
         imageView.setMouseTransparent(true);
         RipplerContainer container = new RipplerContainer(imageView);
-        FXUtils.setLimitWidth(container, 36);
-        FXUtils.setLimitHeight(container, 36);
+        FXUtils.setLimitWidth(container, 48);
+        FXUtils.setLimitHeight(container, 48);
         container.setOnAction(event -> {
             if (setting != null) {
                 setting.iconProperty().setValue(type);
