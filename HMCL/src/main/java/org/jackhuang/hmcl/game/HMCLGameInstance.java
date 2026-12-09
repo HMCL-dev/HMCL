@@ -360,7 +360,7 @@ public class HMCLGameInstance extends DefaultGameInstance {
         for (String extension : FXUtils.IMAGE_EXTENSIONS) {
             Path file = getInstanceRoot().resolve("icon." + extension);
             try {
-                if (excludedExists && Files.exists(file) && Files.isSameFile(file, excluded)) 
+                if (excludedExists && Files.exists(file) && Files.isSameFile(file, excluded))
                     continue;
 
                 Files.deleteIfExists(file);
