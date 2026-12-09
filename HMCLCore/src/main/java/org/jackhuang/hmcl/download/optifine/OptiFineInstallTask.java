@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.download.optifine;
 
 import org.jackhuang.hmcl.download.*;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
+import org.jackhuang.hmcl.download.game.GameLibrariesTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
@@ -139,8 +140,9 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
         }
         Path installerFile = Objects.requireNonNull(dest);
         String originalMainClass = manifest.mainClass();
-        if (!GameComponentAnalyzer.FORGE_OPTIFINE_MAIN.contains(originalMainClass))
+        if (!GameComponentAnalyzer.FORGE_OPTIFINE_MAIN.contains(originalMainClass)) {
             throw new UnsupportedInstallationException(UnsupportedInstallationException.UNSUPPORTED_LAUNCH_WRAPPER);
+        }
 
         List<Library> libraries = new ArrayList<>(4);
         libraries.add(optiFineLibrary);
@@ -231,7 +233,7 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
                 libraries
         ));
 
-        dependencies.add(new org.jackhuang.hmcl.download.game.GameLibrariesTask(dependencyManager, manifest, true, getResult().getLibraries()));
+        dependencies.add(new GameLibrariesTask(dependencyManager, manifest, true, getResult().getLibraries()));
     }
 
     /// Creates a task that installs OptiFine from a local installer JAR.

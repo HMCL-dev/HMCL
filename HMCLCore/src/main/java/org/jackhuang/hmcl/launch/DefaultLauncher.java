@@ -841,11 +841,17 @@ public class DefaultLauncher extends Launcher {
         GameRepositoryLayout layout = instance.getLayout();
 
         boolean processOptiFine = instance.hasComponent(OPTIFINE) && (instance.hasComponent(LITELOADER) || instance.hasComponent(FORGE));
+        // NeoForge 26.3+ patches OptiFine into the minecraft module; an extra OptiFine jar on the
+        // classpath is loaded as a conflicting module (`optifine_srg`).
+        boolean skipOptiFine = GameComponentAnalyzer.NEO_FORGE_BOOTSTRAP_MAIN.equals(manifest.mainClass());
         @Nullable Path selectedOptiFineInstallerFile = null;
 
         Set<String> classpath = new LinkedHashSet<>();
         for (Library library : manifest.getLibraries()) {
             if (library.appliesToCurrentEnvironment() && !library.isNative()) {
+                if (skipOptiFine && library.is("optifine", "OptiFine")) {
+                    continue;
+                }
                 if (processOptiFine) {
                     if (library.is("optifine", "OptiFine")) {
                         // Prefer the installer jar over the patch jar when both are present.
