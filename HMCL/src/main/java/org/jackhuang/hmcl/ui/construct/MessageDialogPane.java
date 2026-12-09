@@ -13,6 +13,7 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.text.Text;
 import javafx.scene.text.TextFlow;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
@@ -55,6 +56,10 @@ public final class MessageDialogPane extends HBox {
     private @Nullable ButtonBase cancelButton;
 
     public MessageDialogPane(@NotNull String text, @Nullable String title, @NotNull MessageType type) {
+        this(text, true, title, type);
+    }
+
+    public MessageDialogPane(@NotNull String text, boolean parseSegment, @Nullable String title, @NotNull MessageType type) {
         this.setSpacing(16);
         this.getStyleClass().add("jfx-dialog-layout");
 
@@ -75,7 +80,11 @@ public final class MessageDialogPane extends HBox {
             StackPane content = new StackPane();
             content.getStyleClass().add("jfx-layout-body");
             TextFlow textFlow = new TextFlow();
-            textFlow.getChildren().setAll(FXUtils.parseSegment(text, Controllers::onHyperlinkAction));
+            if (parseSegment) {
+                textFlow.getChildren().setAll(FXUtils.parseSegment(text, Controllers::onHyperlinkAction));
+            } else {
+                textFlow.getChildren().setAll(new Text(text));
+            }
             textFlow.setStyle("-fx-font-size: 14px;");
             ScrollPane scrollPane = new ScrollPane(textFlow) {
                 /// The preferred height depends on the width available for wrapping.
@@ -127,9 +136,15 @@ public final class MessageDialogPane extends HBox {
 
     public static class Builder {
         private final MessageDialogPane dialog;
+        private boolean parseSegment = true;
 
         public Builder(String text, String title, MessageType type) {
-            this.dialog = new MessageDialogPane(text, title, type);
+            this.dialog = new MessageDialogPane(text, parseSegment, title, type);
+        }
+
+        public Builder parseSegment(boolean parseSegment) {
+            this.parseSegment = parseSegment;
+            return this;
         }
 
         public Builder addHyperLink(String text, String externalLink) {
