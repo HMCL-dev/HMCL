@@ -382,6 +382,7 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     {
                         list = new JFXListView<>();
                         list.getStyleClass().add("jfx-list-view-float");
+                        list.getStyleClass().add("no-horizontal-scrollbar");
 
                         RemoteVersionListCell dummyCell = new RemoteVersionListCell(control, null);
                         dummyCell.twoLineListItem.setTitle("Dummy");

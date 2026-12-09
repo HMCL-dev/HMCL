@@ -16,6 +16,10 @@ tasks.compileJava {
     options.compilerArgs.add("--add-exports=jdk.attach/sun.tools.attach=ALL-UNNAMED")
 }
 
+tasks.withType<Test> {
+    jvmArgs("--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED")
+}
+
 dependencies {
     api(libs.kala.compress.zip)
     api(libs.kala.compress.tar)
@@ -26,7 +30,7 @@ dependencies {
     api(libs.xz)
     api(libs.lz4)
     api(libs.fx.gson)
-    api(libs.constant.pool.scanner)
+    api(libs.asm)
     api(libs.nanohttpd)
     api(libs.jsoup)
     api(libs.jna)
