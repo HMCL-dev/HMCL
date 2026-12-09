@@ -331,7 +331,8 @@ public class HMCLGameInstance extends DefaultGameInstance {
 
     /// Replaces this instance's custom icon file.
     ///
-    /// Existing supported icon files are removed before `iconFile` is copied.
+    /// Existing supported icon files are removed before `iconFile` is copied,
+    /// except when an existing icon refers to the source file.
     ///
     /// @param iconFile the source icon file
     /// @throws IOException              if the icon cannot be copied
