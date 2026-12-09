@@ -216,10 +216,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             toolbarSelecting.getChildren().setAll(
                     createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
-                        ObservableList<ModInfoObject> selectedMods = FXCollections.observableArrayList(
-                            listView.getSelectionModel().getSelectedItems()
-                                .filtered(Objects::nonNull)
-                        );
+                        List<ModInfoObject> selectedMods = listView.getSelectionModel().getSelectedItems().stream()
+                            .filter(Objects::nonNull)
+                            .toList();
 
                         if (selectedMods.isEmpty()) return;
 
@@ -405,7 +404,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         }).start();
     }
 
-    void removeSelected(ObservableList<ModInfoObject> selectedItems) {
+    void removeSelected(Collection<ModInfoObject> selectedItems) {
         List<String> failed = new ArrayList<>();
         selectedItems.stream()
                 .filter(Objects::nonNull)
