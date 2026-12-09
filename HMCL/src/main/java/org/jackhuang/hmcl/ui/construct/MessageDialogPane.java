@@ -22,7 +22,10 @@ import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
@@ -56,10 +59,10 @@ public final class MessageDialogPane extends HBox {
     private @Nullable ButtonBase cancelButton;
 
     public MessageDialogPane(@NotNull String text, @Nullable String title, @NotNull MessageType type) {
-        this(text, true, title, type);
+        this(text, title, type, true);
     }
 
-    public MessageDialogPane(@NotNull String text, boolean parseSegment, @Nullable String title, @NotNull MessageType type) {
+    public MessageDialogPane(@NotNull String text, @Nullable String title, @NotNull MessageType type, boolean parseSegment) {
         this.setSpacing(16);
         this.getStyleClass().add("jfx-dialog-layout");
 
@@ -135,49 +138,63 @@ public final class MessageDialogPane extends HBox {
     }
 
     public static class Builder {
-        private final MessageDialogPane dialog;
+        private String text;
+        private @Nullable String title;
+        private MessageType type;
         private boolean parseSegment = true;
 
-        public Builder(String text, String title, MessageType type) {
-            this.dialog = new MessageDialogPane(text, parseSegment, title, type);
+        private final List<Consumer<MessageDialogPane>> configurators = new ArrayList<>();
+
+        public Builder(String text, @Nullable String title, MessageType type) {
+            this.text = text;
+            this.title = title;
+            this.type = type;
         }
 
-        public Builder parseSegment(boolean parseSegment) {
-            this.parseSegment = parseSegment;
+        public Builder plainText() {
+            this.parseSegment = false;
             return this;
         }
 
         public Builder addHyperLink(String text, String externalLink) {
-            JFXHyperlink link = new JFXHyperlink(text);
-            link.setExternalLink(externalLink);
-            dialog.actions.getChildren().add(link);
+            configurators.add(dialog -> {
+                JFXHyperlink link = new JFXHyperlink(text);
+                link.setExternalLink(externalLink);
+                dialog.actions.getChildren().add(link);
+            });
             return this;
         }
 
         public Builder addAction(Node actionNode) {
-            dialog.addButton(actionNode);
-            actionNode.getStyleClass().add("dialog-accept");
+            configurators.add(dialog -> {
+                dialog.addButton(actionNode);
+                actionNode.getStyleClass().add("dialog-accept");
+            });
             return this;
         }
 
         public Builder addAction(String text, @Nullable Runnable action) {
-            JFXButton btnAction = new JFXButton(text);
-            btnAction.getStyleClass().add("dialog-accept");
-            if (action != null) {
-                btnAction.setOnAction(e -> action.run());
-            }
-            dialog.addButton(btnAction);
+            configurators.add(dialog -> {
+                JFXButton btnAction = new JFXButton(text);
+                btnAction.getStyleClass().add("dialog-accept");
+                if (action != null) {
+                    btnAction.setOnAction(e -> action.run());
+                }
+                dialog.addButton(btnAction);
+            });
             return this;
         }
 
         public Builder ok(@Nullable Runnable ok) {
-            JFXButton btnOk = new JFXButton(i18n("button.ok"));
-            btnOk.getStyleClass().add("dialog-accept");
-            if (ok != null) {
-                btnOk.setOnAction(e -> ok.run());
-            }
-            dialog.addButton(btnOk);
-            dialog.setCancelButton(btnOk);
+            configurators.add(dialog -> {
+                JFXButton btnOk = new JFXButton(i18n("button.ok"));
+                btnOk.getStyleClass().add("dialog-accept");
+                if (ok != null) {
+                    btnOk.setOnAction(e -> ok.run());
+                }
+                dialog.addButton(btnOk);
+                dialog.setCancelButton(btnOk);
+            });
             return this;
         }
 
@@ -186,37 +203,45 @@ public final class MessageDialogPane extends HBox {
         }
 
         public Builder addCancel(String cancelText, @Nullable Runnable cancel) {
-            JFXButton btnCancel = new JFXButton(cancelText);
-            btnCancel.setButtonType(JFXButton.ButtonType.FLAT);
-            btnCancel.getStyleClass().add("dialog-cancel");
-            if (cancel != null) {
-                btnCancel.setOnAction(e -> cancel.run());
-            }
-            dialog.addButton(btnCancel);
-            dialog.setCancelButton(btnCancel);
+            configurators.add(dialog -> {
+                JFXButton btnCancel = new JFXButton(cancelText);
+                btnCancel.setButtonType(JFXButton.ButtonType.FLAT);
+                btnCancel.getStyleClass().add("dialog-cancel");
+                if (cancel != null) {
+                    btnCancel.setOnAction(e -> cancel.run());
+                }
+                dialog.addButton(btnCancel);
+                dialog.setCancelButton(btnCancel);
+            });
             return this;
         }
 
         public Builder yesOrNo(@Nullable Runnable yes, @Nullable Runnable no) {
-            JFXButton btnYes = new JFXButton(i18n("button.yes"));
-            btnYes.getStyleClass().add("dialog-accept");
-            if (yes != null) {
-                btnYes.setOnAction(e -> yes.run());
-            }
-            dialog.addButton(btnYes);
+            configurators.add(dialog -> {
+                JFXButton btnYes = new JFXButton(i18n("button.yes"));
+                btnYes.getStyleClass().add("dialog-accept");
+                if (yes != null) {
+                    btnYes.setOnAction(e -> yes.run());
+                }
+                dialog.addButton(btnYes);
+            });
 
             addCancel(i18n("button.no"), no);
             return this;
         }
 
         public Builder actionOrCancel(ButtonBase actionButton, Runnable cancel) {
-            dialog.addButton(actionButton);
+            configurators.add(dialog -> dialog.addButton(actionButton));
 
             addCancel(cancel);
             return this;
         }
 
         public MessageDialogPane build() {
+            MessageDialogPane dialog = new MessageDialogPane(text, title, type, parseSegment);
+            for (Consumer<MessageDialogPane> configurator : configurators) {
+                configurator.accept(dialog);
+            }
             return dialog;
         }
     }

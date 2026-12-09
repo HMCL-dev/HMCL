@@ -549,7 +549,7 @@ public final class Controllers {
     /// A null title uses the message type's default title. Each button invokes its corresponding
     /// action if non-null; Escape activates No. See [#dialog(Region)].
     public static void confirmPlainText(String text, @Nullable String title, MessageType type, @Nullable Runnable yes, @Nullable Runnable no) {
-        dialog(new MessageDialogPane.Builder(text, title, type).parseSegment(false).yesOrNo(yes, no).build());
+        dialog(new MessageDialogPane.Builder(text, title, type).plainText().yesOrNo(yes, no).build());
     }
 
     /// Shows a warning that confirms backing up a read-only settings file before overwriting it.
