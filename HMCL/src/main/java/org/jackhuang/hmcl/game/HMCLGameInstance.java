@@ -342,7 +342,7 @@ public class HMCLGameInstance extends DefaultGameInstance {
             throw new IllegalArgumentException("Unsupported icon file: " + extension);
         }
 
-        clearIconFiles();
+        clearIconFiles(iconFile);
         FileUtils.copyFile(iconFile, getInstanceRoot().resolve("icon." + extension));
         invalidateIconImage();
     }
@@ -351,14 +351,18 @@ public class HMCLGameInstance extends DefaultGameInstance {
     ///
     /// Individual deletion failures are logged and do not stop later files from being attempted.
     public void deleteIconFile() {
-        clearIconFiles();
+        clearIconFiles(null);
         invalidateIconImage();
     }
 
-    private void clearIconFiles() {
+    private void clearIconFiles(@Nullable Path excluded) {
+        boolean excludedExists = excluded != null && Files.exists(excluded);
         for (String extension : FXUtils.IMAGE_EXTENSIONS) {
             Path file = getInstanceRoot().resolve("icon." + extension);
             try {
+                if (excludedExists && Files.exists(file) && Files.isSameFile(file, excluded)) 
+                    continue;
+
                 Files.deleteIfExists(file);
             } catch (IOException e) {
                 LOG.warning("Failed to delete instance icon file: " + file, e);
