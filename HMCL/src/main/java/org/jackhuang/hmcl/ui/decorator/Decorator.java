@@ -32,6 +32,7 @@ import javafx.scene.effect.BlurType;
 import javafx.scene.effect.DropShadow;
 import javafx.scene.input.DragEvent;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
@@ -1106,10 +1107,11 @@ public final class Decorator {
 
     /// Installs keyboard, full-screen, and auxiliary mouse-button routing.
     private void setupInputRouting() {
+        KeyCombination fullScreenExit = new KeyCodeCombination(KeyCode.ESCAPE);
         root.addEventFilter(KeyEvent.ANY, event -> {
             if (SystemInfo.CURRENT_OS != OperatingSystem.MACOS
                     && event.getEventType() == KeyEvent.KEY_PRESSED
-                    && event.getCode() == KeyCode.ESCAPE) {
+                    && fullScreenExit.match(event)) {
                 @Nullable Stage currentStage = getStage();
                 if (currentStage != null && currentStage.isFullScreen()) {
                     currentStage.setFullScreen(false);
