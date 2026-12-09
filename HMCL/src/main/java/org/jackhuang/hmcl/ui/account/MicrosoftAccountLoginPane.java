@@ -303,11 +303,16 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
 
     /// Adds the logged-in account, selects it, and completes the login callback.
     private void completeLogin(MicrosoftAccount account) {
-        if (accountToRelogin != null) Accounts.getAccounts().remove(accountToRelogin);
+        int reloginIndex = accountToRelogin != null ? Accounts.getAccounts().indexOf(accountToRelogin) : -1;
+        if (reloginIndex != -1) Accounts.getAccounts().remove(reloginIndex);
 
         int oldIndex = Accounts.getAccounts().indexOf(account);
         if (oldIndex == -1) {
-            Accounts.getAccounts().add(account);
+            if (reloginIndex != -1) {
+                Accounts.getAccounts().add(reloginIndex, account);
+            } else {
+                Accounts.getAccounts().add(account);
+            }
         } else {
             Accounts.getAccounts().remove(oldIndex);
             Accounts.getAccounts().add(oldIndex, account);
