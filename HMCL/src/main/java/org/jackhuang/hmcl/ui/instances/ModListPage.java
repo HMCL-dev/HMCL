@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.instances;
 
 import com.google.gson.Gson;
@@ -22,13 +7,17 @@ import com.google.gson.GsonBuilder;
 import com.jfoenix.controls.*;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
+import javafx.beans.InvalidationListener;
+import javafx.beans.WeakInvalidationListener;
 import javafx.beans.binding.Bindings;
-import javafx.beans.binding.DoubleBinding;
 import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.value.ObservableValue;
+import javafx.collections.FXCollections;
 import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
+import javafx.collections.transformation.FilteredList;
 import javafx.css.PseudoClass;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -42,36 +31,47 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.text.Text;
+import javafx.scene.text.TextFlow;
 import javafx.stage.FileChooser;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.addon.AddonLoader;
+import org.jackhuang.hmcl.addon.AddonProjectInfoRegistry;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.addon.mod.LocalModFile;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.addon.mod.ModManager;
+import org.jackhuang.hmcl.addon.mod.ModProjectInfo;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
+import org.jackhuang.hmcl.addon.update.AddonCheckUpdatesTask;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.game.GameInstanceID;
+import org.jackhuang.hmcl.game.HMCLGameInstance;
+import org.jackhuang.hmcl.game.HMCLGameRepository;
+import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.setting.DownloadProviders;
 import org.jackhuang.hmcl.setting.GameDirectory;
 import org.jackhuang.hmcl.setting.GameInstanceIconType;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
+import org.jackhuang.hmcl.ui.animation.AnimationUtils;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
-import org.jackhuang.hmcl.util.*;
+import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.Lazy;
+import org.jackhuang.hmcl.util.Pair;
+import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.CSVTable;
-import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
-import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.PropertyKey;
 import org.jetbrains.annotations.Unmodifiable;
@@ -80,7 +80,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -92,16 +91,35 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 
-import static org.jackhuang.hmcl.ui.FXUtils.ignoreEvent;
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
-import static org.jackhuang.hmcl.ui.ToolbarListPageSkin.createToolbarButton2;
 import static org.jackhuang.hmcl.util.Lang.mapOf;
 import static org.jackhuang.hmcl.util.Pair.pair;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Displays installed mods and supports managing and exporting the selected entries.
-public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> implements PageAware {
+public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> implements PageAware {
+    /// Switches between toolbar modes.
+    private final TransitionPane toolbarPane = new TransitionPane();
+    /// Actions available while browsing.
+    private final HBox toolbarNormal = new HBox();
+    /// Actions on the selected items.
+    private final HBox toolbarSelecting = new HBox();
+    /// Toolbar containing the search input.
+    private final HBox searchBar = new HBox();
+    /// Text used to filter the list.
+    private final JFXTextField searchField = new JFXTextField();
+    /// Whether the search mechanism is currently active.
+    private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
+    /// Timer for debouncing search input to avoid executing search on every keystroke.
+    private final PauseTransition searchPause = new PauseTransition(Duration.millis(100));
+
+    /// All loaded items before search filtering.
+    private final ObservableList<ModInfoObject> sourceItems = FXCollections.observableArrayList();
+
+    /// Source items matching the current search.
+    private final FilteredList<ModInfoObject> filteredItems = new FilteredList<>(sourceItems);
+
     private final ReentrantLock lock = new ReentrantLock();
     private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
 
@@ -143,6 +161,8 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
     /// Successfully computed SHA-512 digests for the current export.
     private final Map<Path, String> sha512Cache = new ConcurrentHashMap<>();
 
+    private long modLoadRequestId;
+
     /// Creates a mod list that reloads when `instanceContext` changes.
     ///
     /// @param instanceContext the parent page's instance property
@@ -164,14 +184,168 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
                 loadInstance(current);
             }
         }));
+
+        initializeView();
     }
 
     @Override
-    protected Skin<?> createDefaultSkin() {
-        return new ModListPageSkin(this);
+    protected ItemCell<ModInfoObject> createItemCell(ListView<ModInfoObject> listView) {
+        return new ModListPage.ModCell(listView, this);
+    }
+
+    /// Configures the list and its page actions.
+    private void initializeView() {
+        getStyleClass().add("notice-pane");
+        var listView = getListView();
+        listView.setItems(filteredItems);
+
+        {
+
+            // Search Bar
+            searchBar.setAlignment(Pos.CENTER);
+            searchBar.setPadding(new Insets(0, 5, 0, 5));
+            searchField.setPromptText(i18n("search"));
+            HBox.setHgrow(searchField, Priority.ALWAYS);
+            searchPause.setOnFinished(e -> search());
+            searchField.textProperty().addListener((observable, oldValue, newValue) -> {
+                if (isSearching.get() || !StringUtils.isBlank(newValue)) {
+                    searchPause.setRate(1);
+                    searchPause.playFromStart();
+                }
+            });
+
+            JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE,
+                    () -> {
+                        changeToolbar(toolbarNormal);
+
+                        searchField.clear();
+                        searchPause.stop();
+
+                        isSearching.set(false);
+                        filteredItems.setPredicate(null);
+                    });
+
+            onEscPressed(searchField, closeSearchBar::fire);
+
+            searchBar.getChildren().setAll(searchField, closeSearchBar);
+
+            JFXButton refreshButton = createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh);
+            refreshButton.disableProperty().bind(loadingProperty());
+
+            // Toolbar Normal
+            toolbarNormal.getChildren().setAll(
+                    refreshButton,
+                    createToolbarButton(i18n("mods.add"), SVG.ADD, this::add),
+                    createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::openModFolder),
+                    createToolbarButton(i18n("addon.check_update.button"), SVG.UPDATE, () ->
+                            checkUpdates(
+                                    listView.getItems().stream()
+                                            .map(ModListPage.ModInfoObject::getModInfo)
+                                            .toList()
+                            )
+                    ),
+                    createToolbarButton(i18n("mods.download"), SVG.DOWNLOAD, this::download),
+                    createToolbarButton(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar))
+            );
+
+            // Toolbar Selecting
+
+            // reason for not using selectAll() is that selectAll() first clears all selected then selects all, causing the toolbar to flicker
+            var selectAll = createToolbarButton(i18n("button.select_all"), SVG.SELECT_ALL, () -> listView.getSelectionModel().selectRange(0, listView.getItems().size()));
+
+            ListChangeListener<Object> listener = change -> {
+                selectAll.setDisable(!listView.getItems().isEmpty()
+                        && listView.getSelectionModel().getSelectedItems().size() == listView.getItems().size());
+            };
+
+            listView.getSelectionModel().getSelectedItems().addListener(listener);
+            listView.getItems().addListener(listener);
+
+            toolbarSelecting.getChildren().setAll(
+                    createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
+                        Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () -> {
+                            removeSelected(listView.getSelectionModel().getSelectedItems());
+                        }, null);
+                    }),
+                    createToolbarButton(i18n("mods.enable"), SVG.CHECK, () ->
+                            setSelectedEnabled(listView.getSelectionModel().getSelectedItems(), true)),
+                    createToolbarButton(i18n("mods.disable"), SVG.CLOSE, () ->
+                            setSelectedEnabled(listView.getSelectionModel().getSelectedItems(), false)),
+                    createToolbarButton(i18n("addon.check_update.button"), SVG.UPDATE, () ->
+                            checkUpdates(
+                                    listView.getSelectionModel().getSelectedItems().stream()
+                                            .map(ModListPage.ModInfoObject::getModInfo)
+                                            .toList()
+                            )
+                    ),
+                    createToolbarButton(i18n("mods.export"), SVG.DOWNLOAD, this::showExportDialog),
+                    selectAll,
+                    createToolbarButton(i18n("button.cancel"), SVG.CANCEL, () ->
+                            listView.getSelectionModel().clearSelection())
+            );
+
+            FXUtils.onChangeAndOperate(listView.getSelectionModel().selectedItemProperty(),
+                    selectedItem -> {
+                        if (selectedItem == null)
+                            changeToolbar(isSearching.get() ? searchBar : toolbarNormal);
+                        else
+                            changeToolbar(toolbarSelecting);
+                    });
+
+            FXUtils.setOverflowHidden(toolbarPane, 8);
+
+            setToolbar(toolbarPane);
+
+            // Clear selection when pressing ESC
+            addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+                if (e.getCode() == KeyCode.ESCAPE) {
+                    if (listView.getSelectionModel().getSelectedItem() != null) {
+                        listView.getSelectionModel().clearSelection();
+                        e.consume();
+                    }
+                }
+            });
+        }
+
+        {
+            listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
+
+            StackPane placeholderContainer = new StackPane();
+            placeholderContainer.getStyleClass().add("notice-pane");
+            Label placeholderLabel = new Label(i18n("mods.empty"));
+            placeholderLabel.textProperty().bind(
+                Bindings.createStringBinding(() -> {
+                    if (isSearching.get()) {
+                        return i18n("search.no_results_found");
+                    } else {
+                        return i18n("mods.empty");
+                    }
+                },
+                isSearching)
+            );
+            placeholderContainer.getChildren().add(placeholderLabel);
+            listView.setPlaceholder(placeholderContainer);
+
+            listView.setOnContextMenuRequested(event -> {
+                @Nullable ModInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
+                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
+                    listView.getSelectionModel().clearSelection();
+                    showModInfo(selectedItem);
+                }
+            });
+        }
+    }
+
+    /// Opens mod details for the current instance, if one is selected.
+    private void showModInfo(ModInfoObject item) {
+        if (gameInstance != null) {
+            Controllers.dialog(new ModInfoDialog(item, gameInstance));
+        }
     }
 
     public void refresh() {
+        if (isLoading()) return;
+
         loadMods(modManager);
     }
 
@@ -185,12 +359,15 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
     }
 
     private void loadMods(ModManager modManager) {
+        long requestId = ++modLoadRequestId;
+
         setLoading(true);
 
         if (this.modManager != modManager) {
-            getItems().clear();
+            sourceItems.clear();
         }
         this.modManager = modManager;
+
         CompletableFuture.supplyAsync(() -> {
             lock.lock();
             try {
@@ -202,20 +379,23 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
                 lock.unlock();
             }
         }, Schedulers.io()).whenCompleteAsync((list, exception) -> {
-            if (this.modManager != modManager) {
+            if (this.modManager != modManager || requestId != modLoadRequestId) {
                 return;
             }
 
-            supportedLoaders.clear();
-            supportedLoaders.addAll(modManager.getSupportedLoaders());
+            try {
+                supportedLoaders.clear();
+                supportedLoaders.addAll(modManager.getSupportedLoaders());
 
-            if (exception == null) {
-                getItems().setAll(list);
-            } else {
-                LOG.warning("Failed to load mods", exception);
-                getItems().clear();
+                if (exception == null) {
+                    sourceItems.setAll(list);
+                } else {
+                    LOG.warning("Failed to load mods", exception);
+                    sourceItems.clear();
+                }
+            } finally {
+                setLoading(false);
             }
-            setLoading(false);
         }, Schedulers.javafx());
     }
 
@@ -255,29 +435,39 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
     }
 
     void removeSelected(ObservableList<ModInfoObject> selectedItems) {
-        try {
-            modManager.removeMods(selectedItems.stream()
-                    .filter(Objects::nonNull)
-                    .map(ModInfoObject::getModInfo)
-                    .toArray(LocalModFile[]::new));
-            loadMods(modManager);
-        } catch (IOException ignore) {
-            // Fail to remove mods if the game is running or the mod is absent.
-        }
-    }
-
-    void enableSelected(ObservableList<ModInfoObject> selectedItems) {
+        List<String> failed = new ArrayList<>();
         selectedItems.stream()
                 .filter(Objects::nonNull)
                 .map(ModInfoObject::getModInfo)
-                .forEach(info -> info.setActive(true));
+                .forEach(info -> {
+                    try {
+                        info.delete();
+                    } catch (IOException e) {
+                        failed.add(info.getFile().toString());
+                        LOG.warning("Failed to delete mod \"" + info.getId() + "\"", e);
+                    }
+                });
+        loadMods(modManager);
+        if (!failed.isEmpty())
+            Controllers.dialog(i18n("mods.delete.failed") + "\n" + String.join(",\n", failed),
+                    i18n("message.error"), MessageDialogPane.MessageType.ERROR);
     }
 
-    void disableSelected(ObservableList<ModInfoObject> selectedItems) {
+    void setSelectedEnabled(ObservableList<ModInfoObject> selectedItems, boolean enabled) {
+        List<String> failed = new ArrayList<>();
         selectedItems.stream()
                 .filter(Objects::nonNull)
                 .map(ModInfoObject::getModInfo)
-                .forEach(info -> info.setActive(false));
+                .forEach(info -> {
+                    try {
+                        info.setActive(enabled);
+                    } catch (IOException e) {
+                        failed.add(info.getFile().toString());
+                    }
+                });
+        if (!failed.isEmpty())
+            Controllers.dialog(i18n("mods.toggle.failed") + "\n" + String.join(",\n", failed),
+                    i18n("message.error"), MessageDialogPane.MessageType.ERROR);
     }
 
     public void openModFolder() {
@@ -286,29 +476,38 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
         }
     }
 
+    /// Checks the supplied mods for updates and opens the results for the current instance.
+    /// The target directory is retained even if this page switches instances during the check.
+    /// Does nothing while the list is loading or no instance is selected.
+    ///
+    /// @param mods the mods to check
     public void checkUpdates(Collection<LocalModFile> mods) {
         Objects.requireNonNull(mods);
+        @Nullable HMCLGameInstance gameInstance = this.gameInstance;
         if (isLoading() || gameInstance == null) {
             return;
         }
 
-        HMCLGameInstance gameInstance = this.gameInstance;
+        Path modDirectory = gameInstance.getModManager().getDirectory();
         Runnable action = () -> Controllers.taskDialog(Task
                         .composeAsync(() -> {
                             GameVersionNumber version = gameInstance.getVersion();
-                            return version != GameVersionNumber.unknown()
-                                    ? new AddonCheckUpdatesTask<>(
-                                            DownloadProviders.getDownloadProvider(), version.toString(), mods)
-                                    : null;
+                            if (version != GameVersionNumber.unknown()) {
+                                return new AddonCheckUpdatesTask(DownloadProviders.getDownloadProvider(), version.toString(), mods);
+                            } else {
+                                LOG.warning("Failed to check for updates, due to unable to get instance game version");
+                                return null;
+                            }
                         })
                         .whenComplete(Schedulers.javafx(), (result, exception) -> {
                             if (exception instanceof CancellationException) return;
                             if (exception != null || result == null) {
                                 Controllers.dialog(i18n("addon.check_update.failed_check"), i18n("message.failed"), MessageDialogPane.MessageType.ERROR);
-                            } else if (result.isEmpty()) {
+                                if (exception != null) LOG.warning("Failed to check for updates", exception);
+                            } else if (result.commonUpdates().isEmpty()) {
                                 Controllers.dialog(i18n("addon.check_update.empty"));
                             } else {
-                                Controllers.navigateForward(new AddonUpdatesPage<>(modManager, result));
+                                Controllers.navigateForward(new AddonUpdatesPage(DownloadProviders.getDownloadProvider(), modDirectory, result));
                             }
                         })
                         .withStagesHints("update.checking"),
@@ -701,7 +900,7 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
     /// Returns the requested metadata value, resolving links or digests when needed.
     private String getFieldValue(ModInfoObject modInfo, String field) {
         LocalModFile mod = modInfo.getModInfo();
-        @Nullable ModTranslations.Mod modTranslations = modInfo.getModTranslations();
+        @Nullable ModProjectInfo projectInfo = modInfo.getProjectInfo();
 
         return switch (field) {
             case "name" -> mod.getName() != null ? mod.getName() : "";
@@ -713,18 +912,13 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
             case "url" -> mod.getUrl() != null ? mod.getUrl() : "";
             case "active" -> String.valueOf(mod.isActive());
             case "modLoaderType" -> mod.getModLoaderType() != null ? mod.getModLoaderType().name() : "";
-            case "mcmodId" -> modTranslations != null ? modTranslations.getMcmod() : "";
-            case "abbr" -> modTranslations != null ? modTranslations.getAbbr() : "";
+            case "mcmodId" -> projectInfo != null && projectInfo.mcmodId() > 0 ? Integer.toString(projectInfo.mcmodId()) : "";
+            case "abbr" -> projectInfo != null ? projectInfo.abbrName() : "";
             case "chineseName" -> {
-                if (modTranslations == null) {
+                if (projectInfo == null || !StringUtils.containsChinese(projectInfo.mainName())) {
                     yield "";
                 }
-                String chineseName = modTranslations.getName();
-                if (chineseName == null || !StringUtils.containsChinese(chineseName)) {
-                    yield "";
-                }
-                chineseName = StringUtils.removeEmoji(chineseName);
-                yield chineseName;
+                yield StringUtils.removeEmoji(projectInfo.mainName());
             }
             case "sha1" -> {
                 @Nullable String sha1 = computeSha1Cached(mod.getFile());
@@ -819,59 +1013,39 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
         DownloadProvider downloadProvider = DownloadProviders.getDownloadProvider();
 
         // Fetch CurseForge info
-        if (queryCurseForge) {
+        if (queryCurseForge && CurseForgeRemoteAddonRepository.isAvailable()) {
             try {
-                if (CurseForgeRemoteAddonRepository.isAvailable()) {
-                    RemoteAddonRepository curseForgeRepo = RemoteAddon.Source.CURSEFORGE.getRepoForType(RemoteAddon.Type.MOD);
-                    if (curseForgeRepo != null) {
-                        Optional<RemoteAddon.Version> curseForgeVersion = curseForgeRepo.getRemoteVersionByLocalFile(filePath);
-                        if (curseForgeVersion.isPresent()) {
-                            RemoteAddon.Version version = curseForgeVersion.get();
-                            curseForgeFileUrl = version.file() != null && version.file().url() != null ? version.file().url() : "";
-                            try {
-                                RemoteAddon addon = curseForgeRepo.getAddonById(downloadProvider, version.projectId());
-                                if (addon != null) {
-                                    curseForgeUrl = addon.pageUrl() != null ? addon.pageUrl() : "";
-                                    if (version.self() instanceof CurseForgeRemoteAddonRepository.CurseAddon.LatestFile latestFile) {
-                                        curseForgeDownloadPage = curseForgeUrl + "/download/" + latestFile.id();
-                                    }
-                                }
-                            } catch (IOException e) {
-                                hasNetworkError = true;
-                                LOG.warning("Failed to get CurseForge mod info for " + filePath, e);
-                            }
-                        }
+                RemoteAddonRepository curseForgeRepo = CurseForgeRemoteAddonRepository.getInstance();
+                Optional<RemoteAddon.Version> curseForgeVersion = curseForgeRepo.getRemoteVersionByLocalFile(filePath);
+                if (curseForgeVersion.isPresent()) {
+                    RemoteAddon.Version version = curseForgeVersion.get();
+                    curseForgeFileUrl = Objects.toString(version.file().url(), "");
+                    RemoteAddon addon = curseForgeRepo.getAddonById(downloadProvider, version.projectId());
+                    curseForgeUrl = Objects.toString(addon.pageUrl(), "");
+                    if (!curseForgeUrl.isEmpty()) {
+                        curseForgeDownloadPage = curseForgeUrl + "/download/" + version.versionId();
                     }
                 }
             } catch (IOException e) {
                 hasNetworkError = true;
-                LOG.warning("Failed to lookup CurseForge version for " + filePath, e);
+                LOG.warning("Failed to get CurseForge mod info for " + filePath, e);
             }
         }
 
         // Fetch Modrinth info
         if (queryModrinth) {
             try {
-                RemoteAddonRepository modrinthRepo = RemoteAddon.Source.MODRINTH.getRepoForType(RemoteAddon.Type.MOD);
-                if (modrinthRepo != null) {
-                    Optional<RemoteAddon.Version> modrinthVersion = modrinthRepo.getRemoteVersionByLocalFile(filePath);
-                    if (modrinthVersion.isPresent()) {
-                        RemoteAddon.Version version = modrinthVersion.get();
-                        modrinthFileUrl = version.file() != null && version.file().url() != null ? version.file().url() : "";
-                        try {
-                            RemoteAddon addon = modrinthRepo.getAddonById(downloadProvider, version.projectId());
-                            if (addon != null) {
-                                modrinthUrl = addon.pageUrl() != null ? addon.pageUrl() : "";
-                            }
-                        } catch (IOException e) {
-                            hasNetworkError = true;
-                            LOG.warning("Failed to get Modrinth mod info for " + filePath, e);
-                        }
-                    }
+                RemoteAddonRepository modrinthRepo = ModrinthRemoteAddonRepository.getInstance();
+                Optional<RemoteAddon.Version> modrinthVersion = modrinthRepo.getRemoteVersionByLocalFile(filePath);
+                if (modrinthVersion.isPresent()) {
+                    RemoteAddon.Version version = modrinthVersion.get();
+                    modrinthFileUrl = Objects.toString(version.file().url(), "");
+                    RemoteAddon addon = modrinthRepo.getAddonById(downloadProvider, version.projectId());
+                    modrinthUrl = Objects.toString(addon.pageUrl(), "");
                 }
             } catch (IOException e) {
                 hasNetworkError = true;
-                LOG.warning("Failed to lookup Modrinth version for " + filePath, e);
+                LOG.warning("Failed to get Modrinth mod info for " + filePath, e);
             }
         }
 
@@ -907,420 +1081,218 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
         return gameInstance != null ? gameInstance.getId() : null;
     }
 
-    /// Displays the mod list and its search, selection, and export controls.
-    @NotNullByDefault
-    private static final class ModListPageSkin extends SkinBase<ModListPage> {
+    /// Describes an export field and its initial selection state.
+    private static final class FieldInfo {
+        /// The field identifier used in exported data and templates.
+        final String id;
+        /// The resource key for the field label.
+        final String i18nKey;
+        /// Whether the field is selected when the dialog opens.
+        final boolean selectedByDefault;
 
-        private final TransitionPane toolbarPane;
-        private final HBox searchBar;
-        private final HBox toolbarNormal;
-        private final HBox toolbarSelecting;
+        /// Creates a field descriptor with its label key and default selection.
+        FieldInfo(String id, @PropertyKey(resourceBundle = "assets.lang.I18N") String i18nKey, boolean selectedByDefault) {
+            this.id = id;
+            this.i18nKey = i18nKey;
+            this.selectedByDefault = selectedByDefault;
+        }
+    }
 
-        private final JFXListView<ModListPage.ModInfoObject> listView;
+    /// The available fields in their display order.
+    private static final @Unmodifiable List<FieldInfo> FIELD_INFOS = List.of(
+            new FieldInfo("name", "mods.export.field.name", true),
+            new FieldInfo("version", "mods.export.field.version", true),
+            new FieldInfo("modid", "mods.export.field.modid", true),
+            new FieldInfo("gameVersion", "mods.export.field.game_version", false),
+            new FieldInfo("authors", "mods.export.field.authors", false),
+            new FieldInfo("description", "mods.export.field.description", false),
+            new FieldInfo("url", "mods.export.field.url", false),
+            new FieldInfo("active", "mods.export.field.active", false),
+            new FieldInfo("modLoaderType", "mods.export.field.mod_loader_type", false),
+            new FieldInfo("mcmodId", "mods.export.field.mcmod_id", false),
+            new FieldInfo("abbr", "mods.export.field.abbr", false),
+            new FieldInfo("chineseName", "mods.export.field.chinese_name", false),
+            new FieldInfo("sha1", "SHA1", false),
+            new FieldInfo("sha512", "SHA512", false),
+            new FieldInfo("curseForgeUrl", "mods.export.field.curseforge_url", false),
+            new FieldInfo("curseForgeFileUrl", "mods.export.field.curseforge_file_url", false),
+            new FieldInfo("curseForgeDownloadPage", "mods.export.field.curseforge_download_page", false),
+            new FieldInfo("modrinthUrl", "mods.export.field.modrinth_url", false),
+            new FieldInfo("modrinthFileUrl", "mods.export.field.modrinth_file_url", false)
+    );
 
-        /// Whether the search mechanism is currently active.
-        private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
+    /// Opens format, field, and template controls for exporting the selected mods.
+    private void showExportDialog() {
+        ToggleGroup formatGroup = new ToggleGroup();
+        JFXRadioButton csvRadio = new JFXRadioButton("CSV");
+        JFXRadioButton jsonRadio = new JFXRadioButton("JSON");
+        JFXRadioButton customRadio = new JFXRadioButton(i18n("mods.export.format.custom"));
+        csvRadio.setToggleGroup(formatGroup);
+        jsonRadio.setToggleGroup(formatGroup);
+        customRadio.setToggleGroup(formatGroup);
+        csvRadio.setSelected(true);
 
-        private final JFXTextField searchField;
+        Map<String, JFXCheckBox> checkBoxes = new LinkedHashMap<>();
+        VBox fieldsBox = new VBox(8);
+        for (FieldInfo info : FIELD_INFOS) {
+            JFXCheckBox checkBox = new JFXCheckBox(i18n(info.i18nKey));
+            checkBox.setSelected(info.selectedByDefault);
+            checkBoxes.put(info.id, checkBox);
+            fieldsBox.getChildren().add(checkBox);
+        }
+        fieldsBox.setAlignment(Pos.CENTER_LEFT);
 
-        /// Timer for debouncing search input to avoid executing search on every keystroke.
-        private final PauseTransition searchPause = new PauseTransition(Duration.millis(100));
+        Label formatLabel = new Label(i18n("mods.export.format"));
+        Label fieldsLabel = new Label(i18n("mods.export.fields"));
+        Label templateLabel = new Label(i18n("mods.export.template"));
 
-        /// Creates controls bound to the page's loading state and mod entries.
-        public ModListPageSkin(ModListPage skinnable) {
-            super(skinnable);
+        JFXTextField templateTextField = new JFXTextField("- {name}, {version}, {modid}");
 
-            StackPane pane = new StackPane();
-            pane.setPadding(new Insets(10));
-            pane.getStyleClass().addAll("notice-pane");
-
-            ComponentList root = new ComponentList();
-            pane.getChildren().setAll(root);
-            root.getStyleClass().add("no-padding");
-            listView = new JFXListView<>();
-            listView.getStyleClass().add("no-horizontal-scrollbar");
-
-            {
-                toolbarPane = new TransitionPane();
-
-                searchBar = new HBox();
-                toolbarNormal = new HBox();
-                toolbarSelecting = new HBox();
-
-                // Search Bar
-                searchBar.setAlignment(Pos.CENTER);
-                searchBar.setPadding(new Insets(0, 5, 0, 5));
-                searchField = new JFXTextField();
-                searchField.setPromptText(i18n("search"));
-                HBox.setHgrow(searchField, Priority.ALWAYS);
-                searchPause.setOnFinished(e -> search());
-                searchField.textProperty().addListener((observable, oldValue, newValue) -> {
-                    if (isSearching.get() || !StringUtils.isBlank(newValue)) {
-                        searchPause.setRate(1);
-                        searchPause.playFromStart();
-                    }
-                });
-
-                JFXButton closeSearchBar = createToolbarButton2(null, SVG.CLOSE,
-                        () -> {
-                            changeToolbar(toolbarNormal);
-
-                            searchField.clear();
-                            searchPause.stop();
-
-                            isSearching.set(false);
-                            Bindings.bindContent(listView.getItems(), getSkinnable().getItems());
-                        });
-
-                onEscPressed(searchField, closeSearchBar::fire);
-
-                searchBar.getChildren().setAll(searchField, closeSearchBar);
-
-                // Toolbar Normal
-                toolbarNormal.getChildren().setAll(
-                        createToolbarButton2(i18n("button.refresh"), SVG.REFRESH, skinnable::refresh),
-                        createToolbarButton2(i18n("mods.add"), SVG.ADD, skinnable::add),
-                        createToolbarButton2(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, skinnable::openModFolder),
-                        createToolbarButton2(i18n("addon.check_update.button"), SVG.UPDATE, () ->
-                                skinnable.checkUpdates(
-                                        listView.getItems().stream()
-                                                .map(ModListPage.ModInfoObject::getModInfo)
-                                                .toList()
-                                )
-                        ),
-                        createToolbarButton2(i18n("mods.download"), SVG.DOWNLOAD, skinnable::download),
-                        createToolbarButton2(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar))
-                );
-
-                // Toolbar Selecting
-
-                // reason for not using selectAll() is that selectAll() first clears all selected then selects all, causing the toolbar to flicker
-                var selectAll = createToolbarButton2(i18n("button.select_all"), SVG.SELECT_ALL, () -> listView.getSelectionModel().selectRange(0, listView.getItems().size()));
-
-                ListChangeListener<Object> listener = change -> {
-                    selectAll.setDisable(!listView.getItems().isEmpty()
-                            && listView.getSelectionModel().getSelectedItems().size() == listView.getItems().size());
-                };
-
-                listView.getSelectionModel().getSelectedItems().addListener(listener);
-                listView.getItems().addListener(listener);
-
-                toolbarSelecting.getChildren().setAll(
-                        createToolbarButton2(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
-                            Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () -> {
-                                skinnable.removeSelected(listView.getSelectionModel().getSelectedItems());
-                            }, null);
-                        }),
-                        createToolbarButton2(i18n("mods.enable"), SVG.CHECK, () ->
-                                skinnable.enableSelected(listView.getSelectionModel().getSelectedItems())),
-                        createToolbarButton2(i18n("mods.disable"), SVG.CLOSE, () ->
-                                skinnable.disableSelected(listView.getSelectionModel().getSelectedItems())),
-                        createToolbarButton2(i18n("addon.check_update.button"), SVG.UPDATE, () ->
-                                skinnable.checkUpdates(
-                                        listView.getSelectionModel().getSelectedItems().stream()
-                                                .map(ModListPage.ModInfoObject::getModInfo)
-                                                .toList()
-                                )
-                        ),
-                        createToolbarButton2(i18n("mods.export"), SVG.DOWNLOAD, this::showExportDialog),
-                        selectAll,
-                        createToolbarButton2(i18n("button.cancel"), SVG.CANCEL, () ->
-                                listView.getSelectionModel().clearSelection())
-                );
-
-                FXUtils.onChangeAndOperate(listView.getSelectionModel().selectedItemProperty(),
-                        selectedItem -> {
-                            if (selectedItem == null)
-                                changeToolbar(isSearching.get() ? searchBar : toolbarNormal);
-                            else
-                                changeToolbar(toolbarSelecting);
-                        });
-
-                FXUtils.setOverflowHidden(toolbarPane, 8);
-
-                root.getContent().add(toolbarPane);
-
-                // Clear selection when pressing ESC
-                root.addEventHandler(KeyEvent.KEY_PRESSED, e -> {
-                    if (e.getCode() == KeyCode.ESCAPE) {
-                        if (listView.getSelectionModel().getSelectedItem() != null) {
-                            listView.getSelectionModel().clearSelection();
-                            e.consume();
-                        }
-                    }
-                });
-            }
-
-            {
-                SpinnerPane center = new SpinnerPane();
-                ComponentList.setVgrow(center, Priority.ALWAYS);
-                center.loadingProperty().bind(skinnable.loadingProperty());
-
-                listView.setCellFactory(x -> new ModListPage.ModInfoListCell(listView, skinnable));
-                listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
-
-                StackPane placeholderContainer = new StackPane();
-                placeholderContainer.getStyleClass().add("notice-pane");
-                Label placeholderLabel = new Label(i18n("mods.empty"));
-                placeholderLabel.textProperty().bind(
-                    Bindings.createStringBinding(() -> {
-                        if (isSearching.get()) {
-                            return i18n("search.no_results_found");
-                        } else {
-                            return i18n("mods.empty");
-                        }
-                    },
-                    isSearching)
-                );
-                placeholderContainer.getChildren().add(placeholderLabel);
-                listView.setPlaceholder(placeholderContainer);
-
-                Bindings.bindContent(listView.getItems(), skinnable.getItems());
-                skinnable.getItems().addListener((ListChangeListener<? super ModListPage.ModInfoObject>) c -> {
-                    if (isSearching.get()) {
-                        search();
-                    }
-                });
-
-                listView.setOnContextMenuRequested(event -> {
-                    ModListPage.ModInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
-                    if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                        listView.getSelectionModel().clearSelection();
-                        Controllers.dialog(new ModListPage.ModInfoDialog(selectedItem, skinnable));
-                    }
-                });
-
-                // ListViewBehavior would consume ESC pressed event, preventing us from handling it
-                // So we ignore it here
-                ignoreEvent(listView, KeyEvent.KEY_PRESSED, e -> e.getCode() == KeyCode.ESCAPE);
-
-                center.setContent(listView);
-                root.getContent().add(center);
-            }
-
-            getChildren().setAll(pane);
+        Label placeholdersLabel = new Label(i18n("mods.export.placeholders"));
+        FlowPane placeholdersPane = new FlowPane(5, 5);
+        placeholdersPane.setAlignment(Pos.CENTER_LEFT);
+        for (FieldInfo info : FIELD_INFOS) {
+            String placeholderText = "{" + info.id + "}";
+            JFXButton btn = FXUtils.newBorderButton(placeholderText);
+            btn.setOnAction(ev -> FXUtils.copyText(placeholderText));
+            placeholdersPane.getChildren().add(btn);
         }
 
-        /// Describes an export field and its initial selection state.
-        private static final class FieldInfo {
-            /// The field identifier used in exported data and templates.
-            final String id;
-            /// The resource key for the field label.
-            final String i18nKey;
-            /// Whether the field is selected when the dialog opens.
-            final boolean selectedByDefault;
+        HBox formatBox = new HBox(10, csvRadio, jsonRadio, customRadio);
+        formatBox.setAlignment(Pos.CENTER_LEFT);
 
-            /// Creates a field descriptor with its label key and default selection.
-            FieldInfo(String id, @PropertyKey(resourceBundle = "assets.lang.I18N") String i18nKey, boolean selectedByDefault) {
-                this.id = id;
-                this.i18nKey = i18nKey;
-                this.selectedByDefault = selectedByDefault;
-            }
-        }
+        VBox templateBox = new VBox(5, templateLabel, templateTextField, placeholdersLabel, placeholdersPane);
+        templateBox.setAlignment(Pos.CENTER_LEFT);
+        templateBox.setMaxWidth(360);
+        templateBox.setVisible(false);
+        templateBox.setManaged(false);
 
-        /// The available fields in their display order.
-        private static final @Unmodifiable List<FieldInfo> FIELD_INFOS = List.of(
-                new FieldInfo("name", "mods.export.field.name", true),
-                new FieldInfo("version", "mods.export.field.version", true),
-                new FieldInfo("modid", "mods.export.field.modid", true),
-                new FieldInfo("gameVersion", "mods.export.field.game_version", false),
-                new FieldInfo("authors", "mods.export.field.authors", false),
-                new FieldInfo("description", "mods.export.field.description", false),
-                new FieldInfo("url", "mods.export.field.url", false),
-                new FieldInfo("active", "mods.export.field.active", false),
-                new FieldInfo("modLoaderType", "mods.export.field.mod_loader_type", false),
-                new FieldInfo("mcmodId", "mods.export.field.mcmod_id", false),
-                new FieldInfo("abbr", "mods.export.field.abbr", false),
-                new FieldInfo("chineseName", "mods.export.field.chinese_name", false),
-                new FieldInfo("sha1", "SHA1", false),
-                new FieldInfo("sha512", "SHA512", false),
-                new FieldInfo("curseForgeUrl", "mods.export.field.curseforge_url", false),
-                new FieldInfo("curseForgeFileUrl", "mods.export.field.curseforge_file_url", false),
-                new FieldInfo("curseForgeDownloadPage", "mods.export.field.curseforge_download_page", false),
-                new FieldInfo("modrinthUrl", "mods.export.field.modrinth_url", false),
-                new FieldInfo("modrinthFileUrl", "mods.export.field.modrinth_file_url", false)
-        );
-
-        /// Opens format, field, and template controls for exporting the selected mods.
-        private void showExportDialog() {
-            ToggleGroup formatGroup = new ToggleGroup();
-            JFXRadioButton csvRadio = new JFXRadioButton("CSV");
-            JFXRadioButton jsonRadio = new JFXRadioButton("JSON");
-            JFXRadioButton customRadio = new JFXRadioButton(i18n("mods.export.format.custom"));
-            csvRadio.setToggleGroup(formatGroup);
-            jsonRadio.setToggleGroup(formatGroup);
-            customRadio.setToggleGroup(formatGroup);
-            csvRadio.setSelected(true);
-
-            Map<String, JFXCheckBox> checkBoxes = new LinkedHashMap<>();
-            VBox fieldsBox = new VBox(8);
-            for (FieldInfo info : FIELD_INFOS) {
-                JFXCheckBox checkBox = new JFXCheckBox(i18n(info.i18nKey));
-                checkBox.setSelected(info.selectedByDefault);
-                checkBoxes.put(info.id, checkBox);
-                fieldsBox.getChildren().add(checkBox);
-            }
-            fieldsBox.setAlignment(Pos.CENTER_LEFT);
-
-            Label formatLabel = new Label(i18n("mods.export.format"));
-            Label fieldsLabel = new Label(i18n("mods.export.fields"));
-            Label templateLabel = new Label(i18n("mods.export.template"));
-
-            JFXTextField templateTextField = new JFXTextField("- {name}, {version}, {modid}");
-
-            Label placeholdersLabel = new Label(i18n("mods.export.placeholders"));
-            FlowPane placeholdersPane = new FlowPane(5, 5);
-            placeholdersPane.setAlignment(Pos.CENTER_LEFT);
-            for (FieldInfo info : FIELD_INFOS) {
-                String placeholderText = "{" + info.id + "}";
-                JFXButton btn = FXUtils.newBorderButton(placeholderText);
-                btn.setOnAction(ev -> FXUtils.copyText(placeholderText));
-                placeholdersPane.getChildren().add(btn);
-            }
-
-            HBox formatBox = new HBox(10, csvRadio, jsonRadio, customRadio);
-            formatBox.setAlignment(Pos.CENTER_LEFT);
-
-            VBox templateBox = new VBox(5, templateLabel, templateTextField, placeholdersLabel, placeholdersPane);
-            templateBox.setAlignment(Pos.CENTER_LEFT);
-            templateBox.setMaxWidth(360);
+        csvRadio.setOnAction(e -> {
+            fieldsLabel.setVisible(true);
+            fieldsLabel.setManaged(true);
+            fieldsBox.setVisible(true);
+            fieldsBox.setManaged(true);
             templateBox.setVisible(false);
             templateBox.setManaged(false);
+        });
+        jsonRadio.setOnAction(e -> {
+            fieldsLabel.setVisible(true);
+            fieldsLabel.setManaged(true);
+            fieldsBox.setVisible(true);
+            fieldsBox.setManaged(true);
+            templateBox.setVisible(false);
+            templateBox.setManaged(false);
+        });
+        customRadio.setOnAction(e -> {
+            fieldsLabel.setVisible(false);
+            fieldsLabel.setManaged(false);
+            fieldsBox.setVisible(false);
+            fieldsBox.setManaged(false);
+            templateBox.setVisible(true);
+            templateBox.setManaged(true);
+        });
 
-            csvRadio.setOnAction(e -> {
-                fieldsLabel.setVisible(true);
-                fieldsLabel.setManaged(true);
-                fieldsBox.setVisible(true);
-                fieldsBox.setManaged(true);
-                templateBox.setVisible(false);
-                templateBox.setManaged(false);
-            });
-            jsonRadio.setOnAction(e -> {
-                fieldsLabel.setVisible(true);
-                fieldsLabel.setManaged(true);
-                fieldsBox.setVisible(true);
-                fieldsBox.setManaged(true);
-                templateBox.setVisible(false);
-                templateBox.setManaged(false);
-            });
-            customRadio.setOnAction(e -> {
-                fieldsLabel.setVisible(false);
-                fieldsLabel.setManaged(false);
-                fieldsBox.setVisible(false);
-                fieldsBox.setManaged(false);
-                templateBox.setVisible(true);
-                templateBox.setManaged(true);
-            });
+        VBox contentBox = new VBox(12, formatLabel, formatBox, fieldsLabel, fieldsBox, templateBox);
+        contentBox.setAlignment(Pos.CENTER_LEFT);
+        contentBox.setMaxWidth(380);
+        contentBox.setPadding(new Insets(0, 0, 12, 0));
 
-            VBox contentBox = new VBox(12, formatLabel, formatBox, fieldsLabel, fieldsBox, templateBox);
-            contentBox.setAlignment(Pos.CENTER_LEFT);
-            contentBox.setMaxWidth(380);
-            contentBox.setPadding(new Insets(0, 0, 12, 0));
+        ScrollPane scrollPane = new ScrollPane(contentBox);
+        ScrollUtils.installSmoothScrolling(scrollPane);
+        scrollPane.setFitToWidth(true);
+        scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        scrollPane.setMaxHeight(400);
+        scrollPane.setPrefHeight(350);
 
-            ScrollPane scrollPane = new ScrollPane(contentBox);
-            FXUtils.smoothScrolling(scrollPane);
-            scrollPane.setFitToWidth(true);
-            scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-            scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
-            scrollPane.setMaxHeight(400);
-            scrollPane.setPrefHeight(350);
+        JFXDialogLayout dialogLayout = new JFXDialogLayout();
+        dialogLayout.setHeading(new Label(i18n("mods.export.title")));
+        dialogLayout.setBody(scrollPane);
 
-            JFXDialogLayout dialogLayout = new JFXDialogLayout();
-            dialogLayout.setHeading(new Label(i18n("mods.export.title")));
-            dialogLayout.setBody(scrollPane);
+        JFXButton exportButton = new JFXButton(i18n("button.export"));
+        exportButton.getStyleClass().add("dialog-accept");
+        exportButton.setOnAction(e -> {
+            String format;
+            Set<String> fields = new LinkedHashSet<>();
+            @Nullable String customTemplate = null;
 
-            JFXButton exportButton = new JFXButton(i18n("button.export"));
-            exportButton.getStyleClass().add("dialog-accept");
-            exportButton.setOnAction(e -> {
-                String format;
-                Set<String> fields = new LinkedHashSet<>();
-                @Nullable String customTemplate = null;
-
-                if (customRadio.isSelected()) {
-                    format = "custom";
-                    customTemplate = templateTextField.getText();
-                } else {
-                    format = csvRadio.isSelected() ? "csv" : "json";
-                    checkBoxes.forEach((id, chk) -> {
-                        if (chk.isSelected()) {
-                            fields.add(id);
-                        }
-                    });
-                }
-
-                dialogLayout.fireEvent(new DialogCloseEvent());
-                getSkinnable().exportMods(listView.getSelectionModel().getSelectedItems(), format, fields, customTemplate);
-            });
-
-            JFXButton cancelButton = new JFXButton(i18n("button.cancel"));
-            cancelButton.setButtonType(JFXButton.ButtonType.FLAT);
-            cancelButton.getStyleClass().add("dialog-cancel");
-            cancelButton.setOnAction(ev -> dialogLayout.fireEvent(new DialogCloseEvent()));
-
-            dialogLayout.setActions(exportButton, cancelButton);
-
-            Controllers.dialog(dialogLayout);
-        }
-
-        private void changeToolbar(HBox newToolbar) {
-            Node oldToolbar = toolbarPane.getCurrentNode();
-            if (newToolbar != oldToolbar) {
-                toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
-                if (newToolbar == searchBar) {
-                    Platform.runLater(searchField::requestFocus);
-                }
-            }
-        }
-
-        private void search() {
-            isSearching.set(true);
-
-            Bindings.unbindContent(listView.getItems(), getSkinnable().getItems());
-
-            String queryString = searchField.getText();
-            if (StringUtils.isBlank(queryString)) {
-                listView.getItems().setAll(getSkinnable().getItems());
+            if (customRadio.isSelected()) {
+                format = "custom";
+                customTemplate = templateTextField.getText();
             } else {
-                listView.getItems().clear();
-
-                Predicate<@Nullable String> predicate;
-                try {
-                    predicate = StringUtils.compileQuery(queryString);
-                } catch (Throwable e) {
-                    LOG.warning("Illegal regular expression", e);
-                    return;
-                }
-
-                // Do we need to search in the background thread?
-                for (ModListPage.ModInfoObject item : getSkinnable().getItems()) {
-                    LocalModFile modInfo = item.getModInfo();
-                    if (predicate.test(modInfo.getFileName())
-                            || predicate.test(modInfo.getName())
-                            || predicate.test(modInfo.getVersion())
-                            || predicate.test(modInfo.getGameVersion())
-                            || predicate.test(modInfo.getId())
-                            || predicate.test(Objects.toString(modInfo.getModLoaderType()))
-                            || predicate.test((item.getModTranslations() != null ? item.getModTranslations().getDisplayName() : null))) {
-                        listView.getItems().add(item);
+                format = csvRadio.isSelected() ? "csv" : "json";
+                checkBoxes.forEach((id, chk) -> {
+                    if (chk.isSelected()) {
+                        fields.add(id);
                     }
-                }
+                });
+            }
+
+            dialogLayout.fireEvent(new DialogCloseEvent());
+            exportMods(getListView().getSelectionModel().getSelectedItems(), format, fields, customTemplate);
+        });
+
+        JFXButton cancelButton = new JFXButton(i18n("button.cancel"));
+        cancelButton.setButtonType(JFXButton.ButtonType.FLAT);
+        cancelButton.getStyleClass().add("dialog-cancel");
+        cancelButton.setOnAction(ev -> dialogLayout.fireEvent(new DialogCloseEvent()));
+
+        dialogLayout.setActions(exportButton, cancelButton);
+
+        Controllers.dialog(dialogLayout);
+    }
+
+    /// Shows the requested toolbar and focuses the search input when appropriate.
+    private void changeToolbar(HBox newToolbar) {
+        Node oldToolbar = toolbarPane.getCurrentNode();
+        if (newToolbar != oldToolbar) {
+            toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
+            if (newToolbar == searchBar) {
+                Platform.runLater(searchField::requestFocus);
             }
         }
+    }
 
+    /// Applies the search text to the displayed items.
+    private void search() {
+        isSearching.set(true);
+
+        String queryString = searchField.getText();
+        if (StringUtils.isBlank(queryString)) {
+            filteredItems.setPredicate(null);
+        } else {
+            Predicate<@Nullable String> predicate;
+            try {
+                predicate = StringUtils.compileQuery(queryString);
+            } catch (Throwable e) {
+                LOG.warning("Illegal regular expression", e);
+                filteredItems.setPredicate(item -> false);
+                return;
+            }
+
+            filteredItems.setPredicate(item -> {
+                LocalModFile modInfo = item.getModInfo();
+                return predicate.test(modInfo.getFileName())
+                        || predicate.test(modInfo.getName())
+                        || predicate.test(modInfo.getVersion())
+                        || predicate.test(modInfo.getGameVersion())
+                        || predicate.test(modInfo.getId())
+                        || predicate.test(Objects.toString(modInfo.getModLoaderType()))
+                        || predicate.test((item.getProjectInfo() != null ? item.getProjectInfo().displayName() : null));
+            });
+        }
     }
 
     public static final class ModInfoObject {
-        private final BooleanProperty active;
         private final LocalModFile localModFile;
-        private final @Nullable ModTranslations.Mod modTranslations;
+        /// Matching project metadata, or null if the local mod cannot be identified.
+        private final @Nullable ModProjectInfo projectInfo;
 
         private final ItemPropertyAsyncCache<Image, ModInfoObject> iconCache;
 
         ModInfoObject(LocalModFile localModFile) {
             this.localModFile = localModFile;
-            this.active = localModFile.activeProperty();
-
-            this.modTranslations = ModTranslations.MOD.getMod(localModFile.getId(), localModFile.getName());
+            this.projectInfo = AddonProjectInfoRegistry.MOD.getInfo(localModFile.getId(), localModFile.getName());
 
             this.iconCache = new ItemPropertyAsyncCache.Soft<>(this, this::loadIcon, this::getDefaultIcon);
         }
@@ -1329,63 +1301,49 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
             return localModFile;
         }
 
-        public @Nullable ModTranslations.Mod getModTranslations() {
-            return modTranslations;
+        /// Returns matching project metadata, or null if no project was found.
+        public @Nullable ModProjectInfo getProjectInfo() {
+            return projectInfo;
         }
 
         private Image getDefaultIcon() {
             return GameInstanceIconType.getIconType(this.localModFile.getModLoaderType()).getIcon();
         }
 
+        /// Loads the icon, using the default icon if it is absent or invalid.
         private Image loadIcon() {
-            List<String> iconPaths = new ArrayList<>();
-
-            if (StringUtils.isNotBlank(this.localModFile.getLogoPath())) {
-                iconPaths.add(this.localModFile.getLogoPath());
-            }
-
-            try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(this.localModFile.getFile())) {
-                for (String path : iconPaths) {
-                    Path iconPath = fs.getPath(path);
-                    if (Files.exists(iconPath)) {
-                        Image image = FXUtils.loadImage(iconPath, 80, 80, true, true);
-                        if (!image.isError() && image.getWidth() > 0 && image.getHeight() > 0 &&
-                                Math.abs(image.getWidth() - image.getHeight()) < 1) {
-                            return image;
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                LOG.warning("Failed to load mod icons", e);
-            }
-
-            return getDefaultIcon();
+            Image icon = localModFile.loadIcon(ImageLoaders.DEFAULT);
+            return FXUtils.isValidIcon(icon) ? icon : getDefaultIcon();
         }
     }
 
-    /// Displays mod metadata and links to download and information pages.
+    /// Displays mod metadata with a scrollable description.
     private static final class ModInfoDialog extends JFXDialogLayout {
 
-        /// Creates a details dialog whose download actions use the page's current instance.
-        ModInfoDialog(ModInfoObject modInfo, ModListPage page) {
+        /// Creates a dialog whose description viewport follows its content and the window height.
+        ///
+        /// @param modInfo the installed mod to display
+        /// @param gameInstance the instance to use for downloads opened from this dialog
+        ModInfoDialog(ModInfoObject modInfo, HMCLGameInstance gameInstance) {
             HBox titleContainer = new HBox();
             titleContainer.setSpacing(8);
             titleContainer.setPadding(new Insets(0, 0, 12, 0));
-
-            DoubleBinding widthBinding = Controllers.getDecorator().contentWidthProperty().multiply(0.7);
-            prefWidthProperty().bind(widthBinding);
-            maxWidthProperty().bind(widthBinding);
 
             var imageContainer = new ImageContainer(40);
             titleContainer.setAlignment(Pos.CENTER_LEFT);
             modInfo.iconCache.attachValue(imageContainer.imageProperty(), null);
 
-            TwoLineListItem title = new TwoLineListItem();
-            title.getTitleLabel().setWrapText(true);
-            if (modInfo.getModTranslations() != null && I18n.isUseChinese())
-                title.setTitle(modInfo.getModTranslations().getDisplayName());
-            else
-                title.setTitle(modInfo.getModInfo().getName());
+            String displayName = modInfo.getModInfo().getName();
+            if (modInfo.getProjectInfo() != null && I18n.isUseChinese()) {
+                String chineseName = modInfo.getProjectInfo().mainName();
+                if (StringUtils.containsChinese(chineseName)) {
+                    if (StringUtils.isNotBlank(chineseName) && !displayName.equalsIgnoreCase(chineseName))
+                        displayName = chineseName + " (" + displayName + ")";
+                }
+            }
+            Text titleText = new Text(displayName);
+            TextFlow title = new TextFlow(titleText);
+            title.getStyleClass().add("title");
 
             StringJoiner subtitle = new StringJoiner("\n");
             subtitle.add(i18n("archive.file.name") + ": " + FileUtils.getName(modInfo.getModInfo().getFile()));
@@ -1398,9 +1356,15 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
             if (StringUtils.isNotBlank(modInfo.getModInfo().getAuthors())) {
                 subtitle.add(i18n("archive.author") + ": " + modInfo.getModInfo().getAuthors());
             }
-            title.setSubtitle(subtitle.toString());
+            Label subtitleLabel = new Label(subtitle.toString());
+            subtitleLabel.getStyleClass().add("subtitle");
+            subtitleLabel.setWrapText(true);
 
-            titleContainer.getChildren().setAll(imageContainer, title);
+            VBox details = new VBox(title, subtitleLabel);
+            details.getStyleClass().add("two-line-list-item");
+            details.setMaxWidth(Double.MAX_VALUE);
+            HBox.setHgrow(details, Priority.ALWAYS);
+            titleContainer.getChildren().setAll(imageContainer, details);
             setHeading(titleContainer);
 
             Label description = new Label(modInfo.getModInfo().getDescription().toString());
@@ -1408,22 +1372,22 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
             FXUtils.copyOnDoubleClick(description);
 
             ScrollPane descriptionPane = new ScrollPane(description);
-            FXUtils.smoothScrolling(descriptionPane);
+            ScrollUtils.installSmoothScrolling(descriptionPane);
             descriptionPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
             descriptionPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
             descriptionPane.setFitToWidth(true);
-            description.heightProperty().addListener((obs, oldVal, newVal) -> {
-                double maxHeight = Controllers.getDecorator().contentHeightProperty().get() * 0.5;
-                double targetHeight = Math.min(newVal.doubleValue(), maxHeight);
-                descriptionPane.setPrefViewportHeight(targetHeight);
-            });
+            // Use the wrapped content height to request a readable viewport within the dialog size limit.
+            descriptionPane.prefViewportHeightProperty().bind(Bindings.min(
+                    description.heightProperty(),
+                    Controllers.getDecorator().contentHeightProperty().multiply(0.5)));
 
             setBody(descriptionPane);
 
+            Set<String> displayedLoaders = new LinkedHashSet<>();
             if (StringUtils.isNotBlank(modInfo.getModInfo().getId())) {
                 for (Pair<String, ? extends RemoteAddonRepository> item : Arrays.asList(
-                        pair("addon.curseforge", CurseForgeRemoteAddonRepository.MODS),
-                        pair("addon.modrinth", ModrinthRemoteAddonRepository.MODS)
+                        pair("addon.curseforge", CurseForgeRemoteAddonRepository.getInstance()),
+                        pair("addon.modrinth", ModrinthRemoteAddonRepository.getInstance())
                 )) {
                     RemoteAddonRepository repository = item.getValue();
                     JFXHyperlink button = new JFXHyperlink(i18n(item.getKey()));
@@ -1437,24 +1401,20 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
                                     String tag = I18n.translateLoaderName(loader);
                                     if (tag != null) tags.add(tag);
                                 }
-                                title.addTagsIfNotExist(tags);
+                                for (String tag : tags) {
+                                    if (displayedLoaders.add(tag)) {
+                                        Label label = new Label(tag);
+                                        label.getStyleClass().add("tag");
+                                        title.getChildren().addAll(new Text(" "), label);
+                                    }
+                                }
 
                                 button.setOnAction(e -> {
-                                    @Nullable HMCLGameInstance instance = page.gameInstance;
-                                    if (instance == null) {
-                                        return;
-                                    }
                                     fireEvent(new DialogCloseEvent());
-                                    DownloadListPage downloadListPage = HMCLLocalizedDownloadListPage.ofMod(null, false);
-                                    // Load versions from the same source that found this mod,
-                                    // otherwise the project ID would be sent to the wrong platform.
-                                    downloadListPage.downloadSource.set(item.getKey());
                                     Controllers.navigate(new DownloadPage(
-                                            downloadListPage,
-                                            remoteAddon,
-                                            HMCLGameInstance.Optional.of(instance),
-                                            org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD
-                                    ));
+                                            new DownloadListPage(RemoteAddon.Type.MOD, repository),
+                                            remoteAddon, HMCLGameInstance.Optional.of(gameInstance),
+                                            org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD));
                                 });
                                 button.setDisable(false);
                             });
@@ -1475,7 +1435,8 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
                 getActions().add(officialPageButton);
             }
 
-            if (modInfo.getModTranslations() == null || StringUtils.isBlank(modInfo.getModTranslations().getMcmod())) {
+            @Nullable String mcmodUrl = modInfo.getProjectInfo() != null ? modInfo.getProjectInfo().mcmodUrl() : null;
+            if (mcmodUrl == null) {
                 JFXHyperlink searchButton = new JFXHyperlink(i18n("mods.mcmod.search"));
                 searchButton.setOnAction(e -> {
                     fireEvent(new DialogCloseEvent());
@@ -1490,7 +1451,7 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
                 JFXHyperlink mcmodButton = new JFXHyperlink(i18n("mods.mcmod.page"));
                 mcmodButton.setOnAction(e -> {
                     fireEvent(new DialogCloseEvent());
-                    FXUtils.openLink(ModTranslations.MOD.getMcmodUrl(modInfo.getModTranslations()));
+                    FXUtils.openLink(mcmodUrl);
                 });
                 getActions().add(mcmodButton);
             }
@@ -1508,75 +1469,106 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
     private static final Lazy<PopupMenu> menu = new Lazy<>(PopupMenu::new);
     private static final Lazy<JFXPopup> popup = new Lazy<>(() -> new JFXPopup(menu.get()));
 
-    private static final class ModInfoListCell extends MDListCell<ModInfoObject> {
+    private static final class ModCell extends ItemCell<ModInfoObject> {
         private static final PseudoClass WARNING = PseudoClass.getPseudoClass("warning");
+        /// Marks disabled mod rows so CSS can style their inactive appearance.
+        private static final PseudoClass INACTIVE = PseudoClass.getPseudoClass("inactive");
 
         private final ModListPage page;
 
-        private final JFXCheckBox checkBox = new JFXCheckBox();
         private final ImageContainer imageContainer = new ImageContainer(32);
         private final TwoLineListItem content = new TwoLineListItem();
         private final JFXButton restoreButton = FXUtils.newToggleButton4(SVG.RESTORE);
-        private final JFXButton infoButton = FXUtils.newToggleButton4(SVG.INFO);
         private final JFXButton revealButton = FXUtils.newToggleButton4(SVG.FOLDER);
+        private final JFXButton infoButton = FXUtils.newToggleButton4(SVG.INFO);
+        private final JFXSwitch activeSwitch = new JFXSwitch();
 
-        private BooleanProperty booleanProperty;
+        /// Synchronizes row visuals and switch selection when the observed mod's active state changes.
+        private final InvalidationListener activeListener = obs -> {
+            @Nullable ModInfoObject item = getItem();
+            if (item != null) {
+                updateActiveState(item.getModInfo().isActive());
+            }
+        };
+        private final WeakInvalidationListener weakActiveListener = new WeakInvalidationListener(activeListener);
+        private @Nullable ReadOnlyBooleanProperty observedActiveProperty;
 
         private Tooltip warningTooltip;
 
-        ModInfoListCell(JFXListView<ModInfoObject> listView, ModListPage page) {
+        /// Creates a selectable mod row with file actions for the supplied page.
+        ModCell(ListView<ModInfoObject> listView, ModListPage page) {
             super(listView);
             this.page = page;
 
-            this.getStyleClass().add("mod-info-list-cell");
+            getStyleClass().add("mod-info-list-cell");
 
             HBox container = new HBox(8);
             container.setPickOnBounds(false);
             container.setAlignment(Pos.CENTER_LEFT);
+            container.setPadding(new Insets(0, 8, 0, 8));
             HBox.setHgrow(content, Priority.ALWAYS);
-            content.setMouseTransparent(true);
             setSelectable();
 
             imageContainer.setImage(GameInstanceIconType.COMMAND.getIcon());
 
             FXUtils.installFastTooltip(restoreButton, i18n("mods.restore"));
+            FXUtils.installFastTooltip(revealButton, i18n("reveal.in_file_manager"));
 
-            container.getChildren().setAll(checkBox, imageContainer, content, restoreButton, revealButton, infoButton);
+            // free up space when not visible
+            restoreButton.managedProperty().bind(restoreButton.visibleProperty());
+
+            HBox actions = new HBox();
+            actions.setAlignment(Pos.CENTER);
+            actions.getChildren().setAll(restoreButton, revealButton, infoButton, activeSwitch);
+
+            activeSwitch.setSize(20);
+            activeSwitch.setMinSize(30, 30);
+            activeSwitch.setPrefSize(30, 30);
+            activeSwitch.setMaxSize(30, 30);
+            HBox.setMargin(activeSwitch, new Insets(0, 0, 0, 6));
+
+            container.getChildren().setAll(imageContainer, content, actions);
 
             StackPane.setMargin(container, new Insets(8));
-            getContainer().getChildren().setAll(container);
+            setContent(container);
         }
 
+        /// Updates mod details, active state, warnings, and tags while retaining reusable tag labels.
         @Override
-        protected void updateControl(ModInfoObject dataItem, boolean empty) {
+        protected void updateListItem(@Nullable ModInfoObject dataItem) {
+            if (observedActiveProperty != null) {
+                observedActiveProperty.removeListener(weakActiveListener);
+                observedActiveProperty = null;
+            }
+
             pseudoClassStateChanged(WARNING, false);
             if (warningTooltip != null) {
                 Tooltip.uninstall(this, warningTooltip);
                 warningTooltip = null;
             }
 
-            if (empty) return;
+            if (dataItem == null) {
+                pseudoClassStateChanged(INACTIVE, false);
+                return;
+            }
 
             List<String> warning = new ArrayList<>();
 
-            content.getTags().clear();
+            var tags = new ArrayList<Tag>(2);
 
             LocalModFile modInfo = dataItem.getModInfo();
-            ModTranslations.Mod modTranslations = dataItem.getModTranslations();
+            @Nullable ModProjectInfo projectInfo = dataItem.getProjectInfo();
 
             ModLoaderType modLoaderType = modInfo.getModLoaderType();
 
-            dataItem.iconCache.attachValue(imageContainer.imageProperty(), new WeakReference<>(this.itemProperty()));
+            dataItem.iconCache.attachValue(imageContainer.imageProperty(), new WeakReference<>(itemProperty()));
 
             String displayName = modInfo.getName();
-            if (modTranslations != null && I18n.isUseChinese()) {
-                String chineseName = modTranslations.getName();
+            if (projectInfo != null && I18n.isUseChinese()) {
+                String chineseName = projectInfo.mainName();
                 if (StringUtils.containsChinese(chineseName)) {
-                    chineseName = StringUtils.removeEmoji(chineseName);
-
-                    if (StringUtils.isNotBlank(chineseName) && !displayName.equalsIgnoreCase(chineseName)) {
-                        displayName = displayName + " (" + chineseName + ")";
-                    }
+                    if (StringUtils.isNotBlank(chineseName) && !displayName.equalsIgnoreCase(chineseName))
+                        displayName = chineseName + " (" + displayName + ")";
                 }
             }
             content.setTitle(displayName);
@@ -1590,21 +1582,33 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
             content.setSubtitle(joiner.toString());
 
             if (modLoaderType == ModLoaderType.UNKNOWN) {
-                content.addTagWarning(i18n("mods.unknown"));
+                tags.add(Tag.warning(i18n("mods.unknown")));
             } else if (!page.supportedLoaders.contains(modLoaderType)) {
                 warning.add(i18n("mods.warning.loader_mismatch"));
-                content.addTagWarning(I18n.translateLoaderType(dataItem.getModInfo().getModLoaderType()));
+                tags.add(Tag.warning(I18n.translateLoaderType(dataItem.getModInfo().getModLoaderType())));
             }
 
             String modVersion = modInfo.getVersion();
             if (StringUtils.isNotBlank(modVersion) && !"${version}".equals(modVersion)) {
-                content.addTag(modVersion);
+                tags.add(new Tag(modVersion));
             }
 
-            if (booleanProperty != null) {
-                checkBox.selectedProperty().unbindBidirectional(booleanProperty);
-            }
-            checkBox.selectedProperty().bindBidirectional(booleanProperty = dataItem.active);
+            content.getTags().setAll(tags);
+
+            (observedActiveProperty = modInfo.activeProperty()).addListener(weakActiveListener);
+            activeSwitch.setDisableAnimation(true);
+            updateActiveState(modInfo.isActive());
+            activeSwitch.setOnAction(event -> {
+                try {
+                    modInfo.setActive(activeSwitch.isSelected());
+                } catch (IOException e) {
+                    LOG.warning("Unable to change state of mod file " + modInfo.getFile(), e);
+                    Controllers.showToast(i18n("mods.toggle.failed"));
+                } finally {
+                    activeSwitch.setSelected(modInfo.isActive());
+                }
+            });
+            activeSwitch.setDisableAnimation(!AnimationUtils.isAnimationEnabled());
             restoreButton.setVisible(!modInfo.getMod().getOldFiles().isEmpty());
             restoreButton.setOnAction(e -> {
                 menu.get().getContent().setAll(modInfo.getMod().getOldFiles().stream()
@@ -1617,7 +1621,7 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
                 popup.get().show(restoreButton, JFXPopup.PopupVPosition.TOP, JFXPopup.PopupHPosition.RIGHT, 0, restoreButton.getHeight());
             });
             revealButton.setOnAction(e -> FXUtils.showFileInExplorer(modInfo.getFile()));
-            infoButton.setOnAction(e -> Controllers.dialog(new ModInfoDialog(dataItem, page)));
+            infoButton.setOnAction(e -> page.showModInfo(dataItem));
 
             if (!warning.isEmpty()) {
                 pseudoClassStateChanged(WARNING, true);
@@ -1628,6 +1632,12 @@ public final class ModListPage extends ListPageBase<ModListPage.ModInfoObject> i
                         : new Tooltip(String.join("\n", warning));
                 FXUtils.installFastTooltip(this, warningTooltip);
             }
+        }
+
+        /// Updates the row's inactive pseudo-class and switch selection for the given active state.
+        private void updateActiveState(boolean active) {
+            pseudoClassStateChanged(INACTIVE, !active);
+            activeSwitch.setSelected(active);
         }
     }
 }

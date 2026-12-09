@@ -1,23 +1,9 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util;
 
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -34,7 +20,7 @@ import java.util.function.Predicate;
 public final class FileNameSet {
     public static FileNameSet list(Path directory, @Nullable Predicate<? super Path> predicate) throws IOException {
         try (var list = Files.list(directory)) {
-            boolean caseSensitive = OperatingSystem.CURRENT_OS != OperatingSystem.WINDOWS
+            boolean caseSensitive = SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS
                     || directory.getFileSystem() != FileSystems.getDefault();
             var set = new FileNameSet(caseSensitive);
 

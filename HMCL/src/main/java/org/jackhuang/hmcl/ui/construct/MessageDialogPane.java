@@ -1,24 +1,10 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.construct;
 
 import com.jfoenix.controls.JFXButton;
 import javafx.event.ActionEvent;
+import javafx.geometry.Orientation;
 import javafx.scene.Node;
 import javafx.scene.control.ButtonBase;
 import javafx.scene.control.Label;
@@ -31,6 +17,7 @@ import javafx.scene.text.TextFlow;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
+import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -87,18 +74,28 @@ public final class MessageDialogPane extends HBox {
 
             StackPane content = new StackPane();
             content.getStyleClass().add("jfx-layout-body");
-            EnhancedTextFlow textFlow = new EnhancedTextFlow(text);
+            TextFlow textFlow = new TextFlow();
+            textFlow.getChildren().setAll(FXUtils.parseSegment(text, Controllers::onHyperlinkAction));
             textFlow.setStyle("-fx-font-size: 14px;");
-            if (textFlow.computePrefHeight(400.0) <= 350.0)
-                content.getChildren().setAll(textFlow);
-            else {
-                ScrollPane scrollPane = new ScrollPane(textFlow);
-                FXUtils.smoothScrolling(scrollPane);
-                scrollPane.setPrefHeight(350);
-                VBox.setVgrow(scrollPane, Priority.ALWAYS);
-                scrollPane.setFitToWidth(true);
-                content.getChildren().setAll(scrollPane);
-            }
+            ScrollPane scrollPane = new ScrollPane(textFlow) {
+                /// The preferred height depends on the width available for wrapping.
+                @Override
+                public Orientation getContentBias() {
+                    return Orientation.HORIZONTAL;
+                }
+
+                /// Includes the control insets around the capped preferred viewport.
+                @Override
+                protected double computePrefHeight(double width) {
+                    double viewportWidth = width < 0 ? -1 : Math.max(1, width - snappedLeftInset() - snappedRightInset());
+                    return snappedTopInset() + Math.min(350, Math.ceil(textFlow.prefHeight(viewportWidth))) + snappedBottomInset();
+                }
+            };
+            scrollPane.setFitToWidth(true);
+            scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+            scrollPane.setMinSize(0, 0);
+            ScrollUtils.installSmoothScrolling(scrollPane);
+            content.getChildren().setAll(scrollPane);
 
             actions = new HBox();
             actions.getStyleClass().add("jfx-layout-actions");
@@ -126,17 +123,6 @@ public final class MessageDialogPane extends HBox {
 
     public ButtonBase getCancelButton() {
         return cancelButton;
-    }
-
-    private static final class EnhancedTextFlow extends TextFlow {
-        EnhancedTextFlow(String text) {
-            this.getChildren().setAll(FXUtils.parseSegment(text, Controllers::onHyperlinkAction));
-        }
-
-        @Override
-        public double computePrefHeight(double width) {
-            return super.computePrefHeight(width);
-        }
     }
 
     public static class Builder {

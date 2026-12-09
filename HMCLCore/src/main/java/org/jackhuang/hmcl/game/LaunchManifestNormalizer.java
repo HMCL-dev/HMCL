@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
 import org.jackhuang.hmcl.util.SimpleMultimap;
@@ -24,6 +9,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
+import java.util.function.BinaryOperator;
 
 /// Launch-manifest library and argument adjustments used at resolve time and launch time.
 ///
@@ -75,6 +61,10 @@ public final class LaunchManifestNormalizer {
             // LegacyFabric adds higher-version ASM dependencies such as org.ow2.asm:asm,
             // which conflict with the original org.ow2.asm:asm-all and cause launch failure.
             repaired = repairDuplicateAsm(repaired, analyzer);
+        }
+
+        if (analyzer.has(GameComponentType.CLEANROOM)) {
+            repaired = repairCleanroomLibraries(repaired, analyzer);
         }
 
         // Vanilla and Fabric/Quilt need no loader-specific argument repair here.
@@ -237,6 +227,28 @@ public final class LaunchManifestNormalizer {
                 : manifest;
     }
 
+    private static GameInstanceManifest repairCleanroomLibraries(GameInstanceManifest manifest, GameComponentAnalyzer analyzer) {
+        if (!analyzer.has(GameComponentType.CLEANROOM)) {
+            return manifest;
+        }
+
+        List<Library> libraries = manifest.getLibraries();
+
+        libraries = libraries.stream().filter(it -> {
+            var group = it.artifact().getGroup();
+            var name = it.artifact().getName();
+            var version = it.artifact().getVersion();
+
+            return !(
+                ("com.ibm.icu".equals(group) && "icu4j-core-mojang".equals(name) && "51.2".equals(version))
+                || ("org.lwjgl.lwjgl".equals(group) && "2.9.4-nightly-20150209".equals(version))
+                || ("net.java.dev.jna".equals(group) && "platform".equals(name) && "3.4.0".equals(version))
+            );
+        }).toList();
+
+        return manifest.withLibraries(libraries);
+    }
+
     /// Returns whether a comma-separated list contains the exact requested value.
     private static boolean containsCommaSeparatedValue(String values, String target) {
         for (String value : values.split(",")) {
@@ -269,34 +281,31 @@ public final class LaunchManifestNormalizer {
 
     /// Removes redundant library declarations while retaining rule-distinct variants.
     ///
-    /// When two libraries share the same `groupId:artifactId` and equal compatibility rules, the
-    /// newer version wins. When versions are equal and the coordinate objects compare equal, the
-    /// declaration with the longer serialized JSON is kept (more metadata is treated as richer).
-    /// Equal id and version with unequal coordinate payloads (for example distinct `text2speech`
-    /// library vs native entries) are both retained.
+    /// Among entries with the same group, artifact, classifier, extension, native status and
+    /// compatibility rules, the newer version wins. When versions and coordinates are equal, the
+    /// declaration with the longer serialized JSON is kept. Versions with equal precedence
+    /// but distinct coordinate strings are retained when compared with each other.
+    /// A plain classpath JAR at a former coordinate is dropped when the current platform
+    /// selects a known successor JAR of equal or greater version.
     private static GameInstanceManifest uniqueLibraries(GameInstanceManifest manifest) {
         List<Library> libraries = new ArrayList<>();
         SimpleMultimap<String, Integer, List<Integer>> indexes =
                 new SimpleMultimap<>(HashMap::new, ArrayList::new);
 
         for (Library library : manifest.getLibraries()) {
-            String id = library.groupId() + ":" + library.artifactId();
-
-            if (!indexes.containsKey(id)) {
-                indexes.put(id, libraries.size());
-                libraries.add(library);
-                continue;
-            }
+            String id = moduleId(library);
 
             boolean duplicate = false;
             for (int otherIndex : indexes.get(id)) {
                 Library other = libraries.get(otherIndex);
-                // Rules differ: keep both (platform-specific variants).
-                if (Objects.hashCode(library.rules()) != Objects.hashCode(other.rules())) {
+                if (!Objects.equals(library.rules(), other.rules())
+                        || !Objects.equals(library.classifier(), other.classifier())
+                        || !library.artifact().getExtension().equals(other.artifact().getExtension())
+                        || library.isNative() != other.isNative()) {
                     continue;
                 }
 
-                // Rules equal: drop the older version.
+                // Keep the winning version at the first occurrence of this variant.
                 int comparison = VersionNumber.compare(library.version(), other.version());
                 if (comparison > 0) {
                     libraries.set(otherIndex, library);
@@ -310,7 +319,7 @@ public final class LaunchManifestNormalizer {
                             libraries.set(otherIndex, library);
                         }
                     } else {
-                        // Same id/version but not equal (e.g. text2speech jar vs natives): keep both.
+                        // Distinct coordinate strings can have the same version precedence.
                         continue;
                     }
                 }
@@ -324,9 +333,46 @@ public final class LaunchManifestNormalizer {
             }
         }
 
+        Map<String, VersionNumber> successorVersions = new HashMap<>();
+        for (Library library : libraries) {
+            @Nullable String formerId = formerModuleId(moduleId(library), library.version());
+            if (formerId != null && indexes.containsKey(formerId) && isPlainClasspathJar(library)) {
+                successorVersions.merge(formerId, VersionNumber.asVersion(library.version()),
+                        BinaryOperator.maxBy(Comparator.naturalOrder()));
+            }
+        }
+        if (!successorVersions.isEmpty()) {
+            libraries.removeIf(library -> {
+                @Nullable VersionNumber successor = successorVersions.get(moduleId(library));
+                return successor != null && isPlainClasspathJar(library)
+                        && successor.compareTo(VersionNumber.asVersion(library.version())) >= 0;
+            });
+        }
         return libraries.size() == manifest.getLibraries().size()
                 ? manifest
                 : manifest.withLibraries(libraries);
     }
 
+    /// Returns the group and artifact name used to identify a module across versions.
+    private static String moduleId(Library library) {
+        return library.groupId() + ":" + library.artifactId();
+    }
+
+    /// Returns whether this declaration selects an unclassified JAR for the current platform's classpath.
+    private static boolean isPlainClasspathJar(Library library) {
+        return library.appliesToCurrentEnvironment() && !library.isNative()
+                && library.classifier() == null && "jar".equals(library.artifact().getExtension());
+    }
+
+    /// Returns the former module ID superseded by this JAR, or `null` if no mapping is known.
+    private static @Nullable String formerModuleId(String id, String version) {
+        return switch (id) {
+            case "net.java.dev.jna:jna-platform" -> "net.java.dev.jna:platform";
+            case "com.github.oshi:oshi-common" -> "oshi-project:oshi-core";
+            // From 6.12.0 onward, the shared hardware interfaces reside in oshi-common.
+            case "com.github.oshi:oshi-core", "com.github.oshi:oshi-core-java11", "com.github.oshi:oshi-core-java25" ->
+                VersionNumber.compare(version, "6.12.0") < 0 ? "oshi-project:oshi-core" : null;
+            default -> null;
+        };
+    }
 }

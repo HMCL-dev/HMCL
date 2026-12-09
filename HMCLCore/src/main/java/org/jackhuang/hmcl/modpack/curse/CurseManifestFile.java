@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack.curse;
 
 import com.google.gson.JsonParseException;
@@ -23,6 +8,7 @@ import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.modpack.ModpackFile;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.util.Pair;
+import org.jackhuang.hmcl.util.gson.JsonIgnore;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.Validation;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -56,8 +42,8 @@ public record CurseManifestFile(
         @SerializedName("url") @Nullable String url,
         @SerializedName("required") boolean required,
         @SerializedName("hashes") @Nullable Map<String, @Nullable String> hashes,
-        @Nullable RemoteAddon remoteAddon,
-        boolean addonQueried) implements Validation, ModpackFile {
+        @JsonIgnore @Nullable RemoteAddon remoteAddon,
+        @JsonIgnore boolean addonQueried) implements Validation, ModpackFile {
 
     /// Supported manifest hash names and digest algorithms, in selection order.
     private static final @Unmodifiable List<Pair<String, String>> HASH_ALGORITHMS = List.of(

@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.optifine;
 
 import org.jackhuang.hmcl.download.*;
@@ -22,6 +7,7 @@ import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.util.ASMUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.CommandBuilder;
@@ -29,19 +15,17 @@ import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
-import org.jenkinsci.constant_pool_scanner.ConstantPool;
-import org.jenkinsci.constant_pool_scanner.ConstantPoolScanner;
-import org.jenkinsci.constant_pool_scanner.ConstantType;
-import org.jenkinsci.constant_pool_scanner.Utf8Constant;
 import org.jetbrains.annotations.Nullable;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.FieldVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-
-import static org.jackhuang.hmcl.util.Lang.getOrDefault;
 
 /**
  * <b>Note</b>: OptiFine should be installed in the end.
@@ -264,36 +248,60 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
             GameInstanceManifest manifest,
             String gameVersion,
             Path installer) throws IOException, VersionMismatchException {
+        OptiFineRemoteVersion remoteVersion = readInstallerVersion(installer, gameVersion);
+        return new GameDownloadTask(dependencyManager, manifest)
+                .thenComposeAsync(minecraftJar -> new OptiFineInstallTask(
+                        dependencyManager, manifest, remoteVersion, minecraftJar, installer));
+    }
+
+    /// Reads the installer's version fields and checks its Minecraft version against the target.
+    static OptiFineRemoteVersion readInstallerVersion(Path installer, String gameVersion)
+            throws IOException, VersionMismatchException {
+        byte[] classFile;
         try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installer)) {
             Path configClass = fs.getPath("Config.class");
             if (!Files.exists(configClass)) configClass = fs.getPath("net/optifine/Config.class");
             if (!Files.exists(configClass)) configClass = fs.getPath("notch/net/optifine/Config.class");
             if (!Files.exists(configClass)) throw new IOException("Unrecognized installer");
-            ConstantPool pool = ConstantPoolScanner.parse(Files.readAllBytes(configClass), ConstantType.UTF8);
-            List<String> constants = new ArrayList<>();
-            pool.list(Utf8Constant.class).forEach(utf8 -> constants.add(utf8.get()));
-            String mcVersion = getOrDefault(constants, constants.indexOf("MC_VERSION") + 1, null);
-            String ofEdition = getOrDefault(constants, constants.indexOf("OF_EDITION") + 1, null);
-            String ofRelease = getOrDefault(constants, constants.indexOf("OF_RELEASE") + 1, null);
-
-            if (mcVersion == null || ofEdition == null || ofRelease == null)
-                throw new IOException("Unrecognized OptiFine installer");
-
-            if (!mcVersion.equals(gameVersion))
-                throw new VersionMismatchException(mcVersion, gameVersion);
-
-            OptiFineRemoteVersion remoteVersion = new OptiFineRemoteVersion(
-                    GameVersionNumber.asGameVersion(mcVersion),
-                    ofEdition + "_" + ofRelease,
-                    Collections.singletonList(""),
-                    false);
-            return new GameDownloadTask(dependencyManager, manifest)
-                    .thenComposeAsync(minecraftJar -> new OptiFineInstallTask(
-                            dependencyManager,
-                            manifest,
-                            remoteVersion,
-                            minecraftJar,
-                            installer));
+            classFile = Files.readAllBytes(configClass);
         }
+
+        var fields = new ClassVisitor(Opcodes.ASM9) {
+            /// Minecraft version required by the installer.
+            private @Nullable String mcVersion;
+            /// OptiFine edition, such as HD_U.
+            private @Nullable String edition;
+            /// Release identifier within the edition.
+            private @Nullable String release;
+
+            /// Collects the three string constants that identify the installer.
+            @Override
+            public @Nullable FieldVisitor visitField(int access, String name, String descriptor,
+                                                     @Nullable String signature, @Nullable Object value) {
+                if ((access & Opcodes.ACC_STATIC) != 0 && "Ljava/lang/String;".equals(descriptor) && value instanceof String text) {
+                    switch (name) {
+                        case "MC_VERSION" -> mcVersion = text;
+                        case "OF_EDITION" -> edition = text;
+                        case "OF_RELEASE" -> release = text;
+                    }
+                }
+                return null;
+            }
+        };
+        try {
+            ClassReader reader = ASMUtils.newClassReaderWithoutVersionCheck(classFile);
+            if (reader.readInt(0) != 0xCAFEBABE)
+                throw new IOException("Malformed OptiFine Config.class");
+            reader.accept(fields, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (RuntimeException e) {
+            throw new IOException("Malformed OptiFine Config.class", e);
+        }
+        if (fields.mcVersion == null || fields.edition == null || fields.release == null)
+            throw new IOException("Unrecognized OptiFine installer");
+        if (!fields.mcVersion.equals(gameVersion))
+            throw new VersionMismatchException(fields.mcVersion, gameVersion);
+
+        return new OptiFineRemoteVersion(GameVersionNumber.asGameVersion(fields.mcVersion),
+                fields.edition + "_" + fields.release, Collections.singletonList(""), false);
     }
 }
