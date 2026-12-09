@@ -279,12 +279,19 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             listView.setPlaceholder(placeholderContainer);
 
             listView.setOnContextMenuRequested(event -> {
-                ModListPage.ModInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
+                @Nullable ModInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
                 if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
                     listView.getSelectionModel().clearSelection();
-                    Controllers.dialog(new ModListPage.ModInfoDialog(selectedItem));
+                    showModInfo(selectedItem);
                 }
             });
+        }
+    }
+
+    /// Opens mod details for the current instance, if one is selected.
+    private void showModInfo(ModInfoObject item) {
+        if (gameInstance != null) {
+            Controllers.dialog(new ModInfoDialog(item, gameInstance));
         }
     }
 
@@ -576,7 +583,10 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     private static final class ModInfoDialog extends JFXDialogLayout {
 
         /// Creates a dialog whose description viewport follows its content and the window height.
-        ModInfoDialog(ModInfoObject modInfo) {
+        ///
+        /// @param modInfo the installed mod to display
+        /// @param gameInstance the instance to use for downloads opened from this dialog
+        ModInfoDialog(ModInfoObject modInfo, HMCLGameInstance gameInstance) {
             HBox titleContainer = new HBox();
             titleContainer.setSpacing(8);
             titleContainer.setPadding(new Insets(0, 0, 12, 0));
@@ -661,7 +671,13 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                                     }
                                 }
 
-                                button.setExternalLink(remoteAddon.pageUrl());
+                                button.setOnAction(e -> {
+                                    fireEvent(new DialogCloseEvent());
+                                    Controllers.navigate(new DownloadPage(
+                                            new DownloadListPage(RemoteAddon.Type.MOD, repository),
+                                            remoteAddon, HMCLGameInstance.Optional.of(gameInstance),
+                                            org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD));
+                                });
                                 button.setDisable(false);
                             });
                         }
@@ -707,6 +723,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
     private static final class ModCell extends ItemCell<ModInfoObject> {
         private static final PseudoClass WARNING = PseudoClass.getPseudoClass("warning");
+        /// Marks disabled mod rows so CSS can style their inactive appearance.
+        private static final PseudoClass INACTIVE = PseudoClass.getPseudoClass("inactive");
 
         private final ModListPage page;
 
@@ -717,7 +735,13 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         private final JFXButton infoButton = FXUtils.newToggleButton4(SVG.INFO);
         private final JFXSwitch activeSwitch = new JFXSwitch();
 
-        private final InvalidationListener activeListener = obs -> activeSwitch.setSelected(getItem().getModInfo().isActive());
+        /// Synchronizes row visuals and switch selection when the observed mod's active state changes.
+        private final InvalidationListener activeListener = obs -> {
+            @Nullable ModInfoObject item = getItem();
+            if (item != null) {
+                updateActiveState(item.getModInfo().isActive());
+            }
+        };
         private final WeakInvalidationListener weakActiveListener = new WeakInvalidationListener(activeListener);
         private @Nullable ReadOnlyBooleanProperty observedActiveProperty;
 
@@ -740,6 +764,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             imageContainer.setImage(GameInstanceIconType.COMMAND.getIcon());
 
             FXUtils.installFastTooltip(restoreButton, i18n("mods.restore"));
+            FXUtils.installFastTooltip(revealButton, i18n("reveal.in_file_manager"));
 
             // free up space when not visible
             restoreButton.managedProperty().bind(restoreButton.visibleProperty());
@@ -760,11 +785,13 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             setContent(container);
         }
 
-        /// Updates mod details, warnings, and tags while retaining reusable tag labels.
+        /// Updates mod details, active state, warnings, and tags while retaining reusable tag labels.
         @Override
         protected void updateListItem(@Nullable ModInfoObject dataItem) {
-            if (observedActiveProperty != null)
+            if (observedActiveProperty != null) {
                 observedActiveProperty.removeListener(weakActiveListener);
+                observedActiveProperty = null;
+            }
 
             pseudoClassStateChanged(WARNING, false);
             if (warningTooltip != null) {
@@ -772,7 +799,10 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 warningTooltip = null;
             }
 
-            if (dataItem == null) return;
+            if (dataItem == null) {
+                pseudoClassStateChanged(INACTIVE, false);
+                return;
+            }
 
             List<String> warning = new ArrayList<>();
 
@@ -819,7 +849,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             (observedActiveProperty = modInfo.activeProperty()).addListener(weakActiveListener);
             activeSwitch.setDisableAnimation(true);
-            activeSwitch.setSelected(modInfo.isActive());
+            updateActiveState(modInfo.isActive());
             activeSwitch.setOnAction(event -> {
                 try {
                     modInfo.setActive(activeSwitch.isSelected());
@@ -843,7 +873,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 popup.get().show(restoreButton, JFXPopup.PopupVPosition.TOP, JFXPopup.PopupHPosition.RIGHT, 0, restoreButton.getHeight());
             });
             revealButton.setOnAction(e -> FXUtils.showFileInExplorer(modInfo.getFile()));
-            infoButton.setOnAction(e -> Controllers.dialog(new ModInfoDialog(dataItem)));
+            infoButton.setOnAction(e -> page.showModInfo(dataItem));
 
             if (!warning.isEmpty()) {
                 pseudoClassStateChanged(WARNING, true);
@@ -854,6 +884,12 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                         : new Tooltip(String.join("\n", warning));
                 FXUtils.installFastTooltip(this, warningTooltip);
             }
+        }
+
+        /// Updates the row's inactive pseudo-class and switch selection for the given active state.
+        private void updateActiveState(boolean active) {
+            pseudoClassStateChanged(INACTIVE, !active);
+            activeSwitch.setSelected(active);
         }
     }
 }

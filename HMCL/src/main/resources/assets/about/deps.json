@@ -40,9 +40,9 @@
     "externalLink" : "https://github.com/NanoHttpd/nanohttpd"
   },
   {
-    "title" : "Constant Pool Scanner",
-    "subtitle" : "Copyright © 1997-2010 Oracle and/or its affiliates.\nLicensed under the GPL 2 or the CDDL.",
-    "externalLink" : "https://github.com/jenkinsci/constant-pool-scanner"
+    "title" : "ASM",
+    "subtitle" : "Copyright © 2000-2011 INRIA, France Telecom.\nLicensed under the BSD 3-clause License.",
+    "externalLink" : "https://asm.ow2.io/"
   },
   {
     "title" : "HelloNBT",
