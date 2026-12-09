@@ -511,6 +511,8 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
     private static final class ResourcePackCell extends ItemCell<ResourcePackInfoObject> {
         private static final PseudoClass WARNING = PseudoClass.getPseudoClass("warning");
+        /// Marks disabled resource pack rows so CSS can style their inactive appearance.
+        private static final PseudoClass INACTIVE = PseudoClass.getPseudoClass("inactive");
 
         private final ResourcePackListPage page;
 
@@ -552,6 +554,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                     }
                 }
             };
+            activeSwitch.selectedProperty().addListener((obs, oldVal, newVal) -> pseudoClassStateChanged(INACTIVE, getItem() != null && !newVal));
             activeSwitch.setOnAction(e -> {
                 if (getItem() != null) getItem().getFile().setEnabled(activeSwitch.isSelected());
             });
@@ -586,7 +589,11 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                 activeSwitch.selectedProperty().unbindBidirectional(boundEnabled);
                 boundEnabled = null;
             }
-            if (item == null) return;
+
+            if (item == null) {
+                pseudoClassStateChanged(INACTIVE, false);
+                return;
+            }
 
             ResourcePackFile file = item.getFile();
             item.iconCache.attachValue(imageContainer.imageProperty(), new WeakReference<>(itemProperty()));
@@ -602,6 +609,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             btnInfo.setOnAction(e -> page.showResourcePackInfo(item));
 
             activeSwitch.selectedProperty().bindBidirectional(boundEnabled = item.enabledProperty());
+            pseudoClassStateChanged(INACTIVE, !boundEnabled.get());
 
             {
                 var compatibility = file.getCompatibility();
