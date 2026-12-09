@@ -54,6 +54,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryPoolMXBean;
 import java.net.CookieHandler;
@@ -68,6 +69,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -274,6 +276,9 @@ public final class Launcher extends Application {
         LOG.shutdown();
     }
 
+    /// Processes update arguments or initializes and starts the JavaFX application.
+    ///
+    /// @param args the launcher command-line arguments
     public static void main(String[] args) {
         if (UpdateHandler.processArguments(args)) {
             LOG.shutdown();
@@ -311,6 +316,12 @@ public final class Launcher extends Application {
             LOG.info("HMCL Log File: " + Objects.requireNonNullElse(LOG.getLogFile(), "In Memory"));
             LOG.info("JVM Max Memory: " + MEGABYTES.formatBytes(Runtime.getRuntime().maxMemory()));
             try {
+                StringJoiner collectors = new StringJoiner(", ").setEmptyValue("Unknown");
+                for (GarbageCollectorMXBean collector : ManagementFactory.getGarbageCollectorMXBeans()) {
+                    collectors.add(collector.getName());
+                }
+                LOG.info("JVM Garbage Collectors: " + collectors);
+
                 for (MemoryPoolMXBean bean : ManagementFactory.getMemoryPoolMXBeans()) {
                     if ("Metaspace".equals(bean.getName())) {
                         long bytes = bean.getUsage().getUsed();
