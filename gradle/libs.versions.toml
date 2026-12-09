@@ -27,7 +27,7 @@ commonmark = "0.33.0"
 
 # testing
 junit = "6.1.3"
-jimfs = "1.3.0"
+jimfs = "1.3.2"
 
 # plugins
 shadow = "9.6.1"
