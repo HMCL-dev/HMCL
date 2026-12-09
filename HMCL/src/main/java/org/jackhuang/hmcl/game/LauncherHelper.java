@@ -33,6 +33,7 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
 import org.jackhuang.hmcl.util.platform.*;
 import org.jackhuang.hmcl.util.platform.windows.WinReg;
+import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.Nullable;
@@ -260,13 +261,13 @@ public final class LauncherHelper {
                             WinReg reg = WinReg.INSTANCE;
                             if (reg != null) {
                                 Object current = reg.queryValue(
-                                        WinReg.HKEY.HKEY_CURRENT_USER,
+                                        WinRegRoot.HKEY_CURRENT_USER,
                                         "Software\\Microsoft\\DirectX\\UserGpuPreferences",
                                         javaPathGpuReg
                                 );
                                 if (current == null) {
                                     boolean result = reg.setValue(
-                                            WinReg.HKEY.HKEY_CURRENT_USER,
+                                            WinRegRoot.HKEY_CURRENT_USER,
                                             "Software\\Microsoft\\DirectX\\UserGpuPreferences",
                                             javaPathGpuReg,
                                             "GpuPreference=2;"

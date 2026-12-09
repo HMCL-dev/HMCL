@@ -3,16 +3,14 @@
 package org.jackhuang.hmcl.util.versioning;
 
 import com.google.gson.JsonParseException;
+import org.jackhuang.hmcl.util.ASMUtils;
 import org.jackhuang.hmcl.util.ByteArrayKey;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jenkinsci.constant_pool_scanner.ConstantPool;
-import org.jenkinsci.constant_pool_scanner.ConstantPoolScanner;
-import org.jenkinsci.constant_pool_scanner.ConstantType;
-import org.jenkinsci.constant_pool_scanner.StringConstant;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
+import org.objectweb.asm.ClassReader;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,10 +18,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
-import java.util.stream.StreamSupport;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -89,7 +85,7 @@ final class JarVersionDetector {
     /// Returns `null` for a missing identifier or an I/O, JSON, or type error.
     private static @Nullable String getVersionFromJson(InputStream versionJson) {
         try {
-            Map<?, @Nullable ?> version = JsonUtils.fromNonNullJsonFully(versionJson, Map.class);
+            Map<?, ?> version = JsonUtils.fromNonNullJsonFully(versionJson, Map.class);
             @Nullable String id = (String) version.get("id");
             if (id != null && id.contains(" / "))
                 id = id.substring(0, id.indexOf(" / "));
@@ -100,47 +96,43 @@ final class JarVersionDetector {
         }
     }
 
-    /// Scans client class constants for the first legacy Minecraft version marker without closing the stream.
-    ///
-    /// @return the text after the marker, or `null` if no marker is found
-    /// @throws IOException if the class cannot be read
-    private static @Nullable String getVersionOfClassMinecraft(InputStream bytecode) throws IOException {
-        final String constantPrefix = "Minecraft Minecraft ";
-        ConstantPool pool = ConstantPoolScanner.parse(bytecode, ConstantType.STRING);
-        for (StringConstant constant : pool.list(StringConstant.class)) {
-            String value = constant.get();
-            if (value.startsWith(constantPrefix)) {
-                return value.substring(constantPrefix.length());
+    /// Prefix of the legacy client version string.
+    private static final String CLIENT_VERSION_PREFIX = "Minecraft Minecraft ";
+
+    /// Matches server version candidates preceding the first lag warning.
+    private static final Pattern SERVER_VERSION_CANDIDATE = Pattern.compile(".*[0-9].*");
+
+    /// Returns the first client version marker's suffix, or the last server version candidate
+    /// before the first lag warning. Returns `null` if the corresponding marker is absent.
+    private static @Nullable String getVersionFromClass(InputStream bytecode, boolean server) throws IOException {
+        byte[] bytes = bytecode.readAllBytes();
+        try {
+            ClassReader reader = ASMUtils.newClassReaderWithoutVersionCheck(bytes);
+            char[] buffer = new char[reader.getMaxStringLength()];
+            @Nullable String candidate = null;
+            for (int i = 1; i < reader.getItemCount(); ) {
+                int offset = reader.getItem(i);
+                int tag = reader.readByte(offset - 1);
+                i += (tag == ASMUtils.CONSTANT_LONG_TAG || tag == ASMUtils.CONSTANT_DOUBLE_TAG) ? 2 : 1;
+                if (tag != ASMUtils.CONSTANT_STRING_TAG)
+                    continue;
+                @Nullable String value = reader.readUTF8(offset, buffer);
+                if (value == null)
+                    throw new IOException("Invalid class string constant");
+
+                if (server) {
+                    if (value.startsWith("Can't keep up!"))
+                        return candidate;
+                    if (SERVER_VERSION_CANDIDATE.matcher(value).matches())
+                        candidate = value;
+                } else if (value.startsWith(CLIENT_VERSION_PREFIX)) {
+                    return value.substring(CLIENT_VERSION_PREFIX.length());
+                }
             }
+            return null;
+        } catch (RuntimeException e) {
+            throw new IOException("Malformed class constant pool", e);
         }
-        return null;
-    }
-
-    /// Scans server class constants preceding the first lag-warning string for a string containing a digit.
-    /// Leaves the stream open and returns `null` if no candidate is found.
-    ///
-    /// @throws IOException if the class cannot be read
-    private static @Nullable String getVersionFromClassMinecraftServer(InputStream bytecode) throws IOException {
-        ConstantPool pool = ConstantPoolScanner.parse(bytecode, ConstantType.STRING);
-
-        @Unmodifiable List<String> list = StreamSupport.stream(pool.list(StringConstant.class).spliterator(), false)
-                .map(StringConstant::get)
-                .toList();
-
-        int idx = -1;
-
-        for (int i = 0; i < list.size(); ++i)
-            if (list.get(i).startsWith("Can't keep up!")) {
-                idx = i;
-                break;
-            }
-
-        Pattern pattern = Pattern.compile(".*[0-9].*");
-        for (int i = idx - 1; i >= 0; --i)
-            if (pattern.matcher(list.get(i)).matches())
-                return list.get(i);
-
-        return null;
     }
 
     /// Detects a version number, reusing the cached object when a client hash matches.
@@ -161,7 +153,7 @@ final class JarVersionDetector {
             @Nullable ZipEntry minecraft = gameJar.getEntry("net/minecraft/client/Minecraft.class");
             if (minecraft != null) {
                 try (InputStream is = gameJar.getInputStream(minecraft)) {
-                    @Nullable String version = getVersionOfClassMinecraft(is);
+                    @Nullable String version = getVersionFromClass(is, false);
                     if (version != null) {
                         // For Minecraft 1.0 rc1/rc2-1/rc2-2, this value is "RC1"
                         // For Minecraft 1.0 rc2-3, this value is "RC2"
@@ -184,11 +176,11 @@ final class JarVersionDetector {
             @Nullable ZipEntry minecraftServer = gameJar.getEntry("net/minecraft/server/MinecraftServer.class");
             if (minecraftServer != null) {
                 try (InputStream is = gameJar.getInputStream(minecraftServer)) {
-                    @Nullable String version = getVersionFromClassMinecraftServer(is);
+                    @Nullable String version = getVersionFromClass(is, true);
                     return version != null ? GameVersionNumber.asGameVersion(version) : null;
                 }
             }
-        } catch (IOException ignored) {
+        } catch (Throwable ignored) {
         }
 
         return getKnownVersion(file);
