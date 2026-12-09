@@ -97,7 +97,7 @@ public final class NBTEditorPage extends SpinnerPane implements DecoratorPage {
                     if (exception == null) {
                         setLoading(false);
 
-                        NBTTreeItem root = new NBTTreeItem(result, name);
+                        NBTTreeItem root = new NBTTreeItem(result, this.name);
                         var view = new TreeView<>(root) {
                             @Override
                             protected Skin<?> createDefaultSkin() {

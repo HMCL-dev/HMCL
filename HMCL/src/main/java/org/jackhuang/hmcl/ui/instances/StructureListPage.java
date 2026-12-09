@@ -97,13 +97,16 @@ public class StructureListPage extends ListPaneBase<StructureListPage.NBTStructu
 
     private static boolean isValid(String id, boolean flattened) {
         if (StringUtils.isNotBlank(id) && Identifier.isValid(id)) {
-            if (flattened)
-                return Arrays.stream(Identifier.of(id).path().split("/", -1)).allMatch(s -> switch (s) {
+            if (flattened) {
+                var identifier = Identifier.of(id);
+                if (".".equals(identifier.namespace())) return false;
+                return Arrays.stream(identifier.path().split("/", -1)).allMatch(s -> switch (s) {
                     case ".", "..", "" -> false;
                     default -> true;
                 });
-            else
-                return Identifier.isValidNamespace(id); // '/' is not allowed
+            } else {
+                return !".".equals(id) && Identifier.isValidNamespace(id); // '/' is not allowed
+            }
         }
         return false;
     }
