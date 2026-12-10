@@ -28,6 +28,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 
+import static org.jackhuang.hmcl.download.UnsupportedInstallationException.NEO_FORGE_OPTIFINE_K3_PRE3;
+
 /**
  * <b>Note</b>: OptiFine should be installed in the end.
  *
@@ -144,6 +146,8 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
             throw new UnsupportedInstallationException(UnsupportedInstallationException.UNSUPPORTED_LAUNCH_WRAPPER);
         }
 
+        checkNeoForgeCompatibility(manifest, remote.getGameVersion().toString(), installerFile);
+
         List<Library> libraries = new ArrayList<>(4);
         libraries.add(optiFineLibrary);
 
@@ -245,15 +249,32 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
     /// @return the task producing the OptiFine patch
     /// @throws IOException              if the installer is malformed or unsupported
     /// @throws VersionMismatchException if the installer targets another Minecraft version
+    /// @throws UnsupportedInstallationException if NeoForge is installed and the OptiFine build
+    ///                                  lacks the module descriptor NeoForge needs
     public static Task<GameInstancePatch> install(
             DefaultDependencyManager dependencyManager,
             GameInstanceManifest manifest,
             String gameVersion,
-            Path installer) throws IOException, VersionMismatchException {
+            Path installer) throws IOException, VersionMismatchException, UnsupportedInstallationException {
         OptiFineRemoteVersion remoteVersion = readInstallerVersion(installer, gameVersion);
+        checkNeoForgeCompatibility(manifest, gameVersion, installer);
         return new GameDownloadTask(dependencyManager, manifest)
                 .thenComposeAsync(minecraftJar -> new OptiFineInstallTask(
                         dependencyManager, manifest, remoteVersion, minecraftJar, installer));
+    }
+
+    private static void checkNeoForgeCompatibility(
+            GameInstanceManifest manifest,
+            String gameVersion,
+            Path installerFile) throws IOException, UnsupportedInstallationException {
+        GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(manifest, GameVersionNumber.asGameVersion(gameVersion));
+        if (!analyzer.has(GameComponentType.NEO_FORGE))
+            return;
+
+        try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installerFile)) {
+            if (!Files.exists(fs.getPath(fs.getSeparator(), "srg", "META-INF", "neoforge.mods.toml")))
+                throw new UnsupportedInstallationException(NEO_FORGE_OPTIFINE_K3_PRE3);
+        }
     }
 
     /// Reads the installer's version fields and checks its Minecraft version against the target.
