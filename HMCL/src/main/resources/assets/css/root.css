@@ -172,6 +172,10 @@
     -fx-background-color: null;
 }
 
+.game-list-popup-item > .rippler-container > .container {
+    -fx-padding: 8 6 8 6;
+}
+
 .advanced-list-item > .rippler-container > .container > .title {
     -fx-padding: 0 0 0 10;
     -fx-font-size: 13;
