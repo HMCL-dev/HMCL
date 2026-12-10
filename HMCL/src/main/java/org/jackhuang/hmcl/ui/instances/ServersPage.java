@@ -583,10 +583,10 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
     private void showModifiedErrorDialog(@NotNull ServersDatFile.FileModifiedExternalException exception) {
         Controllers.dialog(new MessageDialogPane.Builder(i18n("server.manage.file.error.external"), null, MessageDialogPane.MessageType.ERROR)
                 .addAction(i18n("server.manage.file.overwrite"), () -> {
-                    Task.supplyAsync(Schedulers.io(), () -> {
+                    Task.supplyAsync(Schedulers.io(), () -> dataStorage.withLock(() -> {
                         exception.forceOverwrite();
                         return Void.TYPE;
-                    }).whenComplete(Schedulers.javafx(), (r, e) -> {
+                    })).whenComplete(Schedulers.javafx(), (r, e) -> {
                         if (e != null) {
                             LOG.warning("Failed to delete server data file: " + exception.getDatFilePath(), e);
                             Controllers.dialog(new MessageDialogPane.Builder(
