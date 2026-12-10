@@ -448,7 +448,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
 
             JFXComboBox<RemoteAddon.Version> versionComboBox = new JFXComboBox<>();
             versionComboBox.getItems().setAll(object.data.availableVersions());
-            versionComboBox.setConverter(FXUtils.stringConverter(RemoteAddon.Version::name));
+            versionComboBox.setConverter(FXUtils.stringConverter(RemoteAddon.Version::version));
             versionComboBox.getSelectionModel().select(object.selectedVersion.get());
             versionComboBox.setMaxWidth(Double.MAX_VALUE);
             HBox.setHgrow(versionComboBox, Priority.ALWAYS);
