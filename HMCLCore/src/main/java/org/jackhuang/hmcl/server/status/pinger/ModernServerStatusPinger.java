@@ -248,10 +248,6 @@ public final class ModernServerStatusPinger implements ServerStatusPinger {
         return value;
     }
 
-    private static int read15(String s, int[] pos) {
-        return pos[0] >= s.length() ? 0 : s.charAt(pos[0]++) & 0x7FFF;
-    }
-
     private @NotNull ServerStatus.PlayerList parsePlayerList(@Nullable JsonElement playerListElement) {
         if (playerListElement == null || !playerListElement.isJsonObject()) {
             return ServerStatus.PlayerList.UNKNOWN;

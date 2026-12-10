@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.util.ServerAddress;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import javax.naming.NamingException;
 import javax.naming.directory.Attribute;
 import javax.naming.directory.Attributes;
 import javax.naming.directory.DirContext;
@@ -39,21 +40,19 @@ public final class ServerAddressDnsSrvResolver {
                 env.put("java.naming.factory.initial", "com.sun.jndi.dns.DnsContextFactory");
                 env.put("java.naming.provider.url", "dns:");
                 env.put("com.sun.jndi.dns.timeout.retries", "1");
-                DirContext context = new InitialDirContext(env);
-                Object lockObject = new Object();
 
                 srvResolver = (address) -> {
                     if (address.getHostAndPort().port() != 25565) {
                         return null;
                     }
 
+                    DirContext context = null;
                     try {
-                        Attributes attributes;
+                        context = new InitialDirContext(env);
                         String name = "_minecraft._tcp." + address.getHostAndPort().host();
                         String[] attrIds = {"SRV"};
-                        synchronized (lockObject) {
-                            attributes = context.getAttributes(name, attrIds);
-                        }
+                        Attributes attributes = context.getAttributes(name, attrIds);
+
                         Attribute srvAttribute = attributes.get("srv");
                         if (srvAttribute != null) {
                             String[] arguments = srvAttribute.get().toString().split("\\s+", 4);
@@ -67,6 +66,14 @@ public final class ServerAddressDnsSrvResolver {
                             return new HostAndPort(arguments[3], port);
                         }
                     } catch (Throwable ignored) {
+
+                    } finally {
+                        if (context != null) {
+                            try {
+                                context.close();
+                            } catch (NamingException ignored) {
+                            }
+                        }
                     }
                     return null;
                 };
