@@ -1455,7 +1455,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
         private void addServerTypeInfo(@NotNull ServerStatus status, @NotNull VBox content) {
             ServerStatus.ServerModType modType = status.modType();
 
-            if (modType == null || "vanilla".equalsIgnoreCase(modType.displayType()) || "bukkit".equalsIgnoreCase(modType.displayType())) {
+            if (modType == null) {
                 content.getChildren().add(createDescriptionRow(i18n("server.type"), i18n("server.type.vanilla"), null, new Insets(0, 4, 0, 4)));
                 return;
             }
