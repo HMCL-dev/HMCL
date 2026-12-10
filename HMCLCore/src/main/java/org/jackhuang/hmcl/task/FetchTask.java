@@ -1,27 +1,11 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.event.Event;
-import org.jackhuang.hmcl.event.EventBus;
 import org.jackhuang.hmcl.event.EventManager;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.io.*;
@@ -142,6 +126,17 @@ public abstract class FetchTask<T extends @UnknownNullability Object> extends Ta
         }
     }
 
+
+    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
+    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
+
+    /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
+    @VisibleForTesting
+    @Contract(value = "null -> false", pure = true)
+    static boolean isStrongETag(@Nullable String eTag) {
+        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
+    }
+
     private static final class HttpResumeContext {
         private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
 
@@ -161,33 +156,34 @@ public abstract class FetchTask<T extends @UnknownNullability Object> extends Ta
             if (contentLength < 0)
                 return null;
 
-            String eTag = response.headers().firstValue("etag").orElse(null);
-            String strongETag = isStrongETag(eTag) ? eTag : null;
-            String lastModified = response.headers().firstValue("last-modified").orElse(null);
+            @Nullable String eTag = response.headers().firstValue("etag").orElse(null);
+            @Nullable String strongETag = isStrongETag(eTag) ? eTag : null;
+            @Nullable String entityTag = StringUtils.isNotBlank(eTag) ? eTag : null;
+            @Nullable String lastModified = response.headers().firstValue("last-modified").orElse(null);
             if (strongETag == null && StringUtils.isBlank(lastModified))
                 return null;
 
-            return new HttpResumeContext(response.url(), contentLength, strongETag, lastModified);
+            return new HttpResumeContext(response.url(), contentLength, strongETag, entityTag, lastModified);
         }
 
         /// Final response URL whose partial content is retained for resumption.
         private final WebURL url;
         private final long contentLength;
         private final @Nullable String strongETag;
+        /// Non-blank raw ETag header retained to verify continuity across resumed responses.
+        private final @Nullable String entityTag;
         private final @Nullable String lastModified;
 
         long countUncompressed;
 
         /// Records the response URL, total byte length, and available validators for resumption.
-        private HttpResumeContext(WebURL url, long contentLength, @Nullable String strongETag, @Nullable String lastModified) {
+        private HttpResumeContext(WebURL url, long contentLength, @Nullable String strongETag,
+                                  @Nullable String entityTag, @Nullable String lastModified) {
             this.url = url;
             this.contentLength = contentLength;
             this.strongETag = strongETag;
+            this.entityTag = entityTag;
             this.lastModified = lastModified;
-        }
-
-        private static boolean isStrongETag(@Nullable String eTag) {
-            return StringUtils.isNotBlank(eTag) && !eTag.regionMatches(true, 0, "W/", 0, 2);
         }
 
         String ifRange() {
@@ -206,11 +202,13 @@ public abstract class FetchTask<T extends @UnknownNullability Object> extends Ta
             if (this.contentLength != contentLength + this.countUncompressed)
                 return false;
 
-            if (strongETag != null) {
-                String eTag = response.headers().firstValue("etag").orElse(null);
-                if (!strongETag.equals(eTag))
+            if (entityTag != null) {
+                @Nullable String eTag = response.headers().firstValue("etag").orElse(null);
+                if (!entityTag.equals(eTag))
                     return false;
-            } else {
+            }
+
+            if (strongETag == null) {
                 if (!url.equals(response.url()))
                     return false;
 
@@ -587,7 +585,7 @@ public abstract class FetchTask<T extends @UnknownNullability Object> extends Ta
 
     private static final Timer timer = new Timer("DownloadSpeedRecorder", true);
     private static final AtomicLong downloadSpeed = new AtomicLong(0L);
-    public static final EventManager<SpeedEvent> SPEED_EVENT = EventBus.EVENT_BUS.channel(SpeedEvent.class);
+    public static final EventManager<SpeedEvent> SPEED_EVENT = new EventManager<>();
 
     static {
         timer.schedule(new TimerTask() {

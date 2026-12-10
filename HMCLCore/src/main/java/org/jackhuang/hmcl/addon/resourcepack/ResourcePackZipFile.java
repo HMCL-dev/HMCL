@@ -1,29 +1,13 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon.resourcepack;
 
-import javafx.scene.image.Image;
 import org.jackhuang.hmcl.addon.meta.PackMcMeta;
 import org.jackhuang.hmcl.addon.update.AddonUpdateConditions;
+import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -54,25 +38,20 @@ final class ResourcePackZipFile extends ResourcePackFile {
     }
 
     @Override
-    public @Nullable Image loadIcon() {
-        byte[] iconData = null;
+    public <I> @Nullable I loadIcon(ImageLoader<I> loader) {
         try (var zipFileTree = CompressingUtils.openZipTree(getFile())) {
-            var iconEntry = zipFileTree.getEntry("/pack.png");
-            if (iconEntry != null) {
-                iconData = zipFileTree.readBinaryEntry(iconEntry);
+            @Nullable var iconEntry = zipFileTree.getEntry("/pack.png");
+            if (iconEntry == null) {
+                return null;
+            }
+
+            try (var inputStream = zipFileTree.getInputStream(iconEntry)) {
+                return loader.load(inputStream, "pack.png", 64, 64, true, true);
             }
         } catch (Exception e) {
             LOG.warning("Failed to load resource pack icon", e);
+            return null;
         }
-
-        if (iconData != null) {
-            try (ByteArrayInputStream inputStream = new ByteArrayInputStream(iconData)) {
-                return new Image(inputStream, 64, 64, true, true);
-            } catch (Exception e) {
-                LOG.warning("Failed to load resource pack icon", e);
-            }
-        }
-        return null;
     }
 
     @Override

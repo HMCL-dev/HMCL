@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2025 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2025 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl;
 
 import org.jackhuang.hmcl.util.SwingUtils;
@@ -25,13 +10,13 @@ import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Paths;
 import java.security.CodeSource;
 import java.security.ProtectionDomain;
+import java.util.Locale;
 import java.util.ResourceBundle;
 
 /**
  * @author Glavo
  */
 public final class Main {
-    private static final int MINIMUM_JAVA_VERSION = 17;
     private static final String DOWNLOAD_PAGE = "https://hmcl.huangyuhui.net/download/";
 
     private Main() {
@@ -82,7 +67,8 @@ public final class Main {
         }
     }
 
-    static void showErrorAndExit(String[] args) {
+    /// Reports an unsupported runtime or offers a manual download when applying an update, then exits.
+    static void showErrorAndExit(String[] args, int minimumJavaVersion) {
         SwingUtils.initLookAndFeel();
 
         ResourceBundle resourceBundle = BootProperties.getResourceBundle();
@@ -99,7 +85,8 @@ public final class Main {
                 DesktopUtils.openLink(DOWNLOAD_PAGE);
             }
         } else {
-            String errorMessage = resourceBundle.getString("boot.unsupported_java_version");
+            String errorMessage = String.format(Locale.ROOT,
+                    resourceBundle.getString("boot.unsupported_java_version"), minimumJavaVersion);
             System.err.println(errorMessage);
             SwingUtils.showErrorDialog(errorMessage, errorTitle);
         }
@@ -141,12 +128,14 @@ public final class Main {
         }
     }
 
+    /// Checks the launch paths and Java version before handing control to the launcher.
     public static void main(String[] args) throws Throwable {
         checkDirectoryPath();
-        if (getJavaFeatureVersion(System.getProperty("java.version")) >= MINIMUM_JAVA_VERSION) {
+        int minimumJavaVersion = BootProperties.getMinimumJavaVersion();
+        if (getJavaFeatureVersion(System.getProperty("java.version")) >= minimumJavaVersion) {
             EntryPoint.main(args);
         } else {
-            showErrorAndExit(args);
+            showErrorAndExit(args, minimumJavaVersion);
         }
     }
 }

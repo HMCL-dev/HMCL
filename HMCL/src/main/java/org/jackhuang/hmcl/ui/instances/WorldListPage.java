@@ -1,25 +1,9 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXCheckBox;
-import com.jfoenix.controls.JFXListView;
 import com.jfoenix.controls.JFXPopup;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
@@ -27,11 +11,9 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.value.ObservableValue;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
-import javafx.scene.Node;
 import javafx.scene.control.Label;
-import javafx.scene.control.ListCell;
-import javafx.scene.control.Skin;
 import javafx.scene.control.Tooltip;
+import javafx.scene.control.ListView;
 import javafx.scene.input.MouseButton;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -54,6 +36,7 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -64,7 +47,7 @@ import static org.jackhuang.hmcl.util.i18n.I18n.formatDateTime;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-public final class WorldListPage extends ListPageBase<World> {
+public final class WorldListPage extends ListPaneBase<World> {
     private final BooleanProperty showAll = new SimpleBooleanProperty(this, "showAll", false);
     private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
 
@@ -91,11 +74,30 @@ public final class WorldListPage extends ListPageBase<World> {
                 loadInstance(current);
             }
         }));
+
+        StackPane placeholderContainer = new StackPane();
+        placeholderContainer.getStyleClass().add("notice-pane");
+        var listView = getListView();
+        listView.setPadding(Insets.EMPTY);
+        Label placeholderLabel = new Label(i18n("world.empty"));
+        placeholderContainer.getChildren().add(placeholderLabel);
+        listView.setPlaceholder(placeholderContainer);
+
+        JFXCheckBox chkShowAll = new JFXCheckBox(i18n("world.show_all"));
+        chkShowAll.selectedProperty().bindBidirectional(showAllProperty());
+
+        setToolbarButtons(Arrays.asList(
+                chkShowAll,
+                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createToolbarButton(i18n("world.add"), SVG.ADD, this::add),
+                createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::openSavesFolder),
+                createToolbarButton(i18n("world.download"), SVG.DOWNLOAD, this::download)
+        ));
     }
 
     @Override
-    protected Skin<WorldListPage> createDefaultSkin() {
-        return new WorldListPageSkin();
+    protected ItemCell<World> createItemCell(ListView<World> listView) {
+        return new WorldCell(listView, this);
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
@@ -145,6 +147,12 @@ public final class WorldListPage extends ListPageBase<World> {
 
             setLoading(false);
         }).start();
+    }
+
+    public void openSavesFolder() {
+        if (gameInstance != null) {
+            FXUtils.openFolder(gameInstance.getSavesDirectory());
+        }
     }
 
     public void add() {
@@ -229,52 +237,21 @@ public final class WorldListPage extends ListPageBase<World> {
         return supportQuickPlay;
     }
 
-    private final class WorldListPageSkin extends ToolbarListPageSkin<World, WorldListPage> {
-
-        WorldListPageSkin() {
-            super(WorldListPage.this);
-
-            StackPane placeholderContainer = new StackPane();
-            placeholderContainer.getStyleClass().add("notice-pane");
-            Label placeholderLabel = new Label(i18n("world.empty"));
-            placeholderContainer.getChildren().add(placeholderLabel);
-            listView.setPlaceholder(placeholderContainer);
-        }
-
-        @Override
-        protected List<Node> initializeToolbar(WorldListPage skinnable) {
-            JFXCheckBox chkShowAll = new JFXCheckBox(i18n("world.show_all"));
-            chkShowAll.selectedProperty().bindBidirectional(skinnable.showAllProperty());
-
-            return Arrays.asList(
-                    chkShowAll,
-                    createToolbarButton2(i18n("button.refresh"), SVG.REFRESH, skinnable::refresh),
-                    createToolbarButton2(i18n("world.add"), SVG.ADD, skinnable::add),
-                    createToolbarButton2(i18n("world.download"), SVG.DOWNLOAD, skinnable::download)
-            );
-        }
-
-        @Override
-        protected ListCell<World> createListCell(JFXListView<World> listView) {
-            return new WorldListCell(getSkinnable());
-        }
-    }
-
-    private static final class WorldListCell extends ListCell<World> {
+    private static final class WorldCell extends ItemCell<World> {
 
         private final WorldListPage page;
 
-        private final RipplerContainer graphic;
         private final ImageContainer imageView;
         private final Tooltip leftTooltip;
         private final TwoLineListItem content;
         private final JFXButton btnLaunch;
 
-        public WorldListCell(WorldListPage page) {
+        /// Creates a world row with launch and management actions for the supplied page.
+        public WorldCell(ListView<World> listView, WorldListPage page) {
+            super(listView);
             this.page = page;
 
             var root = new BorderPane();
-            root.getStyleClass().add("md-list-cell");
             root.setPadding(new Insets(8));
 
             {
@@ -291,7 +268,6 @@ public final class WorldListPage extends ListPageBase<World> {
             {
                 this.content = new TwoLineListItem();
                 root.setCenter(content);
-                content.setMouseTransparent(true);
             }
 
             {
@@ -305,7 +281,7 @@ public final class WorldListPage extends ListPageBase<World> {
                 right.getChildren().add(btnLaunch);
                 FXUtils.installFastTooltip(btnLaunch, i18n("instance.launch"));
                 btnLaunch.setOnAction(event -> {
-                    World world = getItem();
+                    @Nullable World world = getItem();
                     if (world != null)
                         page.launch(world);
                 });
@@ -313,18 +289,20 @@ public final class WorldListPage extends ListPageBase<World> {
                 JFXButton btnMore = FXUtils.newToggleButton4(SVG.MORE_VERT);
                 right.getChildren().add(btnMore);
                 btnMore.setOnAction(event -> {
-                    World world = getItem();
+                    @Nullable World world = getItem();
                     if (world != null)
                         showPopupMenu(world, page.supportQuickPlayProperty().get(), JFXPopup.PopupHPosition.RIGHT, 0, root.getHeight());
                 });
             }
 
-            this.graphic = new RipplerContainer(root);
-            graphic.setOnMouseClicked(event -> {
+            root.setPickOnBounds(false);
+
+            setContent(root);
+            getFeedbackContainer().setOnMouseClicked(event -> {
                 if (event.getClickCount() != 1)
                     return;
 
-                World world = getItem();
+                @Nullable World world = getItem();
                 if (world == null)
                     return;
 
@@ -335,20 +313,11 @@ public final class WorldListPage extends ListPageBase<World> {
             });
         }
 
+        /// Updates world details and replaces version and lock tags together.
         @Override
-        protected void updateItem(World world, boolean empty) {
-            World oldWorld = getItem();
-            boolean oldEmpty = isEmpty();
-
-            super.updateItem(world, empty);
-
-            if (oldWorld == world && oldEmpty == empty) return;
-
-            this.graphic.releaseRippleImmediately();
-            this.content.getTags().clear();
-
-            if (empty || world == null) {
-                setGraphic(null);
+        protected void updateListItem(@Nullable World world) {
+            if (world == null) {
+                content.getTags().clear();
                 imageView.setImage(null);
                 leftTooltip.setText("");
                 content.setTitle("");
@@ -358,18 +327,19 @@ public final class WorldListPage extends ListPageBase<World> {
                 leftTooltip.setText(world.getFile().toString());
                 content.setTitle(world.getWorldName() != null ? parseColorEscapes(world.getWorldName()) : "");
 
+                var tags = new ArrayList<Tag>(2);
                 if (world.getGameVersion() != null)
-                    content.addTag(I18n.getDisplayVersion(world.getGameVersion()));
+                    tags.add(new Tag(I18n.getDisplayVersion(world.getGameVersion())));
                 if (world.isLocked()) {
-                    content.addTag(i18n("world.locked"));
+                    tags.add(new Tag(i18n("world.locked")));
                     btnLaunch.setDisable(true);
                 } else {
                     btnLaunch.setDisable(false);
                 }
 
+                content.getTags().setAll(tags);
                 content.setSubtitle(i18n("world.datetime", formatDateTime(Instant.ofEpochMilli(world.getLastPlayed()))));
 
-                setGraphic(graphic);
             }
         }
 

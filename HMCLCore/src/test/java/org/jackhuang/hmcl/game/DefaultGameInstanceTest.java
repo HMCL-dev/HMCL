@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
@@ -36,6 +21,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -90,6 +76,25 @@ public final class DefaultGameInstanceTest {
 
         assertFalse(Files.exists(transformerFile));
         assertEquals(repaired, LaunchManifestNormalizer.repairForLaunch(repaired));
+    }
+
+    /// Loader libraries precede vanilla libraries while preserving their declared order.
+    @Test
+    public void testPatchLibraryOrder(@TempDir Path tempDirectory) {
+        Library vanilla = new Library("oshi-project", "oshi-core", "1.1");
+        Library ffm = new Library("com.github.oshi", "oshi-core-ffm", "7.3.2");
+        Library common = new Library("com.github.oshi", "oshi-common", "7.3.2");
+        GameInstancePatch game = new GameInstancePatch("game", "1.12.2", GameInstancePatch.PRIORITY_MC,
+                null, null, List.of(vanilla));
+        GameInstancePatch loader = new GameInstancePatch("cleanroom", "0.6.13-alpha", GameInstancePatch.PRIORITY_LOADER,
+                null, null, List.of(ffm, common));
+        GameInstanceManifest manifest = new GameInstanceManifest(new GameInstanceID("instance"));
+        @Unmodifiable List<Library> expected = List.of(ffm, common, vanilla);
+
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceManifest resolved = repository.getSnapshot().resolve(manifest.withPatches(List.of(loader, game)));
+        assertEquals(expected, resolved.getLibraries());
+        assertEquals(expected, manifest.withPatches(List.of(game, loader)).reconstructByPatches().getLibraries());
     }
 
     /// Repairs a missing patch-installed OptiFine library using the patch's self version.
@@ -596,7 +601,7 @@ public final class DefaultGameInstanceTest {
         assertEquals(folderId, instance.getManifest().id());
     }
 
-    /// Writes a minimal jar containing the version metadata consumed by [GameVersion].
+    /// Writes a minimal jar containing the version metadata consumed by [GameVersionNumber#detectFromJar(Path)].
     ///
     /// @param jar     the jar path
     /// @param version the Minecraft version stored in `version.json`

@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack.server;
 
 import com.google.gson.JsonParseException;
@@ -193,8 +178,8 @@ public class ServerModpackCompletionTask extends Task<Void> {
                 download = true;
             } else {
                 // If user modified this entry file, we will not replace this file since this modified file is that user expects.
-                String fileHash = DigestUtils.digestToString("SHA-1", actualPath);
                 String oldHash = files.get(file.getPath()).getHash();
+                String fileHash = DigestUtils.digestToString(getHashAlgorithm(oldHash), actualPath);
                 download = !Objects.equals(oldHash, file.getHash()) && Objects.equals(oldHash, fileHash);
             }
 
@@ -203,7 +188,7 @@ public class ServerModpackCompletionTask extends Task<Void> {
                 dependencies.add(new FileDownloadTask(
                         remoteManifest.getFileApi() + "/overrides/" + file.getPath(),
                         actualPath,
-                        new FileDownloadTask.IntegrityCheck("SHA-1", file.getHash()))
+                        new FileDownloadTask.IntegrityCheck(getHashAlgorithm(file.getHash()), file.getHash()))
                         .withCounter("hmcl.modpack.download"));
             }
         }
@@ -229,5 +214,12 @@ public class ServerModpackCompletionTask extends Task<Void> {
         if (manifest == null || StringUtils.isBlank(manifest.getManifest().getFileApi())) return;
         Files.createDirectories(configurationFile.getParent());
         JsonUtils.writeToJsonFile(configurationFile, new ModpackConfiguration<>(remoteManifest, this.manifest.getType(), this.manifest.getName(), this.manifest.getVersion(), remoteManifest.getFiles()));
+    }
+
+    /// Returns the digest algorithm of `hash` based on its length: SHA-512, SHA-256 or SHA-1.
+    private static String getHashAlgorithm(@Nullable String hash) {
+        if (hash != null && hash.length() == 128) return "SHA-512";
+        if (hash != null && hash.length() == 64) return "SHA-256";
+        return "SHA-1";
     }
 }

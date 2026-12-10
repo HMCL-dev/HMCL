@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl;
 
 import com.sun.jna.Pointer;
@@ -47,12 +32,20 @@ import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.JarUtils;
 import org.jackhuang.hmcl.util.platform.*;
+import org.jackhuang.hmcl.util.platform.hardware.CentralProcessor;
+import org.jackhuang.hmcl.util.platform.hardware.DeviceInfo;
+import org.jackhuang.hmcl.util.platform.hardware.GraphicsCard;
+import org.jackhuang.hmcl.util.platform.hardware.PageFileConfiguration;
 import org.jackhuang.hmcl.util.platform.macos.LibSystem;
+import org.jackhuang.hmcl.util.platform.macos.MacDeviceInfo;
+import org.jackhuang.hmcl.util.platform.windows.BasicWinReg;
 import org.jackhuang.hmcl.util.platform.windows.Gdi32;
 import org.jackhuang.hmcl.util.platform.windows.Shell32;
 import org.jackhuang.hmcl.util.platform.windows.User32;
-import org.jackhuang.hmcl.util.platform.windows.WinReg;
+import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
+import org.jackhuang.hmcl.util.platform.windows.WindowsShellLink;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import javax.swing.*;
 import java.awt.*;
@@ -61,18 +54,22 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryPoolMXBean;
 import java.net.CookieHandler;
 import java.net.CookieManager;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.DecimalFormat;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -113,7 +110,7 @@ public final class Launcher extends Application {
             initializeSettingsRuntime();
 
             // https://lapcatsoftware.com/articles/app-translocation.html
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS
+            if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS
                     && SettingsManager.isNewlyCreated()
                     && System.getProperty("user.dir").startsWith("/private/var/folders/")) {
                 if (!confirmWithCountdown(AlertType.WARNING, i18n("fatal.mac_app_translocation"), 5))
@@ -241,18 +238,12 @@ public final class Launcher extends Application {
                 return true;
         }
 
-        if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+        if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
             return configPath.contains("\\Temporary Internet Files\\")
                     || configPath.contains("\\INetCache\\")
                     || configPath.contains("\\$Recycle.Bin\\")
                     || configPath.contains("\\recycler\\");
-        } else if (OperatingSystem.CURRENT_OS.isLinuxOrBSD()) {
-            return configPath.startsWith("/tmp/")
-                    || configPath.startsWith("/var/tmp/")
-                    || configPath.startsWith("/var/cache/")
-                    || configPath.startsWith("/dev/shm/")
-                    || configPath.contains("/Trash/");
-        } else if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS) {
+        } else if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS) {
             return configPath.startsWith("/var/folders/")
                     || configPath.startsWith("/private/var/folders/")
                     || configPath.startsWith("/tmp/")
@@ -260,6 +251,12 @@ public final class Launcher extends Application {
                     || configPath.startsWith("/var/tmp/")
                     || configPath.startsWith("/private/var/tmp/")
                     || configPath.contains("/.Trash/");
+        } else if (SystemInfo.CURRENT_OS.isUnixLike()) {
+            return configPath.startsWith("/tmp/")
+                    || configPath.startsWith("/var/tmp/")
+                    || configPath.startsWith("/var/cache/")
+                    || configPath.startsWith("/dev/shm/")
+                    || configPath.contains("/Trash/");
         } else {
             return false;
         }
@@ -279,6 +276,9 @@ public final class Launcher extends Application {
         LOG.shutdown();
     }
 
+    /// Processes update arguments or initializes and starts the JavaFX application.
+    ///
+    /// @param args the launcher command-line arguments
     public static void main(String[] args) {
         if (UpdateHandler.processArguments(args)) {
             LOG.shutdown();
@@ -290,19 +290,22 @@ public final class Launcher extends Application {
 
         try {
             LOG.info("*** " + Metadata.TITLE + " ***");
-            LOG.info("Operating System: " + (OperatingSystem.OS_RELEASE_PRETTY_NAME == null
-                    ? OperatingSystem.SYSTEM_NAME + ' ' + OperatingSystem.SYSTEM_VERSION.getVersion()
-                    : OperatingSystem.OS_RELEASE_PRETTY_NAME + " (" + OperatingSystem.SYSTEM_NAME + ' ' + OperatingSystem.SYSTEM_VERSION.getVersion() + ')'));
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+            LOG.info("Operating System: " + SystemInfo.CURRENT_OS);
+            if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
                 LOG.info("Processor Identifier: " + System.getenv("PROCESSOR_IDENTIFIER"));
             }
-            LOG.info("System Architecture: " + Architecture.SYSTEM_ARCH.getDisplayName());
-            LOG.info("Native Encoding: " + OperatingSystem.NATIVE_CHARSET);
-            LOG.info("JNU Encoding: " + System.getProperty("sun.jnu.encoding"));
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
-                LOG.info("Code Page: " + OperatingSystem.CODE_PAGE);
+            LOG.info("System Architecture: " + SystemInfo.SYSTEM_ARCH.getDisplayName());
+            try {
+                LOG.info("Process PID: " + ProcessHandle.current().pid());
+            } catch (UnsupportedOperationException ignored) {
             }
-            LOG.info("Java Architecture: " + Architecture.CURRENT_ARCH.getDisplayName());
+            LOG.info("Native Encoding: " + SystemInfo.NATIVE_CHARSET);
+            LOG.info("JNU Encoding: " + System.getProperty("sun.jnu.encoding"));
+            if (SystemInfo.CODE_PAGE >= 0) {
+                LOG.info("Code Page: " + SystemInfo.CODE_PAGE);
+            }
+            LOG.info("Time Zone: " + ZoneId.systemDefault());
+            LOG.info("Java Architecture: " + SystemInfo.CURRENT_ARCH.getDisplayName());
             LOG.info("Java Version: " + System.getProperty("java.version") + ", " + System.getProperty("java.vendor"));
             LOG.info("Java VM Version: " + System.getProperty("java.vm.name") + " (" + System.getProperty("java.vm.info") + "), " + System.getProperty("java.vm.vendor"));
             LOG.info("Java Home: " + System.getProperty("java.home"));
@@ -313,6 +316,12 @@ public final class Launcher extends Application {
             LOG.info("HMCL Log File: " + Objects.requireNonNullElse(LOG.getLogFile(), "In Memory"));
             LOG.info("JVM Max Memory: " + MEGABYTES.formatBytes(Runtime.getRuntime().maxMemory()));
             try {
+                StringJoiner collectors = new StringJoiner(", ").setEmptyValue("Unknown");
+                for (GarbageCollectorMXBean collector : ManagementFactory.getGarbageCollectorMXBeans()) {
+                    collectors.add(collector.getName());
+                }
+                LOG.info("JVM Garbage Collectors: " + collectors);
+
                 for (MemoryPoolMXBean bean : ManagementFactory.getMemoryPoolMXBeans()) {
                     if ("Metaspace".equals(bean.getName())) {
                         long bytes = bean.getUsage().getUsed();
@@ -323,7 +332,7 @@ public final class Launcher extends Application {
             } catch (NoClassDefFoundError ignored) {
             }
             LOG.info("Native Backend: " + (NativeUtils.USE_JNA ? "JNA" : "None"));
-            if (OperatingSystem.CURRENT_OS.isLinuxOrBSD()) {
+            if (SystemInfo.isXdgPreferred()) {
                 LOG.info("XDG Session Type: " + System.getenv("XDG_SESSION_TYPE"));
                 LOG.info("XDG Current Desktop: " + System.getenv("XDG_CURRENT_DESKTOP"));
             }
@@ -333,7 +342,66 @@ public final class Launcher extends Application {
 
             LOG.info("Zlib Compatible: " + ZlibUtils.IS_ZLIB_COMPATIBLE);
 
-            Lang.thread(SystemInfo::initialize, "Detection System Information", true);
+            Lang.thread(() -> {
+                StringBuilder builder = new StringBuilder("System Info:");
+                builder.append("\n - Operating System: ").append(SystemInfo.getOperatingSystemDescription());
+
+                @Nullable DeviceInfo deviceInfo = SystemInfo.getDeviceInfo();
+                if (deviceInfo != null) {
+                    builder.append("\n - Device: ").append(deviceInfo.name());
+                    if (deviceInfo instanceof MacDeviceInfo macDeviceInfo) {
+                        @Nullable String modelIdentifier = macDeviceInfo.modelIdentifier();
+                        if (modelIdentifier != null && !modelIdentifier.isBlank() && !modelIdentifier.equals(deviceInfo.name()))
+                            builder.append(" (").append(modelIdentifier).append(')');
+                    }
+                }
+
+                // CPU
+                @Unmodifiable List<CentralProcessor> processors = SystemInfo.getCentralProcessors();
+                for (int i = 0; i < processors.size(); i++) {
+                    builder.append("\n - CPU");
+                    if (processors.size() > 1)
+                        builder.append(' ').append(i + 1);
+                    builder.append(": ").append(processors.get(i));
+                }
+
+                // Graphics Card
+                @Unmodifiable List<GraphicsCard> graphicsCards = SystemInfo.getGraphicsCards();
+                if (graphicsCards.isEmpty())
+                    builder.append("\n - GPU: Not Found");
+                else if (graphicsCards.size() == 1)
+                    builder.append("\n - GPU: ").append(graphicsCards.get(0));
+                else {
+                    int index = 1;
+                    for (GraphicsCard graphicsCard : graphicsCards) {
+                        builder.append("\n - GPU ").append(index++).append(": ").append(graphicsCard);
+                    }
+                }
+
+                // Memory
+                long totalMemorySize = SystemInfo.getTotalMemorySize();
+                long usedMemorySize = SystemInfo.getUsedMemorySize();
+
+                builder.append("\n - Memory: ")
+                        .append(DataSizeUnit.format(usedMemorySize))
+                        .append(" / ")
+                        .append(DataSizeUnit.format(totalMemorySize));
+
+                if (totalMemorySize > 0 && usedMemorySize > 0)
+                    builder.append(" (").append((int) (((double) usedMemorySize / totalMemorySize) * 100)).append("%)");
+
+                if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
+                    long pageFileSize = SystemInfo.getTotalPageFileSize();
+                    builder.append("\n - Page Files (Current Capacity): ")
+                            .append(pageFileSize >= 0 ? DataSizeUnit.format(pageFileSize) : "Unknown");
+                    PageFileConfiguration configuration = SystemInfo.getPageFileConfiguration();
+                    builder.append(", Configuration: ").append(configuration.mode());
+                    if (configuration.mode() == PageFileConfiguration.Mode.MANUAL)
+                        builder.append(", Configured Limit: ").append(DataSizeUnit.format(configuration.maximumSize()));
+                }
+
+                LOG.info(builder.toString());
+            }, "Detection System Information", true);
 
             try {
                 SettingsManager.init();
@@ -347,7 +415,7 @@ public final class Launcher extends Application {
             }
 
             setupJavaFXVMOptions();
-            setupWindowsAppUserModelID();
+            setupWindowsTaskbar();
 
             launch(Launcher.class, args);
         } catch (Throwable e) { // Fucking JavaFX will suppress the exception and will break our crash reporter.
@@ -381,26 +449,73 @@ public final class Launcher extends Application {
         });
     }
 
-    /// Sets the process-level AppUserModelID on Windows so the launcher groups correctly on the taskbar.
-    private static void setupWindowsAppUserModelID() {
-        if (OperatingSystem.CURRENT_OS != OperatingSystem.WINDOWS)
-            return;
-        if (!NativeUtils.USE_JNA || Shell32.INSTANCE == null)
+    /// Sets the Windows EXE's taskbar identity and checks its implicit shortcut before showing any windows.
+    private static void setupWindowsTaskbar() {
+        if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS)
             return;
         @Nullable Path thisJar = JarUtils.thisJarPath();
         if (thisJar == null || !Files.isRegularFile(thisJar) || !"exe".equalsIgnoreCase(FileUtils.getExtension(thisJar)))
             return;
 
         try {
-            int hr = Shell32.INSTANCE.SetCurrentProcessExplicitAppUserModelID(new WString(Metadata.WINDOWS_APP_USER_MODEL_ID));
-            if (hr < 0) {
-                LOG.warning("Failed to set AppUserModelID, HRESULT=0x" + Integer.toHexString(hr));
-            } else {
-                LOG.info("Set AppUserModelID: " + Metadata.WINDOWS_APP_USER_MODEL_ID);
+            @Nullable Shell32 shell = Shell32.INSTANCE;
+            if (shell != null) {
+                int hr = shell.SetCurrentProcessExplicitAppUserModelID(new WString(Metadata.WINDOWS_APP_USER_MODEL_ID));
+                if (hr < 0) {
+                    LOG.warning("Failed to set AppUserModelID, HRESULT=0x" + Integer.toHexString(hr));
+                } else {
+                    LOG.info("Set AppUserModelID: " + Metadata.WINDOWS_APP_USER_MODEL_ID);
+                }
             }
         } catch (Throwable e) {
             LOG.warning("Failed to set AppUserModelID", e);
         }
+
+        try {
+            @Nullable Path appData = FileUtils.tryGetPath(System.getenv("APPDATA")).orElse(null);
+            if (appData != null) {
+                // Explorer uses the Jump List hash of org.jackhuang.hmcl for this subdirectory.
+                Path shortcut = appData.resolve("Microsoft/Internet Explorer/Quick Launch/User Pinned/ImplicitAppShortcuts")
+                        .resolve("bfabbc38ba9609f7").resolve(Metadata.FULL_NAME + ".lnk");
+                removeStaleWindowsShortcut(shortcut);
+            }
+        } catch (Exception e) {
+            LOG.warning("Failed to check the implicit taskbar shortcut", e);
+        }
+    }
+
+    /// Removes the specified Windows shortcut if its recorded local target or icon file is missing on an accessible volume.
+    ///
+    /// @param shortcut the path to the Shell link file to check
+    /// @throws IOException if an I/O error prevents reading or deleting the shortcut
+    static void removeStaleWindowsShortcut(Path shortcut) throws IOException {
+        if (!Files.isRegularFile(shortcut))
+            return;
+
+        try {
+            @Nullable WindowsShellLink link = WindowsShellLink.read(shortcut);
+            if (link == null)
+                return;
+
+            @Nullable Path missing = findMissingLocalFile(link.localTarget());
+            if (missing == null) {
+                missing = findMissingLocalFile(link.localIconLocation());
+            }
+            if (missing != null && Files.deleteIfExists(shortcut)) {
+                LOG.info("Removed stale implicit taskbar shortcut referencing missing file " + missing);
+            }
+        } catch (NoSuchFileException ignored) {
+            // The shell creates the shortcut on demand.
+        }
+    }
+
+    private static @Nullable Path findMissingLocalFile(@Nullable String storedPath) {
+        if (storedPath == null)
+            return null;
+        @Nullable Path path = FileUtils.tryGetPath(storedPath).filter(Path::isAbsolute).orElse(null);
+        if (path == null || !Files.notExists(path) || !Files.isDirectory(path.getRoot()))
+            return null;
+        return path;
     }
 
     /// Sets JavaFX VM options before the toolkit starts.
@@ -438,7 +553,7 @@ public final class Launcher extends Application {
             if (Boolean.TRUE.equals(settings().animationDisabledProperty().get()))
                 break setUpAnimationFrameRate;
 
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+            if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
                 if (NativeUtils.USE_JNA && Gdi32.INSTANCE != null && User32.INSTANCE != null) {
                     @Nullable Pointer pointer = User32.INSTANCE.GetDC(Pointer.NULL);
                     if (pointer != null) {
@@ -463,7 +578,7 @@ public final class Launcher extends Application {
         float uiScaleLowerBound;
         float uiScaleUpperBound;
 
-        if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+        if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
             // JavaFX behavior may be abnormal when the DPI scaling factor is too high
             uiScaleLowerBound = 0.25f;
             uiScaleUpperBound = 4f;
@@ -489,7 +604,7 @@ public final class Launcher extends Application {
             } catch (Throwable e) {
                 LOG.warning("Invalid UI scale: " + uiScale);
             }
-        } else if (OperatingSystem.CURRENT_OS.isLinuxOrBSD()) {
+        } else if (SystemInfo.isXdgPreferred()) {
             String xdgSessionType = Objects.requireNonNullElse(System.getenv("XDG_SESSION_TYPE"), "");
             String xdgCurrentDesktop = Objects.requireNonNullElse(System.getenv("XDG_CURRENT_DESKTOP"), "");
 
@@ -500,7 +615,7 @@ public final class Launcher extends Application {
                     @Nullable String xftDpi = xrdb != null ? SystemUtils.run(List.of(FileUtils.getAbsolutePath(xrdb), "-query"), inputStream -> {
                         @Nullable String dpiLine;
 
-                        try (var reader = new InputStreamReader(inputStream, OperatingSystem.NATIVE_CHARSET);
+                        try (var reader = new InputStreamReader(inputStream, SystemInfo.NATIVE_CHARSET);
                              BufferedReader bufferedReader = new BufferedReader(reader);
                              Stream<String> lines = bufferedReader.lines()) {
                             dpiLine = lines.filter(line -> line.trim().startsWith("Xft.dpi:"))
@@ -530,9 +645,9 @@ public final class Launcher extends Application {
 
         if (Float.isFinite(scaleValue)) {
             if (scaleValue >= uiScaleLowerBound && scaleValue <= uiScaleUpperBound) {
-                if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+                if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
                     System.getProperties().putIfAbsent("glass.win.uiScale", uiScale);
-                } else if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS) {
+                } else if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS) {
                     LOG.warning("macOS does not support setting UI scale, so it will be ignored");
                 } else {
                     System.getProperties().putIfAbsent("glass.gtk.uiScale", uiScale);
@@ -544,7 +659,7 @@ public final class Launcher extends Application {
     }
 
     private static void checkConfigOwner() {
-        if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS)
+        if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS)
             return;
 
         String userName = System.getProperty("user.name");
@@ -597,14 +712,14 @@ public final class Launcher extends Application {
     }
 
     private static @Nullable Boolean isRootUser() {
-        switch (OperatingSystem.CURRENT_OS) {
+        switch (SystemInfo.CURRENT_OS) {
             case WINDOWS -> {
-                WinReg reg = WinReg.INSTANCE;
+                @Nullable BasicWinReg reg = BasicWinReg.getInstance();
 
                 if (reg == null)
                     return null;
                 try {
-                    return reg.exists(WinReg.HKEY.HKEY_USERS, "S-1-5-19");
+                    return reg.exists(WinRegRoot.HKEY_USERS, "S-1-5-19");
                 } catch (Exception e) {
                     LOG.warning("Failed to check Windows administrator privileges", e);
                     return null;
@@ -644,7 +759,7 @@ public final class Launcher extends Application {
             }
         }
 
-        if (OperatingSystem.CURRENT_OS.isUnixLike()) {
+        if (SystemInfo.CURRENT_OS.isUnixLike()) {
             @Nullable Path id = SystemUtils.which("id");
             if (id != null) {
                 try {

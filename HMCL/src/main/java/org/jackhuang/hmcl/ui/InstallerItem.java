@@ -1,24 +1,8 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui;
 
 import com.jfoenix.controls.JFXButton;
-import com.jfoenix.controls.JFXRippler;
 import javafx.beans.Observable;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.ObjectProperty;
@@ -32,7 +16,9 @@ import javafx.scene.control.Control;
 import javafx.scene.control.Label;
 import javafx.scene.control.Skin;
 import javafx.scene.control.SkinBase;
+import javafx.scene.Node;
 import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.setting.GameInstanceIconType;
@@ -40,6 +26,7 @@ import org.jackhuang.hmcl.ui.construct.ImageContainer;
 import org.jackhuang.hmcl.ui.construct.RipplerContainer;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 
@@ -103,6 +90,21 @@ public class InstallerItem extends Control {
 
     public Runnable getOnInstall() {
         return onInstall.get();
+    }
+
+    /// Returns whether the current installation action is available for this component.
+    private boolean canInstall() {
+        return getOnInstall() != null && (resolvedStateProperty.get() instanceof InstallableState
+                || resolvedStateProperty.get() instanceof InstalledState installed && !installed.external);
+    }
+
+    /// Invokes an available installation action on a single primary click.
+    public void handleInstallClick(MouseEvent event) {
+        @Nullable Runnable action = getOnInstall();
+        if (action != null && event.getButton() == MouseButton.PRIMARY && event.getClickCount() == 1 && canInstall()) {
+            action.run();
+            event.consume();
+        }
     }
 
     public void setOnInstall(Runnable onInstall) {
@@ -247,6 +249,7 @@ public class InstallerItem extends Control {
         @SuppressWarnings({"FieldCanBeLocal", "unused"})
         private final ChangeListener<Number> holder;
 
+        /// Creates an installer row with its surface and feedback in the same rounded container.
         InstallerItemSkin(InstallerItem control) {
             super(control);
 
@@ -259,16 +262,20 @@ public class InstallerItem extends Control {
                 holder = null;
             }
             pane.getStyleClass().add("installer-item");
-            RipplerContainer container = new RipplerContainer(pane);
-            container.setPosition(JFXRippler.RipplerPos.BACK);
-            StackPane paneWrapper = new StackPane();
-            paneWrapper.getStyleClass().add("installer-item-wrapper");
-            paneWrapper.getChildren().setAll(container);
-            getChildren().setAll(paneWrapper);
+            Node container;
+            if (control.style == Style.CARD) {
+                container = new RipplerContainer(pane);
+                container.getStyleClass().add("installer-item-wrapper");
+            } else {
+                control.setPickOnBounds(false);
+                pane.setPickOnBounds(false);
+                container = pane;
+            }
+            getChildren().setAll(container);
 
             pane.pseudoClassStateChanged(LIST_ITEM, control.style == Style.LIST_ITEM);
             pane.pseudoClassStateChanged(CARD, control.style == Style.CARD);
-            paneWrapper.pseudoClassStateChanged(CARD, control.style == Style.CARD);
+            container.pseudoClassStateChanged(CARD, control.style == Style.CARD);
 
             if (control.iconType != null) {
                 var imageContainer = new ImageContainer(32);
@@ -349,6 +356,7 @@ public class InstallerItem extends Control {
             buttonsContainer.getChildren().add(removeButton);
 
             JFXButton installButton = new JFXButton();
+            installButton.setMouseTransparent(true);
             installButton.graphicProperty().bind(Bindings.createObjectBinding(() ->
                             control.resolvedStateProperty.get() instanceof InstallableState ?
                                     SVG.ARROW_FORWARD.createIcon() :
@@ -356,21 +364,8 @@ public class InstallerItem extends Control {
                     control.resolvedStateProperty
             ));
             installButton.getStyleClass().add("toggle-icon4");
-            installButton.visibleProperty().bind(Bindings.createBooleanBinding(() -> {
-                if (control.getOnInstall() == null) {
-                    return false;
-                }
-
-                State state = control.resolvedStateProperty.get();
-                if (state instanceof InstallableState) {
-                    return true;
-                }
-                if (state instanceof InstalledState) {
-                    return !((InstalledState) state).external;
-                }
-
-                return false;
-            }, control.resolvedStateProperty, control.onInstall));
+            installButton.visibleProperty().bind(Bindings.createBooleanBinding(
+                    control::canInstall, control.resolvedStateProperty, control.onInstall));
             installButton.managedProperty().bind(installButton.visibleProperty());
             installButton.setOnAction(e -> {
                 Runnable onInstall = control.getOnInstall();
@@ -381,13 +376,7 @@ public class InstallerItem extends Control {
 
             FXUtils.onChangeAndOperate(installButton.visibleProperty(), clickable -> {
                 if (clickable) {
-                    container.setOnMouseClicked(event -> {
-                        Runnable onInstall = control.getOnInstall();
-                        if (onInstall != null && event.getButton() == MouseButton.PRIMARY && event.getClickCount() == 1) {
-                            onInstall.run();
-                            event.consume();
-                        }
-                    });
+                    container.setOnMouseClicked(control::handleInstallClick);
                     pane.setCursor(Cursor.HAND);
                 } else {
                     container.setOnMouseClicked(null);
