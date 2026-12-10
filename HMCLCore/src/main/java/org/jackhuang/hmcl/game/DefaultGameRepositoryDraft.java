@@ -261,6 +261,7 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
             repository.publishDraftSnapshot(this, committedSnapshot);
             state = GameRepositoryDraft.State.COMMITTED;
             repository.releaseDraft(this);
+            moveRemovedRootsToTrash(removedRoots);
             cleanupRollbackDirectoryAfterCommit(rollbackDirectory);
             return committedSnapshot;
         } catch (IOException | RuntimeException e) {
@@ -612,6 +613,36 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
                     aggregate.addSuppressed(e);
                 }
                 throw aggregate;
+            }
+        }
+    }
+
+    /// Moves the roots of removed instances to the trash after a successful commit.
+    ///
+    /// Each root is first moved next to its original location as `<name>_removed`, the name shown
+    /// by the removal dialog, so that restoring it from the trash puts it back there. A root that
+    /// cannot be moved stays in the rollback directory and is deleted with it; a root that cannot
+    /// be trashed is deleted.
+    ///
+    /// @param removedRoots the roots removed by the commit
+    private static void moveRemovedRootsToTrash(List<RemovedRoot> removedRoots) {
+        for (RemovedRoot root : removedRoots) {
+            Path trashCandidate = root.originalRoot()
+                    .resolveSibling(FileUtils.getName(root.originalRoot()) + "_removed");
+            try {
+                Files.move(root.rollbackRoot(), trashCandidate);
+            } catch (IOException e) {
+                LOG.warning("Failed to prepare removed instance directory " + root.rollbackRoot() + " for trash", e);
+                continue;
+            }
+
+            // The commit has already succeeded, so failures here must not reach the rollback path
+            try {
+                if (!FileUtils.moveToTrash(trashCandidate)) {
+                    FileUtils.deleteDirectory(trashCandidate);
+                }
+            } catch (IOException | RuntimeException e) {
+                LOG.warning("Failed to remove instance directory " + trashCandidate, e);
             }
         }
     }

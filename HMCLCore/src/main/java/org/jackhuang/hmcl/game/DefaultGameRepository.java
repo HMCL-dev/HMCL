@@ -450,8 +450,8 @@ public abstract class DefaultGameRepository implements GameRepository {
     ///
     /// Registered instances are removed through an exclusive draft: their roots are first moved to
     /// draft-private storage, the new snapshot is published once, and the staged roots are then
-    /// deleted. An unregistered orphan directory uses the legacy trash-or-delete cleanup path and is
-    /// followed by a repository refresh.
+    /// moved to the trash, or deleted if that fails. An unregistered orphan directory uses the
+    /// legacy trash-or-delete cleanup path and is followed by a repository refresh.
     ///
     /// @param id the instance id
     /// @return `false` if removal is denied or the instance directory cannot be staged; `true` if
