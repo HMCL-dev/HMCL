@@ -20,10 +20,13 @@ import java.util.HexFormat;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static java.nio.charset.StandardCharsets.UTF_16LE;
 
-/// Reads stored local targets from files in the
+/// Reads stored local target and icon paths from files in the
 /// [Shell Link Binary File Format](https://learn.microsoft.com/openspecs/windows_protocols/ms-shllink/).
+///
+/// @param localTarget       the drive-qualified local target path, or `null` if absent or overridden
+/// @param localIconLocation the drive-qualified local icon file path, or `null` if absent or overridden
 @NotNullByDefault
-public final class WindowsShellLink {
+public record WindowsShellLink(@Nullable String localTarget, @Nullable String localIconLocation) {
 
     /// Size in bytes of a ShellLinkHeader.
     private static final int HEADER_SIZE = 0x4C;
@@ -34,14 +37,17 @@ public final class WindowsShellLink {
     /// Maximum shortcut size read during a launcher startup check.
     private static final int MAX_FILE_SIZE = 1024 * 1024;
 
-    /// Reads the drive-qualified local target recorded in the shortcut's LinkInfo.
+    /// ExtraData signature of IconEnvironmentDataBlock, which can override StringData.ICON_LOCATION.
+    private static final int ICON_ENVIRONMENT_DATA_BLOCK_SIGNATURE = 0xA0000007;
+
+    /// Reads the drive-qualified local target and icon paths recorded in the shortcut.
     /// Unicode path fields take precedence over their counterparts in the [SystemInfo#NATIVE_CHARSET].
-    /// The returned Windows path can be inspected on any host, even if the target no longer exists.
+    /// The returned Windows paths can be inspected on any host, even if the referenced files no longer exist.
     ///
     /// @param shortcut the link file to read
-    /// @return the stored path, or `null` for unsupported targets, invalid path data or links larger than 1 MiB
+    /// @return the parsed shortcut metadata, or `null` for invalid link files or links larger than 1 MiB
     /// @throws IOException if the link file cannot be read
-    public static @Nullable String readLocalTarget(Path shortcut) throws IOException {
+    public static @Nullable WindowsShellLink read(Path shortcut) throws IOException {
         byte[] bytes;
         try (InputStream in = Files.newInputStream(shortcut)) {
             bytes = in.readNBytes(MAX_FILE_SIZE + 1);
@@ -53,13 +59,8 @@ public final class WindowsShellLink {
             return null;
 
         int flags = file.getInt(20);
-        // ForceNoLinkInfo, HasExpString, HasDarwinID and PreferEnvironmentPath can override the stored path.
-        int unsupported = 0x100 | 0x200 | 0x1000 | 0x02000000;
-        if ((flags & 2) == 0 || (flags & unsupported) != 0)
-            return null;
-
         int offset = HEADER_SIZE;
-        if ((flags & 1) != 0) {
+        if ((flags & 0x01) != 0) {
             if (bytes.length - offset < 2)
                 return null;
             int idListSize = Short.toUnsignedInt(file.getShort(offset));
@@ -68,38 +69,83 @@ public final class WindowsShellLink {
                 return null;
         }
 
-        if (bytes.length - offset < 4)
-            return null;
-        int size = file.getInt(offset);
-        if (size < 0x1C || size > bytes.length - offset || !hasValidTail(file, offset + size, flags))
-            return null;
+        @Nullable ByteBuffer linkInfo = null;
+        if ((flags & 0x02) != 0) {
+            if (bytes.length - offset < 4)
+                return null;
+            int size = file.getInt(offset);
+            if (size < 0x1C || size > bytes.length - offset)
+                return null;
+            linkInfo = file.slice(offset, size).order(LITTLE_ENDIAN);
+            offset += size;
+        }
 
-        return readLinkInfo(file.slice(offset, size).order(LITTLE_ENDIAN));
-    }
-
-    /// Checks the lengths of the optional StringData and ExtraData records following LinkInfo.
-    private static boolean hasValidTail(ByteBuffer file, int offset, int flags) {
         int charSize = (flags & 0x80) == 0 ? 1 : 2;
+        @Nullable ByteBuffer iconLocationBytes = null;
         for (int flag = 0x04; flag <= 0x40; flag <<= 1) {
             if ((flags & flag) != 0) {
                 if (file.limit() - offset < 2)
-                    return false;
+                    return null;
                 int length = Short.toUnsignedInt(file.getShort(offset)) * charSize;
                 if (length > file.limit() - offset - 2)
-                    return false;
+                    return null;
+                if (flag == 0x40) {
+                    iconLocationBytes = file.slice(offset + 2, length).order(LITTLE_ENDIAN);
+                }
                 offset += 2 + length;
             }
         }
 
+        boolean hasIconEnvironmentBlock = false;
+        boolean terminated = false;
         while (file.limit() - offset >= 4) {
             int size = file.getInt(offset);
-            if (size >= 0 && size < 4)
-                return file.limit() - offset == 4;
+            if (size >= 0 && size < 4) {
+                if (file.limit() - offset != 4)
+                    return null;
+                terminated = true;
+                break;
+            }
             if (size < 8 || size > file.limit() - offset)
-                return false;
+                return null;
+            if (file.getInt(offset + 4) == ICON_ENVIRONMENT_DATA_BLOCK_SIGNATURE) {
+                hasIconEnvironmentBlock = true;
+            }
             offset += size;
         }
-        return false;
+        if (!terminated)
+            return null;
+
+        // ForceNoLinkInfo, HasExpString, HasDarwinID and PreferEnvironmentPath can override the stored target path.
+        int unsupportedTargetFlags = 0x100 | 0x200 | 0x1000 | 0x02000000;
+        @Nullable String localTarget = null;
+        if (linkInfo != null && (flags & unsupportedTargetFlags) == 0) {
+            localTarget = readLinkInfo(linkInfo);
+        }
+
+        // HasExpIcon (0x4000) or IconEnvironmentDataBlock can override StringData.ICON_LOCATION.
+        @Nullable String localIconLocation = null;
+        if (iconLocationBytes != null && (flags & 0x4000) == 0 && !hasIconEnvironmentBlock) {
+            localIconLocation = readLocalIconLocation(iconLocationBytes, (flags & 0x80) != 0);
+        }
+
+        return new WindowsShellLink(localTarget, localIconLocation);
+    }
+
+    /// Reads the drive-qualified local icon file path from StringData.ICON_LOCATION.
+    private static @Nullable String readLocalIconLocation(ByteBuffer bytes, boolean unicode) {
+        if (!bytes.hasRemaining())
+            return null;
+        Charset charset = unicode ? UTF_16LE : SystemInfo.NATIVE_CHARSET;
+        String path;
+        try {
+            path = charset.newDecoder().decode(bytes).toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
+        if (!isDriveQualifiedPath(path) || path.indexOf('\0') >= 0 || path.indexOf('%') >= 0)
+            return null;
+        return path;
     }
 
     /// Reads the local base path and common suffix from a bounded LinkInfo record.
@@ -130,16 +176,21 @@ public final class WindowsShellLink {
 
         @Nullable String base = readPathField(info, lastSlot, 16, 28);
         @Nullable String suffix = readPathField(info, lastSlot, 24, 32);
-        if (base == null || suffix == null || base.length() < 3 || base.charAt(1) != ':' || base.charAt(2) != '\\')
-            return null;
-        char drive = base.charAt(0);
-        if (!(drive >= 'A' && drive <= 'Z' || drive >= 'a' && drive <= 'z'))
+        if (base == null || suffix == null || !isDriveQualifiedPath(base))
             return null;
         if (suffix.isEmpty())
             return base;
         if (base.endsWith("\\"))
             return base + (suffix.startsWith("\\") ? suffix.substring(1) : suffix);
         return base + (suffix.startsWith("\\") ? "" : "\\") + suffix;
+    }
+
+    /// Checks whether a Windows path starts with an ASCII drive prefix such as `C:\`.
+    private static boolean isDriveQualifiedPath(String path) {
+        if (path.length() < 3 || path.charAt(1) != ':' || path.charAt(2) != '\\')
+            return false;
+        char drive = path.charAt(0);
+        return drive >= 'A' && drive <= 'Z' || drive >= 'a' && drive <= 'z';
     }
 
     /// Decodes a null-terminated LinkInfo path field, preferring its optional UTF-16LE representation.
@@ -166,9 +217,5 @@ public final class WindowsShellLink {
             }
         }
         return null;
-    }
-
-    /// Prevents instantiation.
-    private WindowsShellLink() {
     }
 }

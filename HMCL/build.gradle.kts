@@ -66,6 +66,21 @@ val downloadAuthlibInjector = tasks.register<DownloadDependencyFile>("downloadAu
     )
 }
 
+val downloadLauncher = tasks.register<DownloadDependencyFile>("downloadLauncher") {
+    val releaseVersion = "2026.1.5"
+    sha256.set("ed944df28e1d4af9fc61235339a553534438ea6ac4f28e37762d9d1155a54d1c")
+
+    // The 32-bit x86 HMCLauncher.exe can run on Windows x86-64/arm64 platforms through WoW64 and x86 emulation,
+    // and it has been specifically adapted internally to select an appropriate Java to launch HMCL based on
+    // the system's actual architecture. Therefore, we only need to package a 32-bit x86 HMCLauncher.exe.
+    val asset = "v$releaseVersion/HMCLauncher-$releaseVersion-windows-x86.exe"
+    cachePath.set("HMCLauncher-rs/$asset")
+    setRegionalUrls(
+        "https://github.com/HMCL-dev/HMCLauncher-rs/releases/download/$asset",
+        "https://cnb.cool/HMCL-dev/HMCLauncher-rs/-/releases/download/$asset",
+    )
+}
+
 dependencies {
     implementation(project(":HMCLCore"))
     implementation(project(":HMCLBoot"))
@@ -78,10 +93,6 @@ dependencies {
     implementation(libs.uuid.tools)
 
     testImplementation(libs.jimfs)
-
-    if (launcherExe.isBlank()) {
-        implementation(libs.hmclauncher)
-    }
 
     embedResources(libs.lwjgl.unsafe.agent)
 }
@@ -189,12 +200,6 @@ tasks.shadowJar {
         "Enable-Final-Field-Mutation" to "ALL-UNNAMED",
     )
 
-    if (launcherExe.isNotBlank()) {
-        into("assets") {
-            from(file(launcherExe))
-        }
-    }
-
     val jarFileProvider = jarProvider
     val keyLocationProvider = providers.environmentVariable("HMCL_SIGNATURE_KEY")
 
@@ -219,6 +224,14 @@ tasks.processResources {
         from(createPropertiesFile.flatMap { it.destinationFile })
         from(downloadAuthlibInjector.flatMap { it.outputFile })
         from(embedResources)
+        val launcher = if (launcherExe.isBlank()) {
+            downloadLauncher.flatMap { it.outputFile }
+        } else {
+            file(launcherExe).also {
+                require(it.isFile) { "HMCL_LAUNCHER_EXE is not a file: $it" }
+            }
+        }
+        from(launcher) { rename { "HMCLauncher.exe" } }
     }
 
     into("assets/lang") {
