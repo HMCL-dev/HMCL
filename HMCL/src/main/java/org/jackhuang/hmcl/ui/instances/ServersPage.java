@@ -1266,7 +1266,8 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
         }
 
         public static ServerStatusDialog fromDnD(Server server) {
-            return new ServerStatusDialog(null, server, true, null);
+            HMCLGameInstance currentPageInstance = Controllers.getGameInstancePage().getInstance().instance();
+            return new ServerStatusDialog(null, server, true, currentPageInstance == null ? GameDirectoryManager.getSelectedRepository().getSelectedInstance() : currentPageInstance);
         }
 
         private static Node createDescriptionRow(String title, String content, @Nullable String tooltip, Insets inVBoxInsets) {
