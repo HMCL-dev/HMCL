@@ -62,7 +62,7 @@ public class GameInstanceIconDialog extends JFXDialogLayout {
         cancelButton.setOnAction(event -> fireEvent(new DialogCloseEvent()));
         onEscPressed(this, cancelButton::fire);
 
-        JFXButton chooseFileButton = new JFXButton(i18n("selector.choose_file") + "…");
+        JFXButton chooseFileButton = new JFXButton(i18n("selector.custom"));
         chooseFileButton.getStyleClass().add("dialog-accept");
         chooseFileButton.setOnAction(event -> exploreIcon());
 
