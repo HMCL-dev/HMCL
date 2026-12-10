@@ -431,9 +431,10 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         @FXThread
         private int latestRequestId = 0;
 
-        /// Creates a changelog dialog with a preferred height that follows the window height.
+        /// Creates a changelog dialog with a preferred size that follows the window size.
         public AddonChangelog(AddonUpdateObject object) {
             prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.7));
+            prefWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
 
             this.setHeading(new Label(i18n("addon.select_target_version")));
 
