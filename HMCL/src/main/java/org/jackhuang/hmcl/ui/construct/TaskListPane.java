@@ -27,7 +27,6 @@ import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.util.FXThread;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import java.lang.ref.WeakReference;
 import java.util.Collection;
@@ -115,7 +114,7 @@ public final class TaskListPane extends StackPane {
 
             @Override
             public void onRunning(Task<?> task) {
-                if (!task.getSignificance().shouldShow() || task.getName() == null)
+                if (!task.getSignificance().shouldShow())
                     return;
 
                 if (task instanceof GameInstallTask
@@ -124,12 +123,10 @@ public final class TaskListPane extends StackPane {
                     return;
                 }
 
-                @Nullable String localizedName = I18n.translateTaskName(task);
-                if (localizedName != null)
-                    task.setName(localizedName);
+                String title = I18n.translateTaskName(task);
 
                 Platform.runLater(() -> {
-                    ProgressListNode node = new ProgressListNode(task);
+                    ProgressListNode node = new ProgressListNode(task, title);
                     nodes.put(task, node);
                     StageNode stageNode = stageNodes.get(task.getInheritedStage());
                     listView.getItems().add(listView.getItems().indexOf(stageNode) + 1, node);
@@ -421,8 +418,8 @@ public final class TaskListPane extends StackPane {
         private final StringProperty message = new SimpleStringProperty("");
         private final DoubleProperty progress = new SimpleDoubleProperty(0.0);
 
-        private ProgressListNode(Task<?> task) {
-            this.title = task.getName();
+        private ProgressListNode(Task<?> task, String title) {
+            this.title = title;
             progress.bind(task.progressProperty());
         }
 

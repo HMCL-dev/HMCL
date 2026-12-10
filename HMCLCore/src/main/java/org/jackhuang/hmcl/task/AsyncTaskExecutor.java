@@ -125,7 +125,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                         task.setStage(parentTask.getStage());
 
                     if (task.getSignificance().shouldLog())
-                        LOG.trace("Executing task: " + task.getName());
+                        LOG.trace("Executing task: " + task.displayName());
 
                     taskListeners.forEach(it -> it.onReady(task));
 
@@ -145,7 +145,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     checkCancellation();
 
                     if (task.getSignificance().shouldLog()) {
-                        LOG.trace("Task finished: " + task.getName());
+                        LOG.trace("Task finished: " + task.displayName());
                     }
 
                     task.setResult(result);
@@ -162,7 +162,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                         if (e instanceof InterruptedException || e instanceof CancellationException) {
                             task.setException(null);
                             if (task.getSignificance().shouldLog()) {
-                                LOG.trace("Task aborted: " + task.getName());
+                                LOG.trace("Task aborted: " + task.displayName());
                             }
                             task.fireDoneEvent(this, true);
                             taskListeners.forEach(it -> it.onFailed(task, e));
@@ -170,7 +170,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                             task.setException(e);
                             exception = e;
                             if (task.getSignificance().shouldLog()) {
-                                LOG.trace("Task failed: " + task.getName(), e);
+                                LOG.trace("Task failed: " + task.displayName(), e);
                             }
                             task.fireDoneEvent(this, true);
                             taskListeners.forEach(it -> it.onFailed(task, e));
@@ -200,7 +200,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     task.setNotifyPropertiesChanged(() -> taskListeners.forEach(it -> it.onPropertiesUpdate(task)));
 
                     if (task.getSignificance().shouldLog())
-                        LOG.trace("Executing task: " + task.getName());
+                        LOG.trace("Executing task: " + task.displayName());
 
                     taskListeners.forEach(it -> it.onReady(task));
 
@@ -251,7 +251,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     boolean isDependenciesSucceeded = dependenciesException == null;
 
                     if (!isDependenciesSucceeded) {
-                        LOG.error("Subtasks failed for " + task.getName());
+                        LOG.error("Subtasks failed for " + task.displayName());
                         task.setException(dependenciesException);
                         if (task.isRelyingOnDependencies()) {
                             rethrow(dependenciesException);
@@ -261,7 +261,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     checkCancellation();
 
                     if (task.getSignificance().shouldLog()) {
-                        LOG.trace("Task finished: " + task.getName());
+                        LOG.trace("Task finished: " + task.displayName());
                     }
 
                     task.fireDoneEvent(this, false);
@@ -279,11 +279,11 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                         exception = e;
                         if (e instanceof CancellationException) {
                             if (task.getSignificance().shouldLog()) {
-                                LOG.trace("Task aborted: " + task.getName());
+                                LOG.trace("Task aborted: " + task.displayName());
                             }
                         } else {
                             if (task.getSignificance().shouldLog()) {
-                                LOG.trace("Task failed: " + task.getName(), e);
+                                LOG.trace("Task failed: " + task.displayName(), e);
                             }
                         }
                         task.fireDoneEvent(this, true);
