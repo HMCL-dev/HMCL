@@ -265,6 +265,16 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             return data.localAddonFile().getFileName();
         }
 
+        /// @return Display name of the addon file if there is one (e.g. [LocalModFile#getName()]),
+        /// or [LocalAddonFile#getFileName()] as a fallback
+        public String getAddonName() {
+            LocalAddonFile<?> addon = getLocalAddonFile();
+            if (addon instanceof LocalModFile mod) {
+                return mod.getName();
+            }
+            return addon.getFileName();
+        }
+
         public String getCurrentVersion() {
             return data.currentVersion().version();
         }
@@ -317,7 +327,8 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         private final JFXCheckBox enabledBox = new JFXCheckBox();
         private final ImageContainer imageContainer = new ImageContainer(40);
         private final TwoLineListItem content = new TwoLineListItem();
-        private final JFXButton editButton = FXUtils.newToggleButton4(SVG.EDIT);
+        /// Opens the changelog dialog, where the user can also choose the target update version.
+        private final JFXButton openButton = FXUtils.newToggleButton4(SVG.ARROW_FORWARD);
 
         /// Keeps the version type tag in sync when the user selects another target version in the dialog.
         private final ChangeListener<RemoteAddon.Version> selectedVersionListener =
@@ -333,7 +344,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             HBox.setHgrow(content, Priority.ALWAYS);
             hbox.setAlignment(Pos.CENTER);
 
-            hbox.getChildren().setAll(enabledBox, imageContainer, content, editButton);
+            hbox.getChildren().setAll(enabledBox, imageContainer, content, openButton);
 
             pane.getStyleClass().add("md-list-cell");
             StackPane.setMargin(hbox, new Insets(10, 16, 10, 16));
@@ -344,8 +355,8 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             enabledBox.setMouseTransparent(false);
             imageContainer.setMouseTransparent(true);
 
-            FXUtils.installFastTooltip(editButton, i18n("addon.select_target_version"));
-            editButton.setOnAction(event -> {
+            FXUtils.installFastTooltip(openButton, i18n("button.view"));
+            openButton.setOnAction(event -> {
                 AddonUpdateObject item = getItem();
                 if (item != null) {
                     Controllers.dialog(new AddonChangelog(item));
@@ -403,15 +414,9 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
 
             item.iconCache.attachValue(imageContainer.imageProperty(), new WeakReference<>(this.itemProperty()));
 
-            LocalAddonFile<?> addonFile = item.getLocalAddonFile();
-
             updateTagsAndSubtitle(item);
 
-            if (addonFile instanceof LocalModFile modFile) {
-                content.setTitle(modFile.getName());
-            } else if (addonFile instanceof ResourcePackFile resourcePackFile) {
-                content.setTitle(resourcePackFile.getFileName());
-            }
+            content.setTitle(item.getAddonName());
 
             item.selectedVersion.addListener(selectedVersionListener);
 
@@ -436,7 +441,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.7));
             prefWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
 
-            this.setHeading(new Label(i18n("addon.select_target_version")));
+            this.setHeading(new Label(object.getAddonName()));
 
             VBox box = new VBox(8);
             box.setPadding(new Insets(8));
@@ -448,7 +453,10 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             versionComboBox.setMaxWidth(Double.MAX_VALUE);
             HBox.setHgrow(versionComboBox, Priority.ALWAYS);
 
-            HBox versionSelector = new HBox(8, new Label(i18n("addon.changelog.select_version")), versionComboBox);
+            Label targetVersionLabel = new Label(i18n("addon.check_update.target_version"));
+            targetVersionLabel.setMinWidth(Region.USE_PREF_SIZE);
+
+            HBox versionSelector = new HBox(8, targetVersionLabel, versionComboBox);
             versionSelector.setAlignment(Pos.CENTER_LEFT);
             versionSelector.setPadding(new Insets(0, 0, 4, 0));
 
@@ -475,19 +483,25 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
 
             spinnerPane.setOnFailedAction(e -> onSelectedVersionChange.accept(versionComboBox.getSelectionModel().getSelectedItem()));
 
-            object.selectedVersion.bind(versionComboBox.getSelectionModel().selectedItemProperty());
             FXUtils.onChangeAndOperate(versionComboBox.getSelectionModel().selectedItemProperty(), onSelectedVersionChange);
 
-            JFXButton closeButton = new JFXButton(i18n("button.ok"));
-            closeButton.getStyleClass().add("dialog-accept");
-            closeButton.setOnAction(e -> {
-                object.selectedVersion.unbind();
+            JFXButton okButton = new JFXButton(i18n("button.ok"));
+            okButton.getStyleClass().add("dialog-accept");
+            okButton.setOnAction(e -> {
+                @Nullable RemoteAddon.Version selectedVersion = versionComboBox.getSelectionModel().getSelectedItem();
+                if (selectedVersion != null) {
+                    object.selectedVersion.set(selectedVersion);
+                }
                 fireEvent(new DialogCloseEvent());
             });
 
-            setActions(versionPageBtn, closeButton);
+            JFXButton cancelButton = new JFXButton(i18n("button.cancel"));
+            cancelButton.getStyleClass().add("dialog-cancel");
+            cancelButton.setOnAction(e -> fireEvent(new DialogCloseEvent()));
 
-            onEscPressed(this, closeButton::fire);
+            setActions(versionPageBtn, okButton, cancelButton);
+
+            onEscPressed(this, cancelButton::fire);
         }
 
         /// Loads and renders the changelog of `version` in `scrollPane`.
