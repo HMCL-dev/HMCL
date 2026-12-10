@@ -38,10 +38,12 @@ import org.jackhuang.hmcl.util.platform.hardware.GraphicsCard;
 import org.jackhuang.hmcl.util.platform.hardware.PageFileConfiguration;
 import org.jackhuang.hmcl.util.platform.macos.LibSystem;
 import org.jackhuang.hmcl.util.platform.macos.MacDeviceInfo;
+import org.jackhuang.hmcl.util.platform.windows.BasicWinReg;
 import org.jackhuang.hmcl.util.platform.windows.Gdi32;
 import org.jackhuang.hmcl.util.platform.windows.Shell32;
 import org.jackhuang.hmcl.util.platform.windows.User32;
-import org.jackhuang.hmcl.util.platform.windows.WinReg;
+import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
+import org.jackhuang.hmcl.util.platform.windows.WindowsShellLink;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
@@ -52,18 +54,22 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryPoolMXBean;
 import java.net.CookieHandler;
 import java.net.CookieManager;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.DecimalFormat;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -270,6 +276,9 @@ public final class Launcher extends Application {
         LOG.shutdown();
     }
 
+    /// Processes update arguments or initializes and starts the JavaFX application.
+    ///
+    /// @param args the launcher command-line arguments
     public static void main(String[] args) {
         if (UpdateHandler.processArguments(args)) {
             LOG.shutdown();
@@ -295,6 +304,7 @@ public final class Launcher extends Application {
             if (SystemInfo.CODE_PAGE >= 0) {
                 LOG.info("Code Page: " + SystemInfo.CODE_PAGE);
             }
+            LOG.info("Time Zone: " + ZoneId.systemDefault());
             LOG.info("Java Architecture: " + SystemInfo.CURRENT_ARCH.getDisplayName());
             LOG.info("Java Version: " + System.getProperty("java.version") + ", " + System.getProperty("java.vendor"));
             LOG.info("Java VM Version: " + System.getProperty("java.vm.name") + " (" + System.getProperty("java.vm.info") + "), " + System.getProperty("java.vm.vendor"));
@@ -306,6 +316,12 @@ public final class Launcher extends Application {
             LOG.info("HMCL Log File: " + Objects.requireNonNullElse(LOG.getLogFile(), "In Memory"));
             LOG.info("JVM Max Memory: " + MEGABYTES.formatBytes(Runtime.getRuntime().maxMemory()));
             try {
+                StringJoiner collectors = new StringJoiner(", ").setEmptyValue("Unknown");
+                for (GarbageCollectorMXBean collector : ManagementFactory.getGarbageCollectorMXBeans()) {
+                    collectors.add(collector.getName());
+                }
+                LOG.info("JVM Garbage Collectors: " + collectors);
+
                 for (MemoryPoolMXBean bean : ManagementFactory.getMemoryPoolMXBeans()) {
                     if ("Metaspace".equals(bean.getName())) {
                         long bytes = bean.getUsage().getUsed();
@@ -399,7 +415,7 @@ public final class Launcher extends Application {
             }
 
             setupJavaFXVMOptions();
-            setupWindowsAppUserModelID();
+            setupWindowsTaskbar();
 
             launch(Launcher.class, args);
         } catch (Throwable e) { // Fucking JavaFX will suppress the exception and will break our crash reporter.
@@ -433,26 +449,73 @@ public final class Launcher extends Application {
         });
     }
 
-    /// Sets the process-level AppUserModelID on Windows so the launcher groups correctly on the taskbar.
-    private static void setupWindowsAppUserModelID() {
+    /// Sets the Windows EXE's taskbar identity and checks its implicit shortcut before showing any windows.
+    private static void setupWindowsTaskbar() {
         if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS)
-            return;
-        if (!NativeUtils.USE_JNA || Shell32.INSTANCE == null)
             return;
         @Nullable Path thisJar = JarUtils.thisJarPath();
         if (thisJar == null || !Files.isRegularFile(thisJar) || !"exe".equalsIgnoreCase(FileUtils.getExtension(thisJar)))
             return;
 
         try {
-            int hr = Shell32.INSTANCE.SetCurrentProcessExplicitAppUserModelID(new WString(Metadata.WINDOWS_APP_USER_MODEL_ID));
-            if (hr < 0) {
-                LOG.warning("Failed to set AppUserModelID, HRESULT=0x" + Integer.toHexString(hr));
-            } else {
-                LOG.info("Set AppUserModelID: " + Metadata.WINDOWS_APP_USER_MODEL_ID);
+            @Nullable Shell32 shell = Shell32.INSTANCE;
+            if (shell != null) {
+                int hr = shell.SetCurrentProcessExplicitAppUserModelID(new WString(Metadata.WINDOWS_APP_USER_MODEL_ID));
+                if (hr < 0) {
+                    LOG.warning("Failed to set AppUserModelID, HRESULT=0x" + Integer.toHexString(hr));
+                } else {
+                    LOG.info("Set AppUserModelID: " + Metadata.WINDOWS_APP_USER_MODEL_ID);
+                }
             }
         } catch (Throwable e) {
             LOG.warning("Failed to set AppUserModelID", e);
         }
+
+        try {
+            @Nullable Path appData = FileUtils.tryGetPath(System.getenv("APPDATA")).orElse(null);
+            if (appData != null) {
+                // Explorer uses the Jump List hash of org.jackhuang.hmcl for this subdirectory.
+                Path shortcut = appData.resolve("Microsoft/Internet Explorer/Quick Launch/User Pinned/ImplicitAppShortcuts")
+                        .resolve("bfabbc38ba9609f7").resolve(Metadata.FULL_NAME + ".lnk");
+                removeStaleWindowsShortcut(shortcut);
+            }
+        } catch (Exception e) {
+            LOG.warning("Failed to check the implicit taskbar shortcut", e);
+        }
+    }
+
+    /// Removes the specified Windows shortcut if its recorded local target or icon file is missing on an accessible volume.
+    ///
+    /// @param shortcut the path to the Shell link file to check
+    /// @throws IOException if an I/O error prevents reading or deleting the shortcut
+    static void removeStaleWindowsShortcut(Path shortcut) throws IOException {
+        if (!Files.isRegularFile(shortcut))
+            return;
+
+        try {
+            @Nullable WindowsShellLink link = WindowsShellLink.read(shortcut);
+            if (link == null)
+                return;
+
+            @Nullable Path missing = findMissingLocalFile(link.localTarget());
+            if (missing == null) {
+                missing = findMissingLocalFile(link.localIconLocation());
+            }
+            if (missing != null && Files.deleteIfExists(shortcut)) {
+                LOG.info("Removed stale implicit taskbar shortcut referencing missing file " + missing);
+            }
+        } catch (NoSuchFileException ignored) {
+            // The shell creates the shortcut on demand.
+        }
+    }
+
+    private static @Nullable Path findMissingLocalFile(@Nullable String storedPath) {
+        if (storedPath == null)
+            return null;
+        @Nullable Path path = FileUtils.tryGetPath(storedPath).filter(Path::isAbsolute).orElse(null);
+        if (path == null || !Files.notExists(path) || !Files.isDirectory(path.getRoot()))
+            return null;
+        return path;
     }
 
     /// Sets JavaFX VM options before the toolkit starts.
@@ -651,12 +714,12 @@ public final class Launcher extends Application {
     private static @Nullable Boolean isRootUser() {
         switch (SystemInfo.CURRENT_OS) {
             case WINDOWS -> {
-                WinReg reg = WinReg.INSTANCE;
+                @Nullable BasicWinReg reg = BasicWinReg.getInstance();
 
                 if (reg == null)
                     return null;
                 try {
-                    return reg.exists(WinReg.HKEY.HKEY_USERS, "S-1-5-19");
+                    return reg.exists(WinRegRoot.HKEY_USERS, "S-1-5-19");
                 } catch (Exception e) {
                     LOG.warning("Failed to check Windows administrator privileges", e);
                     return null;

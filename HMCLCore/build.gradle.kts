@@ -1,14 +1,23 @@
+import org.jackhuang.hmcl.gradle.utils.PropertiesUtils
+
 plugins {
     `java-library`
 }
 
+val projectConfig = PropertiesUtils.load(providers.fileContents(rootProject.layout.projectDirectory.file("config/project.properties")))
+val minimumJavaVersion = projectConfig.getProperty("minimumJavaVersion").toInt()
+
 tasks.withType<JavaCompile> {
-    sourceCompatibility = "17"
-    targetCompatibility = "17"
+    sourceCompatibility = minimumJavaVersion.toString()
+    targetCompatibility = minimumJavaVersion.toString()
 }
 
 tasks.compileJava {
     options.compilerArgs.add("--add-exports=jdk.attach/sun.tools.attach=ALL-UNNAMED")
+}
+
+tasks.withType<Test> {
+    jvmArgs("--add-opens=java.prefs/java.util.prefs=ALL-UNNAMED")
 }
 
 dependencies {
@@ -21,7 +30,7 @@ dependencies {
     api(libs.xz)
     api(libs.lz4)
     api(libs.fx.gson)
-    api(libs.constant.pool.scanner)
+    api(libs.asm)
     api(libs.nanohttpd)
     api(libs.jsoup)
     api(libs.jna)
