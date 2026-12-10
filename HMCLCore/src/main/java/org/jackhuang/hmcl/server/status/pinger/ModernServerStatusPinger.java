@@ -10,13 +10,16 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// @see <a href="https://minecraft.wiki/w/Java_Edition_protocol/Server_List_Ping">Java Edition protocol/Server List Ping</a>
-/// @see <a href="https://minecraft.wiki/w/Minecraft_Wiki:Projects/wiki.vg_merge/Minecraft_Forge_Handshake#Changes_to_Server_List_Ping">JMinecraft Forge Handshake</a>
-/// @see <a href="https://minecraft.wiki/w/Minecraft_Wiki:Projects/wiki.vg_merge/Minecraft_Forge_Handshake#Changes_to_Server_List_Ping_2">JMinecraft Forge Handshake</a>
+/// @see <a href="https://minecraft.wiki/w/Minecraft_Wiki:Projects/wiki.vg_merge/Minecraft_Forge_Handshake#Changes_to_Server_List_Ping">Minecraft Forge Handshake</a>
+/// @see <a href="https://minecraft.wiki/w/Minecraft_Wiki:Projects/wiki.vg_merge/Minecraft_Forge_Handshake#Changes_to_Server_List_Ping_2">Minecraft Forge Handshake 2</a>
 // Supported Version 1.7+
 public final class ModernServerStatusPinger implements ServerStatusPinger {
     static final ModernServerStatusPinger INSTANCE = new ModernServerStatusPinger();
@@ -100,20 +103,6 @@ public final class ModernServerStatusPinger implements ServerStatusPinger {
 
     private ServerStatus.@Nullable ServerModType parseServerModType(@NotNull JsonObject statusJsonObject) {
         if (statusJsonObject.get("modinfo") instanceof JsonObject modinfoObject) {
-            Set<ServerStatus.ServerModType.Mod> modList = new LinkedHashSet<>();
-            if (modinfoObject.get("modList") instanceof JsonArray jArray) {
-                for (JsonElement element : jArray) {
-                    if (element instanceof JsonObject jsonObject
-                            && jsonObject.get("modid") instanceof JsonPrimitive modidPrimitive
-                            && jsonObject.get("version") instanceof JsonPrimitive versionPrimitive
-                    ) {
-                        modList.add(new ServerStatus.ServerModType.Mod(
-                                modidPrimitive.getAsString(),
-                                versionPrimitive.getAsString()
-                        ));
-                    }
-                }
-            }
             String type = null;
             if (modinfoObject.get("type") instanceof JsonPrimitive primitive) {
                 type = primitive.getAsString();
@@ -122,7 +111,7 @@ public final class ModernServerStatusPinger implements ServerStatusPinger {
                 }
             }
 
-            return new ServerStatus.ServerModType(type, modList);
+            return new ServerStatus.ServerModType(type);
         }
 
         boolean containsIsModdedElement = false;
@@ -130,31 +119,12 @@ public final class ModernServerStatusPinger implements ServerStatusPinger {
             containsIsModdedElement = isModdedPrimitive.getAsBoolean();
         }
 
-        if (statusJsonObject.get("forgeData") instanceof JsonObject forgeDataObject) {
-            Set<ServerStatus.ServerModType.Mod> modList = new LinkedHashSet<>();
-            if (forgeDataObject.get("mods") instanceof JsonArray jArray) {
-                for (JsonElement element : jArray) {
-                    if (element instanceof JsonObject jsonObject
-                            && jsonObject.get("modId") instanceof JsonPrimitive modIdPrimitive
-                            && jsonObject.get("modmarker") instanceof JsonPrimitive modmarkerPrimitive
-                    ) {
-                        modList.add(new ServerStatus.ServerModType.Mod(
-                                modIdPrimitive.getAsString(),
-                                modmarkerPrimitive.getAsString()
-                        ));
-                    }
-                }
-            }
-
-            if (forgeDataObject.get("d") instanceof JsonPrimitive dPrimitive) {
-                modList.addAll(decodeForgeDataD(dPrimitive.getAsString()));
-            }
-
-            return new ServerStatus.ServerModType(containsIsModdedElement ? NEO_FORGED : FORGE, modList);
+        if (statusJsonObject.get("forgeData") instanceof JsonObject) {
+            return new ServerStatus.ServerModType(containsIsModdedElement ? NEO_FORGED : FORGE);
         }
 
         if (containsIsModdedElement) {
-            return new ServerStatus.ServerModType(NEO_FORGED, null);
+            return new ServerStatus.ServerModType(NEO_FORGED);
         }
         return null;
     }
@@ -184,26 +154,6 @@ public final class ModernServerStatusPinger implements ServerStatusPinger {
         } else {
             return new ServerStatus.ProtocolVersion(ServerStatus.ProtocolVersion.VersionType.UNKNOWN, specifiedProtocolName, protocolNumber);
         }
-    }
-
-    private static byte[] decodeOptimizedFromForge(String s) {
-        int[] pos = {0};
-        int length = read15(s, pos) | (read15(s, pos) << 15);
-        if (length > 32768) throw new IllegalArgumentException("decoded length too large: " + length);
-        byte[] out = new byte[length];
-        int outIndex = 0, bitBuffer = 0, bitCount = 0;
-
-        while (outIndex < length) {
-            if (pos[0] >= s.length()) break;
-            bitBuffer |= read15(s, pos) << bitCount;
-            bitCount += 15;
-            while (bitCount >= 8 && outIndex < length) {
-                out[outIndex++] = (byte) (bitBuffer & 0xFF);
-                bitBuffer >>>= 8;
-                bitCount -= 8;
-            }
-        }
-        return out;
     }
 
     private <T> T readPacket(@NotNull DataInputStream in, int expectPacketID, String packetDescription, DataReader<T> reader) throws IOException {
@@ -246,7 +196,7 @@ public final class ModernServerStatusPinger implements ServerStatusPinger {
 
     private String readVarString(@NotNull DataInputStream in) throws IOException {
         int length = readVarInt(in);
-        if (length > 32768) throw new IOException("Packet string length too large: " + length);
+        if (length > 65536) throw new IOException("Packet string length too large: " + length);
         if (length < 0) throw new IOException("Packet string length is negative: " + length);
         byte[] bytes = new byte[length];
         in.readFully(bytes);
@@ -350,37 +300,5 @@ public final class ModernServerStatusPinger implements ServerStatusPinger {
             return new ServerStatus.PlayerList(playerMax, playerOnline, numbered, samples);
         }
         return new ServerStatus.PlayerList(playerMax, playerOnline, numbered, null);
-    }
-
-    private @NotNull Set<ServerStatus.ServerModType.Mod> decodeForgeDataD(@NotNull String dInput) {
-        Set<ServerStatus.ServerModType.Mod> mods = new LinkedHashSet<>();
-        if (dInput.length() < 2) return mods;
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(decodeOptimizedFromForge(dInput)))) {
-
-            in.readBoolean();                      // truncated
-            int modCount = in.readUnsignedShort(); // modCount
-
-            for (int i = 0; i < modCount; i++) {
-                int flags = readVarInt(in);
-                int channelCount = flags >>> 1;
-                boolean isServerOnly = (flags & 1) != 0;
-
-                String modid = readVarString(in);
-                String marker = isServerOnly ? "<server-only>" : readVarString(in);
-
-                for (int j = 0; j < channelCount; j++) {
-                    readVarString(in);        // channel name
-                    readVarString(in);        // channel version
-                    in.readBoolean();         // required
-                }
-
-                mods.add(new ServerStatus.ServerModType.Mod(modid, marker));
-            }
-        } catch (EOFException ignored) {
-
-        } catch (Exception e) {
-            LOG.error("Error while decoding forge data d.", e);
-        }
-        return mods;
     }
 }

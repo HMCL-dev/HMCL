@@ -394,7 +394,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
 
             if (resultPair == null) {
                 Controllers.dialog(new MessageDialogPane.Builder(i18n("server.manage.file.error.notexist"), null, MessageDialogPane.MessageType.ERROR)
-                        .addAction(i18n("server.manage.file.overwrite"), () -> {
+                        .addAction(i18n("server.manage.file.renew"), () -> {
                             Task.supplyAsync(Schedulers.io(), () -> dataStorage.withLock(() -> {
                                 if (Files.exists(toInstance.getServersDatFilePath())) {
                                     Files.delete(toInstance.getServersDatFilePath());
@@ -404,7 +404,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
                                 return Void.TYPE;
                             })).whenComplete(Schedulers.javafx(), (r, e) -> {
                                 if (e != null) {
-                                    LOG.warning("Failed to overwrite server data file: " + toInstance.getServersDatFilePath(), e);
+                                    LOG.warning("Failed to renew server data file: " + toInstance.getServersDatFilePath(), e);
                                     Controllers.dialog(new MessageDialogPane.Builder(
                                             i18n("message.failed") + "\n" + StringUtils.getStackTrace(e),
                                             i18n("message.error"),
@@ -1455,31 +1455,11 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
         private void addServerTypeInfo(@NotNull ServerStatus status, @NotNull VBox content) {
             ServerStatus.ServerModType modType = status.modType();
 
-            if (modType == null) {
+            if (modType == null || "vanilla".equalsIgnoreCase(modType.displayType()) || "bukkit".equalsIgnoreCase(modType.displayType())) {
                 content.getChildren().add(createDescriptionRow(i18n("server.type"), i18n("server.type.vanilla"), null, new Insets(0, 4, 0, 4)));
                 return;
             }
-
-            if (modType.modList() == null || modType.modList().isEmpty()) {
-                content.getChildren().add(createDescriptionRow(i18n("server.type"), modType.displayType() == null ? i18n("server.type.unknown") : modType.displayType(), null, new Insets(0, 4, 0, 4)));
-
-                return;
-            }
-
-            int showCount = 15;
-
-            StringBuilder sb = new StringBuilder();
-            sb.append(String.join("\n", modType.modList().stream()
-                    .limit(showCount)
-                    .map(it -> it.name() + " - " + it.marker())
-                    .toList())
-            );
-            if (showCount < modType.modList().size()) {
-                sb.append("\n");
-                sb.append(i18n("server.and_more_mods", String.format("%,d", modType.modList().size() - showCount)));
-            }
-
-            content.getChildren().add(createDescriptionRow(i18n("server.type"), i18n("server.type.mod.counted", modType.displayType() == null ? i18n("server.type.unknown") : modType.displayType(), modType.modList().size()), sb.toString(), new Insets(0, 4, 0, 4)));
+            content.getChildren().add(createDescriptionRow(i18n("server.type"), modType.displayType() == null ? i18n("server.type.unknown") : modType.displayType(), null, new Insets(0, 4, 0, 4)));
         }
 
         private void onClose() {

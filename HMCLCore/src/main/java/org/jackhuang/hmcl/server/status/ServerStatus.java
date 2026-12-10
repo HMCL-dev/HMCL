@@ -10,7 +10,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.net.InetSocketAddress;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 
 public record ServerStatus(
@@ -61,14 +60,7 @@ public record ServerStatus(
     }
 
     public record ServerModType(
-            @Nullable String displayType,
-            @Nullable Set<Mod> modList
+            @Nullable String displayType
     ) {
-        public record Mod(
-                @NotNull String name,
-                @NotNull String marker
-        ) {
-
-        }
     }
 }
