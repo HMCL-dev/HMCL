@@ -395,13 +395,14 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
             if (resultPair == null) {
                 Controllers.dialog(new MessageDialogPane.Builder(i18n("server.manage.file.error.notexist"), null, MessageDialogPane.MessageType.ERROR)
                         .addAction(i18n("server.manage.file.overwrite"), () -> {
-                            Task.supplyAsync(Schedulers.io(), () -> {
-                                //
-                                Files.delete(toInstance.getServersDatFilePath());
+                            Task.supplyAsync(Schedulers.io(), () -> dataStorage.withLock(() -> {
+                                if (Files.exists(toInstance.getServersDatFilePath())) {
+                                    Files.delete(toInstance.getServersDatFilePath());
+                                }
                                 ServersDatFile renewFile = new ServersDatFile(toInstance.getServersDatFilePath());
                                 renewFile.addServer(server);
                                 return Void.TYPE;
-                            }).whenComplete(Schedulers.javafx(), (r, e) -> {
+                            })).whenComplete(Schedulers.javafx(), (r, e) -> {
                                 if (e != null) {
                                     LOG.warning("Failed to overwrite server data file: " + toInstance.getServersDatFilePath(), e);
                                     Controllers.dialog(new MessageDialogPane.Builder(
