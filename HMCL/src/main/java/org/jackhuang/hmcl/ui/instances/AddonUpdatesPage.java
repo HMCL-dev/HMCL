@@ -2,11 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.instances;
 
-import com.jfoenix.controls.JFXButton;
-import com.jfoenix.controls.JFXCheckBox;
-import com.jfoenix.controls.JFXComboBox;
-import com.jfoenix.controls.JFXDialogLayout;
-import com.jfoenix.controls.JFXListView;
+import com.jfoenix.controls.*;
 
 import javafx.beans.property.*;
 import javafx.beans.value.ChangeListener;
@@ -221,6 +217,21 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         return state;
     }
 
+    private static String formatAddonSource(RemoteAddon.Source source) {
+        return switch (source) {
+            case CURSEFORGE -> i18n("addon.curseforge");
+            case MODRINTH -> i18n("addon.modrinth");
+        };
+    }
+
+    private static String formatAddonType(RemoteAddon.VersionType type) {
+        return switch (type) {
+            case Release -> i18n("addon.channel.release");
+            case Beta -> i18n("addon.channel.beta");
+            case Alpha -> i18n("addon.channel.alpha");
+        };
+    }
+
     private static final class AddonUpdateObject {
         final AddonUpdate data;
 
@@ -235,10 +246,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         public AddonUpdateObject(AddonUpdate data) {
             this.data = data;
 
-            this.source = switch (data.currentVersion().source()) {
-                case CURSEFORGE -> i18n("addon.curseforge");
-                case MODRINTH -> i18n("addon.modrinth");
-            };
+            this.source = formatAddonSource(data.currentVersion().source());
             this.enabled.set(!data.localAddonFile().isDisabled());
             this.selectedVersion.set(data.targetVersion());
 
@@ -284,11 +292,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         }
 
         public String getTargetVersionType() {
-            return switch (selectedVersion.get().versionType()) {
-                case Release -> i18n("addon.channel.release");
-                case Beta -> i18n("addon.channel.beta");
-                case Alpha -> i18n("addon.channel.alpha");
-            };
+            return formatAddonType(selectedVersion.get().versionType());
         }
 
         public String getSource() {
@@ -448,6 +452,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
 
             JFXComboBox<RemoteAddon.Version> versionComboBox = new JFXComboBox<>();
             versionComboBox.getItems().setAll(object.data.availableVersions());
+            versionComboBox.setCellFactory(AddonVersionCell::new);
             versionComboBox.setConverter(FXUtils.stringConverter(RemoteAddon.Version::version));
             versionComboBox.getSelectionModel().select(object.selectedVersion.get());
             versionComboBox.setMaxWidth(Double.MAX_VALUE);
@@ -561,6 +566,25 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
                     LOG.warning("Failed to load addon version page url", exception);
                 }
             }).start();
+        }
+    }
+
+    private static class AddonVersionCell extends JFXListCell<RemoteAddon.Version> {
+        private final TwoLineListItem line = new TwoLineListItem();
+
+        public AddonVersionCell(ListView<RemoteAddon.Version> list) {
+            line.getTitleLabel().getStyleClass().remove("title");
+        }
+
+        @Override
+        protected void updateItem(@Nullable RemoteAddon.Version item, boolean empty) {
+            super.updateItem(item, empty);
+            if (item != null) {
+                line.setTitle(item.version());
+                line.setTags(List.of(formatAddonSource(item.source()), formatAddonType(item.versionType())));
+                setText(null);
+                setGraphic(line);
+            }
         }
     }
 }
