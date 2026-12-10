@@ -54,7 +54,6 @@ import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.util.*;
-import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.javafx.Subscription;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -369,6 +368,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
                 dataStorage.reload(toInstance.getRepository().getSnapshot().getInstances());
                 datFile = dataStorage.serversDatFileMap.get(toInstance.getServersDatFilePath());
                 if (datFile == null) {
+                    // Read failed before.
                     return null;
                 }
             }
@@ -396,6 +396,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
                 Controllers.dialog(new MessageDialogPane.Builder(i18n("server.manage.file.error.notexist"), null, MessageDialogPane.MessageType.ERROR)
                         .addAction(i18n("server.manage.file.overwrite"), () -> {
                             Task.supplyAsync(Schedulers.io(), () -> {
+                                //
                                 Files.delete(toInstance.getServersDatFilePath());
                                 ServersDatFile renewFile = new ServersDatFile(toInstance.getServersDatFilePath());
                                 renewFile.addServer(server);
