@@ -62,6 +62,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.Callable;
@@ -166,7 +167,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
                     Controllers.dialog(new MessageDialogPane.Builder(i18n("server.manage.file.error.load"), null, MessageDialogPane.MessageType.ERROR)
                             .addAction(i18n("server.manage.file.renew"), () -> {
                                 Task.supplyAsync(Schedulers.io(), () -> {
-                                    FileUtils.forceDelete(gameInstance.getServersDatFilePath());
+                                    Files.delete(gameInstance.getServersDatFilePath());
                                     return Void.TYPE;
                                 }).whenComplete(Schedulers.javafx(), (r, e) -> {
                                     if (e != null) {
@@ -395,13 +396,13 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
                 Controllers.dialog(new MessageDialogPane.Builder(i18n("server.manage.file.error.notexist"), null, MessageDialogPane.MessageType.ERROR)
                         .addAction(i18n("server.manage.file.overwrite"), () -> {
                             Task.supplyAsync(Schedulers.io(), () -> {
-                                FileUtils.forceDelete(gameInstance.getServersDatFilePath());
-                                ServersDatFile renewFile = new ServersDatFile(gameInstance.getServersDatFilePath());
+                                Files.delete(toInstance.getServersDatFilePath());
+                                ServersDatFile renewFile = new ServersDatFile(toInstance.getServersDatFilePath());
                                 renewFile.addServer(server);
                                 return Void.TYPE;
                             }).whenComplete(Schedulers.javafx(), (r, e) -> {
                                 if (e != null) {
-                                    LOG.warning("Failed to overwrite server data file: " + gameInstance.getServersDatFilePath(), e);
+                                    LOG.warning("Failed to overwrite server data file: " + toInstance.getServersDatFilePath(), e);
                                     Controllers.dialog(new MessageDialogPane.Builder(
                                             i18n("message.failed") + "\n" + StringUtils.getStackTrace(e),
                                             i18n("message.error"),
