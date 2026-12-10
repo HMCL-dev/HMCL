@@ -421,8 +421,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
                 return;
             }
 
-            serverListEntries.add(new ServerListItem(resultPair.key(), resultPair.value(), observableServerStatus.copy()));
-            updateServerList();
+            refresh();
         }).start();
     }
 
