@@ -20,7 +20,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 // Supported Version 1.7+
 public final class ModernServerStatusPinger implements ServerStatusPinger {
     static final ModernServerStatusPinger INSTANCE = new ModernServerStatusPinger();
-    private static final int PROTOCOL_NUMBER = 777; // 26.3 protocol number
+    private static final int PROTOCOL_NUMBER = 778; // 26.4 protocol number
     private static final String FORGE = "Forge";
     private static final String NEO_FORGED = "NeoForged";
 

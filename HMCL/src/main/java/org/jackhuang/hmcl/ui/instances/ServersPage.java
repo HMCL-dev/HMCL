@@ -54,6 +54,7 @@ import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.util.*;
+import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.javafx.Subscription;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -163,7 +164,24 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
             if (init) {
                 if (dataStorage.failedExceptions.containsKey(gameInstance.getServersDatFilePath())) {
                     Controllers.dialog(new MessageDialogPane.Builder(i18n("server.manage.file.error.load"), null, MessageDialogPane.MessageType.ERROR)
-                            .addCancel(i18n("button.continue"), () -> {
+                            .addAction(i18n("server.manage.file.renew"), () -> {
+                                Task.supplyAsync(Schedulers.io(), () -> {
+                                    FileUtils.forceDelete(gameInstance.getServersDatFilePath());
+                                    return Void.TYPE;
+                                }).whenComplete(Schedulers.javafx(), (r, e) -> {
+                                    if (e != null) {
+                                        LOG.warning("Failed to delete file: " + gameInstance.getServersDatFilePath(), e);
+                                        Controllers.dialog(new MessageDialogPane.Builder(
+                                                i18n("message.failed") + "\n" + StringUtils.getStackTrace(e),
+                                                i18n("message.error"),
+                                                MessageDialogPane.MessageType.ERROR
+                                        ).addCancel(i18n("button.continue"), () -> {
+                                            // NOP
+                                        }).build());
+                                    }
+                                    // NOP
+                                }).start();
+                            }).addCancel(i18n("button.continue"), () -> {
                                 // NOP
                             })
                             .build()
@@ -375,6 +393,25 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
 
             if (resultPair == null) {
                 Controllers.dialog(new MessageDialogPane.Builder(i18n("server.manage.file.error.notexist"), null, MessageDialogPane.MessageType.ERROR)
+                        .addAction(i18n("server.manage.file.overwrite"), () -> {
+                            Task.supplyAsync(Schedulers.io(), () -> {
+                                FileUtils.forceDelete(gameInstance.getServersDatFilePath());
+                                ServersDatFile renewFile = new ServersDatFile(gameInstance.getServersDatFilePath());
+                                renewFile.addServer(server);
+                                return Void.TYPE;
+                            }).whenComplete(Schedulers.javafx(), (r, e) -> {
+                                if (e != null) {
+                                    LOG.warning("Failed to overwrite server data file: " + gameInstance.getServersDatFilePath(), e);
+                                    Controllers.dialog(new MessageDialogPane.Builder(
+                                            i18n("message.failed") + "\n" + StringUtils.getStackTrace(e),
+                                            i18n("message.error"),
+                                            MessageDialogPane.MessageType.ERROR
+                                    ).addCancel(i18n("button.refresh"), this::refresh).build());
+                                } else {
+                                    refresh();
+                                }
+                            }).start();
+                        })
                         .addCancel(i18n("button.refresh"), this::refresh)
                         .build()
                 );
@@ -540,9 +577,25 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
         );
     }
 
-    private void showModifiedErrorDialog(@NotNull ServersDatFile.FileModifiedExternalException ignored) {
+    private void showModifiedErrorDialog(@NotNull ServersDatFile.FileModifiedExternalException exception) {
         Controllers.dialog(new MessageDialogPane.Builder(i18n("server.manage.file.error.external"), null, MessageDialogPane.MessageType.ERROR)
-                .addCancel(i18n("button.refresh"), this::refresh)
+                .addAction(i18n("server.manage.file.overwrite"), () -> {
+                    Task.supplyAsync(Schedulers.io(), () -> {
+                        exception.forceOverwrite();
+                        return Void.TYPE;
+                    }).whenComplete(Schedulers.javafx(), (r, e) -> {
+                        if (e != null) {
+                            LOG.warning("Failed to delete server data file: " + exception.getDatFilePath(), e);
+                            Controllers.dialog(new MessageDialogPane.Builder(
+                                    i18n("message.failed") + "\n" + StringUtils.getStackTrace(e),
+                                    i18n("message.error"),
+                                    MessageDialogPane.MessageType.ERROR
+                            ).addCancel(i18n("button.refresh"), this::refresh).build());
+                        } else {
+                            refresh();
+                        }
+                    }).start();
+                }).addCancel(i18n("button.refresh"), this::refresh)
                 .build()
         );
     }

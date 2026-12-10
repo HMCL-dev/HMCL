@@ -91,38 +91,25 @@ public class ServersDatFile {
         }
     }
 
+    private void throwFileModifiedExternalException() throws FileModifiedExternalException {
+        throw new FileModifiedExternalException(entries.stream().map(e -> e.server).toList());
+    }
+
     private void save() throws IOException {
         handleLock.lock();
         try {
             // check md5
             if (Files.exists(file)) {
                 if (!currentFileHash.equals(DigestUtils.digestToString(MD5, file))) {
-                    throw new FileModifiedExternalException();
+                    throwFileModifiedExternalException();
                 }
             } else {
                 if (!currentFileHash.isEmpty()) {
-                    throw new FileModifiedExternalException();
+                    throwFileModifiedExternalException();
                 }
             }
 
-            try (ByteArrayOutputStream outputStream = new ByteArrayOutputStream()) {
-
-                ListTag<CompoundTag> serversTag = new ListTag<>();
-                for (ServerEntry entry : entries) {
-                    serversTag.addTag(entry.server.serverTag.clone());
-                }
-
-                currentRootTag.addTag("servers", serversTag);
-                NBTCodec.of().writeTag(outputStream, currentRootTag);
-
-                byte[] bytes = outputStream.toByteArray();
-
-                FileUtils.saveSafely(file, op ->
-                        op.write(bytes)
-                );
-
-                currentFileHash = DigestUtils.digestToString(MD5, bytes);
-            }
+            saveServersTagToFile(entries.stream().map(e -> e.server).toList());
         } finally {
             handleLock.unlock();
         }
@@ -146,8 +133,41 @@ public class ServersDatFile {
         }
     }
 
-    public static class FileModifiedExternalException extends IOException {
+    private void saveServersTagToFile(@NotNull List<@NotNull Server> servers) throws IOException {
+        try (ByteArrayOutputStream outputStream = new ByteArrayOutputStream()) {
 
+            ListTag<CompoundTag> serversTag = new ListTag<>();
+            for (Server server : servers) {
+                serversTag.addTag(server.serverTag.clone());
+            }
+
+            currentRootTag.addTag("servers", serversTag);
+            NBTCodec.of().writeTag(outputStream, currentRootTag);
+
+            byte[] bytes = outputStream.toByteArray();
+
+            FileUtils.saveSafely(file, op ->
+                    op.write(bytes)
+            );
+
+            currentFileHash = DigestUtils.digestToString(MD5, bytes);
+        }
+    }
+
+    public class FileModifiedExternalException extends IOException {
+        private final List<Server> dirtyServers;
+
+        public FileModifiedExternalException(List<Server> dirtyServers) {
+            this.dirtyServers = dirtyServers;
+        }
+
+        public void forceOverwrite() throws IOException {
+            saveServersTagToFile(dirtyServers);
+        }
+
+        public @NotNull Path getDatFilePath() {
+            return file;
+        }
     }
 
     public final class ServerEntry {
