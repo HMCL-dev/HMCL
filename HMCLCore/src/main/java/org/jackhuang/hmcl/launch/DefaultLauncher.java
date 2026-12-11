@@ -848,6 +848,18 @@ public class DefaultLauncher extends Launcher {
         for (Library library : manifest.getLibraries()) {
             if (library.appliesToCurrentEnvironment() && !library.isNative()) {
                 if (processOptiFine) {
+                    if (instance.hasComponent(NEO_FORGE)
+                            && (library.is("optifine", "OptiFine") || library.is("optifine", "launchwrapper-of"))) {
+                        // NeoForge only accepts the installer JAR; the patched JAR clashes with the minecraft module.
+                        if (library.is("optifine", "OptiFine")) {
+                            Library installer = new Library(
+                                    new Artifact("optifine", "OptiFine", library.version(), "installer"));
+                            Path installerFile = layout.getLibraryFile(instanceId, installer);
+                            if (Files.isRegularFile(installerFile))
+                                selectedOptiFineInstallerFile = installerFile;
+                        }
+                        continue;
+                    }
                     if (library.is("optifine", "OptiFine")) {
                         // Prefer the installer jar over the patch jar when both are present.
                         Library installer = new Library(
