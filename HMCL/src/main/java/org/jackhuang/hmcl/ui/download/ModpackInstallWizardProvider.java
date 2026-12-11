@@ -84,7 +84,7 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
         GameInstanceID instanceId = new GameInstanceID(name);
 
         if (updateVersion != null) {
-            if (selected == null) {
+            if (selected == null && serverModpackManifest == null) {
                 Controllers.dialog(i18n("modpack.unsupported"), i18n("message.error"), MessageType.ERROR);
                 return null;
             }
