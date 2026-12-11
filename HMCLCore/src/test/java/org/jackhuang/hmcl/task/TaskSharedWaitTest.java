@@ -56,6 +56,23 @@ final class TaskSharedWaitTest {
         }
     }
 
+    /// Helping an independently started root that interrupts itself does not leak interruption to the waiter.
+    @Test
+    void isolatesInterruptStatusFromHelpedSharedRoot() {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Task<?> other = Task.runAsync(worker, () -> Thread.currentThread().interrupt());
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> Task.runAsync(worker, () -> {
+                other.start();
+                assertFalse(other.test());
+                assertFalse(Thread.currentThread().isInterrupted());
+            }).run());
+            assertTrue(other.isCancelled());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
     /// An outer waiter can service a callback from an independently started, transitively awaited root.
     @Test
     void helpsPreviouslyStartedRootThroughAnotherWorker() {

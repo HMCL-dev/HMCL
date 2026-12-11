@@ -105,6 +105,63 @@ public class TaskTest {
         assertSame(error, uncaught.get());
     }
 
+    /// Completion listeners run before the uncaught runtime exception handler.
+    @Test
+    public void notifiesExecutionFinishedBeforeUncaughtExceptionHandler() {
+        IllegalStateException failure = new IllegalStateException("Unexpected failure");
+        Task<?> root = Task.failed(failure);
+        List<String> events = new ArrayList<>();
+        root.addTaskListener(new TaskListener() {
+            /// Records execution completion before uncaught failure reporting.
+            @Override
+            public void onExecutionFinished(Task<?> task, boolean success) {
+                assertSame(root, task);
+                assertFalse(success);
+                events.add("finished");
+            }
+        });
+
+        try {
+            Task.setUncaughtExceptionHandler((thread, cause) -> {
+                assertSame(failure, cause);
+                events.add("uncaught");
+            });
+            assertFalse(root.test());
+        } finally {
+            Task.setUncaughtExceptionHandler(null);
+        }
+        assertEquals(List.of("finished", "uncaught"), events);
+    }
+
+    /// Completion listeners run before the default uncaught exception handler for fatal errors.
+    @Test
+    public void notifiesExecutionFinishedBeforeFatalUncaughtHandler() {
+        AssertionError error = new AssertionError("Fatal failure");
+        Task<?> root = Task.failed(error);
+        List<String> events = new ArrayList<>();
+        root.addTaskListener(new TaskListener() {
+            /// Records execution completion before fatal error reporting.
+            @Override
+            public void onExecutionFinished(Task<?> task, boolean success) {
+                assertSame(root, task);
+                assertFalse(success);
+                events.add("finished");
+            }
+        });
+
+        Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        try {
+            Thread.setDefaultUncaughtExceptionHandler((thread, cause) -> {
+                assertSame(error, cause);
+                events.add("uncaught");
+            });
+            assertFalse(root.test());
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+        assertEquals(List.of("finished", "uncaught"), events);
+    }
+
     /// Completion observers preserve the source value for downstream continuations, including null.
     @Test
     public void testWhenCompletePreservesResult() throws Exception {

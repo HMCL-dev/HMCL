@@ -309,33 +309,43 @@ final class TaskExecution {
         }
     }
 
-    /// Reports uncaught failures and returns whether the root succeeded.
+    /// Reports uncaught failures after completion notifications and returns whether the root succeeded.
     private boolean runToCompletion(Task<?> root) {
+        @Nullable Throwable uncaught = null;
         try {
             runRoot(root, false);
-        } catch (Exception e) {
+        } catch (Throwable failure) {
+            uncaught = failure;
+        } finally {
+            notifyExecutionFinished(root);
+        }
+        if (uncaught instanceof Exception e) {
             LOG.warning("An exception occurred in task execution", e);
             Thread.@Nullable UncaughtExceptionHandler handler = uncaughtExceptionHandler;
             if (handler != null && e instanceof RuntimeException && !(e instanceof CancellationException)
                     && !(e instanceof JsonParseException) && !(e instanceof RejectedExecutionException)) {
                 handler.uncaughtException(Thread.currentThread(), e);
             }
-        } catch (Throwable failure) {
-            Lang.handleUncaughtException(failure);
-        } finally {
-            notifyExecutionFinished(root);
+        } else if (uncaught != null) {
+            Lang.handleUncaughtException(uncaught);
         }
         return root.getState() == Task.State.SUCCEEDED;
     }
 
     /// Publishes a root failure even if its executor could not be reached.
     private <T extends @Nullable Object> T runRoot(Task<T> root, boolean propagateWaitInterruption) throws Exception {
+        @Nullable Context<T> context = null;
         try {
-            prepare(root, Schedulers.tasks(), null).runReady(propagateWaitInterruption);
+            context = prepare(root, Schedulers.tasks(), null);
+            context.runReady(propagateWaitInterruption);
             return root.completedOutcome();
         } catch (Throwable failure) {
-            if (root.getState() == Task.State.READY)
-                finishTask(root, null, null, failure);
+            if (root.getState() == Task.State.READY) {
+                if (context != null)
+                    context.fail(failure);
+                else
+                    finishTask(root, null, null, failure);
+            }
             throw failure;
         }
     }
@@ -529,10 +539,9 @@ final class TaskExecution {
                     result = invokeBody();
                 } catch (Throwable failure) {
                     Throwable cause = Objects.requireNonNullElse(Lang.resolveException(failure), failure);
+                    if (!binding.isRoot())
+                        Thread.interrupted();
                     if (cause instanceof InterruptedException) {
-                        // The child publishes its interruption as its own cancellation.
-                        if (!binding.isRoot())
-                            Thread.interrupted();
                         cause = new CancellationException(cause.getMessage()).initCause(cause);
                     }
                     fail(cause);
@@ -1037,7 +1046,7 @@ final class TaskExecution {
                         node.pending = new IdentityHashMap<>();
                     node.pending.computeIfAbsent(executor, ignored -> new LinkedHashSet<>()).add(this);
                     if (node.changed != null)
-                        node.changed.signal();
+                        node.changed.signalAll();
                     if (node.owner() != TaskExecution.this && node.owner().sharedWaiters != 0)
                         node.owner().signalObservers();
                 } else {
@@ -1141,11 +1150,11 @@ final class TaskExecution {
                 throw new InterruptedException();
         }
 
-        /// Keeps a waiter's pending interrupt out of the work it helps, then restores it.
+        /// Isolates the waiter's interrupt status from the helped work in both directions.
         private void runWhileWaiting() {
             boolean interrupted = Thread.interrupted();
             try {
-                runInContext(false);
+                runInContext(true);
             } finally {
                 if (interrupted)
                     Thread.currentThread().interrupt();
@@ -1208,7 +1217,7 @@ final class TaskExecution {
                 if (window != null)
                     window.active.remove(this);
                 if (changed != null)
-                    changed.signal();
+                    changed.signalAll();
             } finally {
                 WAIT_LOCK.unlock();
             }

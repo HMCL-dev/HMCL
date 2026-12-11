@@ -410,6 +410,64 @@ final class TaskExecutionContextTest {
         }
     }
 
+    /// A child leaving the worker interrupted does not leak its interrupt status to the parent.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void isolatesChildInterruptStatus(boolean batch) throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            IOException ioFailure = new IOException("Child failed");
+            CancellationException cancelFailure = new CancellationException("Child cancelled");
+            @Unmodifiable List<Task<?>> children = List.of(
+                    Task.runAsync(() -> Thread.currentThread().interrupt()),
+                    Task.runAsync(() -> {
+                        Thread.currentThread().interrupt();
+                        throw ioFailure;
+                    }),
+                    Task.runAsync(() -> {
+                        Thread.currentThread().interrupt();
+                        throw cancelFailure;
+                    })
+            );
+            task(worker, context -> {
+                for (Task<?> child : children) {
+                    boolean succeeded = batch ? context.tryRunAll(List.of(child)) : context.tryRun(child);
+                    assertFalse(succeeded);
+                    assertFalse(Thread.currentThread().isInterrupted());
+                    assertFalse(context.isCancelled());
+                }
+                return null;
+            }).run();
+            assertTrue(children.get(0).isCancelled());
+            assertSame(ioFailure, children.get(1).exceptionNow());
+            assertSame(cancelFailure, children.get(2).exceptionNow());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    /// A bounded batch continues admitting remaining children after one child leaves the worker interrupted.
+    @Test
+    void admitsRemainingBoundedBatchAfterChildInterrupt() {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            IOException failure = new IOException("First child failed");
+            Task<Integer> first = Task.supplyAsync(() -> {
+                Thread.currentThread().interrupt();
+                throw failure;
+            });
+            Task<Integer> second = Task.completed(2);
+            Task<Integer> third = Task.completed(3);
+            Task<List<Integer>> root = task(worker, context -> context.runAll(List.of(first, second, third), 1));
+            assertSame(failure, assertThrows(IOException.class, root::run));
+            assertSame(failure, first.exceptionNow());
+            assertEquals(2, second.resultNow());
+            assertEquals(3, third.resultNow());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
     /// Querying cancellation observes the worker's interrupt status and leaves it set.
     @Test
     void observesInterruptionWithoutClearingIt() throws Exception {
@@ -676,11 +734,12 @@ final class TaskExecutionContextTest {
                 AssertionError error = new AssertionError("Admitted child failed");
                 Task<Integer> pending = Task.completed(2);
                 task(parent, context -> {
+                    Thread parentThread = Thread.currentThread();
                     Task<Integer> child = task(Schedulers.io(), childContext -> {
-                        childContext.call(parent, () -> {
-                            Thread.currentThread().interrupt();
-                            return null;
-                        });
+                        childContext.call(parent, () -> null);
+                        while (parentThread.getState() != Thread.State.WAITING)
+                            Thread.sleep(1);
+                        parentThread.interrupt();
                         return childContext.call(parent, () -> {
                             if (fatal)
                                 throw error;
