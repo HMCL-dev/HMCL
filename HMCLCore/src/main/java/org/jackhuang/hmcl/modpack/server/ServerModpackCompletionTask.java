@@ -183,8 +183,8 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
                 download = true;
             } else {
                 // If user modified this entry file, we will not replace this file since this modified file is that user expects.
-                String fileHash = DigestUtils.digestToString("SHA-1", actualPath);
                 String oldHash = files.get(file.getPath()).getHash();
+                String fileHash = DigestUtils.digestToString(getHashAlgorithm(oldHash), actualPath);
                 download = !Objects.equals(oldHash, file.getHash()) && Objects.equals(oldHash, fileHash);
             }
 
@@ -192,7 +192,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
                 downloads.put(file, new FileDownloadTask(
                         remoteManifest.getFileApi() + "/overrides/" + file.getPath(),
                         actualPath,
-                        new FileDownloadTask.IntegrityCheck("SHA-1", file.getHash()))
+                        new FileDownloadTask.IntegrityCheck(getHashAlgorithm(file.getHash()), file.getHash()))
                         .withCounter());
             }
         }
@@ -236,7 +236,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             return false;
         Path path = root.resolve(file.getPath());
         try {
-            return Files.isRegularFile(path) && file.getHash().equalsIgnoreCase(DigestUtils.digestToString("SHA-1", path));
+            return Files.isRegularFile(path) && file.getHash().equalsIgnoreCase(DigestUtils.digestToString(getHashAlgorithm(file.getHash()), path));
         } catch (IOException e) {
             failure.addSuppressed(e);
             return false;
@@ -281,5 +281,12 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         @Nullable DefaultGameInstance current = instance.getRepository().getSnapshot().findInstance(instance.getId());
         if (current == null || current.getManifest() != instance.getManifest())
             throw new IllegalStateException("Game instance has changed: " + instance.getId());
+    }
+
+    /// Returns the digest algorithm of `hash` based on its length: SHA-512, SHA-256 or SHA-1.
+    private static String getHashAlgorithm(@Nullable String hash) {
+        if (hash != null && hash.length() == 128) return "SHA-512";
+        if (hash != null && hash.length() == 64) return "SHA-256";
+        return "SHA-1";
     }
 }

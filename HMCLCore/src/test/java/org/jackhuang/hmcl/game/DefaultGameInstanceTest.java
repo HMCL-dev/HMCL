@@ -722,6 +722,12 @@ public final class DefaultGameInstanceTest {
         DefaultDependencyManager manager = new DefaultDependencyManager(repository, new TestDownloadProvider(cache), cache);
         Path index = Files.writeString(directory.resolve("index.json"), "{\"objects\":{}}");
 
+        Path remotePatch = directory.resolve("remote.jar");
+        try (Zipper jar = new Zipper(remotePatch)) {
+            jar.putTextFile("remote", "remote.txt");
+            jar.putTextFile("remote", "patch.txt");
+        }
+
         Path archive = directory.resolve("pack.zip");
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(archive))) {
             writeZipEntry(zip, "instance.cfg", "name=Test\niconKey=custom");
@@ -734,8 +740,9 @@ public final class DefaultGameInstanceTest {
                     {"uid":"net.minecraft","formatVersion":1,"version":"1.21",
                      "mainJar":{"name":"test:client:1","downloads":{"artifact":{"url":"https://example.invalid/client.jar","sha1":"%s"}}},
                      "assetIndex":{"id":"test","url":"%s"},"libraries":[{"name":"test:library:1"}],
-                     "jarMods":[{"name":"test:patch:1","filename":"patch.jar"}]}
-                    """.formatted(clientHash, index.toUri()));
+                     "jarMods":[{"name":"test:remote:1","downloads":{"artifact":{"url":"%s"}}},
+                                {"name":"test:patch:1","hint":"local","filename":"patch.jar"}]}
+                    """.formatted(clientHash, index.toUri(), remotePatch.toUri()));
             if (!missingMod) {
                 Path patch = directory.resolve("patch.jar");
                 try (Zipper jar = new Zipper(patch)) {
@@ -765,6 +772,7 @@ public final class DefaultGameInstanceTest {
             assertEquals(clientHash, repository.getInstance(id).getManifest().getDownloadInfo().getSha1());
             assertEquals("new icon", Files.readString(icon));
             assertEquals("new library", Files.readString(library));
+            assertEquals("remote", CompressingUtils.readTextZipEntry(instanceJar, "remote.txt"));
             assertEquals("patched", CompressingUtils.readTextZipEntry(instanceJar, "patch.txt"));
         }
         assertEquals(clientHash, DigestUtils.digestToString("SHA-1", cachedClient));

@@ -73,7 +73,9 @@ public final class JavaRestorePage extends ListPaneBase<JavaRestorePage.Disabled
 
     @Override
     protected ItemCell<DisabledJavaItem> createItemCell(ListView<DisabledJavaItem> listView) {
-        return ItemCell.forNode(listView);
+        ItemCell<DisabledJavaItem> cell = ItemCell.forNode(listView);
+        cell.getFeedbackContainer().setPressFeedbackEnabled(false);
+        return cell;
     }
 
     @Override

@@ -29,6 +29,7 @@ public class TaskTest {
         String className = task.getClass().getName();
         assertNull(task.getName());
         String unnamedDescription = task.toString();
+        assertFalse(unnamedDescription.isBlank());
 
         TaskName name = () -> "custom";
         task.setName(name);
@@ -57,6 +58,16 @@ public class TaskTest {
         assertEquals(TaskTest.class.getName(), frame.getClassName());
         assertEquals("createTaskWithCallSiteName", frame.getMethodName());
         assertEquals(TaskTest.class.getName() + ".createTaskWithCallSiteName(TaskTest.java:" + frame.getLineNumber() + ")", name.text());
+    }
+
+    /// Verifies call-site formatting when a stack frame lacks a source file name and rejects null arguments.
+    @Test
+    public void testTaskNameRecordValidationAndFormatting() {
+        assertThrows(NullPointerException.class, () -> new TaskName.Simple(null));
+        assertThrows(NullPointerException.class, () -> new TaskName.CallSite(null));
+
+        StackTraceElement withoutFile = new StackTraceElement("org.example.Demo", "run", null, -1);
+        assertEquals("org.example.Demo.run", new TaskName.CallSite(withoutFile).text());
     }
 
     /// Creates a task whose factory call can be distinguished from the code reading its name.
