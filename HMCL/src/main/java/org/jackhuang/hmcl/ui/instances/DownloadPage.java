@@ -496,6 +496,9 @@ public class DownloadPage extends Control implements DecoratorPage {
     private static final class AddonVersion extends JFXDialogLayout {
         /// Creates version details with dependency downloads and a non-navigating summary.
         public AddonVersion(RemoteAddon mod, RemoteAddon.Version version, DownloadPage selfPage) {
+            prefWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
+            prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.7));
+
             RemoteAddon.Type type = selfPage.type;
 
             String title = switch (type) {
