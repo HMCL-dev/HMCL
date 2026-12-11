@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -39,7 +40,8 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
     private final String url;
     private final String fileName;
     private final String logoPath;
-    private ModLocalization localization = ModLocalization.EMPTY;
+    /// Localized display metadata read from the mod archive, or [ModLocalization#EMPTY] when unavailable.
+    private @NotNull ModLocalization localization = ModLocalization.EMPTY;
     private final ReadOnlyBooleanWrapper activeProperty;
 
     public LocalModFile(ModManager modManager, LocalMod mod, Path file, String name, Description description) {
@@ -95,12 +97,14 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
         return name;
     }
 
-    public ModLocalization getLocalization() {
+    /// Returns localized metadata extracted from the mod archive, or [ModLocalization#EMPTY] if none was loaded.
+    public @NotNull ModLocalization getLocalization() {
         return localization;
     }
 
-    void setLocalization(ModLocalization localization) {
-        this.localization = localization;
+    /// Sets the localized metadata extracted from the mod archive.
+    void setLocalization(@NotNull ModLocalization localization) {
+        this.localization = Objects.requireNonNull(localization, "localization");
     }
 
     public Description getDescription() {

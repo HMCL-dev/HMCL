@@ -16,6 +16,8 @@ import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.tree.ZipFileTree;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
@@ -53,7 +55,9 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
     }
 
     private String gameVersion;
-    private String localizationLanguage = "";
+    /// Ordered candidate locales used to resolve mod archive localizations during refresh.
+    private @NotNull @Unmodifiable List<@NotNull Locale> candidateLocales = List.of();
+    /// Whether the bound game version supports Minecraft 1.13+ JSON language files.
     private boolean supportsJsonLanguageFiles;
     private final HashMap<Pair<String, ModLoaderType>, LocalMod> localMods = new HashMap<>();
     private final EnumSet<ModLoaderType> supportedLoaders = EnumSet.noneOf(ModLoaderType.class);
@@ -164,8 +168,8 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
                     }
                 }
             }
-            if (modInfo != null && supportsJsonLanguageFiles && !localizationLanguage.isEmpty())
-                modInfo.setLocalization(ModLocalization.read(tree, modInfo.getId(), localizationLanguage));
+            if (modInfo != null && !modInfo.isOld() && supportsJsonLanguageFiles && !candidateLocales.isEmpty())
+                modInfo.setLocalization(ModLocalization.read(tree, modInfo.getId(), candidateLocales));
         } catch (Exception e) {
             LOG.warning("Failed to open mod file " + file, e);
         }
@@ -192,10 +196,11 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         }
     }
 
+    /// Analyzes the bound instance's game version and installed mod loader components.
     public void analyze() throws IOException {
         lock.lock();
         try {
-            GameVersionNumber version = instance.getVersion();
+            @NotNull GameVersionNumber version = instance.getVersion();
             gameVersion = version.toString();
             supportsJsonLanguageFiles = version.isAtLeast("1.13", "18w02a");
             analyzer = instance.getAnalyzer();
@@ -206,6 +211,7 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         }
     }
 
+    /// Reloads all local mods from disk using the previously configured candidate locales.
     @Override
     public void refresh() throws IOException {
         lock.lock();
@@ -216,16 +222,21 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         }
     }
 
-    public void refresh(String localizationLanguage) throws IOException {
+    /// Reloads all local mods from disk and resolves mod archive localizations using `candidateLocales`.
+    ///
+    /// @param candidateLocales ordered candidate locales from most specific to most general,
+    ///                         or `null` / empty to skip reading archive localizations
+    public void refresh(@Nullable List<@NotNull Locale> candidateLocales) throws IOException {
         lock.lock();
         try {
-            this.localizationLanguage = Objects.requireNonNullElse(localizationLanguage, "");
+            this.candidateLocales = candidateLocales == null ? List.of() : List.copyOf(candidateLocales);
             refreshLocked();
         } finally {
             lock.unlock();
         }
     }
 
+    /// Reloads local mod metadata while holding [#lock].
     private void refreshLocked() throws IOException {
         loaded = false;
         localFiles.clear();
