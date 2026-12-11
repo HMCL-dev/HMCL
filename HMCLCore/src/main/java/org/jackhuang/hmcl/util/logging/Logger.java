@@ -66,12 +66,20 @@ public final class Logger {
 
     private Thread loggerThread;
 
+    /// The default number of launcher log files to retain on exit.
+    public static final int DEFAULT_LOG_RETENTION = 20;
+
     private boolean shutdown = false;
 
-    private int logRetention = 0;
+    /// The maximum number of log files to retain on exit, or a negative value when automatic cleanup is disabled.
+    private volatile int logRetention = -1;
 
+    /// Sets the maximum number of log files to retain on exit.
+    ///
+    /// A positive value retains at most that many log files, `0` uses [#DEFAULT_LOG_RETENTION],
+    /// and a negative value disables automatic cleanup.
     public void setLogRetention(int logRetention) {
-        this.logRetention = Math.max(0, logRetention);
+        this.logRetention = logRetention == 0 ? DEFAULT_LOG_RETENTION : Math.max(-1, logRetention);
     }
 
     private String format(LogEvent.DoLog event) {
