@@ -73,8 +73,6 @@ import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.PropertyKey;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -314,14 +312,14 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             placeholderContainer.getStyleClass().add("notice-pane");
             Label placeholderLabel = new Label(i18n("mods.empty"));
             placeholderLabel.textProperty().bind(
-                Bindings.createStringBinding(() -> {
-                    if (isSearching.get()) {
-                        return i18n("search.no_results_found");
-                    } else {
-                        return i18n("mods.empty");
-                    }
-                },
-                isSearching)
+                    Bindings.createStringBinding(() -> {
+                                if (isSearching.get()) {
+                                    return i18n("search.no_results_found");
+                                } else {
+                                    return i18n("mods.empty");
+                                }
+                            },
+                            isSearching)
             );
             placeholderContainer.getChildren().add(placeholderLabel);
             listView.setPlaceholder(placeholderContainer);
@@ -564,8 +562,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         FileChooser.ExtensionFilter filter = format.equals("csv")
                 ? new FileChooser.ExtensionFilter(i18n("mods.export.format.csv"), "*" + extension)
                 : format.equals("json")
-                        ? new FileChooser.ExtensionFilter(i18n("mods.export.format.json"), "*" + extension)
-                        : new FileChooser.ExtensionFilter(i18n("mods.export.format.txt"), "*" + extension);
+                ? new FileChooser.ExtensionFilter(i18n("mods.export.format.json"), "*" + extension)
+                : new FileChooser.ExtensionFilter(i18n("mods.export.format.txt"), "*" + extension);
         chooser.getExtensionFilters().setAll(filter);
         chooser.setInitialFileName(instance.getId() + "_mods" + extension);
         @Nullable Path targetPath = FileUtils.toPath(chooser.showSaveDialog(Controllers.getStage()));
@@ -912,7 +910,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             case "url" -> mod.getUrl() != null ? mod.getUrl() : "";
             case "active" -> String.valueOf(mod.isActive());
             case "modLoaderType" -> mod.getModLoaderType() != null ? mod.getModLoaderType().name() : "";
-            case "mcmodId" -> projectInfo != null && projectInfo.mcmodId() > 0 ? Integer.toString(projectInfo.mcmodId()) : "";
+            case "mcmodId" ->
+                    projectInfo != null && projectInfo.mcmodId() > 0 ? Integer.toString(projectInfo.mcmodId()) : "";
             case "abbr" -> projectInfo != null ? projectInfo.abbrName() : "";
             case "chineseName" -> {
                 if (projectInfo == null || !StringUtils.containsChinese(projectInfo.mainName())) {
@@ -1082,44 +1081,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     }
 
     /// Describes an export field and its initial selection state.
-    private static final class FieldInfo {
-        /// The field identifier used in exported data and templates.
-        final String id;
-        /// The resource key for the field label.
-        final String i18nKey;
-        /// Whether the field is selected when the dialog opens.
-        final boolean selectedByDefault;
-
-        /// Creates a field descriptor with its label key and default selection.
-        FieldInfo(String id, @PropertyKey(resourceBundle = "assets.lang.I18N") String i18nKey, boolean selectedByDefault) {
-            this.id = id;
-            this.i18nKey = i18nKey;
-            this.selectedByDefault = selectedByDefault;
-        }
+    /// @param id  The field identifier used in exported data and templates.
+    /// @param displayName  The resource key for the field label.
+    /// @param selectedByDefault  Whether the field is selected when the dialog opens.
+    private record FieldInfo(String id, String displayName, boolean selectedByDefault) {
     }
-
-    /// The available fields in their display order.
-    private static final @Unmodifiable List<FieldInfo> FIELD_INFOS = List.of(
-            new FieldInfo("name", "mods.export.field.name", true),
-            new FieldInfo("version", "mods.export.field.version", true),
-            new FieldInfo("modid", "mods.export.field.modid", true),
-            new FieldInfo("gameVersion", "mods.export.field.game_version", false),
-            new FieldInfo("authors", "mods.export.field.authors", false),
-            new FieldInfo("description", "mods.export.field.description", false),
-            new FieldInfo("url", "mods.export.field.url", false),
-            new FieldInfo("active", "mods.export.field.active", false),
-            new FieldInfo("modLoaderType", "mods.export.field.mod_loader_type", false),
-            new FieldInfo("mcmodId", "mods.export.field.mcmod_id", false),
-            new FieldInfo("abbr", "mods.export.field.abbr", false),
-            new FieldInfo("chineseName", "mods.export.field.chinese_name", false),
-            new FieldInfo("sha1", "SHA1", false),
-            new FieldInfo("sha512", "SHA512", false),
-            new FieldInfo("curseForgeUrl", "mods.export.field.curseforge_url", false),
-            new FieldInfo("curseForgeFileUrl", "mods.export.field.curseforge_file_url", false),
-            new FieldInfo("curseForgeDownloadPage", "mods.export.field.curseforge_download_page", false),
-            new FieldInfo("modrinthUrl", "mods.export.field.modrinth_url", false),
-            new FieldInfo("modrinthFileUrl", "mods.export.field.modrinth_file_url", false)
-    );
 
     /// Opens format, field, and template controls for exporting the selected mods.
     private void showExportDialog() {
@@ -1132,10 +1098,32 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         customRadio.setToggleGroup(formatGroup);
         csvRadio.setSelected(true);
 
+        List<FieldInfo> fieldInfos = List.of(
+                new FieldInfo("name", i18n("mods.export.field.name"), true),
+                new FieldInfo("version", i18n("mods.export.field.version"), true),
+                new FieldInfo("modid", i18n("mods.export.field.modid"), true),
+                new FieldInfo("gameVersion", i18n("mods.export.field.game_version"), false),
+                new FieldInfo("authors", i18n("mods.export.field.authors"), false),
+                new FieldInfo("description", i18n("mods.export.field.description"), false),
+                new FieldInfo("url", i18n("mods.export.field.url"), false),
+                new FieldInfo("active", i18n("mods.export.field.active"), false),
+                new FieldInfo("modLoaderType", i18n("mods.export.field.mod_loader_type"), false),
+                new FieldInfo("mcmodId", i18n("mods.export.field.mcmod_id"), false),
+                new FieldInfo("abbr", i18n("mods.export.field.abbr"), false),
+                new FieldInfo("chineseName", i18n("mods.export.field.chinese_name"), false),
+                new FieldInfo("sha1", "SHA1", false),
+                new FieldInfo("sha512", "SHA-512", false),
+                new FieldInfo("curseForgeUrl", i18n("mods.export.field.curseforge_url"), false),
+                new FieldInfo("curseForgeFileUrl", i18n("mods.export.field.curseforge_file_url"), false),
+                new FieldInfo("curseForgeDownloadPage", i18n("mods.export.field.curseforge_download_page"), false),
+                new FieldInfo("modrinthUrl", i18n("mods.export.field.modrinth_url"), false),
+                new FieldInfo("modrinthFileUrl", i18n("mods.export.field.modrinth_file_url"), false)
+        );
+
         Map<String, JFXCheckBox> checkBoxes = new LinkedHashMap<>();
         VBox fieldsBox = new VBox(8);
-        for (FieldInfo info : FIELD_INFOS) {
-            JFXCheckBox checkBox = new JFXCheckBox(i18n(info.i18nKey));
+        for (FieldInfo info : fieldInfos) {
+            JFXCheckBox checkBox = new JFXCheckBox(i18n(info.displayName));
             checkBox.setSelected(info.selectedByDefault);
             checkBoxes.put(info.id, checkBox);
             fieldsBox.getChildren().add(checkBox);
@@ -1151,7 +1139,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         Label placeholdersLabel = new Label(i18n("mods.export.placeholders"));
         FlowPane placeholdersPane = new FlowPane(5, 5);
         placeholdersPane.setAlignment(Pos.CENTER_LEFT);
-        for (FieldInfo info : FIELD_INFOS) {
+        for (FieldInfo info : fieldInfos) {
             String placeholderText = "{" + info.id + "}";
             JFXButton btn = FXUtils.newBorderButton(placeholderText);
             btn.setOnAction(ev -> FXUtils.copyText(placeholderText));
