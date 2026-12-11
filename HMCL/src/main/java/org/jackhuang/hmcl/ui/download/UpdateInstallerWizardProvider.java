@@ -55,7 +55,6 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
     /// Creates a task that updates components and synchronizes the client JAR with the resulting manifest.
     @Override
     public Object finish(SettingsMap settings) {
-        settings.put(WAIT_FOR_CANCELLATION, true);
         settings.put("title", i18n("install.change_version.process"));
         settings.put("success_message", i18n("install.success"));
         settings.put(FailureCallback.KEY, (settings1, exception, next) -> alertFailureMessage(exception, next));
@@ -120,8 +119,7 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
         return true;
     }
 
-    /// Shows the installation failure and invokes the optional `next` after the dialog closes. Cancellation is ignored.
-    public static void alertFailureMessage(Throwable exception, @Nullable Runnable next) {
+    public static void alertFailureMessage(Throwable exception, Runnable next) {
         if (exception instanceof LibraryDownloadException) {
             String message = i18n("launch.failed.download_library", ((LibraryDownloadException) exception).getLibrary().name()) + "\n";
             if (exception.getCause() instanceof ResponseCodeException rce) {

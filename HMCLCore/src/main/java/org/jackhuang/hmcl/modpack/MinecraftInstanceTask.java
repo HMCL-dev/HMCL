@@ -62,7 +62,6 @@ public final class MinecraftInstanceTask<T> extends Task<ModpackConfiguration<T>
         }
     }
 
-    /// Scans the override directories and writes the resulting instance configuration.
     @Override
     public ModpackConfiguration<T> execute(TaskExecutionContext context) throws Exception {
         List<ModpackConfiguration.FileInformation> overrides = new ArrayList<>();

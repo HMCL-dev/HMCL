@@ -253,7 +253,7 @@ public abstract class DefaultGameInstance implements GameInstance {
     /// {@inheritDoc}
     @Override
     public Path getModpackConfigurationFile() {
-        return layout.getModpackConfigurationFile(id);
+        return getInstanceRoot().resolve("modpack.json");
     }
 
     /// {@inheritDoc}

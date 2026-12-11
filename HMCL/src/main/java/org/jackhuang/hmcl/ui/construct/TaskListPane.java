@@ -38,7 +38,6 @@ import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 
-import static org.jackhuang.hmcl.ui.DialogUtils.shouldReportCancellation;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 /// Displays running tasks, retained failures, and the stages reported by a root task.
@@ -230,11 +229,11 @@ public final class TaskListPane extends StackPane {
                     pending.report(fraction);
             }
 
-            /// Removes successful or quietly cancelled tasks and retains failures that need reporting.
+            /// Removes successful or cancelled tasks and retains failures.
             @Override
             public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
                 @Nullable TaskRowUpdate pending = running.remove(task);
-                if (failure instanceof CancellationException cancellation && !shouldReportCancellation(cancellation))
+                if (failure instanceof CancellationException)
                     failure = null;
                 if (pending == null) {
                     if (failure == null || !shouldShowTaskRow(task, scope))

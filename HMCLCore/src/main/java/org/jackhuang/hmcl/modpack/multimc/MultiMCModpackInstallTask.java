@@ -14,7 +14,6 @@ import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
-import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
@@ -28,6 +27,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.*;
 import java.util.*;
+
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// A task transforming MultiMC Modpack Scheme to Official Launcher Scheme.
 /// The transforming process contains 7 stage:
@@ -59,8 +60,16 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
     private final DefaultGameRepository repository;
     private final DefaultDependencyManager dependencyManager;
 
+    private final Map<Library, Path> remoteJarMods = new IdentityHashMap<>();
+
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<MultiMCInstanceConfiguration> config;
+
+    /// The repository transaction that owns a newly created instance root until publication.
+    private @Nullable DefaultGameRepositoryDraft draft;
+
+    /// Whether this task successfully reserved a previously absent instance in its draft.
+    private boolean newInstallationReserved;
 
     /// Creates a MultiMC modpack installation task.
     ///
@@ -139,65 +148,6 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         this.config = config;
     }
 
-    /// Prepares the extraction tasks and returns the task that assembles the pack's patches.
-    private MMCInstancePatchesAssembleTask prepareInstallation(List<Task<?>> preparation) throws Exception {
-        // Stage #0: General Setup
-        {
-            Path run = repository.getLayout().getInstanceRoot(instanceId);
-
-            String mcDirectory;
-            try (FileSystem fs = openModpack()) {
-                mcDirectory = getRootPath(fs).resolve(".minecraft").toAbsolutePath().normalize().toString();
-            }
-
-            // TODO: Optimize unbearably slow ModpackInstallTask
-            preparation.add(new ModpackInstallTask<>(zipFile, run, Collections.singletonList(mcDirectory), any -> true, config).withStage(InstallStages.MODPACK));
-            preparation.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList(mcDirectory), manifest, MultiMCModpackProvider.INSTANCE, manifest.getName(), null, repository.getLayout().getModpackConfigurationFile(instanceId)).withStage(InstallStages.MODPACK));
-        }
-
-        // Stage #1: Load all related Json-Patch from meta maven or local mod pack.
-
-        try (FileSystem fs = openModpack()) {
-            Path root = getRootPath(fs);
-
-            List<MultiMCManifest.MultiMCManifestComponent> components = Objects.requireNonNull(
-                    Objects.requireNonNull(manifest.getMmcPack(), "mmc-pack.json").getComponents(), "components"
-            );
-            List<Task<MultiMCInstancePatch>> patches = new ArrayList<>();
-
-            String mcVersion = null;
-            for (MultiMCManifest.MultiMCManifestComponent component : components) {
-                if (MultiMCComponents.getComponent(component.getUid()) == GameComponentType.GAME) {
-                    mcVersion = component.getVersion();
-                    break;
-                }
-            }
-            if (mcVersion == null) {
-                throw new IllegalStateException("Cannot load modpacks without Minecraft.");
-            }
-
-            for (MultiMCManifest.MultiMCManifestComponent component : components) {
-                String componentID = Objects.requireNonNull(component.getUid(), "Component ID");
-                Path patchPath = root.resolve(String.format("patches/%s.json", componentID));
-
-                if (Files.exists(patchPath)) {
-                    if (!Files.isRegularFile(patchPath)) {
-                        throw new IllegalArgumentException("Json-Patch isn't a file: " + componentID);
-                    }
-
-                    MultiMCInstancePatch patch = MultiMCInstancePatch.read(componentID, Files.readString(patchPath));
-                    patches.add(Task.supplyAsync(() -> patch)); // TODO: Task.completed has unclear compatibility issue.
-                } else {
-                    patches.add(
-                            new GetTask(MultiMCComponents.getMetaURL(componentID, component.getVersion(), mcVersion))
-                                    .thenApplyAsync(s -> MultiMCInstancePatch.read(componentID, s))
-                    );
-                }
-            }
-            return new MMCInstancePatchesAssembleTask(patches, mcVersion);
-        }
-    }
-
     private static final class MMCInstancePatchesAssembleTask extends Task<List<MultiMCInstancePatch>> {
         private final List<Task<MultiMCInstancePatch>> patches;
         private final String mcVersion;
@@ -207,12 +157,12 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             this.mcVersion = mcVersion;
         }
 
-        /// Resolves the initial patches and any transitive requirements discovered in them.
         @Override
         public List<MultiMCInstancePatch> execute(TaskExecutionContext context) throws Exception {
+            List<MultiMCInstancePatch> resolved = context.runAll(patches);
             Map<String, MultiMCInstancePatch> existed = new LinkedHashMap<>();
-            for (MultiMCInstancePatch patch : context.runAll(patches, FetchTask.getDownloadExecutorConcurrency())) {
-                existed.put(patch.getID(), patch);
+            for (MultiMCInstancePatch result : resolved) {
+                existed.put(result.getID(), result);
             }
 
             checking:
@@ -224,7 +174,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
                             Task<MultiMCInstancePatch> task = new GetTask(MultiMCComponents.getMetaURL(
                                     componentID, Lang.requireNonNullElse(require.getEqualsVersion(), require.getSuggests()), mcVersion
                             )).thenApplyAsync(s -> MultiMCInstancePatch.read(componentID, s));
-                            MultiMCInstancePatch result = context.run(task);
+                            MultiMCInstancePatch result = Objects.requireNonNull(context.run(task));
                             existed.put(result.getID(), result);
                             continue checking;
                         }
@@ -238,145 +188,209 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         }
     }
 
-    /// Reserves the target before writing files and commits the installed manifest.
-    /// Closing an uncommitted draft removes files under a newly reserved instance root.
+    /// Reserves the instance in a repository draft, resolves patches, downloads game files,
+    /// applies JAR mods, and commits the completed manifest.
     @Override
     public MultiMCInstancePatch.ResolvedInstance execute(TaskExecutionContext context) throws Exception {
-        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
-            @Nullable DefaultGameInstance current = draft.getBaseSnapshot().findInstance(instanceId);
-            if (updateTarget == null && current != null)
-                throw new IllegalStateException("Game instance already exists: " + instanceId);
-            if (current != updateTarget)
-                throw new IllegalStateException("Game instance has changed: " + instanceId);
-
-            draft.put(new GameInstanceManifest(instanceId));
-            @Nullable Path backup = updateTarget == null ? null : Modpack.createUpdateBackup(updateTarget);
+        try {
+            DefaultGameRepositoryDraft openedDraft = repository.openDraft();
+            draft = openedDraft;
             try {
-                MultiMCInstancePatch.ResolvedInstance artifact = install(context);
-                draft.put(artifact.manifest());
-                context.commit();
-                draft.commit();
-                return artifact;
-            } catch (Exception | Error failure) {
-                if (backup != null && updateTarget != null) {
-                    try {
-                        draft.close();
-                        Modpack.restoreUpdateBackup(updateTarget, backup, null);
-                    } catch (Exception | Error cleanup) {
-                        failure.addSuppressed(cleanup);
-                    }
+                // Construction fixes the mode; the captured snapshot only verifies that it is still valid.
+                boolean targetExists = openedDraft.getBaseSnapshot().hasInstance(instanceId);
+                if (this.updateTarget == null && targetExists) {
+                    throw new IllegalStateException("Game instance already exists: " + instanceId);
                 }
-                throw failure;
-            }
-        }
-    }
-
-    /// Resolves the pack's patches and installs its files under the reserved instance root.
-    private MultiMCInstancePatch.ResolvedInstance install(TaskExecutionContext context) throws Exception {
-        List<Task<?>> preparation = new ArrayList<>();
-        MMCInstancePatchesAssembleTask patches = prepareInstallation(preparation);
-        preparation.add(patches);
-        context.runAll(preparation);
-        MultiMCInstancePatch.ResolvedInstance artifact = MultiMCInstancePatch.resolveArtifact(patches.resultNow(), instanceId);
-
-        // Stage #4: Copy embedded files.
-        try (FileSystem fs = openModpack()) {
-            Path root = getRootPath(fs);
-
-            Path libraries = root.resolve("libraries");
-            if (Files.exists(libraries))
-                FileUtils.copyDirectory(libraries, repository.getLayout().getInstanceRoot(instanceId).resolve("libraries"));
-
-            for (Library library : artifact.manifest().getLibraries()) {
-                if (library.isLocal()) {
-                    /* TODO: Determine whether we should erase community fields, like 'hint' and 'filename' from version json.
-                        Retain them will facilitate compatibility, as some embedded libraries may check where their JAR is.
-                        Meanwhile, potential compatibility issue with other launcher which never supports these fields might occur.
-                        Here, we make the file stored twice, to keep maximum compatibility. */
-                    Path from = repository.getLayout().getLibraryFile(artifact.manifest().id(), library);
-                    Path target = repository.getLayout().getLibraryFile(artifact.manifest().id(), library.withoutCommunityFields());
-                    Files.createDirectories(target.getParent());
-                    Files.copy(from, target, StandardCopyOption.REPLACE_EXISTING);
+                if (this.updateTarget != null && !targetExists) {
+                    throw new IllegalStateException("Game instance no longer exists: " + instanceId);
                 }
-            }
 
-            try (InputStream input = Objects.requireNonNull(
-                    MultiMCModpackInstallTask.class.getResourceAsStream(
-                            "/assets/game/HMCLMultiMCBootstrap-1.0.jar"),
-                    "Bundled HMCLMultiMCBootstrap is missing.")) {
-                Path libraryPath = repository.getLayout().getLibraryFile(artifact.manifest().id(), MultiMCInstancePatch.BOOTSTRAP_LIBRARY);
-
-                Files.createDirectories(libraryPath.getParent());
-                Files.copy(input, libraryPath, StandardCopyOption.REPLACE_EXISTING);
-            }
-
-            @Nullable String iconKey = this.manifest.getIconKey();
-            if (iconKey != null) {
-                Path iconFile = root.resolve(iconKey + ".png");
-                if (Files.exists(iconFile)) {
-                    FileUtils.copyFile(iconFile, repository.getLayout().getInstanceRoot(instanceId).resolve("icon.png"));
+                openedDraft.put(new GameInstanceManifest(instanceId));
+                newInstallationReserved = this.updateTarget == null;
+            } catch (IOException | RuntimeException e) {
+                try {
+                    openedDraft.abort();
+                } catch (IOException cleanupFailure) {
+                    e.addSuppressed(cleanupFailure);
                 }
+                draft = null;
+                throw e;
             }
-        }
 
-        List<Task<?>> dependencies = new ArrayList<>();
-        // Stage #5: Assemble game files.
-        {
-            GameInstanceManifest instanceManifest = artifact.manifest();
-            dependencies.add(new GameAssetDownloadTask(dependencyManager, instanceManifest, GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY, true));
-            dependencies.add(new GameLibrariesTask(
-                    dependencyManager,
-                    // TODO: check integrity of maven-only files when launching games?
-                    instanceManifest.withLibraries(Lang.merge(instanceManifest.getLibraries(), artifact.mavenOnlyFiles())),
-                    true
-            ));
+            List<Task<?>> dependents = new ArrayList<>();
+            // Stage #0: General Setup
+            {
+                Path run = repository.getLayout().getInstanceRoot(instanceId);
 
-            Path instanceJar = getPrimaryJarFile();
-            dependencies.add(new GameDownloadTask(dependencyManager, instanceManifest)
-                    .thenAcceptAsync(cachedJar -> FileUtils.copyFile(cachedJar, instanceJar))
-                    .withStage(InstallStages.MODPACK_DOWNLOAD));
-        }
+                String mcDirectory;
+                try (FileSystem fs = openModpack()) {
+                    mcDirectory = getRootPath(fs).resolve(".minecraft").toAbsolutePath().normalize().toString();
+                }
 
-        if (artifact.jarModFiles().isEmpty()) {
-            context.runAll(dependencies);
-        } else {
-            List<Path> downloads = new ArrayList<>();
+                // TODO: Optimize unbearably slow ModpackInstallTask
+                dependents.add(new ModpackInstallTask<>(zipFile, run, Collections.singletonList(mcDirectory), any -> true, config).withStage(InstallStages.MODPACK));
+                dependents.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList(mcDirectory), manifest, MultiMCModpackProvider.INSTANCE, manifest.getName(), null, repository.getLayout().getModpackConfigurationFile(instanceId)).withStage(InstallStages.MODPACK));
+            }
+
+            // Stage #1: Load all related Json-Patch from meta maven or local mod pack.
+            MMCInstancePatchesAssembleTask assembleTask;
             try (FileSystem fs = openModpack()) {
-                Path localJarMods = getRootPath(fs).resolve("jarmods");
-                List<Path> jarMods = new ArrayList<>();
-                for (Library library : artifact.jarModFiles()) {
-                    if (library.isLocal()) {
-                        jarMods.add(localJarMods.resolve(Objects.requireNonNull(library.getLocalFilename())));
-                    } else {
-                        Path path = Files.createTempFile("hmcl-mmc-jarmod-", ".zip");
-                        downloads.add(path);
-                        dependencies.add(new LibraryDownloadTask(dependencyManager, path, library));
-                        jarMods.add(path);
+                Path root = getRootPath(fs);
+
+                List<MultiMCManifest.MultiMCManifestComponent> components = Objects.requireNonNull(
+                        Objects.requireNonNull(manifest.getMmcPack(), "mmc-pack.json").getComponents(), "components"
+                );
+                List<Task<MultiMCInstancePatch>> patches = new ArrayList<>();
+
+                String mcVersion = null;
+                for (MultiMCManifest.MultiMCManifestComponent component : components) {
+                    if (MultiMCComponents.getComponent(component.getUid()) == GameComponentType.GAME) {
+                        mcVersion = component.getVersion();
+                        break;
                     }
                 }
-                context.runAll(dependencies);
+                if (mcVersion == null) {
+                    throw new IllegalStateException("Cannot load modpacks without Minecraft.");
+                }
 
-                // Apply local and downloaded JAR mods in manifest order.
+                for (MultiMCManifest.MultiMCManifestComponent component : components) {
+                    String componentID = Objects.requireNonNull(component.getUid(), "Component ID");
+                    Path patchPath = root.resolve(String.format("patches/%s.json", componentID));
+
+                    if (Files.exists(patchPath)) {
+                        if (!Files.isRegularFile(patchPath)) {
+                            throw new IllegalArgumentException("Json-Patch isn't a file: " + componentID);
+                        }
+
+                        MultiMCInstancePatch patch = MultiMCInstancePatch.read(componentID, Files.readString(patchPath));
+                        patches.add(Task.supplyAsync(() -> patch)); // TODO: Task.completed has unclear compatibility issue.
+                    } else {
+                        patches.add(
+                                new GetTask(MultiMCComponents.getMetaURL(componentID, component.getVersion(), mcVersion))
+                                        .thenApplyAsync(s -> MultiMCInstancePatch.read(componentID, s))
+                        );
+                    }
+                }
+                assembleTask = new MMCInstancePatchesAssembleTask(patches, mcVersion);
+                dependents.add(assembleTask);
+            }
+
+            // Stage #2: Resolve all Json-Patch
+            context.runAll(dependents);
+
+            // Stage #3: Build Json-Patch artifact.
+            MultiMCInstancePatch.ResolvedInstance artifact = Objects.requireNonNull(
+                    MultiMCInstancePatch.resolveArtifact(assembleTask.resultNow(), instanceId), "artifact");
+
+            // Stage #4: Copy embedded files.
+            try (FileSystem fs = openModpack()) {
+                Path root = getRootPath(fs);
+
+                Path libraries = root.resolve("libraries");
+                if (Files.exists(libraries))
+                    FileUtils.copyDirectory(libraries, repository.getLayout().getInstanceRoot(instanceId).resolve("libraries"));
+
+                for (Library library : artifact.manifest().getLibraries()) {
+                    if (library.isLocal()) {
+                        /* TODO: Determine whether we should erase community fields, like 'hint' and 'filename' from version json.
+                            Retain them will facilitate compatibility, as some embedded libraries may check where their JAR is.
+                            Meanwhile, potential compatibility issue with other launcher which never supports these fields might occur.
+                            Here, we make the file stored twice, to keep maximum compatibility. */
+                        Path from = repository.getLayout().getLibraryFile(artifact.manifest().id(), library);
+                        Path target = repository.getLayout().getLibraryFile(artifact.manifest().id(), library.withoutCommunityFields());
+                        Files.createDirectories(target.getParent());
+                        Files.copy(from, target, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                }
+
+                try (InputStream input = Objects.requireNonNull(
+                        MultiMCModpackInstallTask.class.getResourceAsStream(
+                                "/assets/game/HMCLMultiMCBootstrap-1.0.jar"),
+                        "Bundled HMCLMultiMCBootstrap is missing.")) {
+                    Path libraryPath = repository.getLayout().getLibraryFile(artifact.manifest().id(), MultiMCInstancePatch.BOOTSTRAP_LIBRARY);
+
+                    Files.createDirectories(libraryPath.getParent());
+                    Files.copy(input, libraryPath, StandardCopyOption.REPLACE_EXISTING);
+                }
+
+                @Nullable String iconKey = this.manifest.getIconKey();
+                if (iconKey != null) {
+                    Path iconFile = root.resolve(iconKey + ".png");
+                    if (Files.exists(iconFile)) {
+                        FileUtils.copyFile(iconFile, repository.getLayout().getInstanceRoot(instanceId).resolve("icon.png"));
+                    }
+                }
+            }
+
+            // Stage #5: Assemble game files.
+            List<Task<?>> dependencies = new ArrayList<>();
+            {
+                GameInstanceManifest instanceManifest = artifact.manifest();
+                requireDraft().put(instanceManifest);
+
+                dependencies.add(new GameAssetDownloadTask(dependencyManager, instanceManifest, GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY, true));
+                dependencies.add(new GameLibrariesTask(
+                        dependencyManager,
+                        // TODO: check integrity of maven-only files when launching games?
+                        instanceManifest.withLibraries(Lang.merge(instanceManifest.getLibraries(), artifact.mavenOnlyFiles())),
+                        true
+                ));
+
+                for (var jarModFile : artifact.jarModFiles()) {
+                    if (!jarModFile.isLocal()) {
+                        Path tempPath = Files.createTempFile("hmcl-mmc-jarmod-", ".zip");
+                        remoteJarMods.put(jarModFile, tempPath);
+                        dependencies.add(new LibraryDownloadTask(dependencyManager, tempPath, jarModFile));
+                    }
+                }
+
+                Path instanceJar = getPrimaryJarFile();
+                dependencies.add(new GameDownloadTask(dependencyManager, instanceManifest)
+                        .thenAcceptAsync(cachedJar -> FileUtils.copyFile(cachedJar, instanceJar))
+                        .withStage(InstallStages.MODPACK_DOWNLOAD));
+            }
+
+            // Stage #6: Download game files.
+            context.runAll(dependencies);
+
+            List<Library> files = artifact.jarModFiles();
+            if (!files.isEmpty()) {
+                // Stage #7: Apply jar mods.
+                FileSystem modpackFs = null;
                 try (FileSystem mc = CompressingUtils.writable(getPrimaryJarFile()).build()) {
-                    for (Path path : jarMods) {
+                    Path root = null;
+                    for (Library file : files) {
+                        Path path;
+                        if (file.isLocal()) {
+                            if (modpackFs == null) modpackFs = openModpack();
+                            if (root == null) root = getRootPath(modpackFs).resolve("jarmods");
+                            path = root.resolve(Objects.requireNonNull(file.getLocalFilename()));
+                        } else {
+                            path = remoteJarMods.get(file);
+                        }
+                        Objects.requireNonNull(path, "Jar mod file not found");
                         if (!Files.isRegularFile(path))
                             throw new IOException("Jar mod file does not exist or is not a regular file: " + path);
                         try (FileSystem jm = CompressingUtils.readonly(path).build()) {
                             FileUtils.copyDirectory(jm.getPath("/"), mc.getPath("/"));
                         }
                     }
-                }
-            } finally {
-                for (Path path : downloads) {
-                    try {
-                        Files.deleteIfExists(path);
-                    } catch (IOException ignored) {
-                    }
+                } finally {
+                    if (modpackFs != null) modpackFs.close();
                 }
             }
-        }
 
-        return artifact;
+            requireDraft().commit();
+            return artifact;
+        } catch (Throwable failure) {
+            abortOpenDraft();
+            if (newInstallationReserved)
+                repository.removeInstanceFromDisk(instanceId);
+            throw failure;
+        } finally {
+            cleanupDownloadedJarmods();
+            abortOpenDraft();
+        }
     }
 
     /// Returns the primary JAR path retained by the current draft.
@@ -394,8 +408,43 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         return manifestFile.resolveSibling(FileUtils.getNameWithoutExtension(manifestFile) + ".jar");
     }
 
+    /// Returns the open draft associated with this task.
+    ///
+    /// @return the open draft
+    /// @throws IllegalStateException if the task has not reserved a draft or already released it
+    private DefaultGameRepositoryDraft requireDraft() {
+        @Nullable DefaultGameRepositoryDraft currentDraft = draft;
+        if (currentDraft == null || !currentDraft.isOpen()) {
+            throw new IllegalStateException("MultiMC installation draft is not open");
+        }
+        return currentDraft;
+    }
+
+    /// Aborts the task's draft when execution ends before commit.
+    private void abortOpenDraft() {
+        @Nullable DefaultGameRepositoryDraft currentDraft = draft;
+        if (currentDraft == null || !currentDraft.isOpen()) {
+            return;
+        }
+        try {
+            currentDraft.abort();
+        } catch (IOException e) {
+            LOG.warning("Failed to abort MultiMC installation draft for " + instanceId, e);
+        }
+    }
+
     private FileSystem openModpack() throws IOException {
         return CompressingUtils.readonly(zipFile).build();
+    }
+
+    private void cleanupDownloadedJarmods() {
+        for (Path path : remoteJarMods.values()) {
+            try {
+                Files.deleteIfExists(path);
+            } catch (IOException ignored) {
+            }
+        }
+        remoteJarMods.clear();
     }
 
     private static boolean testPath(Path root) {

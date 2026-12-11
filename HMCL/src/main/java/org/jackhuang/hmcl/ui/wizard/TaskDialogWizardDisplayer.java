@@ -18,11 +18,10 @@ import org.jetbrains.annotations.Nullable;
 import java.util.Queue;
 import java.util.concurrent.CancellationException;
 
-import static org.jackhuang.hmcl.ui.DialogUtils.shouldReportCancellation;
 import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
-/// Displays a wizard's root task and reports its outcome through the dialog.
+/// Displays a wizard's root task and releases its optional resources after execution stops.
 @NotNullByDefault
 public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer {
 
@@ -31,12 +30,13 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
         super(cancelQueue);
     }
 
-    /// {@inheritDoc}
+    /// Displays a task and releases its optional resources after execution stops.
     @Override
     public void handleTask(SettingsMap settings, Task<?> task) {
-        boolean waitForCancellation = Boolean.TRUE.equals(settings.remove(WizardProvider.WAIT_FOR_CANCELLATION));
+        WizardProvider.@Nullable TaskCleanup cleanup = settings.remove(WizardProvider.TaskCleanup.KEY);
         TaskDialogPane pane = new TaskDialogPane(it -> {
-            if (waitForCancellation) {
+            if (cleanup != null) {
+                // Keep the installation modal until cleanup has released its repository draft.
                 it.setCancel(null);
                 return;
             }
@@ -58,10 +58,25 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
             pane.setTask(task);
             Controllers.dialog(pane);
             pane.startTask().handleAsync((success, rejected) -> {
-                showResult(settings, Boolean.TRUE.equals(success),
-                        rejected != null ? Lang.resolveException(rejected) : task.exceptionNowOrNull());
+                boolean succeeded = Boolean.TRUE.equals(success);
+                @Nullable Throwable failure = succeeded
+                        ? null
+                        : (rejected != null ? Lang.resolveException(rejected) : task.exceptionNowOrNull());
+                if (cleanup != null) {
+                    try {
+                        cleanup.cleanup();
+                    } catch (Exception cleanupFailure) {
+                        if (failure == null || failure instanceof CancellationException) {
+                            failure = cleanupFailure;
+                        } else if (failure != cleanupFailure) {
+                            failure.addSuppressed(cleanupFailure);
+                        }
+                    }
+                }
+                @Nullable Throwable completedFailure = failure;
+                runInFX(() -> showResult(settings, succeeded && completedFailure == null, completedFailure));
                 return null;
-            }, Schedulers.javafx()).exceptionally(Lang::handleUncaughtException);
+            }, Schedulers.io()).exceptionally(Lang::handleUncaughtException);
         });
     }
 
@@ -75,17 +90,11 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
             return;
         }
 
-        if (failure == null) {
+        if (failure == null || failure instanceof CancellationException) {
             onEnd();
             return;
         }
-        if (failure instanceof CancellationException cancellation) {
-            if (shouldReportCancellation(cancellation))
-                Controllers.dialog(StringUtils.getStackTrace(cancellation), i18n("wizard.failed"), MessageType.ERROR, this::onEnd);
-            else
-                onEnd();
-            return;
-        }
+
         @Nullable Throwable cause = failure instanceof OutOfMemoryError ? failure : failure.getCause();
         if (cause instanceof OutOfMemoryError error) {
             try {
@@ -97,8 +106,8 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
         }
 
         WizardProvider.@Nullable FailureCallback callback = settings.get(WizardProvider.FailureCallback.KEY);
-        if (callback != null)
-            callback.onFail(settings, failure, this::onEnd);
+        if (callback != null && failure instanceof Exception exception)
+            callback.onFail(settings, exception, this::onEnd);
         else if (settings.get("failure_message") instanceof String message)
             Controllers.dialog(StringUtils.getStackTrace(failure), message, MessageType.ERROR, this::onEnd);
         else if (!settings.containsKey("forbid_failure_message"))

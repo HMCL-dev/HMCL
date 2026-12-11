@@ -10,10 +10,8 @@ import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
-import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.task.FileDownloadTask;
-import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskProgress;
@@ -23,7 +21,6 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -51,11 +48,20 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
     /// The mod manager associated with [#instance].
     private final ModManager modManager;
 
-    /// The supplied manifest, or `null` to load the installed manifest during execution.
-    private final @Nullable CurseManifest manifest;
+    /// The manifest supplied by the caller or loaded from disk, if available.
+    private @Nullable CurseManifest manifest;
 
     /// Keys of optional files the user chose not to install; `null` means install all.
-    private final @Nullable @Unmodifiable Set<String> excludedFiles;
+    private @Nullable Set<String> excludedFiles;
+
+    /// Whether every manifest file name could be resolved.
+    private final AtomicBoolean allNameKnown = new AtomicBoolean(true);
+
+    /// The number of manifest entries processed in the current phase.
+    private final AtomicInteger finished = new AtomicInteger(0);
+
+    /// Whether a manifest entry refers to a deleted remote file.
+    private final AtomicBoolean notFound = new AtomicBoolean(false);
 
     /// Creates a task that completes the installed CurseForge modpack.
     ///
@@ -84,53 +90,43 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
         this.manifest = manifest;
         this.excludedFiles = excludedFiles == null ? null : Set.copyOf(excludedFiles);
 
+        if (manifest == null)
+            try {
+                Path root = instance.getInstanceRoot();
+                Path manifestFile = root.resolve("manifest.json");
+                if (Files.exists(manifestFile))
+                    this.manifest = JsonUtils.fromJsonFile(manifestFile, CurseManifest.class);
+                Path excludedFile = root.resolve("excluded.json");
+                if (Files.exists(excludedFile)) {
+                    this.excludedFiles = Set.copyOf(Objects.requireNonNull(
+                            JsonUtils.fromJsonFile(excludedFile, JsonUtils.listTypeOf(String.class))));
+                } else {
+                    this.excludedFiles = null;
+                }
+            } catch (Exception e) {
+                LOG.warning("Unable to read CurseForge modpack manifest.json", e);
+            }
+
         setSignificance(TaskSignificance.MODERATE);
     }
 
-    /// Returns the stage for modpack downloads.
+    /// Returns the modpack download stage.
     @Override
     public TaskStage getStage() {
         return InstallStages.MODPACK_DOWNLOAD;
     }
 
-    /// Resolves missing files and waits for all requested downloads to finish.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        @Nullable CurseManifest manifest = this.manifest;
-        @Nullable @Unmodifiable Set<String> excludedFiles = this.excludedFiles;
-        if (manifest == null) {
-            try {
-                Path root = instance.getInstanceRoot();
-                Path manifestFile = root.resolve("manifest.json");
-                if (Files.exists(manifestFile))
-                    manifest = JsonUtils.fromJsonFile(manifestFile, CurseManifest.class);
-                Path excludedFile = root.resolve("excluded.json");
-                if (Files.exists(excludedFile)) {
-                    excludedFiles = Set.copyOf(Objects.requireNonNull(
-                            JsonUtils.fromJsonFile(excludedFile, JsonUtils.listTypeOf(String.class))));
-                } else {
-                    excludedFiles = null;
-                }
-            } catch (Exception e) {
-                LOG.warning("Unable to read CurseForge modpack manifest.json", e);
-            }
-        }
-        if (manifest != null)
-            complete(context, manifest, excludedFiles);
-        return null;
-    }
+        if (manifest == null)
+            return null;
 
-    /// Resolves the selected files and records the resulting manifest in the instance.
-    private void complete(TaskExecutionContext context, CurseManifest manifest, @Nullable @Unmodifiable Set<String> excludedFiles) throws Exception {
-        AtomicBoolean notFound = new AtomicBoolean();
-        AtomicBoolean allNameKnown = new AtomicBoolean(true);
         TaskProgress progress = context.progress();
-        AtomicInteger finished = new AtomicInteger();
         Path root = instance.getInstanceRoot();
 
         // Because in China, Curse is too difficult to visit,
         // if failed, ignore it and retry next time.
-        CurseManifest newManifest = manifest.setFiles(context.call(Schedulers.io(), () ->
+        CurseManifest newManifest = manifest.setFiles(
                 manifest.files().parallelStream()
                         .map(file -> {
                             progress.update(finished.incrementAndGet(), manifest.files().size());
@@ -154,7 +150,7 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
                                 return file;
                             }
                         })
-                        .toList()));
+                        .toList());
         JsonUtils.writeToJsonFile(root.resolve("manifest.json"), newManifest);
         if (excludedFiles != null) {
             JsonUtils.writeToJsonFile(
@@ -166,7 +162,7 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
         Path resourcePacksRoot = versionRoot.resolve("resourcepacks");
         Path shaderPacksRoot = versionRoot.resolve("shaderpacks");
         finished.set(0);
-        @Unmodifiable List<Task<?>> dependencies = context.call(Schedulers.io(), () -> newManifest.files()
+        List<Task<?>> dependencies = newManifest.files()
                 .stream().parallel()
                 .filter(f -> f.fileName() != null)
                 .filter(f -> excludedFiles == null || !excludedFiles.contains(f.key()))
@@ -188,14 +184,21 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
                         progress.update(finished.incrementAndGet(), newManifest.files().size());
                     }
                 })
-                .toList());
+                .toList();
 
-        @Nullable ModpackCompletionException incomplete = null;
+        if (!dependencies.isEmpty()) {
+            context.addStageItems(dependencies.size());
+        }
+
+        boolean dependenciesSucceeded = context.tryRunAll(dependencies);
+
+        // Let this task fail if the curse manifest has not been completed.
+        // But continue other downloads.
         if (notFound.get())
-            incomplete = new ModpackCompletionException(new FileNotFoundException());
-        else if (!allNameKnown.get())
-            incomplete = new ModpackCompletionException();
-        Modpack.completeDownloads(context, dependencies, incomplete);
+            throw new ModpackCompletionException(new FileNotFoundException());
+        if (!allNameKnown.get() || !dependenciesSucceeded)
+            throw new ModpackCompletionException();
+        return null;
     }
 
     /// Returns the destination for a missing CurseForge file based on its project class.

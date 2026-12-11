@@ -4,9 +4,7 @@ package org.jackhuang.hmcl.download.optifine;
 
 import org.jackhuang.hmcl.download.*;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
-import org.jackhuang.hmcl.download.game.GameLibrariesTask;
 import org.jackhuang.hmcl.game.*;
-import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
@@ -14,6 +12,7 @@ import org.jackhuang.hmcl.util.ASMUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.CommandBuilder;
+import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
@@ -23,7 +22,6 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.FieldVisitor;
 import org.objectweb.asm.Opcodes;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
@@ -94,11 +92,10 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
         );
     }
 
-    /// Applies the installer to the vanilla client and returns the generated OptiFine patch.
     @Override
     public GameInstancePatch execute(TaskExecutionContext context) throws Exception {
         Path installerFile = Files.createTempFile("optifine-installer", ".jar");
-        try (Closeable cleanup = () -> Files.deleteIfExists(installerFile)) {
+        try {
             if (installer == null) {
                 DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
                 var task = new FileDownloadTask(
@@ -142,7 +139,6 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
                             installerFile.toString(),
                             optiFineLibraryPath.toString()
                     };
-                    context.checkCancellation();
                     int exitCode = SystemUtils.callExternalProcess(command);
                     if (exitCode != 0)
                         throw new IOException("OptiFine patcher failed, command: " + new CommandBuilder().addAll(Arrays.asList(command)));
@@ -208,8 +204,10 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
                     libraries
             );
 
-            context.tryRun(new GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
+            context.tryRun(new org.jackhuang.hmcl.download.game.GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
             return patch;
+        } finally {
+            Files.deleteIfExists(installerFile);
         }
     }
 

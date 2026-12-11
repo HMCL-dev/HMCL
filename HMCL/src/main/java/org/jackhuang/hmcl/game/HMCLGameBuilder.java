@@ -9,7 +9,13 @@ import org.jetbrains.annotations.Nullable;
 /// Builds game instances and applies HMCL-specific post-installation settings.
 @NotNullByDefault
 public class HMCLGameBuilder extends DefaultGameBuilder {
-    /// Uses the instance reservation opened by the HMCL dependency manager.
+    /// Creates a builder around an HMCL target already reserved by its dependency manager.
+    ///
+    /// @param dependencyManager the dependency manager for the target repository
+    /// @param instanceId        the id of the reserved instance
+    /// @param updateTarget      the exact update target retained by the draft, or `null` for install
+    /// @param draft             the open draft containing `initialManifest`
+    /// @param initialManifest   the empty target manifest retained by `draft`
     HMCLGameBuilder(
             HMCLDependencyManager dependencyManager,
             GameInstanceID instanceId,
@@ -19,7 +25,10 @@ public class HMCLGameBuilder extends DefaultGameBuilder {
         super(dependencyManager, instanceId, updateTarget, draft, initialManifest);
     }
 
-    /// Persists requested isolation for writable instances.
+    /// {@inheritDoc}
+    ///
+    /// When isolation was enabled, persists the corresponding HMCL instance setting so subsequent
+    /// launches use the instance root. A read-only instance retains its existing setting.
     @Override
     protected void onInstanceCommitted(DefaultGameInstance instance) {
         if (isolationEnabled) {

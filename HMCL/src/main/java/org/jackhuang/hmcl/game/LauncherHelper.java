@@ -38,7 +38,6 @@ import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -66,16 +65,11 @@ import static org.jackhuang.hmcl.util.platform.SystemInfo.SYSTEM_PLATFORM;
 
 public final class LauncherHelper {
 
-    /// Locates a suitable Java runtime for the game.
-    private static final TaskStage JAVA_STAGE = new TaskStage("launch.state.java");
-    /// Groups the game files prepared for launch.
-    private static final TaskStage DEPENDENCIES_STAGE = new TaskStage("launch.state.dependencies");
-    /// Signs in the selected account.
-    private static final TaskStage LOGIN_STAGE = new TaskStage("launch.state.logging_in");
-    /// Waits for the game to start.
-    private static final TaskStage LAUNCH_STAGE = new TaskStage("launch.state.waiting_launching");
-
     private static final String LWJGL_3_4_1_TIP = "lwjgl3.4.1-ffm";
+    private static final TaskStage JAVA_STAGE = new TaskStage("launch.state.java");
+    private static final TaskStage DEPENDENCIES_STAGE = new TaskStage("launch.state.dependencies");
+    private static final TaskStage LOGIN_STAGE = new TaskStage("launch.state.logging_in");
+    private static final TaskStage LAUNCH_STAGE = new TaskStage("launch.state.waiting_launching");
 
     private final HMCLGameInstance gameInstance;
     private Account account;
@@ -103,7 +97,6 @@ public final class LauncherHelper {
         return gameInstance.getRepository();
     }
 
-    /// Displays the tasks for this launch.
     private final TaskDialogPane launchingStepsPane = new TaskDialogPane(TaskCancellationAction.NORMAL);
 
     public Account getAccount() {
@@ -155,8 +148,6 @@ public final class LauncherHelper {
             volatile GameInstanceManifest launchManifest;
             volatile JavaRuntime javaRuntime;
             volatile Path javaExecutable;
-            /// Held until the root launch task publishes its outcome.
-            volatile @Nullable ManagedProcess process;
         };
 
         HMCLGameRepository repository = repository();
@@ -166,19 +157,10 @@ public final class LauncherHelper {
         List<String> javaAgents = new ArrayList<>(0);
         List<String> javaArguments = new ArrayList<>(0);
 
-        JavaVersionType javaVersionType = setting.getInheritable(GameSettings::javaTypeProperty);
-        boolean skipJavaCheck = setting.getInheritable(GameSettings::notCheckJVMProperty);
-        boolean skipGameCheck = setting.getInheritable(GameSettings::notCheckGameProperty);
-        List<TaskStage.Hint> stageHints = new ArrayList<>(4);
-        stageHints.add(new TaskStage.Hint(JAVA_STAGE));
-        if (!skipGameCheck)
-            stageHints.add(new TaskStage.Hint(DEPENDENCIES_STAGE, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES, InstallStages.MODPACK_DOWNLOAD)));
-        stageHints.add(new TaskStage.Hint(LOGIN_STAGE));
-        stageHints.add(new TaskStage.Hint(LAUNCH_STAGE));
-        Task<?> task = Task.composeAsync(() -> {
-                    context.launchManifest = LaunchManifestNormalizer.repairForLaunch(gameInstance.getResolvedManifest());
-                    return checkGameState(context.launchManifest, javaVersionType, skipJavaCheck);
-                }).withStage(JAVA_STAGE)
+        // Resolve already deduplicated libraries; apply loader-specific argument repairs for this launch.
+        context.launchManifest = LaunchManifestNormalizer.repairForLaunch(gameInstance.getResolvedManifest());
+
+        Task<?> task = checkGameState(gameInstance, setting, context.launchManifest)
                 .thenComposeOptionalAsync(java -> {
                     context.javaRuntime = Objects.requireNonNull(java);
                     context.javaExecutable = java.getBinary();
@@ -193,7 +175,7 @@ public final class LauncherHelper {
                     }
 
                     context.launchManifest = NativePatcher.patchNative(gameInstance, context.launchManifest, java, setting, javaArguments);
-                    if (skipGameCheck)
+                    if (setting.getInheritable(GameSettings::notCheckGameProperty))
                         return null;
                     return Task.allOf(
                             dependencyManager.checkGameCompletionAsync(gameInstance, context.launchManifest, integrityCheck),
@@ -218,7 +200,7 @@ public final class LauncherHelper {
                                         || renderer.mesaDriverName() == null)
                                     return null;
 
-                                @Nullable Library lib = NativePatcher.getWindowsMesaLoader(java, renderer, SystemInfo.SYSTEM_VERSION);
+                                Library lib = NativePatcher.getWindowsMesaLoader(java, renderer, SystemInfo.SYSTEM_VERSION);
                                 if (lib == null)
                                     return null;
                                 Path file = gameInstance.getLayout().getLibraryFile(gameInstance.getId(), lib);
@@ -228,6 +210,7 @@ public final class LauncherHelper {
                                 }
 
                                 String agent = FileUtils.getAbsolutePath(file) + "=" + renderer.mesaDriverName();
+
                                 if (GameLibrariesTask.shouldDownloadLibrary(repository, context.launchManifest, lib, integrityCheck)) {
                                     return new LibraryDownloadTask(dependencyManager, file, lib)
                                             .thenRunAsync(() -> javaAgents.add(agent));
@@ -236,8 +219,8 @@ public final class LauncherHelper {
                                     return null;
                                 }
                             })
-                    ).withStage(DEPENDENCIES_STAGE);
-                })
+                    );
+                }).withStage(DEPENDENCIES_STAGE)
                 .thenComposeAsync(() -> new GameVerificationFixTask(gameInstance, gameInstance.getVersion(), context.launchManifest))
                 .thenComposeAsync(() -> {
                     if (setting.getInheritable(GameSettings::allowAutoAgentProperty)
@@ -320,52 +303,53 @@ public final class LauncherHelper {
                                     ? null // Unnecessary to start listening to game process output when close launcher immediately after game launched.
                                     : new HMCLProcessListener(authInfo, launchOptions, launchingLatch, gameInstance.getVersion().compareTo(GameVersionNumber.unknown()) != 0)
                     );
-                }).thenComposeAsync(launcher -> {
-                    if (scriptFile != null) {
-                        return Task.runAsync(() -> {
+                }).thenComposeAsync(launcher -> { // launcher is prev task's result
+                    if (scriptFile == null) {
+                        return Task.supplyAsync(launcher::launch);
+                    } else {
+                        return Task.supplyAsync(() -> {
                             launcher.makeLaunchScript(scriptFile);
                             launchingLatch.countDown();
+                            return null;
                         });
                     }
-                    return new Task<@Nullable Void>() {
-                        /// Records the process before cancellation can discard this task's result.
-                        @Override
-                        public @Nullable Void execute(TaskExecutionContext execution) throws IOException, InterruptedException {
-                            ManagedProcess process = launcher.launch(execution::checkCancellation);
-                            context.process = process;
-                            PROCESSES.add(new WeakReference<>(process));
-                            if (launcherVisibility == LauncherVisibility.CLOSE)
-                                launchingLatch.countDown();
-                            return null;
-                        }
-                    }.setSignificance(TaskSignificance.MODERATE);
+                }).thenAcceptAsync(process -> { // process is LaunchTask's result
+                    if (scriptFile == null) {
+                        PROCESSES.add(new WeakReference<>(process));
+                        if (launcherVisibility == LauncherVisibility.CLOSE)
+                            Launcher.stopApplication();
+                        else
+                            launchingStepsPane.setCancel(it -> {
+                                process.stop();
+                                it.fireEvent(new DialogCloseEvent());
+                            });
+                    } else {
+                        runLater(() -> {
+                            launchingStepsPane.fireEvent(new DialogCloseEvent());
+                            Controllers.dialog(i18n("instance.launch_script.success", FileUtils.getAbsolutePath(scriptFile)));
+                        });
+                    }
                 }).withFakeProgress(
                         new TaskName.Simple(i18n("message.doing")),
                         () -> launchingLatch.getCount() == 0, 6.95
                 ).withStage(LAUNCH_STAGE))
-                .withStageHints(stageHints);
+                .withStageHints(
+                        new TaskStage.Hint(JAVA_STAGE),
+                        new TaskStage.Hint(DEPENDENCIES_STAGE, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES, InstallStages.MODPACK_DOWNLOAD)),
+                        new TaskStage.Hint(LOGIN_STAGE),
+                        new TaskStage.Hint(LAUNCH_STAGE));
         launchingStepsPane.setTask(task, false);
         task.addTaskListener(new TaskListener() {
 
-            /// Releases the game process on failure and reports the outcome on the JavaFX thread.
             @Override
-            public void onExecutionFinished(Task<?> task, boolean success) {
-                @Nullable ManagedProcess process = context.process;
-                context.process = null;
-                if (!success && process != null)
-                    process.stopAndWait();
-
+            public void onExecutionFinished(Task<?> root, boolean success) {
                 runLater(() -> {
+                    // Check if the application has stopped
+                    // because onExecutionFinished will be invoked if tasks fail when the executor service shut down.
                     if (!Controllers.isStopped()) {
                         launchingStepsPane.fireEvent(new DialogCloseEvent());
-                        if (success) {
-                            if (scriptFile != null) {
-                                Controllers.dialog(i18n("instance.launch_script.success", FileUtils.getAbsolutePath(scriptFile)));
-                            } else if (process != null) {
-                                finishLaunch(process);
-                            }
-                        } else {
-                            @Nullable Throwable ex = task.exceptionNowOrNull();
+                        if (!success) {
+                            Throwable ex = root.exceptionNowOrNull();
                             if (ex != null && !(ex instanceof CancellationException)) {
                                 String message;
                                 if (ex instanceof ModpackCompletionException) {
@@ -450,13 +434,13 @@ public final class LauncherHelper {
             }
         });
 
-        launchingStepsPane.startTask().exceptionally(Lang::handleUncaughtException);
+        launchingStepsPane.startTask();
     }
 
     /// Checks launch requirements, allowing required Java downloads to share this launch's execution slot.
-    private Task<JavaRuntime> checkGameState(GameInstanceManifest manifest, JavaVersionType javaVersionType, boolean skipJavaCheck) {
+    private Task<JavaRuntime> checkGameState(HMCLGameInstance gameInstance, GameSettings.Effective setting, GameInstanceManifest manifest) {
+        GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(manifest, gameInstance.getVersion());
         GameVersionNumber gameVersion = gameInstance.getVersion();
-        GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(manifest, gameVersion);
 
         Task<JavaRuntime> getJavaTask = Task.supplyAsync(() -> {
             try {
@@ -465,10 +449,12 @@ public final class LauncherHelper {
                 throw new CancellationException();
             }
         });
-        if (skipJavaCheck) {
-            return getJavaTask.thenApplyAsync(java -> Lang.requireNonNullElse(java, JavaRuntime.getDefault()));
+        Task<JavaRuntime> task;
+        JavaVersionType javaVersionType = setting.getInheritable(GameSettings::javaTypeProperty);
+        if (setting.getInheritable(GameSettings::notCheckJVMProperty)) {
+            task = getJavaTask.thenApplyAsync(java -> Lang.requireNonNullElse(java, JavaRuntime.getDefault()));
         } else if (javaVersionType == JavaVersionType.AUTO || javaVersionType == JavaVersionType.VERSION) {
-            return getJavaTask.thenComposeAsync(Schedulers.javafx(), java -> {
+            task = getJavaTask.thenComposeAsync(Schedulers.javafx(), java -> {
                 if (java != null) {
                     return Task.completed(java);
                 }
@@ -540,7 +526,7 @@ public final class LauncherHelper {
                 return result;
             });
         } else {
-            return getJavaTask.thenComposeAsync(java -> {
+            task = getJavaTask.thenComposeAsync(java -> {
                 Set<JavaVersionConstraint> violatedMandatoryConstraints = EnumSet.noneOf(JavaVersionConstraint.class);
                 Set<JavaVersionConstraint> violatedSuggestedConstraints = EnumSet.noneOf(JavaVersionConstraint.class);
 
@@ -750,6 +736,8 @@ public final class LauncherHelper {
                 return result;
             });
         }
+
+        return task.withStage(JAVA_STAGE);
     }
 
     /// Prompts for and downloads Java as a required child of this launch operation.
@@ -823,30 +811,6 @@ public final class LauncherHelper {
         });
     }
 
-    /// Applies the selected launcher visibility on the JavaFX thread after a successful launch.
-    private void finishLaunch(ManagedProcess process) {
-        @Nullable Stage stage = Controllers.getStage();
-        switch (launcherVisibility) {
-            case CLOSE -> Launcher.stopApplication();
-            case HIDE_AND_REOPEN -> {
-                if (stage != null && process.isRunning()) {
-                    stage.setIconified(false);
-                    stage.hide();
-                }
-            }
-            case HIDE -> {
-                if (stage != null && process.isRunning()) {
-                    stage.close();
-                    Controllers.shutdown();
-                    Schedulers.shutdown();
-                    System.gc();
-                }
-            }
-            case KEEP -> {
-            }
-        }
-    }
-
     private void checkExit() {
         switch (launcherVisibility) {
             case HIDE_AND_REOPEN:
@@ -884,14 +848,16 @@ public final class LauncherHelper {
         }
     }
 
-    /// Collects logs and handles exit for a single game process.
+    /// The managed process listener.
+    /// Guarantee that one Java [Process], one [HMCLProcessListener].
+    /// Because every time we launched a game, we generates a new [HMCLProcessListener]
     private final class HMCLProcessListener implements ProcessListener {
 
         private final ReentrantLock lock = new ReentrantLock();
         private final LaunchOptions launchOptions;
         private ManagedProcess process;
-        /// Log window owned by the JavaFX thread once initialization succeeds.
-        private @Nullable LogWindow logWindow;
+        private volatile boolean lwjgl;
+        private LogWindow logWindow;
         private final boolean detectWindow;
         private final CircularArrayList<Log> logs;
         private final CountDownLatch launchingLatch;
@@ -921,27 +887,30 @@ public final class LauncherHelper {
             }
 
             if (showLogs) {
-                // JavaFX runs this before any log updates queued by the submitter below.
+                CountDownLatch logWindowLatch = new CountDownLatch(1);
                 runLater(() -> {
                     logWindow = new LogWindow(process, logs);
                     logWindow.show();
+                    logWindowLatch.countDown();
                 });
 
                 logBuffer = new LinkedBlockingQueue<>();
                 submitLogThread = Lang.thread(new Runnable() {
-                    /// Pending messages collected by the submitter.
                     private final ArrayList<Log> currentLogs = new ArrayList<>();
+                    private final Semaphore semaphore = new Semaphore(0);
 
-                    /// Queues a stable batch so process cleanup can finish even after JavaFX stops.
                     private void submitLogs() {
-                        if (currentLogs.isEmpty())
-                            return;
-                        @Unmodifiable List<Log> batch = List.copyOf(currentLogs);
+                        if (currentLogs.size() == 1) {
+                            Log log = currentLogs.get(0);
+                            runLater(() -> logWindow.logLine(log));
+                        } else {
+                            runLater(() -> {
+                                logWindow.logLines(currentLogs);
+                                semaphore.release();
+                            });
+                            semaphore.acquireUninterruptibly();
+                        }
                         currentLogs.clear();
-                        runLater(() -> {
-                            if (logWindow != null)
-                                logWindow.logLines(batch);
-                        });
                     }
 
                     @Override
@@ -964,7 +933,48 @@ public final class LauncherHelper {
                         } while (logBuffer.drainTo(currentLogs) > 0);
                     }
                 }, "Game Log Submitter", true);
-                process.addRelatedThread(submitLogThread);
+
+                try {
+                    logWindowLatch.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        private void finishLaunch() {
+            switch (launcherVisibility) {
+                case HIDE_AND_REOPEN:
+                    runLater(() -> {
+                        // If application was stopped and execution services did not finish termination,
+                        // these codes will be executed.
+                        @Nullable Stage stage = Controllers.getStage();
+                        if (stage != null) {
+                            stage.setIconified(false);
+                            stage.hide();
+                            launchingLatch.countDown();
+                        }
+                    });
+                    break;
+                case CLOSE:
+                    // Never come to here.
+                    break;
+                case KEEP:
+                    runLater(launchingLatch::countDown);
+                    break;
+                case HIDE:
+                    launchingLatch.countDown();
+                    runLater(() -> {
+                        // If application was stopped and execution services did not finish termination,
+                        // these codes will be executed.
+                        if (Controllers.getStage() != null) {
+                            Controllers.getStage().close();
+                            Controllers.shutdown();
+                            Schedulers.shutdown();
+                            System.gc();
+                        }
+                    });
+                    break;
             }
         }
 
@@ -995,10 +1005,19 @@ public final class LauncherHelper {
                 }
             }
 
-            if (launchingLatch.getCount() != 0) {
+            if (!lwjgl) {
                 String lowerCaseLog = log.toLowerCase(Locale.ROOT);
-                if (!detectWindow || lowerCaseLog.contains("lwjgl version") || lowerCaseLog.contains("lwjgl openal"))
-                    launchingLatch.countDown();
+                if (!detectWindow || lowerCaseLog.contains("lwjgl version") || lowerCaseLog.contains("lwjgl openal")) {
+                    lock.lock();
+                    try {
+                        if (!lwjgl) {
+                            lwjgl = true;
+                            finishLaunch();
+                        }
+                    } finally {
+                        lock.unlock();
+                    }
+                }
             }
         }
 
@@ -1018,6 +1037,17 @@ public final class LauncherHelper {
 
             if (exitType == ExitType.INTERRUPTED)
                 return;
+
+            // Game crashed before opening the game window.
+            if (!lwjgl) {
+                lock.lock();
+                try {
+                    if (!lwjgl)
+                        finishLaunch();
+                } finally {
+                    lock.unlock();
+                }
+            }
 
             if (exitType != ExitType.NORMAL) {
                 gameInstance.markLaunchedAbnormally();

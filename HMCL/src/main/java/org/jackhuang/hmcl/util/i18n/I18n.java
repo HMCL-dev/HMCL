@@ -27,6 +27,7 @@ import org.jackhuang.hmcl.game.HMCLModpackInstallTask;
 import org.jackhuang.hmcl.java.JavaInstallTask;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
+import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.modpack.curse.CurseCompletionTask;
 import org.jackhuang.hmcl.modpack.curse.CurseInstallTask;
 import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackCompletionTask;
@@ -58,8 +59,6 @@ import java.nio.file.AccessDeniedException;
 import java.time.temporal.TemporalAccessor;
 import java.util.*;
 import java.util.concurrent.CancellationException;
-
-import static org.jackhuang.hmcl.ui.DialogUtils.shouldReportCancellation;
 
 public final class I18n {
 
@@ -213,6 +212,8 @@ public final class I18n {
             return i18n("modpack.completion");
         } else if (task instanceof ModpackInstallTask) {
             return i18n("modpack.installing");
+        } else if (task instanceof ModpackUpdateTask) {
+            return i18n("modpack.update");
         } else if (task instanceof CurseInstallTask) {
             return i18n("modpack.installing.given", i18n("modpack.type.curse"));
         } else if (task instanceof MultiMCModpackInstallTask) {
@@ -263,7 +264,7 @@ public final class I18n {
             }
         } else if (exception instanceof ArtifactMalformedException) {
             return i18n("exception.artifact_malformed");
-        } else if (exception instanceof CancellationException cancellation && !shouldReportCancellation(cancellation)) {
+        } else if (exception instanceof CancellationException) {
             return i18n("message.cancelled");
         }
         return StringUtils.getStackTrace(exception);

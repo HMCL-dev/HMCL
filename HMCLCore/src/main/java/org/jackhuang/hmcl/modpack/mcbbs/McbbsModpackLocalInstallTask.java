@@ -4,7 +4,7 @@ package org.jackhuang.hmcl.modpack.mcbbs;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.DefaultGameBuilder;
+import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
@@ -19,8 +19,10 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 /// Installs or updates a local MCBBS modpack using the mode selected at construction.
 public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
@@ -33,8 +35,8 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
     /// Existing instance selecting update mode, or `null` for a new installation.
     private final @Nullable DefaultGameInstance updateTarget;
     private final DefaultGameRepository repository;
-    /// Previously installed configuration, or `null` if unavailable.
-    private final @Nullable ModpackConfiguration<McbbsModpackManifest> config;
+    private final MinecraftInstanceTask<McbbsModpackManifest> instanceTask;
+    private final List<Task<?>> dependents = new ArrayList<>(4);
 
     /// Creates a task that installs a new MCBBS modpack instance.
     ///
@@ -43,6 +45,8 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
     /// @param modpack           the parsed modpack metadata
     /// @param manifest          the MCBBS manifest
     /// @param instanceId        the id of the new instance
+    /// @throws IllegalStateException if the target cannot be reserved or another repository draft
+    ///                               is open
     public McbbsModpackLocalInstallTask(
             DefaultDependencyManager dependencyManager,
             Path zipFile,
@@ -61,6 +65,8 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
     /// @param instance          the existing instance to update
     /// @throws IllegalArgumentException if `instance` belongs to another repository, has no
     ///                                  modpack configuration, or records another provider type
+    /// @throws IllegalStateException    if `instance` is not the exact currently published object
+    ///                                  or another repository draft is open
     public McbbsModpackLocalInstallTask(
             DefaultDependencyManager dependencyManager,
             Path zipFile,
@@ -79,6 +85,8 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
     /// @param instanceId        the target instance id
     /// @param updateTarget      the existing instance selecting update mode, or `null` for install
     /// @throws IllegalArgumentException if an update target has no compatible configuration
+    /// @throws IllegalStateException    if the target cannot be reserved, an update target is not
+    ///                                  the exact published object, or another draft is open
     private McbbsModpackLocalInstallTask(
             DefaultDependencyManager dependencyManager,
             Path zipFile,
@@ -92,9 +100,8 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
         this.manifest = manifest;
         this.instanceId = instanceId;
         this.updateTarget = updateTarget;
-        if (updateTarget != null)
-            dependencyManager.validateGameInstance(updateTarget);
         this.repository = dependencyManager.getGameRepository();
+        Path run = repository.getLayout().getInstanceRoot(instanceId);
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
@@ -110,39 +117,55 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
             }
         } catch (JsonParseException | IOException ignore) {
         }
-        this.config = config;
+
+        dependents.add(new ModpackInstallTask<>(zipFile, run, Collections.singletonList("/overrides"), any -> true, config).withStage(InstallStages.MODPACK));
+        instanceTask = new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, McbbsModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), repository.getLayout().getModpackConfigurationFile(instanceId));
+        dependents.add(instanceTask.withStage(InstallStages.MODPACK));
+
+        try (GameBuilder builder = this.updateTarget == null
+                ? dependencyManager.newGameBuilder(instanceId)
+                : dependencyManager.newGameBuilder(this.updateTarget)) {
+            builder.enableIsolation();
+            for (McbbsModpackManifest.Addon addon : manifest.getAddons()) {
+                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                if (componentType != null)
+                    builder.component(componentType, addon.getVersion());
+            }
+            dependents.add(0, builder.buildAsync());
+        }
     }
 
-    /// Installs the instance, updates its patch and completes the modpack files.
-    ///
-    /// @throws IllegalStateException if the target cannot be reserved or an update target
-    ///                               is no longer the exact published instance
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        Modpack.installWithGameBuilder(context, dependencyManager, instanceId, updateTarget, true, builder -> install(context, builder));
-        return null;
-    }
+        try {
+            context.runAll(dependents);
 
-    /// Installs the MCBBS pack into the target reserved by the builder.
-    private void install(TaskExecutionContext context, DefaultGameBuilder builder) throws Exception {
-        builder.enableIsolation();
-        for (McbbsModpackManifest.Addon addon : manifest.getAddons()) {
-            @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-            if (componentType != null)
-                builder.component(componentType, addon.getVersion());
+            List<Task<?>> dependencies = new ArrayList<>(2);
+            GameInstanceManifest instanceManifest = repository.getInstanceManifest(instanceId);
+            Optional<GameInstancePatch> mcbbsPatch = instanceManifest.getPatches().stream().filter(patch -> PATCH_NAME.equals(patch.id())).findFirst();
+            if (this.updateTarget == null) {
+                GameInstancePatch patch = new GameInstancePatch(PATCH_NAME).withLibraries(manifest.getLibraries());
+                dependencies.add(repository.saveAsync(instanceManifest.addPatch(patch)));
+            } else if (mcbbsPatch.isPresent()) {
+                // This mcbbs modpack was installed by HMCL.
+                GameInstancePatch patch = mcbbsPatch.get().withLibraries(manifest.getLibraries());
+                dependencies.add(repository.saveAsync(instanceManifest.addPatch(patch)));
+            } else {
+                // This mcbbs modpack was installed by other launchers.
+                // TODO: maintain libraries.
+            }
+
+            dependencies.add(new McbbsModpackCompletionTask(
+                    dependencyManager,
+                    repository.getInstance(instanceId),
+                    instanceTask.resultNow()));
+            context.runAll(dependencies);
+            return null;
+        } catch (Throwable failure) {
+            if (this.updateTarget == null)
+                repository.removeInstanceFromDisk(instanceId);
+            throw failure;
         }
-        Path run = repository.getLayout().getInstanceRoot(instanceId);
-        Task<?> overrides = new ModpackInstallTask<>(zipFile, run, Collections.singletonList("/overrides"), any -> true, config).withStage(InstallStages.MODPACK);
-        var instanceTask = new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, McbbsModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), repository.getLayout().getModpackConfigurationFile(instanceId));
-
-        context.runAll(List.of(overrides, instanceTask.withStage(InstallStages.MODPACK)));
-        // Existing packs without this patch manage their libraries separately.
-        @Nullable GameInstancePatch patch = updateTarget == null ? new GameInstancePatch(PATCH_NAME)
-                : updateTarget.getManifest().getPatches().stream().filter(p -> PATCH_NAME.equals(p.id())).findFirst().orElse(null);
-        if (patch != null)
-            builder.addPatch(patch.withLibraries(manifest.getLibraries()));
-        DefaultGameInstance instance = builder.build(context);
-        context.run(new McbbsModpackCompletionTask(dependencyManager, instance, instanceTask.resultNow()));
     }
 
     private static final String PATCH_NAME = "mcbbs";

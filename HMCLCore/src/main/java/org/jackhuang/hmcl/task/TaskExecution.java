@@ -454,12 +454,6 @@ final class TaskExecution {
         /// Executor inherited by callbacks that consume this task's outcome.
         private Executor resultExecutor;
 
-        /// Whether the task body has already made its final cancellation check.
-        private boolean committed;
-
-        /// Whether the last delegated child committed the outcome forwarded by this body.
-        private boolean delegatedCommit;
-
         /// Stage scope opened by the running task or inherited from its parent.
         private final TaskStage.@Nullable Scope stageScope;
 
@@ -576,21 +570,14 @@ final class TaskExecution {
                 if (preparedSource != null) {
                     preparedSource.execute();
                     resultExecutor = preparedSource.resultExecutor;
-                    delegatedCommit = preparedSource.hasCommittedOutcome();
                 }
                 result = decorator.source.completedOutcome();
                 decorator.onSourceSuccess(this);
             } else {
                 result = task.execute(this);
             }
-            if (!hasCommittedOutcome())
-                checkCancellation();
+            checkCancellation();
             return result;
-        }
-
-        /// A body may commit its own result or forward a committed child's result.
-        private boolean hasCommittedOutcome() {
-            return committed || delegatedCommit;
         }
 
         /// Closes any prepared sources whose bodies were skipped before reporting this task's failure.
@@ -604,13 +591,6 @@ final class TaskExecution {
         @Override
         public boolean isCancelled() {
             return isCancelledOrInterrupted();
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public void commit() {
-            checkCancellation();
-            committed = true;
         }
 
         /// {@inheritDoc}
@@ -653,13 +633,10 @@ final class TaskExecution {
         public <T extends @Nullable Object> T delegateTo(Task<T> child) throws Exception {
             // A failed dispatch or interrupted wait produces its failure on the calling worker.
             resultExecutor = executor;
-            delegatedCommit = false;
             @Nullable Context<?> prepared = runChild(child);
             if (prepared != null)
                 resultExecutor = prepared.resultExecutor;
-            T result = child.completedOutcome();
-            delegatedCommit = prepared != null && prepared.hasCommittedOutcome();
-            return result;
+            return child.completedOutcome();
         }
 
         /// Returns the newly executed child's context, or null when reusing its published result.
@@ -765,7 +742,6 @@ final class TaskExecution {
         /// {@inheritDoc}
         @Override
         public <T extends @Nullable Object> T delegateTo(@Nullable Executor requested, Callable<T> action) throws Exception {
-            delegatedCommit = false;
             Executor target = requested != null ? requested : resultExecutor;
             resultExecutor = executor;
             if (target != currentExecutor()) {

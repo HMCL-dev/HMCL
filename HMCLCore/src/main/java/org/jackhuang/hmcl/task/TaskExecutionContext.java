@@ -22,7 +22,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Runs children in the current task's execution tree. Children inherit the current stage
 /// unless they declare one. Use this context on the task body's thread during its invocation.
-/// Actions dispatched by [#call(Executor, Callable)] can also check cancellation or call [#commit()].
+/// Actions dispatched by [#call(Executor, Callable)] can also check cancellation.
 ///
 /// A waiting worker can run descendant work scheduled on the same executor instance.
 /// Synchronous child calls confined to a single worker share its call stack.
@@ -38,12 +38,6 @@ public interface TaskExecutionContext {
     default void checkCancellation() {
         if (isCancelled())
             throw new CancellationException("Cancelled by user");
-    }
-
-    /// Makes the final cancellation check for a task that commits external changes.
-    /// Once it returns, a later cancellation request alone cannot discard this body's successful result.
-    default void commit() {
-        checkCancellation();
     }
 
     /// Returns the current task's progress reporter. Obtain it on the task's thread
@@ -68,8 +62,7 @@ public interface TaskExecutionContext {
 
     /// Runs the child and selects its outcome's executor for this task's continuations,
     /// even if the child throws. Use `return context.delegateTo(child)` when the child
-    /// supplies this task's result. Forwarding a newly executed child's successful, committed
-    /// outcome also preserves its cancellation boundary until the next delegation.
+    /// supplies this task's result.
     /// A cached outcome, failed dispatch, or interrupted wait selects this task's body executor.
     ///
     /// @implSpec The default delegates to [#run(Task)] for contexts that do not track result executors.

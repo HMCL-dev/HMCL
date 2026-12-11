@@ -7,7 +7,7 @@ import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
-import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
@@ -17,8 +17,8 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,6 +26,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -42,11 +44,20 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
     /// The mod manager associated with [#instance].
     private final ModManager modManager;
 
-    /// The supplied manifest, or `null` to load the installed manifest during execution.
-    private final @Nullable ModrinthManifest manifest;
+    /// The manifest supplied by the caller or loaded from disk, if available.
+    private @Nullable ModrinthManifest manifest;
 
     /// Keys of optional files the user chose not to install; `null` means install all.
-    private final @Nullable @Unmodifiable Set<String> excludedFiles;
+    private @Nullable Set<String> excludedFiles;
+
+    /// Whether every required download has at least one usable URL.
+    private final AtomicBoolean allNameKnown = new AtomicBoolean(true);
+
+    /// The number of manifest entries processed.
+    private final AtomicInteger finished = new AtomicInteger(0);
+
+    /// Whether a required file has no usable download URL.
+    private final AtomicBoolean notFound = new AtomicBoolean(false);
 
     /// Creates a task that completes the installed Modrinth modpack.
     ///
@@ -75,41 +86,37 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
         this.manifest = manifest;
         this.excludedFiles = excludedFiles == null ? null : Set.copyOf(excludedFiles);
 
+        if (manifest == null)
+            try {
+                Path root = instance.getInstanceRoot();
+                Path manifestFile = root.resolve("modrinth.index.json");
+                if (Files.exists(manifestFile))
+                    this.manifest = JsonUtils.fromJsonFile(manifestFile, ModrinthManifest.class);
+                Path excludedFile = root.resolve("excluded.json");
+                if (Files.exists(excludedFile)) {
+                    this.excludedFiles = Set.copyOf(Objects.requireNonNull(
+                            JsonUtils.fromJsonFile(excludedFile, JsonUtils.listTypeOf(String.class))));
+                } else {
+                    this.excludedFiles = null;
+                }
+            } catch (Exception e) {
+                LOG.warning("Unable to read Modrinth modpack manifest.json", e);
+            }
+
         setSignificance(TaskSignificance.MODERATE);
     }
 
-    /// Returns the stage for modpack downloads.
+    /// Returns the modpack download stage.
     @Override
     public TaskStage getStage() {
         return InstallStages.MODPACK_DOWNLOAD;
     }
 
-    /// Resolves missing files and waits for all requested downloads to finish.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        @Nullable ModrinthManifest manifest = this.manifest;
-        @Nullable @Unmodifiable Set<String> excludedFiles = this.excludedFiles;
-        if (manifest == null) {
-            try {
-                Path root = instance.getInstanceRoot();
-                Path manifestFile = root.resolve("modrinth.index.json");
-                if (Files.exists(manifestFile))
-                    manifest = JsonUtils.fromJsonFile(manifestFile, ModrinthManifest.class);
-                Path excludedFile = root.resolve("excluded.json");
-                if (Files.exists(excludedFile)) {
-                    excludedFiles = Set.copyOf(Objects.requireNonNull(
-                            JsonUtils.fromJsonFile(excludedFile, JsonUtils.listTypeOf(String.class))));
-                } else {
-                    excludedFiles = null;
-                }
-            } catch (Exception e) {
-                LOG.warning("Unable to read Modrinth modpack manifest.json", e);
-            }
-        }
         if (manifest == null)
             return null;
 
-        List<Task<?>> dependencies = new ArrayList<>();
         Path runDirectory = FileUtils.toAbsolute(instance.getRunDirectory());
         Path modsDirectory = runDirectory.resolve("mods");
 
@@ -119,6 +126,7 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
                     List.copyOf(excludedFiles));
         }
 
+        List<Task<?>> dependencies = new ArrayList<>();
         for (ModrinthManifest.File file : manifest.getFiles()) {
             if (file.env() != null && file.env().getOrDefault("client", "required").equals("unsupported"))
                 continue;
@@ -145,7 +153,18 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
             dependencies.add(task.withCounter());
         }
 
-        Modpack.completeDownloads(context, dependencies, null);
+        if (!dependencies.isEmpty()) {
+            context.addStageItems(dependencies.size());
+        }
+
+        boolean dependenciesSucceeded = context.tryRunAll(dependencies);
+
+        // Let this task fail if the curse manifest has not been completed.
+        // But continue other downloads.
+        if (notFound.get())
+            throw new ModpackCompletionException(new FileNotFoundException());
+        if (!allNameKnown.get() || !dependenciesSucceeded)
+            throw new ModpackCompletionException();
         return null;
     }
 }

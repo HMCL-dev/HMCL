@@ -13,7 +13,6 @@ import org.jackhuang.hmcl.util.io.JarUtils;
 import org.jackhuang.hmcl.util.platform.CommandBuilder;
 import org.jackhuang.hmcl.util.platform.ManagedProcess;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
-import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,12 +28,25 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 public final class HMCLGameLauncher extends DefaultLauncher {
 
     /// Creates a launcher with daemon process monitors.
-    public HMCLGameLauncher(GameInstance instance, GameInstanceManifest manifest, AuthInfo authInfo, LaunchOptions options, @Nullable ProcessListener listener) {
+    ///
+    /// @param instance the instance being launched
+    /// @param manifest the effective launch-time manifest
+    /// @param authInfo authentication information for the game process
+    /// @param options  launch options
+    /// @param listener process listener, or `null` to inherit IO
+    public HMCLGameLauncher(GameInstance instance, GameInstanceManifest manifest, AuthInfo authInfo, LaunchOptions options, ProcessListener listener) {
         this(instance, manifest, authInfo, options, listener, true);
     }
 
-    /// Uses daemon monitors when requested. A null listener lets the game inherit the launcher's IO.
-    public HMCLGameLauncher(GameInstance instance, GameInstanceManifest manifest, AuthInfo authInfo, LaunchOptions options, @Nullable ProcessListener listener, boolean daemon) {
+    /// Creates a launcher for the given instance and launch plan.
+    ///
+    /// @param instance the instance being launched
+    /// @param manifest the effective launch-time manifest
+    /// @param authInfo authentication information for the game process
+    /// @param options  launch options
+    /// @param listener process listener, or `null` to inherit IO
+    /// @param daemon   whether monitors should be daemon threads
+    public HMCLGameLauncher(GameInstance instance, GameInstanceManifest manifest, AuthInfo authInfo, LaunchOptions options, ProcessListener listener, boolean daemon) {
         super(instance, manifest, authInfo, options, listener, daemon);
     }
 
@@ -132,13 +144,10 @@ public final class HMCLGameLauncher extends DefaultLauncher {
         };
     }
 
-    /// Applies instance options after checking for cancellation, when requested.
     @Override
-    protected ManagedProcess launch(@Nullable Runnable checkCancellation) throws IOException, InterruptedException {
-        if (checkCancellation != null)
-            checkCancellation.run();
+    public ManagedProcess launch() throws IOException, InterruptedException {
         generateOptionsTxt();
-        return super.launch(checkCancellation);
+        return super.launch();
     }
 
     @Override

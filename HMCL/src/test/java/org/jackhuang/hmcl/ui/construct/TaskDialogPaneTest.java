@@ -6,19 +6,16 @@ import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.scene.control.ButtonBase;
 import javafx.scene.control.Label;
-import javafx.scene.control.ListView;
 import javafx.scene.layout.StackPane;
 import org.jackhuang.hmcl.setting.LauncherSettings;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.DialogUtils;
 import org.jackhuang.hmcl.ui.TaskListPage;
 import org.jackhuang.hmcl.ui.decorator.Decorator;
 import org.jackhuang.hmcl.util.TaskManager;
-import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
@@ -31,7 +28,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -173,25 +169,6 @@ final class TaskDialogPaneTest {
         }
         assertTrue(onFxThread(pane::startTask).get(10, TimeUnit.SECONDS));
         assertFalse(onFxThread(() -> DialogUtils.isShowing(pane)));
-    }
-
-    /// Started tasks retain an error row only when cancellation also reports a cleanup failure.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void cancelledTaskRowReportsCleanupFailure(boolean failedCleanup) throws Exception {
-        InterruptedException interrupted = new InterruptedException("Cancelled");
-        if (failedCleanup)
-            interrupted.addSuppressed(new IOException("Could not close file"));
-        Task<?> task = Task.runAsync(() -> { throw interrupted; }).setSignificance(TaskSignificance.MAJOR);
-        ListView<?> rows = onFxThread(() -> {
-            TaskListPane pane = new TaskListPane();
-            pane.setTask(task);
-            assertFalse(task.test());
-            return assertInstanceOf(ListView.class, pane.lookup(".list-view"));
-        });
-        assertEquals(failedCleanup ? 1 : 0, onFxThread(() -> rows.getItems().size()).intValue());
-        CancellationException cancellation = assertInstanceOf(CancellationException.class, task.exceptionNow());
-        assertEquals(failedCleanup, I18n.localizeErrorMessage(cancellation).contains("Could not close file"));
     }
 
     /// Activates the visible task-list button with the supplied accessibility label.
