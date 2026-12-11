@@ -339,25 +339,6 @@ public class GameCrashWindow extends Stage {
                 });
             }
 
-            VBox gameDirPane = new VBox(8);
-            {
-                gameDirPane.setPadding(new Insets(8));
-
-                TwoLineListItem gameDir = new TwoLineListItem();
-                gameDir.getStyleClass().setAll("two-line-item-second-large");
-                gameDir.setTitle(i18n("game.directory"));
-                gameDir.setSubtitle(launchOptions.getGameDir().toAbsolutePath().toString());
-                FXUtils.installFastTooltip(gameDir, i18n("game.directory"));
-
-                TwoLineListItem javaDir = new TwoLineListItem();
-                javaDir.getStyleClass().setAll("two-line-item-second-large");
-                javaDir.setTitle(i18n("settings.game.java_directory"));
-                javaDir.setSubtitle(launchOptions.getJava().getBinary().toAbsolutePath().toString());
-                FXUtils.installFastTooltip(javaDir, i18n("settings.game.java_directory"));
-
-                gameDirPane.getChildren().setAll(gameDir, javaDir);
-            }
-
             HBox infoPane = new HBox(8);
             {
                 infoPane.setPadding(new Insets(8));
@@ -417,6 +398,25 @@ public class GameCrashWindow extends Stage {
                 }
             }
 
+            VBox gameDirPane = new VBox(8);
+            {
+                gameDirPane.setPadding(new Insets(8));
+
+                TwoLineListItem gameDir = new TwoLineListItem();
+                gameDir.getStyleClass().setAll("two-line-item-second-large");
+                gameDir.setTitle(i18n("game.directory"));
+                gameDir.setSubtitle(launchOptions.getGameDir().toAbsolutePath().toString());
+                FXUtils.installFastTooltip(gameDir, i18n("game.directory"));
+
+                TwoLineListItem javaDir = new TwoLineListItem();
+                javaDir.getStyleClass().setAll("two-line-item-second-large");
+                javaDir.setTitle(i18n("settings.game.java_directory"));
+                javaDir.setSubtitle(launchOptions.getJava().getBinary().toAbsolutePath().toString());
+                FXUtils.installFastTooltip(javaDir, i18n("settings.game.java_directory"));
+
+                gameDirPane.getChildren().setAll(gameDir, javaDir);
+            }
+
             HBox toolBar = new HBox();
             VBox.setMargin(toolBar, new Insets(0, 0, 4, 0));
             {
@@ -465,7 +465,7 @@ public class GameCrashWindow extends Stage {
 
             ExpandablePane expandablePane = new ExpandablePane();
             expandablePane.setText(i18n("game.crash.more_info"));
-            expandablePane.getContent().addAll(gameDirPane, infoPane, moddedPane);
+            expandablePane.getContent().addAll(infoPane, moddedPane, gameDirPane);
 
             getChildren().setAll(titlePane, feedbackPane, expandablePane, toolBar);
         }
