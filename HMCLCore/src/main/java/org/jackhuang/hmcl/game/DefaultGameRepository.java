@@ -483,26 +483,44 @@ public abstract class DefaultGameRepository implements GameRepository {
                 return false;
             }
 
-            if (FileUtils.moveToTrash(removedFile)) {
+            if (moveToTrash(removedFile)) {
                 return true;
             }
 
-            for (Path path : FileUtils.listFilesByExtension(removedFile, "json")) {
-                try {
-                    Files.delete(path);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete file " + path, e);
-                }
-            }
-
-            try {
-                FileUtils.deleteDirectory(removedFile);
-            } catch (IOException e) {
-                LOG.warning("Unable to remove instance directory: " + removedFile, e);
-            }
+            deleteRemovedInstanceDirectory(removedFile);
             return true;
         } finally {
             refreshRepository();
+        }
+    }
+
+    /// Moves a removed instance directory to the trash.
+    ///
+    /// @param directory the directory to move
+    /// @return `true` if the directory was moved to the trash
+    protected boolean moveToTrash(Path directory) {
+        return FileUtils.moveToTrash(directory);
+    }
+
+    /// Deletes a removed instance directory that could not be moved to the trash.
+    ///
+    /// The manifests are deleted first, so that a directory left over after a failure is not
+    /// loaded as an instance.
+    ///
+    /// @param directory the directory to delete
+    static void deleteRemovedInstanceDirectory(Path directory) {
+        for (Path path : FileUtils.listFilesByExtension(directory, "json")) {
+            try {
+                Files.delete(path);
+            } catch (IOException e) {
+                LOG.warning("Failed to delete file " + path, e);
+            }
+        }
+
+        try {
+            FileUtils.deleteDirectory(directory);
+        } catch (IOException e) {
+            LOG.warning("Unable to remove instance directory: " + directory, e);
         }
     }
 

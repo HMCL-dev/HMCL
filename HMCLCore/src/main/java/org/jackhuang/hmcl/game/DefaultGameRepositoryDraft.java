@@ -10,6 +10,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
@@ -226,8 +227,9 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         List<RemovedRoot> removedRoots = new ArrayList<>();
         List<AppliedFile> appliedFiles = new ArrayList<>();
         @Nullable Path rollbackDirectory = null;
+        DefaultGameRepositorySnapshot committedSnapshot;
         try {
-            DefaultGameRepositorySnapshot committedSnapshot = buildCommittedSnapshot();
+            committedSnapshot = buildCommittedSnapshot();
             if (!renames.isEmpty() || !removedIds.isEmpty()) {
                 repository.flushPendingInstanceWrites();
             }
@@ -260,10 +262,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
             repository.publishDraftSnapshot(this, committedSnapshot);
             state = GameRepositoryDraft.State.COMMITTED;
-            repository.releaseDraft(this);
-            moveRemovedRootsToTrash(removedRoots);
-            cleanupRollbackDirectoryAfterCommit(rollbackDirectory);
-            return committedSnapshot;
         } catch (IOException | RuntimeException e) {
             // rollback applied files
             List<AppliedFile> reversedAppliedFiles = new ArrayList<>(appliedFiles);
@@ -323,6 +321,16 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
             }
             throw e;
         }
+
+        // The removed roots are moved back into the repository directory on their way to the trash,
+        // so keep the draft active until they are gone
+        try {
+            moveRemovedRootsToTrash(removedRoots);
+        } finally {
+            repository.releaseDraft(this);
+        }
+        cleanupRollbackDirectoryAfterCommit(rollbackDirectory);
+        return committedSnapshot;
     }
 
     /// Builds the immutable successor snapshot represented by the final manifest write set.
@@ -619,31 +627,50 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
     /// Moves the roots of removed instances to the trash after a successful commit.
     ///
-    /// Each root is first moved next to its original location as `<name>_removed`, the name shown
-    /// by the removal dialog, so that restoring it from the trash puts it back there. A root that
-    /// cannot be moved stays in the rollback directory and is deleted with it; a root that cannot
-    /// be trashed is deleted.
+    /// Failures are logged and never thrown, because the commit has already succeeded.
     ///
     /// @param removedRoots the roots removed by the commit
-    private static void moveRemovedRootsToTrash(List<RemovedRoot> removedRoots) {
+    private void moveRemovedRootsToTrash(List<RemovedRoot> removedRoots) {
         for (RemovedRoot root : removedRoots) {
-            Path trashCandidate = root.originalRoot()
-                    .resolveSibling(FileUtils.getName(root.originalRoot()) + "_removed");
             try {
-                Files.move(root.rollbackRoot(), trashCandidate);
-            } catch (IOException e) {
-                LOG.warning("Failed to prepare removed instance directory " + root.rollbackRoot() + " for trash", e);
-                continue;
-            }
-
-            // The commit has already succeeded, so failures here must not reach the rollback path
-            try {
-                if (!FileUtils.moveToTrash(trashCandidate)) {
-                    FileUtils.deleteDirectory(trashCandidate);
-                }
+                moveRemovedRootToTrash(root);
             } catch (IOException | RuntimeException e) {
-                LOG.warning("Failed to remove instance directory " + trashCandidate, e);
+                LOG.warning("Failed to move removed instance directory " + root.rollbackRoot() + " to the trash", e);
             }
+        }
+    }
+
+    /// Moves one removed root to the trash.
+    ///
+    /// The root is first moved next to its original location as `<name>_removed`, the name shown
+    /// by the removal dialog, so that restoring it from the trash puts it back there. If that name
+    /// is taken, a numeric suffix is added. If the root cannot be trashed, it is moved back into the
+    /// rollback directory and deleted with it.
+    ///
+    /// @param root the removed root
+    /// @throws IOException if the root cannot be moved next to its original location
+    private void moveRemovedRootToTrash(RemovedRoot root) throws IOException {
+        Path originalRoot = root.originalRoot().toAbsolutePath().normalize();
+        String name = FileUtils.getName(originalRoot) + "_removed";
+        Path trashCandidate = originalRoot.resolveSibling(name);
+        for (int i = 1; Files.exists(trashCandidate, LinkOption.NOFOLLOW_LINKS); i++) {
+            trashCandidate = originalRoot.resolveSibling(name + "_" + i);
+        }
+        Files.move(root.rollbackRoot(), trashCandidate);
+
+        try {
+            if (repository.moveToTrash(trashCandidate)) {
+                return;
+            }
+        } catch (RuntimeException e) {
+            LOG.warning("Failed to move " + trashCandidate + " to the trash", e);
+        }
+
+        try {
+            Files.move(trashCandidate, root.rollbackRoot());
+        } catch (IOException e) {
+            LOG.warning("Failed to move " + trashCandidate + " back to " + root.rollbackRoot(), e);
+            DefaultGameRepository.deleteRemovedInstanceDirectory(trashCandidate);
         }
     }
 
