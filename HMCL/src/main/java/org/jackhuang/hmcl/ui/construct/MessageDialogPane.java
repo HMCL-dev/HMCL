@@ -70,7 +70,9 @@ public final class MessageDialogPane extends HBox {
         {
             StackPane titlePane = new StackPane();
             titlePane.getStyleClass().addAll("jfx-layout-heading", "title");
-            titlePane.getChildren().setAll(new Label(title != null ? title : type.getDisplayName()));
+            Label titleLabel = new Label(title != null ? title : type.getDisplayName());
+            titleLabel.setWrapText(true);
+            titlePane.getChildren().setAll(titleLabel);
 
             StackPane content = new StackPane();
             content.getStyleClass().add("jfx-layout-body");
