@@ -20,6 +20,7 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleDoubleProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ChangeListener;
+import javafx.beans.value.ObservableValue;
 import javafx.event.EventHandler;
 import javafx.geometry.Insets;
 import javafx.geometry.Rectangle2D;
@@ -1107,18 +1108,28 @@ public final class Decorator {
 
     /// Installs keyboard, full-screen, and auxiliary mouse-button routing.
     private void setupInputRouting() {
-        KeyCombination fullScreenExit = new KeyCodeCombination(KeyCode.ESCAPE);
-        root.addEventFilter(KeyEvent.ANY, event -> {
-            if (SystemInfo.CURRENT_OS != OperatingSystem.MACOS
-                    && event.getEventType() == KeyEvent.KEY_PRESSED
-                    && fullScreenExit.match(event)) {
+        if (SystemInfo.CURRENT_OS != OperatingSystem.MACOS) {
+            KeyCombination fullScreenExit = new KeyCodeCombination(KeyCode.ESCAPE);
+            EventHandler<KeyEvent> fullScreenExitFilter = event -> {
                 @Nullable Stage currentStage = getStage();
-                if (currentStage != null && currentStage.isFullScreen()) {
+                if (currentStage != null && currentStage.isFullScreen() && fullScreenExit.match(event)) {
                     currentStage.setFullScreen(false);
                     event.consume();
-                    return;
                 }
-            }
+            };
+            // Without a focus owner, keys target the Scene and never pass through the root.
+            root.sceneProperty().addListener((ObservableValue<? extends Scene> property,
+                                             @Nullable Scene oldScene, @Nullable Scene newScene) -> {
+                if (oldScene != null) {
+                    oldScene.removeEventFilter(KeyEvent.KEY_PRESSED, fullScreenExitFilter);
+                }
+                if (newScene != null) {
+                    newScene.addEventFilter(KeyEvent.KEY_PRESSED, fullScreenExitFilter);
+                }
+            });
+        }
+
+        root.addEventFilter(KeyEvent.ANY, event -> {
 
             if (!(event.getTarget() instanceof Node target)) {
                 return;
