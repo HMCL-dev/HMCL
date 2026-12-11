@@ -371,7 +371,7 @@ public record ModLocalization(String name, String description) {
                     break;
                 }
             }
-        } catch (IOException | JsonParseException | IllegalStateException e) {
+        } catch (IOException | JsonParseException | IllegalStateException | OutOfMemoryError e) {
             LOG.warning("Failed to read mod language file " + entry.getName(), e);
             return result;
         }
