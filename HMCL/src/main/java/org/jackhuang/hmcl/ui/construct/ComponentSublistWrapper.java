@@ -36,6 +36,7 @@ final class ComponentSublistWrapper extends VBox implements NoPaddingComponent {
     private Animation expandAnimation;
     private boolean expanded = false;
     private boolean heightTransitionPending = false;
+    private boolean contentHeightUpdateScheduled = false;
 
     /// Creates an expandable row whose background corners also clip its header and expanded content.
     ComponentSublistWrapper(ComponentSublist sublist) {
@@ -229,11 +230,14 @@ final class ComponentSublistWrapper extends VBox implements NoPaddingComponent {
 
     /// Uses the sublist's computed height while expanded so dynamic content can resize naturally.
     private void updateExpandedContentHeight(ComponentSublist sublist) {
-        if (!expanded || container == null || heightTransitionPending) {
+        if (!expanded || container == null || heightTransitionPending || contentHeightUpdateScheduled) {
             return;
         }
 
+        // Many rows can change at once, so only one update is scheduled at a time
+        contentHeightUpdateScheduled = true;
         Platform.runLater(() -> {
+            contentHeightUpdateScheduled = false;
             if (!expanded || container == null || heightTransitionPending) {
                 return;
             }
