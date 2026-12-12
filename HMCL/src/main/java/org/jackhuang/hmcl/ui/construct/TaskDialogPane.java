@@ -169,23 +169,9 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
         FXUtils.checkFxUserThread();
         if (this.task == task)
             return;
-        if (this.task != null && listener != null)
-            this.task.removeTaskListener(listener);
-        listener = null;
-        TaskManager.getInstance().unregister(this);
-        this.task = task;
-        this.autoClose = autoClose;
-        submission = null;
-        queued.set(false);
-        lblProgress.setText("");
-        pendingAction.set(null);
-        running = false;
-        runningInBackground.set(false);
-        updateButtons();
-
-        taskListPane.setTask(task);
+        @Nullable TaskListener nextListener = null;
         if (task != null) {
-            listener = new TaskListener() {
+            nextListener = new TaskListener() {
                 /// Registers this dialog when its current task starts.
                 @Override
                 public void onExecutionStarted(Task<?> task) {
@@ -209,8 +195,23 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
                     });
                 }
             };
-            task.addTaskListener(listener);
+            task.addTaskListener(nextListener);
         }
+        if (this.task != null && listener != null)
+            this.task.removeTaskListener(listener);
+        listener = nextListener;
+        TaskManager.getInstance().unregister(this);
+        this.task = task;
+        this.autoClose = autoClose;
+        submission = null;
+        queued.set(false);
+        lblProgress.setText("");
+        pendingAction.set(null);
+        running = false;
+        runningInBackground.set(false);
+        updateButtons();
+
+        taskListPane.setTask(task);
     }
 
     /// Clears active and queued state, preserving any pending action after a successful run.

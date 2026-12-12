@@ -5,7 +5,7 @@ package org.jackhuang.hmcl.modpack.server;
 import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.GameBuilder;
+import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
@@ -23,6 +23,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -110,17 +111,6 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         List<Task<?>> dependencies = new ArrayList<>();
         Map<String, String> oldAddons = toMap(manifest.getManifest().getAddons());
         Map<String, String> newAddons = toMap(remoteManifest.getAddons());
-        if (!Objects.equals(oldAddons, newAddons)) {
-            try (GameBuilder builder = dependencyManager.newGameBuilder(instance)) {
-                for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
-                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                    if (componentType != null)
-                        builder.component(componentType, addon.getVersion());
-                }
-
-                dependencies.add(builder.buildAsync());
-            }
-        }
 
         Path rootPath = instance.getInstanceRoot().toAbsolutePath().normalize();
         Map<String, ModpackConfiguration.FileInformation> files = manifest.getManifest().getFiles().stream()
@@ -180,8 +170,23 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
                 Files.deleteIfExists(actualPath);
         }
 
-        context.addStageItems(dependencies.size());
-        context.runAll(dependencies);
+        int downloadCount = dependencies.size();
+        if (downloadCount > 0)
+            context.addStageItems(downloadCount);
+        if (!Objects.equals(oldAddons, newAddons)) {
+            try (DefaultGameBuilder builder = dependencyManager.newGameBuilder(instance);
+                 Closeable cleanup = builder::abort) {
+                for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
+                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                    if (componentType != null)
+                        builder.component(componentType, addon.getVersion());
+                }
+                dependencies.add(0, builder.buildAsync());
+                context.runAll(dependencies);
+            }
+        } else {
+            context.runAll(dependencies);
+        }
 
         Files.createDirectories(configurationFile.getParent());
         JsonUtils.writeToJsonFile(configurationFile, new ModpackConfiguration<>(remoteManifest, this.manifest.getType(), this.manifest.getName(), this.manifest.getVersion(), remoteManifest.getFiles()));

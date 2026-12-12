@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.ui.wizard;
 import javafx.beans.property.StringProperty;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
@@ -17,6 +18,8 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.Queue;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
@@ -55,29 +58,56 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
         }
 
         runInFX(() -> {
+            AtomicBoolean cleanedUp = new AtomicBoolean();
+            AtomicReference<@Nullable Throwable> cleanupFailureRef = new AtomicReference<>();
+            Runnable runCleanup = () -> {
+                if (cleanup != null && cleanedUp.compareAndSet(false, true)) {
+                    try {
+                        cleanup.cleanup();
+                    } catch (Throwable failure) {
+                        cleanupFailureRef.set(failure);
+                    }
+                }
+            };
+            if (cleanup != null) {
+                task.addTaskListener(new TaskListener() {
+                    /// Releases task-owned resources before dialog dismissal and queue handoff.
+                    @Override
+                    public void onExecutionFinished(Task<?> finishedTask, boolean success) {
+                        runCleanup.run();
+                    }
+                });
+            }
             pane.setTask(task);
             Controllers.dialog(pane);
-            pane.startTask().handleAsync((success, rejected) -> {
+            pane.startTask().whenComplete((success, rejected) -> {
                 boolean succeeded = Boolean.TRUE.equals(success);
                 @Nullable Throwable failure = succeeded
                         ? null
                         : (rejected != null ? Lang.resolveException(rejected) : task.exceptionNowOrNull());
-                if (cleanup != null) {
-                    try {
-                        cleanup.cleanup();
-                    } catch (Exception cleanupFailure) {
-                        if (failure == null || failure instanceof CancellationException) {
-                            failure = cleanupFailure;
-                        } else if (failure != cleanupFailure) {
-                            failure.addSuppressed(cleanupFailure);
-                        }
-                    }
+                if (cleanup != null && !cleanedUp.get()) {
+                    Schedulers.io().execute(() -> {
+                        runCleanup.run();
+                        @Nullable Throwable completedFailure = mergeCleanupFailure(failure, cleanupFailureRef.get());
+                        runInFX(() -> showResult(settings, succeeded && completedFailure == null, completedFailure));
+                    });
+                    return;
                 }
-                @Nullable Throwable completedFailure = failure;
+                @Nullable Throwable completedFailure = mergeCleanupFailure(failure, cleanupFailureRef.get());
                 runInFX(() -> showResult(settings, succeeded && completedFailure == null, completedFailure));
-                return null;
-            }, Schedulers.io()).exceptionally(Lang::handleUncaughtException);
+            });
         });
+    }
+
+    /// Combines a task failure with an optional cleanup failure, preserving non-cancellation causes.
+    private static @Nullable Throwable mergeCleanupFailure(@Nullable Throwable failure, @Nullable Throwable cleanupFailure) {
+        if (cleanupFailure == null)
+            return failure;
+        if (failure == null || failure instanceof CancellationException)
+            return cleanupFailure;
+        if (failure != cleanupFailure)
+            failure.addSuppressed(cleanupFailure);
+        return failure;
     }
 
     /// Reports the outcome after the progress dialog closes, including rejection before execution.

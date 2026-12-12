@@ -4,7 +4,7 @@ package org.jackhuang.hmcl.game;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.GameBuilder;
+import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
@@ -17,6 +17,7 @@ import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -119,19 +120,19 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
     /// patch-structured manifest instead of attempting to mutate the legacy flattened manifest.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        boolean newInstallationReserved = false;
         try {
-            context.runAll(dependents);
-
             String json = CompressingUtils.readTextZipEntry(zipFile, "minecraft/pack.json");
             GameInstanceManifest originalManifest = JsonUtils.fromNonNullJson(json, GameInstanceManifest.class)
                     .withId(instanceId)
                     .withJar(null);
             GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(originalManifest, null);
 
-            Task<?> buildTask;
-            try (GameBuilder builder = updateTarget == null
+            try (DefaultGameBuilder builder = updateTarget == null
                     ? dependency.newGameBuilder(instanceId)
-                    : dependency.newGameBuilder(updateTarget)) {
+                    : dependency.newGameBuilder(updateTarget);
+                 Closeable cleanup = builder::abort) {
+                newInstallationReserved = this.updateTarget == null;
                 builder.enableIsolation();
 
                 String gameVersion = modpack.getGameVersion();
@@ -152,13 +153,18 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
                         builder.component(mark.componentType(), componentVersion);
                     }
                 }
-                buildTask = builder.buildAsync();
+                Task<?> buildTask = builder.buildAsync();
+                context.runAll(dependents);
+                context.run(buildTask);
             }
-            context.run(buildTask);
             return null;
         } catch (Throwable failure) {
-            if (this.updateTarget == null) {
-                repository.removeInstanceFromDisk(this.instanceId);
+            if (newInstallationReserved) {
+                try {
+                    repository.removeInstanceFromDisk(this.instanceId);
+                } catch (Throwable cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
             }
             throw failure;
         }

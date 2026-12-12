@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
+import org.jackhuang.hmcl.util.platform.Bits;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -21,7 +23,7 @@ final class SchedulersTest {
     @Test
     void runsIndependentSubmissionsOnVirtualThreadRuntimes() throws Exception {
         @Nullable ExecutorService service = Schedulers.newVirtualThreadPerTaskExecutor("test-worker-");
-        if (Runtime.version().feature() < 21) {
+        if (Runtime.version().feature() < 21 || SystemInfo.CURRENT_ARCH.getBits() == Bits.BIT_32) {
             assertNull(service);
             return;
         }

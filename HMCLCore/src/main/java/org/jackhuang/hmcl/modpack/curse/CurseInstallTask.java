@@ -5,8 +5,8 @@ package org.jackhuang.hmcl.modpack.curse;
 import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
+import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.*;
@@ -20,6 +20,7 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -170,23 +171,6 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
                 dependents.add(downloadIconTask = new CacheFileTask(downloadProvider.getDownloadCandidates(iconUrl)));
             }
         }
-
-        try (GameBuilder builder = this.updateTarget == null
-                ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(this.updateTarget)) {
-            builder.enableIsolation()
-                    .component(GameComponentType.GAME, manifest.minecraft().gameVersion());
-            for (CurseManifestModLoader modLoader : manifest.minecraft().modLoaders()) {
-                if (modLoader.id().startsWith("forge-")) {
-                    builder.component(GameComponentType.FORGE, modLoader.id().substring("forge-".length()));
-                } else if (modLoader.id().startsWith("fabric-")) {
-                    builder.component(GameComponentType.FABRIC, modLoader.id().substring("fabric-".length()));
-                } else if (modLoader.id().startsWith("neoforge-")) {
-                    builder.component(GameComponentType.NEO_FORGE, modLoader.id().substring("neoforge-".length()));
-                }
-            }
-            dependents.add(0, builder.buildAsync());
-        }
     }
 
     private Set<String> getNewOverridesMods() throws IOException {
@@ -214,8 +198,29 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
 
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        boolean newInstallationReserved = false;
         try {
-            context.runAll(dependents);
+            try (DefaultGameBuilder builder = this.updateTarget == null
+                    ? dependencyManager.newGameBuilder(instanceId)
+                    : dependencyManager.newGameBuilder(this.updateTarget);
+                 Closeable cleanup = builder::abort) {
+                newInstallationReserved = this.updateTarget == null;
+                builder.enableIsolation()
+                        .component(GameComponentType.GAME, manifest.minecraft().gameVersion());
+                for (CurseManifestModLoader modLoader : manifest.minecraft().modLoaders()) {
+                    if (modLoader.id().startsWith("forge-")) {
+                        builder.component(GameComponentType.FORGE, modLoader.id().substring("forge-".length()));
+                    } else if (modLoader.id().startsWith("fabric-")) {
+                        builder.component(GameComponentType.FABRIC, modLoader.id().substring("fabric-".length()));
+                    } else if (modLoader.id().startsWith("neoforge-")) {
+                        builder.component(GameComponentType.NEO_FORGE, modLoader.id().substring("neoforge-".length()));
+                    }
+                }
+                List<Task<?>> tasks = new ArrayList<>(dependents.size() + 1);
+                tasks.add(builder.buildAsync());
+                tasks.addAll(dependents);
+                context.runAll(tasks);
+            }
 
             if (config != null) {
                 Set<String> newOverridesMods = getNewOverridesMods();
@@ -273,8 +278,12 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
             context.run(new CurseCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
             return null;
         } catch (Throwable ex) {
-            if (this.updateTarget == null && !(ex instanceof ModpackCompletionException)) {
-                repository.removeInstanceFromDisk(instanceId);
+            if (newInstallationReserved && !(ex instanceof ModpackCompletionException)) {
+                try {
+                    repository.removeInstanceFromDisk(instanceId);
+                } catch (Throwable cleanupFailure) {
+                    ex.addSuppressed(cleanupFailure);
+                }
             }
             throw ex;
         }

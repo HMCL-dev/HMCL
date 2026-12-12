@@ -22,6 +22,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.FieldVisitor;
 import org.objectweb.asm.Opcodes;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
@@ -95,7 +96,7 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
     @Override
     public GameInstancePatch execute(TaskExecutionContext context) throws Exception {
         Path installerFile = Files.createTempFile("optifine-installer", ".jar");
-        try {
+        try (Closeable cleanup = () -> Files.deleteIfExists(installerFile)) {
             if (installer == null) {
                 DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
                 var task = new FileDownloadTask(
@@ -206,8 +207,6 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
 
             context.tryRun(new org.jackhuang.hmcl.download.game.GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
             return patch;
-        } finally {
-            Files.deleteIfExists(installerFile);
         }
     }
 

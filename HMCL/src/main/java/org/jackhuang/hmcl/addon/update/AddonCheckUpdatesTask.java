@@ -39,6 +39,7 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
         this.downloadProvider = downloadProvider;
         this.gameVersion = gameVersion;
         this.addons = List.copyOf(addons);
+        setSignificance(TaskSignificance.MODERATE);
     }
 
     /// Returns the stage for addon update checks.
@@ -63,6 +64,7 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
             if (context.isCancelled() || failure instanceof InterruptedException || failure instanceof CancellationException)
                 throw failure;
             // Other add-ons can still contribute updates after a failed check.
+            LOG.warning("Failed to check addon updates", failure);
         }
 
         List<AddonUpdate> commonUpdates = new ArrayList<>(), releaseUpdates = new ArrayList<>();

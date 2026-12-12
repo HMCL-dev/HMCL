@@ -679,6 +679,27 @@ public final class DefaultGameRepositoryDraftTest {
         }
     }
 
+    /// Releases the draft if cancellation arrives before the updater's child task starts.
+    @Test
+    public void testUpdateInstanceAsyncAbortsDraftWhenCancelledBeforeUpdaterTaskRuns(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id));
+
+        Task<?>[] ref = new Task<?>[1];
+        Task<?> update = createDependencyManager(repository).updateInstanceAsync(id, workingInstance -> {
+            Objects.requireNonNull(ref[0]).cancel();
+            return Task.completed(workingInstance.getManifest());
+        });
+        ref[0] = update;
+        assertFalse(update.test());
+        assertTrue(update.isCancelled());
+
+        try (DefaultGameRepositoryDraft ignored = repository.openDraft()) {
+            assertTrue(ignored.isOpen());
+        }
+    }
+
     /// Writes a minimal client JAR whose version can be detected after committing and refreshing.
     private static void writeVersionJar(Path jar, String version) throws IOException {
         try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(jar))) {

@@ -390,7 +390,8 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Maps the successful result to a child and runs it. The executor selects where `fn` runs.
     public <U extends @Nullable Object> Task<U> thenComposeAsync(@Nullable Executor executor, ExceptionalFunction<T, Task<U>, ?> fn) {
-        return composeAfterSuccess(executor, fn).setName(fn.toString());
+        Objects.requireNonNull(fn);
+        return composeAfterSuccess(executor, fn).setName(getCaller());
     }
 
     /// Runs the child selected by the callback and forwards its outcome.
@@ -417,6 +418,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Selects an optional child on the callback executor. A missing child yields `null`.
     public <U extends @Nullable Object> Task<@Nullable U> thenComposeOptionalAsync(@Nullable Executor executor, ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+        Objects.requireNonNull(fn);
         return new Task<@Nullable U>() {
             /// {@inheritDoc}
             @Override
@@ -424,7 +426,7 @@ public abstract class Task<T extends @Nullable Object> {
                 @Nullable Task<U> next = context.runAfter(Task.this, executor, fn);
                 return next == null ? null : context.delegateTo(next);
             }
-        }.setName(fn.toString()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
     }
 
     /// Observes this task's result or failure as in [#whenCompleteAsync(Executor, ExceptionalBiConsumer)].

@@ -114,17 +114,22 @@ public final class TaskListPane extends StackPane {
     public void setTask(@Nullable Task<?> rootTask) {
         if (this.rootTask == rootTask)
             return;
+        @Nullable TaskListener nextListener = rootTask == null ? null : createTaskListener();
+        if (rootTask != null)
+            rootTask.addTaskListener(nextListener);
         if (this.rootTask != null && listener != null)
             this.rootTask.removeTaskListener(listener);
         this.rootTask = rootTask;
-        listener = null;
+        listener = nextListener;
         stageNodes.clear();
         activeScopes.clear();
         listView.getItems().clear();
         progressNodePadding.set(DEFAULT_PROGRESS_NODE_PADDING);
-        if (rootTask == null)
-            return;
-        listener = new TaskListener() {
+    }
+
+    /// Creates a listener that forwards events for the currently attached root task.
+    private TaskListener createTaskListener() {
+        return new TaskListener() {
             /// Displayable tasks that can still receive progress from workers.
             private final Map<Task<?>, TaskRowUpdate> running = new ConcurrentHashMap<>();
 
@@ -249,7 +254,6 @@ public final class TaskListPane extends StackPane {
                 update(() -> stageNode(scope.stage()).addProgress(completedDelta, totalDelta));
             }
         };
-        rootTask.addTaskListener(listener);
     }
 
     private final class Cell extends ListCell<Node> {

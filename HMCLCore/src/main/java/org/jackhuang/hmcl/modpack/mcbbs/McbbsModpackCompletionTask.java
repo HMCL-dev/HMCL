@@ -177,14 +177,14 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
             manifest = remoteManifest.setFiles(newFiles);
             context.runAll(tasks);
 
-            JsonUtils.writeToJsonFile(configurationFile,
-                    new ModpackConfiguration<>(manifest, this.configuration.getType(), this.manifest.getName(), this.manifest.getVersion(),
-                            this.manifest.getFiles().stream()
-                                    .flatMap(file -> file instanceof McbbsModpackManifest.AddonFile
-                                            ? Stream.of((McbbsModpackManifest.AddonFile) file)
-                                            : Stream.empty())
-                                    .map(file -> new ModpackConfiguration.FileInformation(file.getPath(), file.getHash()))
-                                    .collect(Collectors.toList())));
+            configuration = new ModpackConfiguration<>(manifest, this.configuration.getType(), this.manifest.getName(), this.manifest.getVersion(),
+                    this.manifest.getFiles().stream()
+                            .flatMap(file -> file instanceof McbbsModpackManifest.AddonFile
+                                    ? Stream.of((McbbsModpackManifest.AddonFile) file)
+                                    : Stream.empty())
+                            .map(file -> new ModpackConfiguration.FileInformation(file.getPath(), file.getHash()))
+                            .collect(Collectors.toList()));
+            JsonUtils.writeToJsonFile(configurationFile, configuration);
         }
 
         AtomicBoolean allNameKnown = new AtomicBoolean(true);

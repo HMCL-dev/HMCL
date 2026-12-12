@@ -15,6 +15,7 @@ import org.jackhuang.hmcl.game.HMCLCacheRepository;
 import org.jackhuang.hmcl.setting.DownloadSource;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.util.RegionUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -264,6 +265,7 @@ public final class HMCLDownloadProvider extends DownloadProvider {
         public FallbackTask(Task<? extends T> task, Task<? extends T> fallback) {
             this.task = task;
             this.fallback = fallback;
+            setSignificance(TaskSignificance.MODERATE);
         }
 
         /// Tries the alternate source if the primary source fails.

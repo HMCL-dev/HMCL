@@ -4,11 +4,12 @@ package org.jackhuang.hmcl.modpack.mcbbs;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.GameBuilder;
+import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
 import org.jackhuang.hmcl.task.Task;
@@ -16,6 +17,7 @@ import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -121,24 +123,28 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
         dependents.add(new ModpackInstallTask<>(zipFile, run, Collections.singletonList("/overrides"), any -> true, config).withStage(InstallStages.MODPACK));
         instanceTask = new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, McbbsModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), repository.getLayout().getModpackConfigurationFile(instanceId));
         dependents.add(instanceTask.withStage(InstallStages.MODPACK));
-
-        try (GameBuilder builder = this.updateTarget == null
-                ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(this.updateTarget)) {
-            builder.enableIsolation();
-            for (McbbsModpackManifest.Addon addon : manifest.getAddons()) {
-                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                if (componentType != null)
-                    builder.component(componentType, addon.getVersion());
-            }
-            dependents.add(0, builder.buildAsync());
-        }
     }
 
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        boolean newInstallationReserved = false;
         try {
-            context.runAll(dependents);
+            try (DefaultGameBuilder builder = this.updateTarget == null
+                    ? dependencyManager.newGameBuilder(instanceId)
+                    : dependencyManager.newGameBuilder(this.updateTarget);
+                 Closeable cleanup = builder::abort) {
+                newInstallationReserved = this.updateTarget == null;
+                builder.enableIsolation();
+                for (McbbsModpackManifest.Addon addon : manifest.getAddons()) {
+                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                    if (componentType != null)
+                        builder.component(componentType, addon.getVersion());
+                }
+                List<Task<?>> tasks = new ArrayList<>(dependents.size() + 1);
+                tasks.add(builder.buildAsync());
+                tasks.addAll(dependents);
+                context.runAll(tasks);
+            }
 
             List<Task<?>> dependencies = new ArrayList<>(2);
             GameInstanceManifest instanceManifest = repository.getInstanceManifest(instanceId);
@@ -162,8 +168,13 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
             context.runAll(dependencies);
             return null;
         } catch (Throwable failure) {
-            if (this.updateTarget == null)
-                repository.removeInstanceFromDisk(instanceId);
+            if (newInstallationReserved && !(failure instanceof ModpackCompletionException)) {
+                try {
+                    repository.removeInstanceFromDisk(instanceId);
+                } catch (Throwable cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
             throw failure;
         }
     }

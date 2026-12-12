@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.task;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Objects;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BooleanSupplier;
@@ -26,8 +27,10 @@ final class FakeProgressTask<T extends @Nullable Object> extends Task<T> {
 
     /// Wraps the source with a progress estimate for the subsequent wait.
     FakeProgressTask(Task<T> source, BooleanSupplier done, double scale) {
-        this.source = source;
-        this.done = done;
+        if (!(scale > 0.0D && Double.isFinite(scale)))
+            throw new IllegalArgumentException("Invalid fake progress scale: " + scale);
+        this.source = Objects.requireNonNull(source);
+        this.done = Objects.requireNonNull(done);
         this.scale = scale;
     }
 

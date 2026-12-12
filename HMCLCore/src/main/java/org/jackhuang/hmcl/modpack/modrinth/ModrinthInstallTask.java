@@ -5,8 +5,8 @@ package org.jackhuang.hmcl.modpack.modrinth;
 import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
+import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.*;
@@ -19,6 +19,7 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -169,42 +170,46 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
                 dependents.add(downloadIconTask = new CacheFileTask(downloadProvider.getDownloadCandidates(iconUrl)));
             }
         }
-
-        try (GameBuilder builder = this.updateTarget == null
-                ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(this.updateTarget)) {
-            builder.enableIsolation();
-            builder.component(GameComponentType.GAME, manifest.getGameVersion());
-            for (Map.Entry<String, String> modLoader : manifest.getDependencies().entrySet()) {
-                switch (modLoader.getKey()) {
-                    case "minecraft":
-                        break;
-                    case "forge":
-                        builder.component(GameComponentType.FORGE, modLoader.getValue());
-                        break;
-                    case "neoforge":
-                    // https://github.com/HMCL-dev/HMCL/pull/5170
-                    case "neo-forge":
-                        builder.component(GameComponentType.NEO_FORGE, modLoader.getValue());
-                        break;
-                    case "fabric-loader":
-                        builder.component(GameComponentType.FABRIC, modLoader.getValue());
-                        break;
-                    case "quilt-loader":
-                        builder.component(GameComponentType.QUILT, modLoader.getValue());
-                        break;
-                    default:
-                        throw new IllegalStateException("Unsupported mod loader " + modLoader.getKey());
-                }
-            }
-            dependents.add(0, builder.buildAsync());
-        }
     }
 
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        boolean newInstallationReserved = false;
         try {
-            context.runAll(dependents);
+            try (DefaultGameBuilder builder = this.updateTarget == null
+                    ? dependencyManager.newGameBuilder(instanceId)
+                    : dependencyManager.newGameBuilder(this.updateTarget);
+                 Closeable cleanup = builder::abort) {
+                newInstallationReserved = this.updateTarget == null;
+                builder.enableIsolation();
+                builder.component(GameComponentType.GAME, manifest.getGameVersion());
+                for (Map.Entry<String, String> modLoader : manifest.getDependencies().entrySet()) {
+                    switch (modLoader.getKey()) {
+                        case "minecraft":
+                            break;
+                        case "forge":
+                            builder.component(GameComponentType.FORGE, modLoader.getValue());
+                            break;
+                        case "neoforge":
+                        // https://github.com/HMCL-dev/HMCL/pull/5170
+                        case "neo-forge":
+                            builder.component(GameComponentType.NEO_FORGE, modLoader.getValue());
+                            break;
+                        case "fabric-loader":
+                            builder.component(GameComponentType.FABRIC, modLoader.getValue());
+                            break;
+                        case "quilt-loader":
+                            builder.component(GameComponentType.QUILT, modLoader.getValue());
+                            break;
+                        default:
+                            throw new IllegalStateException("Unsupported mod loader " + modLoader.getKey());
+                    }
+                }
+                List<Task<?>> tasks = new ArrayList<>(dependents.size() + 1);
+                tasks.add(builder.buildAsync());
+                tasks.addAll(dependents);
+                context.runAll(tasks);
+            }
 
             if (config != null) {
                 // For update, remove mods not listed in new manifest
@@ -240,8 +245,12 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
             context.run(new ModrinthCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
             return null;
         } catch (Throwable ex) {
-            if (this.updateTarget == null && !(ex instanceof ModpackCompletionException)) {
-                repository.removeInstanceFromDisk(instanceId);
+            if (newInstallationReserved && !(ex instanceof ModpackCompletionException)) {
+                try {
+                    repository.removeInstanceFromDisk(instanceId);
+                } catch (Throwable cleanupFailure) {
+                    ex.addSuppressed(cleanupFailure);
+                }
             }
             throw ex;
         }

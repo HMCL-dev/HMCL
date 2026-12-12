@@ -1737,6 +1737,34 @@ final class TaskExecutionContextTest {
         }
     }
 
+    /// An inline decorated root retains its thread's interrupt status when its source fails after interruption.
+    @Test
+    void preservesInterruptStatusWhenDecoratedRootFailsInline() throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Task<@Nullable Void> decorated = Task.runAsync(worker, () -> {
+                Thread.currentThread().interrupt();
+                throw new InterruptedException("Interrupted source");
+            }).withStage(new TaskStage("decorated"));
+            boolean retained = Task.supplyAsync(worker, () -> {
+                assertFalse(decorated.test());
+                assertTrue(decorated.isCancelled());
+                return Thread.interrupted();
+            }).run();
+            assertTrue(retained);
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    /// Fake progress rejects non-positive or non-finite scales at construction time.
+    @ParameterizedTest
+    @ValueSource(doubles = {-1.0, 0.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY})
+    void rejectsInvalidFakeProgressScale(double scale) {
+        assertThrows(IllegalArgumentException.class,
+                () -> Task.completed(0).withFakeProgress(new TaskName.Simple("fake"), () -> true, scale));
+    }
+
     /// Creates a task exposing its context to a test body.
     private static <T extends @Nullable Object> Task<T> task(Body<T> body) {
         return task(null, body);

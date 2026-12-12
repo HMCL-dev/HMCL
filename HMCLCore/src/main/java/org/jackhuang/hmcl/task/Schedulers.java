@@ -60,7 +60,7 @@ public final class Schedulers {
     }
 
     /// Creates an unbounded service that starts a named virtual thread for each submission.
-    /// Returns `null` on runtimes older than Java 21.
+    /// Returns `null` on runtimes older than Java 21 or on 32-bit runtimes.
     public static @Nullable ExecutorService newVirtualThreadPerTaskExecutor(String name) {
         if (NEW_VIRTUAL_THREAD_PER_TASK_EXECUTOR == null) {
             return null;

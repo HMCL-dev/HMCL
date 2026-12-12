@@ -171,6 +171,19 @@ final class TaskDialogPaneTest {
         assertFalse(onFxThread(() -> DialogUtils.isShowing(pane)));
     }
 
+    /// Rejecting a child task leaves the dialog state clean for subsequent detachment.
+    @Test
+    void setTaskRejectsChildWithoutCorruptingState() throws Exception {
+        Task<?> child = Task.completed(1);
+        assertTrue(Task.allOf(child).test());
+        onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(null);
+            assertThrows(IllegalStateException.class, () -> dialog.setTask(child));
+            assertDoesNotThrow(() -> dialog.setTask(null));
+            return true;
+        });
+    }
+
     /// Activates the visible task-list button with the supplied accessibility label.
     private static void pressTaskAction(String label) {
         TaskListPage page = new TaskListPage();

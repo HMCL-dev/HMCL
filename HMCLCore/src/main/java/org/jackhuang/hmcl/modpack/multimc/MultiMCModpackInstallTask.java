@@ -360,6 +360,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
                 try (FileSystem mc = CompressingUtils.writable(getPrimaryJarFile()).build()) {
                     Path root = null;
                     for (Library file : files) {
+                        context.checkCancellation();
                         Path path;
                         if (file.isLocal()) {
                             if (modpackFs == null) modpackFs = openModpack();
@@ -380,12 +381,18 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
                 }
             }
 
+            context.checkCancellation();
             requireDraft().commit();
             return artifact;
         } catch (Throwable failure) {
             abortOpenDraft();
-            if (newInstallationReserved)
-                repository.removeInstanceFromDisk(instanceId);
+            if (newInstallationReserved) {
+                try {
+                    repository.removeInstanceFromDisk(instanceId);
+                } catch (Throwable cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
             throw failure;
         } finally {
             cleanupDownloadedJarmods();

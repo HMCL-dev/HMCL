@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.download.neoforge.NeoForgeInstallTask;
 import org.jackhuang.hmcl.download.optifine.OptiFineInstallTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -171,38 +172,37 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
     public <E extends Exception> Task<@Nullable Void> updateInstanceAsync(
             GameInstanceID instanceId,
             ExceptionalFunction<GameInstance, Task<GameInstanceManifest>, E> updater) {
-        return Task.composeAsync(() -> {
-            DefaultGameRepositoryDraft draft = repository.openDraft();
-            try {
-                GameInstance instance = draft.getBaseSnapshot().getInstance(instanceId);
-                return Objects.requireNonNull(updater.apply(instance), "Instance updater returned null")
-                        .thenComposeOptionalAsync(manifest -> {
-                            if (!instanceId.equals(manifest.id())) {
-                                throw new IllegalArgumentException(
-                                        "Instance updater changed id from " + instanceId + " to " + manifest.id());
-                            }
-                            GameInstanceManifest previous = instance.getResolvedManifest();
-                            GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
-                            draft.put(manifest);
-                            if (instanceId.equals(resolved.jar())
-                                    && (!instanceId.equals(previous.jar())
-                                    || !isSameClientDownload(previous.getDownloadInfo(), resolved.getDownloadInfo()))) {
-                                return new GameDownloadTask(this, resolved).thenAcceptAsync(
-                                        jar -> draft.putPrimaryJar(instanceId, jar));
-                            }
-                            return null;
-                        }).thenRunAsync(() -> {
-                            draft.commit();
-                        }).whenComplete((ignored, exception) -> {
-                            if (draft.isOpen()) {
-                                draft.abort();
-                            }
-                        });
-            } catch (Throwable exception) {
-                abortDraftAfterFailure(draft, exception);
-                throw exception;
+        return new Task<@Nullable Void>() {
+            /// Opens a draft, runs the manifest updater, stages any replaced client JAR, and commits.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                DefaultGameRepositoryDraft draft = repository.openDraft();
+                try {
+                    GameInstance instance = draft.getBaseSnapshot().getInstance(instanceId);
+                    GameInstanceManifest manifest = context.run(
+                            Objects.requireNonNull(updater.apply(instance), "Instance updater returned null"));
+                    if (!instanceId.equals(manifest.id())) {
+                        throw new IllegalArgumentException(
+                                "Instance updater changed id from " + instanceId + " to " + manifest.id());
+                    }
+                    GameInstanceManifest previous = instance.getResolvedManifest();
+                    GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
+                    draft.put(manifest);
+                    if (instanceId.equals(resolved.jar())
+                            && (!instanceId.equals(previous.jar())
+                            || !isSameClientDownload(previous.getDownloadInfo(), resolved.getDownloadInfo()))) {
+                        Path jar = context.run(new GameDownloadTask(DefaultDependencyManager.this, resolved));
+                        draft.putPrimaryJar(instanceId, jar);
+                    }
+                    context.checkCancellation();
+                    draft.commit();
+                    return null;
+                } catch (Throwable failure) {
+                    abortDraftAfterFailure(draft, failure);
+                    throw failure;
+                }
             }
-        });
+        }.setSignificance(TaskSignificance.MODERATE);
     }
 
     /// Compares client identity by checksum, falling back to URL and size when neither has one.

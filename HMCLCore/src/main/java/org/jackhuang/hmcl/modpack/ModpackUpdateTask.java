@@ -50,6 +50,10 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
+        if (context.isCancelled()) {
+            FileUtils.deleteDirectoryQuietly(backupFolder);
+            context.checkCancellation();
+        }
         try {
             context.run(updateTask);
             // Keep backup game version for further repair.

@@ -540,7 +540,7 @@ final class TaskExecution {
                     result = invokeBody();
                 } catch (Throwable failure) {
                     Throwable cause = Objects.requireNonNullElse(Lang.resolveException(failure), failure);
-                    if (!binding.isRoot())
+                    if (!binding.dispatch.isRoot())
                         Thread.interrupted();
                     if (cause instanceof InterruptedException) {
                         cause = new CancellationException(cause.getMessage()).initCause(cause);
