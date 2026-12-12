@@ -1092,7 +1092,7 @@ public abstract class Task<T> {
      * then the returned Task also does so.  Otherwise, the results, if
      * any, of the given Tasks are not reflected in the returned Task,
      * but may be obtained by inspecting them individually. If no Tasks
-     * are provided, returns a Task completed with the value {@code null}.
+     * are provided, returns a Task completed with an empty list.
      *
      * @param tasks the Tasks
      * @return a new Task that is completed when all of the given Tasks complete
@@ -1108,12 +1108,25 @@ public abstract class Task<T> {
      * then the returned Task also does so.  Otherwise, the results, if
      * any, of the given Tasks are not reflected in the returned Task,
      * but may be obtained by inspecting them individually. If no Tasks
-     * are provided, returns a Task completed with the value {@code null}.
+     * are provided, returns a Task completed with an empty list.
      *
      * @param tasks the Tasks
      * @return a new Task that is completed when all of the given Tasks complete
      */
     public static <T> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks) {
+        return allOf(tasks, true);
+    }
+
+    /**
+     * Returns a new Task that is completed when all of the given Tasks
+     * complete. If no Tasks are provided, returns a Task completed with
+     * an empty list.
+     *
+     * @param tasks the Tasks
+     * @param failOnError whether to fail the returned Task if some of the given tasks complete exceptionally
+     * @return a new Task that is completed when all of the given Tasks complete
+     */
+    public static <T> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks, boolean failOnError) {
         return new Task<>() {
             {
                 setSignificance(TaskSignificance.MINOR);
@@ -1121,12 +1134,18 @@ public abstract class Task<T> {
 
             @Override
             public void execute() {
+                if (!failOnError) setException(null);
                 setResult(tasks.stream().map(Task::getResult).collect(Collectors.toList()));
             }
 
             @Override
             public Collection<? extends Task<?>> getDependents() {
                 return tasks;
+            }
+
+            @Override
+            public boolean isRelyingOnDependents() {
+                return failOnError;
             }
         };
     }

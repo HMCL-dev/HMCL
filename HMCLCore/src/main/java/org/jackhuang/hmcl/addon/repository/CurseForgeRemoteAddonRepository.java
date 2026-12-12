@@ -9,13 +9,12 @@ import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.util.Immutable;
-import org.jackhuang.hmcl.util.MurmurHash2;
-import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -53,11 +52,16 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
         return request;
     }
 
-    public static boolean isAvailable() {
+    public static boolean hasApiKey() {
         return !API_KEY.isEmpty();
     }
 
     public CurseForgeRemoteAddonRepository() {
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return hasApiKey();
     }
 
     @Override
@@ -229,6 +233,61 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
             }
 
             return Optional.of(response.data().exactMatches().get(0).file().toVersion());
+        } finally {
+            SEMAPHORE.release();
+        }
+    }
+
+    /// Finds the remote CurseForge versions matching a set of local files.
+    @Override
+    public @Unmodifiable Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
+        SimpleMultimap<Long, Path, List<Path>> fingerprints = new SimpleMultimap<>(Lang.newHashMap(files.size()), ArrayList::new);
+        for (Path file : files) {
+            long hash;
+            try {
+                hash = calculateFingerprint(file);
+            } catch (IOException e) {
+                LOG.warning("Failed to calculate fingerprint for '%s', will skip".formatted(file), e);
+                continue;
+            }
+            if (hash != 811513880) { // Workaround for https://github.com/HMCL-dev/HMCL/issues/4597
+                fingerprints.put(hash, file);
+            }
+        }
+
+        if (fingerprints.isEmpty()) return Map.of();
+
+        SEMAPHORE.acquireUninterruptibly();
+        try {
+            List<Long> fingerprintList = new ArrayList<>(fingerprints.keys());
+            Map<Path, RemoteAddon.Version> result = Lang.newHashMap(fingerprintList.size());
+
+            int index = 0;
+            while (index < fingerprintList.size()) {
+                var list = fingerprintList.subList(index, index = Math.min(index + 400, fingerprintList.size()));
+                Response<FingerprintMatchesResult> response = withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
+                        .json(mapOf(pair("fingerprints", list)))
+                        .retry(DEFAULT_RETRY_COUNT)
+                        .getJson(Response.typeOf(FingerprintMatchesResult.class));
+                FingerprintMatchesResult data = response.data();
+
+                if (data == null || data.exactMatches() == null || data.exactMatches().isEmpty()) {
+                    continue;
+                }
+
+                for (FingerprintMatch fingerprintMatch : data.exactMatches()) {
+                    CurseAddon.LatestFile latestFile = fingerprintMatch.file();
+                    if (latestFile != null) {
+                        try {
+                            var version = latestFile.toVersion();
+                            fingerprints.get(latestFile.fileFingerprint()).forEach(p -> result.putIfAbsent(p, version));
+                        } catch (IllegalStateException ignored) {
+                        }
+                    }
+                }
+            }
+
+            return Collections.unmodifiableMap(result);
         } finally {
             SEMAPHORE.release();
         }

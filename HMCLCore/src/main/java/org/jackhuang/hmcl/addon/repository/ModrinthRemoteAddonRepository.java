@@ -10,10 +10,7 @@ import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.util.DigestUtils;
-import org.jackhuang.hmcl.util.Immutable;
-import org.jackhuang.hmcl.util.PriorityComparator;
-import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.HttpRequest;
@@ -111,6 +108,11 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
     private static final String BASE = "https://modrinth.com";
 
     private ModrinthRemoteAddonRepository() {
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return true;
     }
 
     @Override
@@ -216,6 +218,75 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
             }
         } catch (NoSuchFileException e) {
             return Optional.empty();
+        } finally {
+            SEMAPHORE.release();
+        }
+    }
+
+    @Override
+    public @Unmodifiable Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
+        SimpleMultimap<String, Path, List<Path>> hashes = new SimpleMultimap<>(Lang.newHashMap(files.size()), ArrayList::new);
+        for (Path file : files) {
+            String sha1;
+            try {
+                sha1 = DigestUtils.digestToString("SHA-1", file);
+            } catch (IOException e) {
+                LOG.warning("Failed to calculate SHA-1 for '%s', will skip".formatted(file), e);
+                continue;
+            }
+            hashes.put(sha1.toLowerCase(Locale.ROOT), file);
+        }
+
+        Map<String, RemoteAddon.Version> hashToVersions = getRemoteVersionsBySHA1(hashes.keys());
+        Map<Path, RemoteAddon.Version> result = Lang.newHashMap(hashToVersions.size());
+        for (Map.Entry<String, RemoteAddon.Version> entry : hashToVersions.entrySet()) {
+            String s = entry.getKey().toLowerCase(Locale.ROOT);
+            RemoteAddon.Version version = entry.getValue();
+            hashes.get(s).forEach(p -> result.put(p, version));
+        }
+
+        return result.isEmpty() ? Map.of() : Collections.unmodifiableMap(result);
+    }
+
+    /// Looks up Modrinth versions by a set of file SHA-1 hash.
+    ///
+    /// @param sha1Collection the SHA-1 digests of the files
+    /// @return the matching remote versions
+    /// @throws IOException if the Modrinth request fails
+    public @Unmodifiable Map<String, RemoteAddon.Version> getRemoteVersionsBySHA1(Collection<String> sha1Collection) throws IOException {
+        if (sha1Collection.isEmpty()) return Map.of();
+
+        SEMAPHORE.acquireUninterruptibly();
+        try {
+            List<String> sha1List = new ArrayList<>(new LinkedHashSet<>(sha1Collection));
+            Map<String, ProjectVersion> projectVersions = Lang.newHashMap(sha1List.size());
+
+            int index = 0;
+            while (index < sha1List.size()) {
+                var list = sha1List.subList(index, index = Math.min(index + 400, sha1List.size()));
+                projectVersions.putAll(HttpRequest.POST(PREFIX + "/v2/version_files")
+                        .json(mapOf(pair("algorithm", "sha1"), pair("hashes", list)))
+                        .retry(3)
+                        .getJson(new TypeToken<>() {
+                        }));
+            }
+
+            if (projectVersions.isEmpty()) {
+                return Map.of();
+            }
+
+            Map<String, RemoteAddon.Version> result = Lang.newHashMap(projectVersions.size());
+            for (Map.Entry<String, ProjectVersion> entry : projectVersions.entrySet()) {
+                String s = entry.getKey();
+                ProjectVersion projectVersion = entry.getValue();
+                if (projectVersion != null) {
+                    try {
+                        projectVersion.toVersion().ifPresent(v -> result.put(s, v));
+                    } catch (IllegalStateException ignored) {
+                    }
+                }
+            }
+            return Collections.unmodifiableMap(result);
         } finally {
             SEMAPHORE.release();
         }
