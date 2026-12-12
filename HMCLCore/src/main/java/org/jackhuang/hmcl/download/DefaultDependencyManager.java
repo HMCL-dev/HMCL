@@ -146,6 +146,9 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
     static void abortDraftAfterFailure(
             DefaultGameRepositoryDraft draft,
             Throwable failure) {
+        if (!draft.isOpen()) {
+            return;
+        }
         try {
             draft.abort();
         } catch (IOException cleanupFailure) {

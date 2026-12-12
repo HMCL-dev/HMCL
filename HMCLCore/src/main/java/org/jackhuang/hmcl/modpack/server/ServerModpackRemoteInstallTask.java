@@ -78,6 +78,9 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
         this.updateTarget = updateTarget;
         this.dependency = dependencyManager;
         this.repository = dependencyManager.getGameRepository();
+        if (this.updateTarget != null) {
+            dependencyManager.validateGameInstance(this.updateTarget);
+        }
         this.manifest = manifest;
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);

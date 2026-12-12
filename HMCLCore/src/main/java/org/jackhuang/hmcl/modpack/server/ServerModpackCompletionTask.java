@@ -163,13 +163,6 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             }
         }
 
-        // If old modpack have this entry, and new modpack deleted it. Delete this file.
-        for (ModpackConfiguration.FileInformation file : manifest.getManifest().getFiles()) {
-            Path actualPath = rootPath.resolve(file.getPath());
-            if (Files.exists(actualPath) && !remoteFiles.contains(file.getPath()))
-                Files.deleteIfExists(actualPath);
-        }
-
         int downloadCount = dependencies.size();
         if (downloadCount > 0)
             context.addStageItems(downloadCount);
@@ -182,15 +175,28 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
                         builder.component(componentType, addon.getVersion());
                 }
                 dependencies.add(0, builder.buildAsync());
+                deleteRemovedFiles(context, rootPath, remoteFiles);
                 context.runAll(dependencies);
             }
         } else {
+            deleteRemovedFiles(context, rootPath, remoteFiles);
             context.runAll(dependencies);
         }
 
         Files.createDirectories(configurationFile.getParent());
         JsonUtils.writeToJsonFile(configurationFile, new ModpackConfiguration<>(remoteManifest, this.manifest.getType(), this.manifest.getName(), this.manifest.getVersion(), remoteManifest.getFiles()));
         return null;
+    }
+
+    /// Removes files tracked by the previous manifest that are absent from the remote manifest.
+    private void deleteRemovedFiles(TaskExecutionContext context, Path rootPath, Set<String> remoteFiles) throws IOException {
+        context.checkCancellation();
+        // If old modpack have this entry, and new modpack deleted it. Delete this file.
+        for (ModpackConfiguration.FileInformation file : Objects.requireNonNull(manifest).getManifest().getFiles()) {
+            Path actualPath = rootPath.resolve(file.getPath());
+            if (Files.exists(actualPath) && !remoteFiles.contains(file.getPath()))
+                Files.deleteIfExists(actualPath);
+        }
     }
 
     /// Returns the digest algorithm of `hash` based on its length: SHA-512, SHA-256 or SHA-1.

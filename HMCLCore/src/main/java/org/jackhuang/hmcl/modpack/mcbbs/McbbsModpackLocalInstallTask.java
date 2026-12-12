@@ -103,6 +103,9 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
         this.instanceId = instanceId;
         this.updateTarget = updateTarget;
         this.repository = dependencyManager.getGameRepository();
+        if (this.updateTarget != null) {
+            dependencyManager.validateGameInstance(this.updateTarget);
+        }
         Path run = repository.getLayout().getInstanceRoot(instanceId);
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);

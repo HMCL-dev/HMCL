@@ -161,7 +161,7 @@ public final class LauncherHelper {
         context.launchManifest = LaunchManifestNormalizer.repairForLaunch(gameInstance.getResolvedManifest());
 
         Task<?> task = checkGameState(gameInstance, setting, context.launchManifest)
-                .thenComposeOptionalAsync(java -> {
+                .thenComposeAsync(java -> {
                     context.javaRuntime = Objects.requireNonNull(java);
                     context.javaExecutable = java.getBinary();
                     if (java.getPlatform().os() == OperatingSystem.WINDOWS
@@ -176,7 +176,7 @@ public final class LauncherHelper {
 
                     context.launchManifest = NativePatcher.patchNative(gameInstance, context.launchManifest, java, setting, javaArguments);
                     if (setting.getInheritable(GameSettings::notCheckGameProperty))
-                        return null;
+                        return Task.allOf().withStage(DEPENDENCIES_STAGE);
                     return Task.allOf(
                             dependencyManager.checkGameCompletionAsync(gameInstance, context.launchManifest, integrityCheck),
                             Task.composeOptionalAsync(() -> {
@@ -219,8 +219,8 @@ public final class LauncherHelper {
                                     return null;
                                 }
                             })
-                    );
-                }).withStage(DEPENDENCIES_STAGE)
+                    ).withStage(DEPENDENCIES_STAGE);
+                })
                 .thenComposeAsync(() -> new GameVerificationFixTask(gameInstance, gameInstance.getVersion(), context.launchManifest))
                 .thenComposeAsync(() -> {
                     if (setting.getInheritable(GameSettings::allowAutoAgentProperty)
