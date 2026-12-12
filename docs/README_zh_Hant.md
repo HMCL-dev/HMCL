@@ -60,7 +60,7 @@ HMCL 是一個由社群驅動的開源專案，歡迎任何人參與貢獻程式
 
 ## 貢獻者
 
-自 2015 年以來，HMCL 已經有超過 140 位貢獻者參與其中，感謝他們的辛勤付出！
+自 2015 年以來，HMCL 已經有 <a href="https://github.com/HMCL-dev/HMCL/graphs/contributors"><picture><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=f6f8fa"><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=21262d"><img src="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=6e7781" height="20" align="absmiddle" alt="超過 150"></picture></a> 位貢獻者參與其中，感謝他們的辛勤付出！
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 
