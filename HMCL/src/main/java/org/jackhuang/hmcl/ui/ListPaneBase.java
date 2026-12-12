@@ -117,6 +117,12 @@ public abstract class ListPaneBase<T> extends StackPane {
             }
         }
 
+        /// Rounds the row height to whole screen pixels, so row separators look the same at fractional display scales.
+        @Override
+        protected double computePrefHeight(double width) {
+            return snapSizeY(super.computePrefHeight(width));
+        }
+
         /// Updates the row for the current item, or releases item-specific bindings when cleared.
         /// The cell has already received its new item. The same cell may be reused after clearing.
         protected abstract void updateListItem(@Nullable T item);

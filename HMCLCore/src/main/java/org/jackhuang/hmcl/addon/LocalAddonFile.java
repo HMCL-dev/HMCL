@@ -61,8 +61,7 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
         if (currentVersion.isEmpty()) return null;
         var current = currentVersion.orElseThrow();
 
-        var stream = repo.getRemoteVersionsById(downloadProvider, currentVersion.get().projectId())
-                .filter(version -> version.gameVersions().contains(gameVersion));
+        var stream = repo.getRemoteVersionsById(downloadProvider, current.projectId(), gameVersion);
         if (current.gameVersions().contains(gameVersion)) // Otherwise it means we are upgrading from another game version
             stream = stream.filter(version -> version.datePublished().isAfter(current.datePublished()));
         for (var p : restrictions.restrictions())
