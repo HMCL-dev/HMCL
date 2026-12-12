@@ -61,7 +61,7 @@ HMCL 乃社群共驅之開源項目，迎諸君獻碼或建言。
 
 ## 貢獻者
 
-自乙未年（2015）始，凡 <a href="https://github.com/HMCL-dev/HMCL/graphs/contributors"><picture><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=f6f8fa"><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=21262d"><img src="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=6e7781" height="28" alt="百五十餘"></picture></a> 人參與 HMCL，謝其勤勞！
+自乙未年（2015）始，凡 <a href="https://github.com/HMCL-dev/HMCL/graphs/contributors"><picture><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=f6f8fa"><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=21262d"><img src="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=6e7781" height="24" alt="百五十餘"></picture></a> 人參與 HMCL，謝其勤勞！
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 
