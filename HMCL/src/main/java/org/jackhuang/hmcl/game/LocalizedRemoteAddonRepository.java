@@ -140,6 +140,11 @@ public abstract class LocalizedRemoteAddonRepository implements RemoteAddonRepos
     }
 
     @Override
+    public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id, String gameVersion) throws IOException {
+        return getBackedRemoteModRepository().getRemoteVersionsById(downloadProvider, id, gameVersion);
+    }
+
+    @Override
     public String getAddonChangelog(DownloadProvider downloadProvider, String addonId, String versionId) throws IOException {
         return getBackedRemoteModRepository().getAddonChangelog(downloadProvider, addonId, versionId);
     }
