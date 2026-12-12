@@ -67,6 +67,7 @@ import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -84,6 +85,7 @@ import static org.jackhuang.hmcl.util.Pair.pair;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Displays and manages the local mods of the selected game instance.
 public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> implements PageAware {
     /// Switches between toolbar modes.
     private final TransitionPane toolbarPane = new TransitionPane();
@@ -108,6 +110,10 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
     private final ReentrantLock lock = new ReentrantLock();
     private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
+
+    /// Pauses or resumes update checks for the selected mods.
+    private final JFXButton pinSelected = createToolbarButton(i18n("mods.pin"), SVG.PAUSE, () ->
+            setPinned(getListView().getSelectionModel().getSelectedItems(), !allSelectedPinned()));
 
     private ModManager modManager;
     private @Nullable HMCLGameInstance gameInstance;
@@ -209,6 +215,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             ListChangeListener<Object> listener = change -> {
                 selectAll.setDisable(!listView.getItems().isEmpty()
                         && listView.getSelectionModel().getSelectedItems().size() == listView.getItems().size());
+                updatePinSelectedButton();
             };
 
             listView.getSelectionModel().getSelectedItems().addListener(listener);
@@ -224,6 +231,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                             setSelectedEnabled(listView.getSelectionModel().getSelectedItems(), true)),
                     createToolbarButton(i18n("mods.disable"), SVG.CLOSE, () ->
                             setSelectedEnabled(listView.getSelectionModel().getSelectedItems(), false)),
+                    pinSelected,
                     createToolbarButton(i18n("addon.check_update.button"), SVG.UPDATE, () ->
                             checkUpdates(
                                     listView.getSelectionModel().getSelectedItems().stream()
@@ -310,6 +318,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         loadMods(gameInstance.getModManager());
     }
 
+    /// Reloads the manager's files and saved pin states for the current request.
     private void loadMods(ModManager modManager) {
         long requestId = ++modLoadRequestId;
 
@@ -324,7 +333,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             lock.lock();
             try {
                 modManager.refresh();
-                return modManager.getLocalFiles().stream().map(ModInfoObject::new).toList();
+                return modManager.getLocalFiles().stream()
+                        .map(file -> new ModInfoObject(file, modManager.isPinned(file.getFile())))
+                        .toList();
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             } finally {
@@ -428,9 +439,48 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         }
     }
 
+    /// Persists the pin state of the given mods before updating the list and toolbar.
+    private void setPinned(Collection<ModInfoObject> items, boolean pinned) {
+        @Nullable ModManager manager = modManager;
+        // Rows can outlive their instance while the list reloads.
+        if (manager == null || gameInstance == null || isLoading()) {
+            return;
+        }
+
+        try {
+            manager.setPinned(items.stream()
+                    .map(item -> item.getModInfo().getFile())
+                    .toList(), pinned);
+        } catch (IOException e) {
+            LOG.warning("Unable to save pinned mods", e);
+            Controllers.dialog(i18n("message.failed") + "\n" + e,
+                    i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+            return;
+        }
+
+        for (ModInfoObject item : items) {
+            item.setPinned(pinned);
+        }
+        updatePinSelectedButton();
+    }
+
+    /// Returns whether the selection is nonempty and every selected mod is pinned.
+    private boolean allSelectedPinned() {
+        ObservableList<ModInfoObject> selected = getListView().getSelectionModel().getSelectedItems();
+        return !selected.isEmpty() && selected.stream().allMatch(ModInfoObject::isPinned);
+    }
+
+    /// Updates the batch action to reflect the selected mods' pin states.
+    private void updatePinSelectedButton() {
+        boolean allPinned = allSelectedPinned();
+        pinSelected.setText(i18n(allPinned ? "mods.unpin" : "mods.pin"));
+        pinSelected.setGraphic((allPinned ? SVG.PAUSE_FILL : SVG.PAUSE).createIcon(20));
+    }
+
     /// Checks the supplied mods for updates and opens the results for the current instance.
     /// The target directory is retained even if this page switches instances during the check.
     /// Does nothing while the list is loading or no instance is selected.
+    /// Pinned mods are skipped.
     ///
     /// @param mods the mods to check
     public void checkUpdates(Collection<LocalModFile> mods) {
@@ -440,12 +490,21 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             return;
         }
 
-        Path modDirectory = gameInstance.getModManager().getDirectory();
+        ModManager manager = gameInstance.getModManager();
+        @Unmodifiable List<LocalModFile> targets = mods.stream()
+                .filter(mod -> !manager.isPinned(mod.getFile()))
+                .toList();
+        if (targets.isEmpty()) {
+            Controllers.dialog(i18n("mods.pin.nothing"));
+            return;
+        }
+
+        Path modDirectory = manager.getDirectory();
         Runnable action = () -> Controllers.taskDialog(Task
                         .composeAsync(() -> {
                             GameVersionNumber version = gameInstance.getVersion();
                             if (version != GameVersionNumber.unknown()) {
-                                return new AddonCheckUpdatesTask(DownloadProviders.getDownloadProvider(), version.toString(), mods);
+                                return new AddonCheckUpdatesTask(DownloadProviders.getDownloadProvider(), version.toString(), targets);
                             } else {
                                 LOG.warning("Failed to check for updates, due to unable to get instance game version");
                                 return null;
@@ -545,22 +604,43 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         }
     }
 
+    /// Holds a local mod and its observable state for the list.
     public static final class ModInfoObject {
         private final LocalModFile localModFile;
         /// Matching project metadata, or null if the local mod cannot be identified.
         private final @Nullable ModProjectInfo projectInfo;
 
+        /// Whether this mod is pinned to its current version.
+        private final SimpleBooleanProperty pinned;
+
         private final ItemPropertyAsyncCache<Image, ModInfoObject> iconCache;
 
-        ModInfoObject(LocalModFile localModFile) {
+        /// Creates a list item with the mod's saved pin state.
+        ModInfoObject(LocalModFile localModFile, boolean pinned) {
             this.localModFile = localModFile;
             this.projectInfo = AddonProjectInfoRegistry.MOD.getInfo(localModFile.getId(), localModFile.getName());
+            this.pinned = new SimpleBooleanProperty(this, "pinned", pinned);
 
             this.iconCache = new ItemPropertyAsyncCache.Soft<>(this, this::loadIcon, this::getDefaultIcon);
         }
 
         public LocalModFile getModInfo() {
             return localModFile;
+        }
+
+        /// Whether the update check skips this mod.
+        public boolean isPinned() {
+            return pinned.get();
+        }
+
+        /// The pin state, which the list cells observe.
+        public ReadOnlyBooleanProperty pinnedProperty() {
+            return pinned;
+        }
+
+        /// Records the pin state once it was written to disk.
+        private void setPinned(boolean pinned) {
+            this.pinned.set(pinned);
         }
 
         /// Returns matching project metadata, or null if no project was found.
@@ -721,16 +801,23 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     private static final Lazy<PopupMenu> menu = new Lazy<>(PopupMenu::new);
     private static final Lazy<JFXPopup> popup = new Lazy<>(() -> new JFXPopup(menu.get()));
 
+    /// Displays a mod's details and file actions in a reusable list row.
     private static final class ModCell extends ItemCell<ModInfoObject> {
         private static final PseudoClass WARNING = PseudoClass.getPseudoClass("warning");
         /// Marks disabled mod rows so CSS can style their inactive appearance.
         private static final PseudoClass INACTIVE = PseudoClass.getPseudoClass("inactive");
+        /// Highlights [#pauseButton] when the mod skips update checks.
+        private static final PseudoClass PINNED = PseudoClass.getPseudoClass("pinned");
 
         private final ModListPage page;
 
         private final ImageContainer imageContainer = new ImageContainer(32);
         private final TwoLineListItem content = new TwoLineListItem();
         private final JFXButton restoreButton = FXUtils.newToggleButton4(SVG.RESTORE);
+        /// Toggles update checks for the mod shown in this row.
+        private final JFXButton pauseButton = FXUtils.newToggleButton4(SVG.PAUSE);
+        /// Tooltip of [#pauseButton].
+        private final Tooltip pauseTooltip = new Tooltip(i18n("mods.pin"));
         private final JFXButton revealButton = FXUtils.newToggleButton4(SVG.FOLDER);
         private final JFXButton infoButton = FXUtils.newToggleButton4(SVG.INFO);
         private final JFXSwitch activeSwitch = new JFXSwitch();
@@ -745,7 +832,22 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         private final WeakInvalidationListener weakActiveListener = new WeakInvalidationListener(activeListener);
         private @Nullable ReadOnlyBooleanProperty observedActiveProperty;
 
+        /// Updates the pause button when the current mod's pin state changes.
+        private final InvalidationListener pinnedListener = obs -> {
+            @Nullable ModInfoObject item = getItem();
+            if (item != null) {
+                applyPinState(item.isPinned());
+            }
+        };
+        /// Allows a mod's property to observe this cell without retaining it.
+        private final WeakInvalidationListener weakPinnedListener = new WeakInvalidationListener(pinnedListener);
+        /// Pin property of the current mod, or null when no mod is displayed.
+        private @Nullable ReadOnlyBooleanProperty observedPinnedProperty;
+
         private Tooltip warningTooltip;
+
+        /// Whether the update checks of this row are disabled.
+        private boolean updatesDisabled;
 
         /// Creates a selectable mod row with file actions for the supplied page.
         ModCell(ListView<ModInfoObject> listView, ModListPage page) {
@@ -763,6 +865,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             imageContainer.setImage(GameInstanceIconType.COMMAND.getIcon());
 
+            pauseButton.getStyleClass().add("pause-button");
+            FXUtils.installFastTooltip(pauseButton, pauseTooltip);
+            pauseButton.managedProperty().bind(pauseButton.visibleProperty());
+            hoverProperty().addListener(obs -> refreshPauseButton());
+            refreshPauseButton();
             FXUtils.installFastTooltip(restoreButton, i18n("mods.restore"));
             FXUtils.installFastTooltip(revealButton, i18n("reveal.in_file_manager"));
 
@@ -771,7 +878,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             HBox actions = new HBox();
             actions.setAlignment(Pos.CENTER);
-            actions.getChildren().setAll(restoreButton, revealButton, infoButton, activeSwitch);
+            actions.getChildren().setAll(restoreButton, pauseButton, revealButton, infoButton, activeSwitch);
 
             activeSwitch.setSize(20);
             activeSwitch.setMinSize(30, 30);
@@ -785,12 +892,16 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             setContent(container);
         }
 
-        /// Updates mod details, active state, warnings, and tags while retaining reusable tag labels.
+        /// Displays mod details and observes the active and pin states for the current item.
         @Override
         protected void updateListItem(@Nullable ModInfoObject dataItem) {
             if (observedActiveProperty != null) {
                 observedActiveProperty.removeListener(weakActiveListener);
                 observedActiveProperty = null;
+            }
+            if (observedPinnedProperty != null) {
+                observedPinnedProperty.removeListener(weakPinnedListener);
+                observedPinnedProperty = null;
             }
 
             pseudoClassStateChanged(WARNING, false);
@@ -801,6 +912,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             if (dataItem == null) {
                 pseudoClassStateChanged(INACTIVE, false);
+                pauseButton.setOnAction(null);
+                applyPinState(false);
                 return;
             }
 
@@ -875,6 +988,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             revealButton.setOnAction(e -> FXUtils.showFileInExplorer(modInfo.getFile()));
             infoButton.setOnAction(e -> page.showModInfo(dataItem));
 
+            pauseButton.setDisable(modInfo.isOld());
+            (observedPinnedProperty = dataItem.pinnedProperty()).addListener(weakPinnedListener);
+            applyPinState(dataItem.isPinned());
+            pauseButton.setOnAction(e -> page.setPinned(List.of(dataItem), !dataItem.isPinned()));
+
             if (!warning.isEmpty()) {
                 pseudoClassStateChanged(WARNING, true);
 
@@ -890,6 +1008,20 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         private void updateActiveState(boolean active) {
             pseudoClassStateChanged(INACTIVE, !active);
             activeSwitch.setSelected(active);
+        }
+
+        /// Mirrors the mod's pin state on [#pauseButton].
+        private void applyPinState(boolean pinned) {
+            updatesDisabled = pinned;
+            pauseButton.setGraphic((pinned ? SVG.PAUSE_FILL : SVG.PAUSE).createIcon());
+            pauseButton.pseudoClassStateChanged(PINNED, pinned);
+            pauseTooltip.setText(i18n(pinned ? "mods.unpin" : "mods.pin"));
+            refreshPauseButton();
+        }
+
+        /// Shows [#pauseButton] on nonempty rows that are hovered or pinned.
+        private void refreshPauseButton() {
+            pauseButton.setVisible(!isEmpty() && getItem() != null && (isHover() || updatesDisabled));
         }
     }
 }
