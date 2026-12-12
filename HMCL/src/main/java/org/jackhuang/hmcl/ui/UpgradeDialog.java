@@ -62,18 +62,14 @@ public final class UpgradeDialog extends JFXDialogLayout {
                          ? IOUtils.wrapFromGZip(response) : response, UTF_8);
                  var parser = new StreamParser(Parser.htmlParser()).parse(reader, connection.getURL().toExternalForm())) {
                 start = parser.selectNext(selector);
-                var siblings = Selector.evaluatorOf(selector + " ~ *");
-                for (Element element = start; element != null; element = parser.selectNext(siblings)) {
-                    Element next = element.nextElementSibling();
-                    if (next == null)
-                        break;
-                    if (!next.nameIs("h1"))
-                        continue;
-
-                    String version = next.attr("data-version");
-                    if (StringUtils.isBlank(version) || currentVersion.compareTo(version) >= 0) {
-                        end = next;
-                        break;
+                if (start != null) {
+                    var headings = Selector.evaluatorOf(selector + " ~ h1");
+                    for (Element next = parser.selectNext(headings); next != null; next = parser.selectNext(headings)) {
+                        String version = next.attr("data-version");
+                        if (StringUtils.isBlank(version) || currentVersion.compareTo(version) >= 0) {
+                            end = next;
+                            break;
+                        }
                     }
                 }
             }
