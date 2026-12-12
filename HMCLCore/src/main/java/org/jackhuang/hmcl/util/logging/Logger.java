@@ -143,6 +143,7 @@ public final class Logger {
 
         String caller = CLASS_NAME + ".onExit";
 
+        int logRetention = this.logRetention;
         if (logRetention > 0 && logFile != null) {
             var list = findRecentLogFiles(Integer.MAX_VALUE);
             if (list.size() > logRetention) {
