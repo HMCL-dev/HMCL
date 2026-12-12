@@ -10,6 +10,7 @@ import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -21,11 +22,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -305,6 +308,39 @@ public final class DefaultGameRepositoryDraftTest {
 
         assertFalse(repository.hasInstance(id));
         assertFalse(Files.exists(root));
+        assertEquals(List.of("instance_removed"), repository.trashedNames);
+    }
+
+    /// Adds a suffix when `<name>_removed` already exists, instead of skipping the trash.
+    @Test
+    public void testRemoveInstanceAvoidsExistingRemovedDirectory(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id));
+        Path existing = Files.createDirectories(repository.getLayout().getInstanceRoot(id).resolveSibling("instance_removed"));
+
+        assertTrue(repository.removeInstanceFromDisk(id));
+
+        assertEquals(List.of("instance_removed_1"), repository.trashedNames);
+        assertTrue(Files.isDirectory(existing));
+    }
+
+    /// Deletes the removed root outside the instance directory when it cannot be trashed.
+    @Test
+    public void testRemoveInstanceDeletesRootWhenTrashFails(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory);
+        repository.trashSucceeds = false;
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id));
+        Path root = repository.getLayout().getInstanceRoot(id);
+
+        assertTrue(repository.removeInstanceFromDisk(id));
+
+        assertEquals(List.of("instance_removed"), repository.trashedNames);
+        assertFalse(Files.exists(root));
+        assertFalse(Files.exists(root.resolveSibling("instance_removed")));
+        repository.refresh();
+        assertFalse(repository.hasInstance(id));
     }
 
     /// Restores modified manifests and releases exclusivity when publication fails after replacement.
@@ -699,6 +735,12 @@ public final class DefaultGameRepositoryDraftTest {
     @NotNullByDefault
     private static class TestRepository extends DefaultGameRepository {
 
+        /// Names of the directories passed to [#moveToTrash(Path)].
+        private final List<String> trashedNames = new ArrayList<>();
+
+        /// Whether [#moveToTrash(Path)] succeeds.
+        private boolean trashSucceeds = true;
+
         /// Creates a test repository rooted at `baseDirectory`.
         ///
         /// @param baseDirectory the repository base directory
@@ -720,6 +762,21 @@ public final class DefaultGameRepositoryDraftTest {
                 GameInstanceManifest manifest,
                 @Nullable Path manifestFile) {
             return new TestGameInstance(snapshot, id, manifest, manifestFile);
+        }
+
+        /// Records the directory and deletes it instead of using the system trash.
+        @Override
+        protected boolean moveToTrash(Path directory) {
+            trashedNames.add(directory.getFileName().toString());
+            if (!trashSucceeds) {
+                return false;
+            }
+            try {
+                FileUtils.deleteDirectory(directory);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            return true;
         }
     }
 
