@@ -8,7 +8,6 @@ import com.jfoenix.controls.JFXSpinner;
 import javafx.geometry.Insets;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
-
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.task.Schedulers;
@@ -17,12 +16,17 @@ import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.JFXHyperlink;
 import org.jackhuang.hmcl.upgrade.RemoteVersion;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
-import org.jsoup.Jsoup;
-import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
+import org.jsoup.parser.Parser;
+import org.jsoup.parser.StreamParser;
+import org.jsoup.select.Selector;
 
+import java.io.InputStreamReader;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.jackhuang.hmcl.Metadata.CHANGELOG_URL;
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
@@ -45,31 +49,50 @@ public final class UpgradeDialog extends JFXDialogLayout {
                 // Downgrade update, no need to display changelog
                 return null;
 
-            Document document = Jsoup.parse(WebURL.toURL(url), 30 * 1000);
-            Node node = document.selectFirst("h1[data-version=\"%s\"]".formatted(targetVersion));
+            String selector = "h1[data-version=\"%s\"]".formatted(targetVersion);
+            Element start;
+            Element end = null;
+            var connection = WebURL.toURL(url).openConnection();
+            connection.setConnectTimeout(30 * 1000);
+            connection.setReadTimeout(30 * 1000);
+            connection.setRequestProperty("Accept-Encoding", "gzip");
+            connection.setRequestProperty("Connection", "close");
+            try (var response = connection.getInputStream();
+                 var reader = new InputStreamReader("gzip".equalsIgnoreCase(connection.getContentEncoding())
+                         ? IOUtils.wrapFromGZip(response) : response, UTF_8);
+                 var parser = new StreamParser(Parser.htmlParser()).parse(reader, connection.getURL().toExternalForm())) {
+                start = parser.selectNext(selector);
+                var siblings = Selector.evaluatorOf(selector + " ~ *");
+                for (Element element = start; element != null; element = parser.selectNext(siblings)) {
+                    Element next = element.nextElementSibling();
+                    if (next == null)
+                        break;
+                    if (!next.nameIs("h1"))
+                        continue;
+
+                    String version = next.attr("data-version");
+                    if (StringUtils.isBlank(version) || currentVersion.compareTo(version) >= 0) {
+                        end = next;
+                        break;
+                    }
+                }
+            }
 
             HTMLRenderer renderer = new HTMLRenderer(uri -> {
                 LOG.info("Open link: " + uri);
                 FXUtils.openLink(uri.toString());
             });
 
-            if (node == null || !"h1".equals(node.nodeName())) {
+            if (start == null) {
                 LOG.warning("Changelog not found");
                 Element list = new Element("ul");
                 list.appendElement("li").text(i18n("update.changelog.empty"));
                 return renderer.appendNode(list).mergeLineBreaks().render();
             }
 
-            do {
-                if ("h1".equals(node.nodeName())) {
-                    String changelogVersion = node.attr("data-version");
-                    if (StringUtils.isBlank(changelogVersion) || currentVersion.compareTo(changelogVersion) >= 0) {
-                        break;
-                    }
-                }
+            for (Node node = start; node != null && node != end; node = node.nextSibling()) {
                 renderer.appendNode(node);
-                node = node.nextSibling();
-            } while (node != null);
+            }
 
             renderer.mergeLineBreaks();
             return renderer.render();
