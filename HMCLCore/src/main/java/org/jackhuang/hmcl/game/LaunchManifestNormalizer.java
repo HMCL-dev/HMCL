@@ -2,14 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
-import org.jackhuang.hmcl.util.SimpleMultimap;
-import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
-import java.util.function.BinaryOperator;
 
 /// Launch-manifest library and argument adjustments used at resolve time and launch time.
 ///
@@ -19,6 +17,9 @@ import java.util.function.BinaryOperator;
 /// `DefaultLauncher`.
 @NotNullByDefault
 public final class LaunchManifestNormalizer {
+    /// The OSHI version from which shared hardware interfaces moved from `oshi-core*` into `oshi-common`.
+    private static final VersionNumber OSHI_SPLIT_VERSION = VersionNumber.asVersion("6.12.0");
+
     /// Prevents construction of this utility class.
     private LaunchManifestNormalizer() {
     }
@@ -61,10 +62,6 @@ public final class LaunchManifestNormalizer {
             // LegacyFabric adds higher-version ASM dependencies such as org.ow2.asm:asm,
             // which conflict with the original org.ow2.asm:asm-all and cause launch failure.
             repaired = repairDuplicateAsm(repaired, analyzer);
-        }
-
-        if (analyzer.has(GameComponentType.CLEANROOM)) {
-            repaired = repairCleanroomLibraries(repaired, analyzer);
         }
 
         // Vanilla and Fabric/Quilt need no loader-specific argument repair here.
@@ -227,28 +224,6 @@ public final class LaunchManifestNormalizer {
                 : manifest;
     }
 
-    private static GameInstanceManifest repairCleanroomLibraries(GameInstanceManifest manifest, GameComponentAnalyzer analyzer) {
-        if (!analyzer.has(GameComponentType.CLEANROOM)) {
-            return manifest;
-        }
-
-        List<Library> libraries = manifest.getLibraries();
-
-        libraries = libraries.stream().filter(it -> {
-            var group = it.artifact().getGroup();
-            var name = it.artifact().getName();
-            var version = it.artifact().getVersion();
-
-            return !(
-                ("com.ibm.icu".equals(group) && "icu4j-core-mojang".equals(name) && "51.2".equals(version))
-                || ("org.lwjgl.lwjgl".equals(group) && "2.9.4-nightly-20150209".equals(version))
-                || ("net.java.dev.jna".equals(group) && "platform".equals(name) && "3.4.0".equals(version))
-            );
-        }).toList();
-
-        return manifest.withLibraries(libraries);
-    }
-
     /// Returns whether a comma-separated list contains the exact requested value.
     private static boolean containsCommaSeparatedValue(String values, String target) {
         for (String value : values.split(",")) {
@@ -279,100 +254,202 @@ public final class LaunchManifestNormalizer {
         return manifest;
     }
 
-    /// Removes redundant library declarations while retaining rule-distinct variants.
+    /// Removes redundant library declarations for the current environment.
     ///
-    /// Among entries with the same group, artifact, classifier, extension, native status and
-    /// compatibility rules, the newer version wins. When versions and coordinates are equal, the
-    /// declaration with the longer serialized JSON is kept. Versions with equal precedence
-    /// but distinct coordinate strings are retained when compared with each other.
-    /// A plain classpath JAR at a former coordinate is dropped when the current platform
-    /// selects a known successor JAR of equal or greater version.
+    /// Declarations that do not apply to the current environment are kept unchanged. Active
+    /// entries with the same group, artifact, classifier, extension, and native status collapse
+    /// into one slot at their first occurrence, keeping the highest version (or the entry with
+    /// richer download and integrity metadata when versions compare equal). Active legacy
+    /// coordinates (such as renamed JARs or LWJGL 2 artifacts superseded by LWJGL 3) are then
+    /// dropped when the current environment selects a matching successor JAR of equal or greater
+    /// version.
     private static GameInstanceManifest uniqueLibraries(GameInstanceManifest manifest) {
-        List<Library> libraries = new ArrayList<>();
-        SimpleMultimap<String, Integer, List<Integer>> indexes =
-                new SimpleMultimap<>(HashMap::new, ArrayList::new);
+        List<Library> original = manifest.getLibraries();
+        if (original.size() <= 1) {
+            return manifest;
+        }
 
-        for (Library library : manifest.getLibraries()) {
-            String id = moduleId(library);
+        List<Library> libraries = new ArrayList<>(original.size());
+        Map<LibraryKey, ActiveLibrary> activeByKey = new HashMap<>();
+        boolean modified = false;
 
-            boolean duplicate = false;
-            for (int otherIndex : indexes.get(id)) {
-                Library other = libraries.get(otherIndex);
-                if (!Objects.equals(library.rules(), other.rules())
-                        || !Objects.equals(library.classifier(), other.classifier())
-                        || !library.artifact().getExtension().equals(other.artifact().getExtension())
-                        || library.isNative() != other.isNative()) {
-                    continue;
-                }
-
-                // Keep the winning version at the first occurrence of this variant.
-                int comparison = VersionNumber.compare(library.version(), other.version());
-                if (comparison > 0) {
-                    libraries.set(otherIndex, library);
-                } else if (comparison == 0) {
-                    // Same library id and version: collapse true duplicates.
-                    if (library.equals(other)) {
-                        String otherSerialized = JsonUtils.GSON.toJson(other);
-                        String serialized = JsonUtils.GSON.toJson(library);
-                        // Prefer the entry with more serialized metadata when coordinates equal.
-                        if (serialized.length() > otherSerialized.length()) {
-                            libraries.set(otherIndex, library);
-                        }
-                    } else {
-                        // Distinct coordinate strings can have the same version precedence.
-                        continue;
-                    }
-                }
-                duplicate = true;
-                break;
-            }
-
-            if (!duplicate) {
-                indexes.put(id, libraries.size());
+        for (Library library : original) {
+            if (!library.appliesToCurrentEnvironment()) {
                 libraries.add(library);
+                continue;
+            }
+
+            LibraryKey key = LibraryKey.of(library);
+            VersionNumber version = VersionNumber.asVersion(library.version());
+            @Nullable ActiveLibrary existing = activeByKey.get(key);
+            if (existing == null) {
+                activeByKey.put(key, new ActiveLibrary(libraries.size(), version));
+                libraries.add(library);
+                continue;
+            }
+
+            modified = true;
+            int comparison = version.compareTo(existing.version());
+            if (comparison > 0 || (comparison == 0 && hasRicherMetadata(library, libraries.get(existing.index())))) {
+                libraries.set(existing.index(), library);
+                activeByKey.put(key, new ActiveLibrary(existing.index(), version));
             }
         }
 
-        Map<String, VersionNumber> successorVersions = new HashMap<>();
-        for (Library library : libraries) {
-            @Nullable String formerId = formerModuleId(moduleId(library), library.version());
-            if (formerId != null && indexes.containsKey(formerId) && isPlainClasspathJar(library)) {
-                successorVersions.merge(formerId, VersionNumber.asVersion(library.version()),
-                        BinaryOperator.maxBy(Comparator.naturalOrder()));
+        // Drop legacy coordinates superseded by an active newer coordinate.
+        @Nullable BitSet removed = null;
+        for (Map.Entry<LibraryKey, ActiveLibrary> entry : activeByKey.entrySet()) {
+            ActiveLibrary active = entry.getValue();
+            if (isSuperseded(entry.getKey(), active.version(), activeByKey)) {
+                if (removed == null) {
+                    removed = new BitSet(libraries.size());
+                }
+                removed.set(active.index());
+                modified = true;
             }
         }
-        if (!successorVersions.isEmpty()) {
-            libraries.removeIf(library -> {
-                @Nullable VersionNumber successor = successorVersions.get(moduleId(library));
-                return successor != null && isPlainClasspathJar(library)
-                        && successor.compareTo(VersionNumber.asVersion(library.version())) >= 0;
-            });
+
+        if (!modified) {
+            return manifest;
         }
-        return libraries.size() == manifest.getLibraries().size()
-                ? manifest
-                : manifest.withLibraries(libraries);
+        if (removed != null) {
+            List<Library> filtered = new ArrayList<>(libraries.size() - removed.cardinality());
+            for (int i = 0; i < libraries.size(); i++) {
+                if (!removed.get(i)) {
+                    filtered.add(libraries.get(i));
+                }
+            }
+            libraries = filtered;
+        }
+        return manifest.withLibraries(libraries);
     }
 
-    /// Returns the group and artifact name used to identify a module across versions.
-    private static String moduleId(Library library) {
-        return library.groupId() + ":" + library.artifactId();
-    }
+    /// Returns whether an active library is superseded by another active coordinate in `activeByKey`.
+    private static boolean isSuperseded(
+            LibraryKey key,
+            VersionNumber version,
+            Map<LibraryKey, ActiveLibrary> activeByKey) {
+        if ("org.lwjgl.lwjgl".equals(key.groupId())) {
+            // LWJGL 3 replaces the entire LWJGL 2 artifact group (including platform natives).
+            return hasActiveSuccessor(activeByKey, "org.lwjgl", "lwjgl", version, null);
+        }
 
-    /// Returns whether this declaration selects an unclassified JAR for the current platform's classpath.
-    private static boolean isPlainClasspathJar(Library library) {
-        return library.appliesToCurrentEnvironment() && !library.isNative()
-                && library.classifier() == null && "jar".equals(library.artifact().getExtension());
-    }
+        if (!key.isPlainJar()) {
+            return false;
+        }
 
-    /// Returns the former module ID superseded by this JAR, or `null` if no mapping is known.
-    private static @Nullable String formerModuleId(String id, String version) {
-        return switch (id) {
-            case "net.java.dev.jna:jna-platform" -> "net.java.dev.jna:platform";
-            case "com.github.oshi:oshi-common" -> "oshi-project:oshi-core";
-            // From 6.12.0 onward, the shared hardware interfaces reside in oshi-common.
-            case "com.github.oshi:oshi-core", "com.github.oshi:oshi-core-java11", "com.github.oshi:oshi-core-java25" ->
-                VersionNumber.compare(version, "6.12.0") < 0 ? "oshi-project:oshi-core" : null;
-            default -> null;
+        return switch (key.groupId()) {
+            case "com.ibm.icu" -> "icu4j-core-mojang".equals(key.artifactId())
+                    && hasActiveSuccessor(activeByKey, "com.ibm.icu", "icu4j", version, null);
+            case "net.java.dev.jna" -> "platform".equals(key.artifactId())
+                    && hasActiveSuccessor(activeByKey, "net.java.dev.jna", "jna-platform", version, null);
+            case "oshi-project" -> "oshi-core".equals(key.artifactId())
+                    && (hasActiveSuccessor(activeByKey, "com.github.oshi", "oshi-common", version, null)
+                    // From 6.12.0 onward, the shared hardware interfaces reside in oshi-common.
+                    || hasActiveSuccessor(activeByKey, "com.github.oshi", "oshi-core", version, OSHI_SPLIT_VERSION)
+                    || hasActiveSuccessor(activeByKey, "com.github.oshi", "oshi-core-java11", version, OSHI_SPLIT_VERSION)
+                    || hasActiveSuccessor(activeByKey, "com.github.oshi", "oshi-core-java25", version, OSHI_SPLIT_VERSION));
+            default -> false;
         };
+    }
+
+    /// Returns whether an active plain JAR at `groupId:artifactId` has a version at least `minVersion`
+    /// and, when `maxExclusiveVersion` is non-null, strictly below `maxExclusiveVersion`.
+    private static boolean hasActiveSuccessor(
+            Map<LibraryKey, ActiveLibrary> activeByKey,
+            String groupId,
+            String artifactId,
+            VersionNumber minVersion,
+            @Nullable VersionNumber maxExclusiveVersion) {
+        @Nullable ActiveLibrary successor = activeByKey.get(LibraryKey.plainJar(groupId, artifactId));
+        if (successor == null) {
+            return false;
+        }
+        VersionNumber successorVersion = successor.version();
+        return successorVersion.compareTo(minVersion) >= 0
+                && (maxExclusiveVersion == null || successorVersion.compareTo(maxExclusiveVersion) < 0);
+    }
+
+    /// Returns whether `candidate` provides more complete download and integrity metadata than `current`.
+    private static boolean hasRicherMetadata(Library candidate, Library current) {
+        return candidate != current && metadataScore(candidate) > metadataScore(current);
+    }
+
+    /// Scores how complete a library declaration's download and integrity metadata is.
+    private static int metadataScore(Library library) {
+        int score = 0;
+        @Nullable LibraryDownloadInfo download = library.getRawDownloadInfo();
+        if (download != null) {
+            score += 1;
+            if (StringUtils.isNotBlank(download.getSha1())) {
+                score += 8;
+            }
+            if (StringUtils.isNotBlank(download.getUrl())) {
+                score += 4;
+            }
+            if (download.getSize() > 0) {
+                score += 2;
+            }
+            if (StringUtils.isNotBlank(download.getPath())) {
+                score += 1;
+            }
+        }
+        if (StringUtils.isNotBlank(library.url())) {
+            score += 2;
+        }
+        if (library.checksums() != null && !library.checksums().isEmpty()) {
+            score += 2;
+        }
+        if (library.extract() != null) {
+            score += 1;
+        }
+        if (StringUtils.isNotBlank(library.filename())) {
+            score += 1;
+        }
+        if (StringUtils.isNotBlank(library.hint())) {
+            score += 1;
+        }
+        return score;
+    }
+
+    /// Identifies a library variant whose active declarations compete by version.
+    ///
+    /// @param groupId    the Maven group ID
+    /// @param artifactId the Maven artifact ID
+    /// @param classifier the resolved classifier for the current environment, or `null`
+    /// @param extension  the artifact file extension
+    /// @param isNative   whether the declaration resolves as a native archive in the current environment
+    private record LibraryKey(
+            String groupId,
+            String artifactId,
+            @Nullable String classifier,
+            String extension,
+            boolean isNative) {
+        /// Builds the deduplication key for an active library in the current environment.
+        static LibraryKey of(Library library) {
+            return new LibraryKey(
+                    library.groupId(),
+                    library.artifactId(),
+                    library.classifier(),
+                    library.artifact().getExtension(),
+                    library.isNative());
+        }
+
+        /// Builds the key for an unclassified, non-native classpath JAR.
+        static LibraryKey plainJar(String groupId, String artifactId) {
+            return new LibraryKey(groupId, artifactId, null, "jar", false);
+        }
+
+        /// Returns whether this key represents an unclassified, non-native classpath JAR.
+        boolean isPlainJar() {
+            return classifier == null && "jar".equals(extension) && !isNative;
+        }
+    }
+
+    /// Tracks the list slot and parsed version of the winning active library for a [LibraryKey].
+    ///
+    /// @param index   the index in the deduplicated library list
+    /// @param version the parsed version of the currently selected declaration
+    private record ActiveLibrary(int index, VersionNumber version) {
     }
 }
