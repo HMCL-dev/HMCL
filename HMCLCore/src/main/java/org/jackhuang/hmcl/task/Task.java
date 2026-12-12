@@ -2,203 +2,83 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
-import javafx.application.Platform;
-import javafx.beans.property.DoubleProperty;
-import javafx.beans.property.ReadOnlyDoubleProperty;
-import javafx.beans.property.SimpleDoubleProperty;
-import org.jackhuang.hmcl.event.EventManager;
+import org.jackhuang.hmcl.task.TaskExecution.Binding;
+import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.Result;
+import org.jackhuang.hmcl.util.function.ExceptionalBiConsumer;
+import org.jackhuang.hmcl.util.function.ExceptionalBiFunction;
 import org.jackhuang.hmcl.util.function.ExceptionalConsumer;
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jetbrains.annotations.Contract;
-import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.*;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.function.*;
-import java.util.stream.Collectors;
+import java.util.function.BooleanSupplier;
 
-import static org.jackhuang.hmcl.util.logging.Logger.LOG;
+/// A unit of work that runs at most once. Root callers share its outcome, and a completed
+/// task can be reused as a child. Adding a listener or requesting cancellation before
+/// submission reserves the task as a root.
+///
+/// Continuations are lazy. Callbacks follow the executor that produced the preceding
+/// result or failure, falling back to the continuation's executor for a reused outcome
+/// or rejected dispatch. An `Async` overload uses the supplied executor, follows the
+/// same rule for `null`, and uses the task scheduler if the executor argument is omitted.
+@NotNullByDefault
+public abstract class Task<T extends @Nullable Object> {
 
-/**
- * Disposable task.
- *
- * @author huangyuhui
- */
-public abstract class Task<T> {
+    /// Atomically transitions a root from [State#NEW] to [State#READY].
+    ///
+    /// @see #state
+    private static final VarHandle STATE_HANDLE;
 
-    /**
-     * True if not logging when executing this task.
-     */
-    private TaskSignificance significance = TaskSignificance.MAJOR;
+    /// Atomically installs the task's execution binding.
+    ///
+    /// @see #executionBinding
+    private static final VarHandle EXECUTION_BINDING;
 
-    public final TaskSignificance getSignificance() {
-        return significance;
-    }
-
-    public final Task<T> setSignificance(TaskSignificance significance) {
-        this.significance = significance;
-        return this;
-    }
-
-    // cancel
-    private BooleanSupplier cancelled;
-
-    final void setCancelled(BooleanSupplier cancelled) {
-        this.cancelled = cancelled;
-    }
-
-    protected final boolean isCancelled() {
-        if (Thread.interrupted()) {
-            Thread.currentThread().interrupt();
-            return true;
+    static {
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            STATE_HANDLE = lookup.findVarHandle(Task.class, "state", State.class);
+            EXECUTION_BINDING = lookup.findVarHandle(Task.class, "executionBinding", Binding.class);
+        } catch (NoSuchFieldException | IllegalAccessException e) {
+            throw new ExceptionInInitializerError(e);
         }
-
-        return cancelled != null && cancelled.getAsBoolean();
-    }
-
-    // stage
-    private String stage = null;
-
-    /**
-     * Stage of task implies the goal of this task, for grouping tasks.
-     * Stage will inherit from the parent task.
-     */
-    public String getStage() {
-        return stage;
-    }
-
-    /**
-     * You must initialize stage in constructor.
-     *
-     * @param stage the stage
-     */
-    protected final void setStage(String stage) {
-        this.stage = stage;
-    }
-
-    private String inheritedStage = null;
-
-    public String getInheritedStage() {
-        return inheritedStage;
-    }
-
-    void setInheritedStage(String inheritedStage) {
-        this.inheritedStage = inheritedStage;
-    }
-
-    // properties
-    Map<String, Object> properties;
-
-    public Map<String, Object> getProperties() {
-        if (properties == null) properties = new HashMap<>();
-        return properties;
-    }
-
-    private Runnable notifyPropertiesChanged;
-
-    void setNotifyPropertiesChanged(Runnable runnable) {
-        this.notifyPropertiesChanged = runnable;
-    }
-
-    protected void notifyPropertiesChanged() {
-        if (notifyPropertiesChanged != null) {
-            notifyPropertiesChanged.run();
-        }
-    }
-
-    // state
-    private TaskState state = TaskState.READY;
-
-    public final TaskState getState() {
-        return state;
-    }
-
-    final void setState(TaskState state) {
-        this.state = state;
-    }
-
-    // last exception
-    private Exception exception;
-
-    /**
-     * When task has been cancelled, task.exception will be null.
-     *
-     * @return the exception thrown during execution, possibly from dependents or dependencies.
-     */
-    @Nullable
-    public final Exception getException() {
-        return exception;
-    }
-
-    final void setException(Exception e) {
-        exception = e;
-    }
-
-    private Executor executor = Schedulers.defaultScheduler();
-
-    /**
-     * The executor that decides how this task runs.
-     */
-    public final Executor getExecutor() {
-        return executor;
-    }
-
-    public final Task<T> setExecutor(Executor executor) {
-        this.executor = executor;
-        return this;
-    }
-
-    // dependents succeeded
-    private boolean dependentsSucceeded = false;
-
-    public boolean isDependentsSucceeded() {
-        return dependentsSucceeded;
-    }
-
-    void setDependentsSucceeded() {
-        dependentsSucceeded = true;
-    }
-
-    // dependencies succeeded
-    private boolean dependenciesSucceeded = false;
-
-    public boolean isDependenciesSucceeded() {
-        return dependenciesSucceeded;
-    }
-
-    void setDependenciesSucceeded() {
-        dependenciesSucceeded = true;
-    }
-
-    /**
-     * True if requires all {@link #getDependents} finishing successfully.
-     * <p>
-     * **Note** if this field is set false, you are not supposed to invoke [run]
-     */
-    public boolean isRelyingOnDependents() {
-        return true;
-    }
-
-    /**
-     * True if requires all {@link #getDependencies} finishing successfully.
-     * <p>
-     * **Note** if this field is set false, you are not supposed to invoke [run]
-     */
-    public boolean isRelyingOnDependencies() {
-        return true;
     }
 
     /// Optional name used for logging and display.
     private @Nullable TaskName name;
+
+    /// Controls execution logging and visibility in the task list.
+    private TaskSignificance significance = TaskSignificance.MAJOR;
+
+    /// Identifies the owning execution until a completed child releases it.
+    ///
+    /// @see #EXECUTION_BINDING
+    private volatile @Nullable Binding executionBinding;
+
+    /// Most recent execution state, initially [State#NEW].
+    private volatile State state = State.NEW;
+
+    /// Holds the return value in [State#SUCCEEDED] or the exception in [State#FAILED] or [State#CANCELLED].
+    /// The volatile transition to the terminal state publishes this field.
+    private @Nullable Object outcome;
+
+    /// Creates an unsubmitted task.
+    public Task() {
+    }
 
     /// Returns the display name, or `null` if this task has no name.
     public @Nullable TaskName getName() {
@@ -237,976 +117,726 @@ public abstract class Task<T> {
         return name == null ? toString() : name.text();
     }
 
-    // result
-    private T result;
-    private Consumer<T> resultConsumer;
-
-    /**
-     * Returns the result of this task.
-     * <p>
-     * The result will be generated only if the execution is completed.
-     */
-    public T getResult() {
-        return result;
+    /// Returns the logging and display policy for this task.
+    public final TaskSignificance getSignificance() {
+        return significance;
     }
 
-    protected void setResult(T result) {
-        this.result = result;
-        if (resultConsumer != null)
-            resultConsumer.accept(result);
-    }
-
-    /**
-     * Sync the result of this task by given action.
-     *
-     * @param action the action to perform when result of this task changed
-     * @return this Task
-     */
-    public Task<T> storeTo(Consumer<T> action) {
-        this.resultConsumer = action;
-        action.accept(getResult());
+    /// Sets the logging and display policy and returns this task.
+    @Contract("_ -> this")
+    public final Task<T> setSignificance(TaskSignificance significance) {
+        this.significance = significance;
         return this;
     }
 
-    // execution
-    public boolean doPreExecute() {
-        return false;
+    /// Returns the executor requested for [#execute(TaskExecutionContext)], or `null` to
+    /// inherit the executor running the parent task's body. A root task returning `null`
+    /// runs on the task scheduler. The scheduler queries this method once per dispatch.
+    ///
+    /// @implSpec The default implementation returns `null`.
+    @Nullable
+    protected Executor getExecutor() {
+        return null;
     }
 
-    /**
-     * @throws InterruptedException if current thread is interrupted
-     * @see Thread#isInterrupted()
-     */
-    public void preExecute() throws Exception {
-    }
+    /// Computes the result. Use [TaskExecutionContext#run(Task)] to run a child with its own lifecycle.
+    public abstract T execute(TaskExecutionContext context) throws Exception;
 
-    /**
-     * @throws InterruptedException if current thread is interrupted
-     * @see Thread#isInterrupted()
-     */
-    public abstract void execute() throws Exception;
-
-    public boolean doPostExecute() {
-        return false;
-    }
-
-    /**
-     * This method will be called after dependency tasks terminated all together.
-     * <p>
-     * You can check whether dependencies succeed in this method by calling
-     * {@link Task#isDependenciesSucceeded()} no matter when
-     * {@link Task#isRelyingOnDependencies()} returns true or false.
-     *
-     * @throws InterruptedException if current thread is interrupted
-     * @see Thread#isInterrupted()
-     * @see Task#isDependenciesSucceeded()
-     */
-    public void postExecute() throws Exception {
-    }
-
-    /**
-     * The collection of sub-tasks that should execute **before** this task running.
-     */
-    public Collection<? extends Task<?>> getDependents() {
-        return Collections.emptySet();
-    }
-
-    /**
-     * The collection of sub-tasks that should execute **after** this task running.
-     * Will not be executed if execution fails.
-     */
-    public Collection<? extends Task<?>> getDependencies() {
-        return Collections.emptySet();
-    }
-
-    private volatile EventManager<TaskEvent> onDone;
-
-    public EventManager<TaskEvent> onDone() {
-        EventManager<TaskEvent> onDone = this.onDone;
-        if (onDone == null) {
-            synchronized (this) {
-                onDone = this.onDone;
-                if (onDone == null) {
-                    this.onDone = onDone = new EventManager<>();
-                }
-            }
-        }
-
-        return onDone;
-    }
-
-    void fireDoneEvent(Object source, boolean failed) {
-        EventManager<TaskEvent> onDone = this.onDone;
-        if (onDone != null)
-            onDone.fireEvent(new TaskEvent(source, this, failed));
-    }
-
-    private final DoubleProperty progress = new SimpleDoubleProperty(this, "progress", -1);
-
-    public ReadOnlyDoubleProperty progressProperty() {
-        return progress;
-    }
-
-    private long lastUpdateProgressTime = 0L;
-
-    protected void updateProgress(long count, long total) {
-        if (count < 0 || total < 0)
-            throw new IllegalArgumentException("Invalid count or total: count=" + count + ", total=" + total);
-
-        updateProgress(count < total ? (double) count / total : 1.0);
-    }
-
-    protected void updateProgress(double progress) {
-        if (progress < 0 || progress > 1.0 || Double.isNaN(progress))
-            throw new IllegalArgumentException("Invalid progress: " + progress);
-
-        long now = System.currentTimeMillis();
-        if (progress == 1.0 || now - lastUpdateProgressTime >= 1000L) {
-            updateProgressImmediately(progress);
-            lastUpdateProgressTime = now;
-        }
-    }
-
-    //region Helpers for updateProgressImmediately
-
-    @SuppressWarnings("FieldMayBeFinal")
-    private volatile double pendingProgress = -1.0;
-
-    /// @see Task#pendingProgress
-    private static final VarHandle PENDING_PROGRESS_HANDLE;
-
-    static {
-        try {
-            PENDING_PROGRESS_HANDLE = MethodHandles.lookup()
-                    .findVarHandle(Task.class, "pendingProgress", double.class);
-        } catch (NoSuchFieldException | IllegalAccessException e) {
-            throw new ExceptionInInitializerError(e);
-        }
-    }
-    //endregion updateProgressImmediately
-
-    protected void updateProgressImmediately(double progress) {
-        // assert progress >= 0 && progress <= 1.0;
-        if ((double) PENDING_PROGRESS_HANDLE.getAndSet(this, progress) == -1.0) {
-            Platform.runLater(() -> this.progress.set((double) PENDING_PROGRESS_HANDLE.getAndSet(this, -1.0)));
-        }
-    }
-
+    /// Starts this task if necessary and returns the shared result or rethrows its failure.
+    /// If interrupted while waiting on another worker,
+    /// the caller waits for the submitted work to finish before the interruption is reported.
+    /// A caller running directly on a custom executor must leave a worker available if the task
+    /// requires that executor. Workers waiting on the caller can service callbacks from a root
+    /// it runs or observes synchronously. Observing a previously submitted task can return
+    /// as soon as its outcome is published, while its completion listeners are still running.
+    /// Use [TaskExecutionContext#run(Task)] to run it as a child.
+    ///
+    /// @throws Exception if execution fails, is cancelled, or the wait is interrupted
+    /// @throws IllegalStateException if the caller would wait on itself, an active ancestor,
+    ///         or a source dispatched inline with either
     public final T run() throws Exception {
-        if (getSignificance().shouldLog())
-            LOG.trace("Executing task: " + displayName());
-
-        for (Task<?> task : getDependents())
-            doSubTask(task);
-        execute();
-        for (Task<?> task : getDependencies())
-            doSubTask(task);
-        fireDoneEvent(this, false);
-
-        return getResult();
+        @Nullable TaskExecution execution = tryRootSubmission();
+        if (execution != null)
+            return execution.run(this);
+        if (awaitSubmitted())
+            throw new InterruptedException();
+        return completedOutcome();
     }
 
-    private void doSubTask(Task<?> task) throws Exception {
-        progress.bind(task.progress);
-        task.run();
-        progress.unbind();
+    /// Starts this task asynchronously as a root if it has not been submitted.
+    ///
+    /// @return `true` if this call submitted the task, or `false` if it was already submitted
+    public final boolean start() {
+        @Nullable TaskExecution execution = tryRootSubmission();
+        if (execution == null)
+            return false;
+        execution.start(this);
+        return true;
     }
 
-    public final TaskExecutor executor() {
-        return new AsyncTaskExecutor(this);
-    }
-
-    public final TaskExecutor executor(boolean start) {
-        TaskExecutor executor = new AsyncTaskExecutor(this);
-        if (start)
-            executor.start();
-        return executor;
-    }
-
-    public final TaskExecutor executor(TaskListener taskListener) {
-        TaskExecutor executor = new AsyncTaskExecutor(this);
-        executor.addTaskListener(taskListener);
-        return executor;
-    }
-
-    public final void start() {
-        executor().start();
-    }
-
+    /// Starts this task if necessary and returns whether it succeeded. A thread interrupted while waiting for
+    /// another worker's result waits for completion and retains its interrupt status.
+    /// As with [#run()], observing a published result need not wait for completion listeners.
+    ///
+    /// @throws IllegalStateException if the caller would wait on itself, an active ancestor,
+    ///         or a source dispatched inline with either
     public final boolean test() {
-        return executor().test();
+        @Nullable TaskExecution execution = tryRootSubmission();
+        if (execution != null)
+            return execution.test(this);
+        awaitSubmitted();
+        return state == State.SUCCEEDED;
     }
 
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed using the default Executor, with this
-     * task's result as the argument to the supplied function.
-     *
-     * @param fn  the function to use to compute the value of the returned Task
-     * @param <U> the function's return type
-     * @return the new Task
-     */
-    public <U, E extends Exception> Task<U> thenApplyAsync(ExceptionalFunction<T, U, E> fn) {
-        return thenApplyAsync(Schedulers.defaultScheduler(), fn);
-    }
-
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed using the supplied Executor, with this
-     * task's result as the argument to the supplied function.
-     *
-     * @param executor the executor to use for asynchronous execution
-     * @param fn       the function to use to compute the value of the returned Task
-     * @param <U>      the function's return type
-     * @return the new Task
-     */
-    public <U, E extends Exception> Task<U> thenApplyAsync(Executor executor, ExceptionalFunction<T, U, E> fn) {
-        return thenApplyAsync(getCaller(), executor, fn).setSignificance(TaskSignificance.MODERATE);
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the supplied Executor, with this
-    /// task's result as the argument to the supplied function.
+    /// Requests cooperative cancellation of this root and its children, including before submission.
     ///
-    /// @param name     the name of this new Task for displaying
-    /// @param executor the executor to use for asynchronous execution
-    /// @param fn       the function to use to compute the value of the returned Task
-    /// @param <U>      the function's return type
-    /// @return the new Task
-    public <U, E extends Exception> Task<U> thenApplyAsync(@Nullable TaskName name, Executor executor, ExceptionalFunction<T, U, E> fn) {
-        return new UniApply<>(fn).setExecutor(executor).setName(name);
+    /// @throws IllegalStateException if this task was submitted as a child
+    public final void cancel() {
+        reserveRootIfUnbound().requireRootExecution().cancel();
     }
 
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the supplied Executor, with this
-    /// task's result as the argument to the supplied function.
+    /// Returns true as soon as [#cancel()] requests cancellation on this root, even before submission.
+    /// An unreserved task returns false.
     ///
-    /// @param name     the name of this new Task for displaying
-    /// @param executor the executor to use for asynchronous execution
-    /// @param fn       the function to use to compute the value of the returned Task
-    /// @param <U>      the function's return type
-    /// @return the new Task
-    public <U, E extends Exception> Task<U> thenApplyAsync(@Nullable String name, Executor executor, ExceptionalFunction<T, U, E> fn) {
-        return thenApplyAsync(name != null ? new TaskName.Simple(name) : null, executor, fn);
+    /// @throws IllegalStateException if this task was submitted as a child
+    /// @see #isCancelled()
+    public final boolean isCancellationRequested() {
+        @Nullable Binding binding = executionBinding;
+        return binding != null && binding.requireRootExecution().isCancellationRequested();
     }
 
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed using the default Executor, with this
-     * task's result as the argument to the supplied action.
-     *
-     * @param action the action to perform before completing the
-     *               returned Task
-     * @return the new Task
-     */
-    public <E extends Exception> Task<Void> thenAcceptAsync(ExceptionalConsumer<T, E> action) {
-        return thenAcceptAsync(Schedulers.defaultScheduler(), action);
-    }
-
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed using the supplied Executor, with this
-     * task's result as the argument to the supplied action.
-     *
-     * @param action   the action to perform before completing the returned Task
-     * @param executor the executor to use for asynchronous execution
-     * @return the new Task
-     */
-    public <E extends Exception> Task<Void> thenAcceptAsync(Executor executor, ExceptionalConsumer<T, E> action) {
-        return thenAcceptAsync(getCaller(), executor, action).setSignificance(TaskSignificance.MODERATE);
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the supplied Executor, with this
-    /// task's result as the argument to the supplied action.
+    /// Registers a listener for subsequent events in this root's execution tree and returns this task.
+    /// Register before submitting the root to observe the entire execution.
     ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> thenAcceptAsync(@Nullable TaskName name, Executor executor, ExceptionalConsumer<T, E> action) {
-        return thenApplyAsync(name, executor, result -> {
-            action.accept(result);
+    /// @throws IllegalStateException if this task was submitted as a child
+    public final Task<T> addTaskListener(TaskListener listener) {
+        Objects.requireNonNull(listener);
+        reserveRootIfUnbound().requireRootExecution().addTaskListener(listener);
+        return this;
+    }
+
+    /// Removes the first matching listener registration from this root's execution.
+    ///
+    /// @throws IllegalStateException if this task was submitted as a child
+    public final void removeTaskListener(TaskListener listener) {
+        @Nullable Binding binding = executionBinding;
+        if (binding != null)
+            binding.requireRootExecution().removeTaskListener(listener);
+    }
+
+    /// Sets the handler for unexpected runtime exceptions reported by [#start()] and [#test()].
+    /// Pass null to clear the handler.
+    public static void setUncaughtExceptionHandler(Thread.@Nullable UncaughtExceptionHandler handler) {
+        TaskExecution.setUncaughtExceptionHandler(handler);
+    }
+
+    /// Returns the current execution state.
+    public final State getState() {
+        return state;
+    }
+
+    /// Returns true once this task, whether root or child, has completed with a [CancellationException].
+    public final boolean isCancelled() {
+        return state == State.CANCELLED;
+    }
+
+    /// Returns the successful result without waiting. A task with a nullable result type may return `null`.
+    ///
+    /// @throws IllegalStateException if the task is not in [State#SUCCEEDED]
+    public final T resultNow() {
+        State currentState = state;
+        if (currentState != State.SUCCEEDED)
+            throw new IllegalStateException("Task has not completed successfully: " + currentState);
+        return successfulResult();
+    }
+
+    /// Returns the result without waiting, or `null` if the task has not succeeded or returned `null`.
+    public final @Nullable T resultNowOrNull() {
+        return state == State.SUCCEEDED ? successfulResult() : null;
+    }
+
+    /// Returns the recorded failure without waiting. Cancellation is recorded as a [CancellationException].
+    ///
+    /// @throws IllegalStateException unless the task is in [State#FAILED] or [State#CANCELLED]
+    public final Throwable exceptionNow() {
+        State currentState = state;
+        if (!currentState.hasFailure())
+            throw new IllegalStateException("Task has not failed: " + currentState);
+        return (Throwable) Objects.requireNonNull(outcome);
+    }
+
+    /// Returns the recorded exception in [State#FAILED] or [State#CANCELLED], or `null` in any other state.
+    public final @Nullable Throwable exceptionNowOrNull() {
+        return state.hasFailure() ? (Throwable) outcome : null;
+    }
+
+    /// Applies `fn` to this task's successful result.
+    public <U extends @Nullable Object> Task<U> thenApply(ExceptionalFunction<T, U, ?> fn) {
+        return thenApplyAsync(null, fn);
+    }
+
+    /// Applies `fn` to the successful result on the task scheduler.
+    public <U extends @Nullable Object> Task<U> thenApplyAsync(ExceptionalFunction<T, U, ?> fn) {
+        return thenApplyAsync(Schedulers.tasks(), fn);
+    }
+
+    /// Applies `fn` to the successful result on the selected executor.
+    public <U extends @Nullable Object> Task<U> thenApplyAsync(@Nullable Executor executor, ExceptionalFunction<T, U, ?> fn) {
+        return mapSuccess(executor, fn);
+    }
+
+    /// Passes this task's successful result to `action`.
+    public Task<@Nullable Void> thenAccept(ExceptionalConsumer<T, ?> action) {
+        return thenAcceptAsync(null, action);
+    }
+
+    /// Passes the successful result to `action` on the task scheduler.
+    public Task<@Nullable Void> thenAcceptAsync(ExceptionalConsumer<T, ?> action) {
+        return thenAcceptAsync(Schedulers.tasks(), action);
+    }
+
+    /// Passes the successful result to `action` on the selected executor.
+    public Task<@Nullable Void> thenAcceptAsync(@Nullable Executor executor, ExceptionalConsumer<T, ?> action) {
+        return mapSuccess(executor, value -> {
+            action.accept(value);
             return null;
         });
     }
 
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the supplied Executor, with this
-    /// task's result as the argument to the supplied action.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> thenAcceptAsync(@Nullable String name, Executor executor, ExceptionalConsumer<T, E> action) {
-        return thenAcceptAsync(name != null ? new TaskName.Simple(name) : null, executor, action);
+    /// Runs `action` after this task succeeds.
+    public Task<@Nullable Void> thenRun(ExceptionalRunnable<?> action) {
+        return thenRunAsync(null, action);
     }
 
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, executes the given action using the default Executor.
-     *
-     * @param action the action to perform before completing the
-     *               returned Task
-     * @return the new Task
-     */
-    public <E extends Exception> Task<Void> thenRunAsync(ExceptionalRunnable<E> action) {
-        return thenRunAsync(Schedulers.defaultScheduler(), action);
+    /// Runs `action` on the task scheduler after success.
+    public Task<@Nullable Void> thenRunAsync(ExceptionalRunnable<?> action) {
+        return thenRunAsync(Schedulers.tasks(), action);
     }
 
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, executes the given action using the supplied Executor.
-     *
-     * @param action   the action to perform before completing the
-     *                 returned Task
-     * @param executor the executor to use for asynchronous execution
-     * @return the new Task
-     */
-    public <E extends Exception> Task<Void> thenRunAsync(Executor executor, ExceptionalRunnable<E> action) {
-        return thenRunAsync(getCaller(), executor, action).setSignificance(TaskSignificance.MODERATE);
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, executes the given action using the supplied Executor.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the
-    ///                 returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> thenRunAsync(@Nullable TaskName name, Executor executor, ExceptionalRunnable<E> action) {
-        return thenApplyAsync(name, executor, ignore -> {
+    /// Runs `action` on the selected executor after success.
+    public Task<@Nullable Void> thenRunAsync(@Nullable Executor executor, ExceptionalRunnable<?> action) {
+        return mapSuccess(executor, ignored -> {
             action.run();
             return null;
         });
     }
 
-    /// Returns a new Task that, when this task completes
-    /// normally, executes the given action using the supplied Executor.
+    /// Supplies a new result after this task succeeds.
+    public final <U extends @Nullable Object> Task<U> thenSupply(Callable<U> fn) {
+        return thenSupplyAsync(null, fn);
+    }
+
+    /// Calls `fn` on the task scheduler after success.
+    public final <U extends @Nullable Object> Task<U> thenSupplyAsync(Callable<U> fn) {
+        return thenSupplyAsync(Schedulers.tasks(), fn);
+    }
+
+    /// Calls `fn` on the selected executor after success.
+    public final <U extends @Nullable Object> Task<U> thenSupplyAsync(@Nullable Executor executor, Callable<U> fn) {
+        return mapSuccess(executor, ignored -> fn.call());
+    }
+
+    /// Creates a task that transforms this task's successful result.
+    private <U extends @Nullable Object> Task<U> mapSuccess(@Nullable Executor executor, ExceptionalFunction<T, U, ?> fn) {
+        return new Task<U>() {
+            /// {@inheritDoc}
+            @Override
+            public U execute(TaskExecutionContext context) throws Exception {
+                return context.runAfter(Task.this, executor, fn);
+            }
+        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+    }
+
+    /// Returns a task that runs `other` after this task succeeds and returns its result.
     ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the
-    ///                 returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> thenRunAsync(@Nullable String name, Executor executor, ExceptionalRunnable<E> action) {
-        return thenRunAsync(name != null ? new TaskName.Simple(name) : null, executor, action);
-    }
-
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed using the default Executor.
-     *
-     * @param fn  the function to use to compute the value of the returned Task
-     * @param <U> the function's return type
-     * @return the new Task
-     */
-    public final <U> Task<U> thenSupplyAsync(Callable<U> fn) {
-        return thenComposeAsync(() -> Task.supplyAsync(fn));
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the default Executor.
-    ///
-    /// @param name the name of this new Task for displaying
-    /// @param fn   the function to use to compute the value of the returned Task
-    /// @param <U>  the function's return type
-    /// @return the new Task
-    public final <U> Task<U> thenSupplyAsync(@Nullable TaskName name, Callable<U> fn) {
-        return thenComposeAsync(() -> Task.supplyAsync(name, fn));
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the default Executor.
-    ///
-    /// @param name the name of this new Task for displaying
-    /// @param fn   the function to use to compute the value of the returned Task
-    /// @param <U>  the function's return type
-    /// @return the new Task
-    public final <U> Task<U> thenSupplyAsync(@Nullable String name, Callable<U> fn) {
-        return thenSupplyAsync(name != null ? new TaskName.Simple(name) : null, fn);
-    }
-
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed.
-     *
-     * @param other the another Task
-     * @param <U>   the type of the returned Task's result
-     * @return the Task
-     */
-    public final <U> Task<U> thenComposeAsync(Task<U> other) {
-        return thenComposeAsync(() -> other);
-    }
-
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed.
-     *
-     * @param fn  the function returning a new Task
-     * @param <U> the type of the returned Task's result
-     * @return the Task
-     */
-    public final <U> Task<U> thenComposeAsync(ExceptionalSupplier<Task<U>, ?> fn) {
-        return thenComposeAsync(Schedulers.defaultScheduler(), fn);
-    }
-
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed.
-     *
-     * @param fn       the function returning a new Task
-     * @param executor the executor to use for asynchronous execution
-     * @param <U>      the type of the returned Task's result
-     * @return the Task
-     */
-    public final <U> Task<U> thenComposeAsync(Executor executor, ExceptionalSupplier<Task<U>, ?> fn) {
-        return new UniCompose<>(fn, true).setExecutor(executor);
-    }
-
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed with result of this task as the argument
-     * to the supplied function.
-     *
-     * @param fn  the function returning a new Task
-     * @param <U> the type of the returned Task's result
-     * @return the Task
-     */
-    public <U, E extends Exception> Task<U> thenComposeAsync(ExceptionalFunction<T, Task<U>, E> fn) {
-        return thenComposeAsync(Schedulers.defaultScheduler(), fn);
-    }
-
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed with result of this task as the argument
-     * to the supplied function.
-     *
-     * @param fn       the function returning a new Task
-     * @param executor the executor to use for asynchronous execution
-     * @param <U>      the type of the returned Task's result
-     * @return the Task
-     */
-    public <U, E extends Exception> Task<U> thenComposeAsync(Executor executor, ExceptionalFunction<T, Task<U>, E> fn) {
-        return new UniCompose<>(fn, true).setExecutor(executor);
-    }
-
-    public final <U> Task<U> withComposeAsync(Task<U> other) {
-        return withComposeAsync(() -> other);
-    }
-
-    public final <U, E extends Exception> Task<U> withComposeAsync(ExceptionalSupplier<Task<U>, E> fn) {
-        return new UniCompose<>(fn, false);
-    }
-
-    /**
-     * Returns a new Task that executes the given action when this task completes,
-     * regardless of whether this task succeeds or fails, using the default Executor.
-     *
-     * @param action the action to perform before completing the
-     *               returned Task
-     * @return the new Task
-     */
-    public <E extends Exception> Task<Void> withRunAsync(ExceptionalRunnable<E> action) {
-        return withRunAsync(Schedulers.defaultScheduler(), action);
-    }
-
-    /**
-     * Returns a new Task that executes the given action when this task completes,
-     * regardless of whether this task succeeds or fails, using the supplied Executor.
-     *
-     * @param action   the action to perform before completing the
-     *                 returned Task
-     * @param executor the executor to use for asynchronous execution
-     * @return the new Task
-     */
-    public <E extends Exception> Task<Void> withRunAsync(Executor executor, ExceptionalRunnable<E> action) {
-        return withRunAsync(getCaller(), executor, action).setSignificance(TaskSignificance.MODERATE);
-    }
-
-    /// Returns a new Task that executes the given action when this task completes,
-    /// regardless of whether this task succeeds or fails, using the supplied Executor.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the
-    ///                 returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> withRunAsync(@Nullable TaskName name, Executor executor, ExceptionalRunnable<E> action) {
-        return new UniCompose<>(() -> Task.runAsync(name, executor, action), false);
-    }
-
-    /// Returns a new Task that executes the given action when this task completes,
-    /// regardless of whether this task succeeds or fails, using the supplied Executor.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the
-    ///                 returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> withRunAsync(@Nullable String name, Executor executor, ExceptionalRunnable<E> action) {
-        return withRunAsync(name != null ? new TaskName.Simple(name) : null, executor, action);
-    }
-
-    /**
-     * Returns a new Task with the same exception as this task, that executes
-     * the given action when this task completes.
-     *
-     * <p>When this task is complete, the given action is invoked, a boolean
-     * value represents the execution status of this task, and the exception
-     * (or {@code null} if none) of this task as arguments.  The returned task
-     * is completed when the action returns.  If the supplied action itself
-     * encounters an exception, then the returned task exceptionally completes
-     * with this exception unless this task also completed exceptionally.
-     *
-     * @param action the action to perform
-     * @return the new Task
-     */
-    public final Task<Void> whenComplete(FinalizedCallback action) {
-        return whenComplete(Schedulers.defaultScheduler(), action);
-    }
-
-    /**
-     * Returns a new Task with the same exception as this task, that executes
-     * the given action when this task completes.
-     *
-     * <p>When this task is complete, the given action is invoked, a boolean
-     * value represents the execution status of this task, and the exception
-     * (or {@code null} if none, which means when isDependentSucceeded is false,
-     * exception may be null) of this task as arguments.  The returned task
-     * is completed when the action returns.  If the supplied action itself
-     * encounters an exception, then the returned task exceptionally completes
-     * with this exception unless this task also completed exceptionally.
-     *
-     * @param action   the action to perform
-     * @param executor the executor to use for asynchronous execution
-     * @return the new Task
-     */
-    public final Task<Void> whenComplete(Executor executor, FinalizedCallback action) {
-        return new Task<Void>() {
-            {
-                setSignificance(TaskSignificance.MODERATE);
-            }
-
+    /// @throws NullPointerException if `other` is null
+    public final <U extends @Nullable Object> Task<U> thenCompose(Task<U> other) {
+        Objects.requireNonNull(other);
+        return new Task<U>() {
+            /// {@inheritDoc}
             @Override
-            public void execute() throws Exception {
-                if (isDependentsSucceeded() != (Task.this.getException() == null))
-                    throw new AssertionError("When whenComplete succeeded, Task.exception must be null.", Task.this.getException());
-
-                action.execute(Task.this.getException());
-
-                if (!isDependentsSucceeded()) {
-                    setSignificance(TaskSignificance.MINOR);
-                    if (Task.this.getException() == null)
-                        throw new AssertionError("When failed, exception cannot be null");
-                    else
-                        throw Task.this.getException();
-                }
+            public U execute(TaskExecutionContext context) throws Exception {
+                context.delegateTo(Task.this);
+                return context.delegateTo(other);
             }
+        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+    }
 
+    /// Runs the task supplied by `fn` after this task succeeds.
+    public final <U extends @Nullable Object> Task<U> thenCompose(ExceptionalSupplier<Task<U>, ?> fn) {
+        return thenComposeAsync(null, fn);
+    }
+
+    /// Calls `fn` on the task scheduler after success, then runs the supplied task.
+    public final <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalSupplier<Task<U>, ?> fn) {
+        return thenComposeAsync(Schedulers.tasks(), fn);
+    }
+
+    /// Runs the supplied child after success. The executor controls where `fn` runs.
+    public final <U extends @Nullable Object> Task<U> thenComposeAsync(@Nullable Executor executor, ExceptionalSupplier<Task<U>, ?> fn) {
+        return composeAfterSuccess(executor, ignored -> fn.get()).setName(getCaller());
+    }
+
+    /// Maps the successful result to a child and runs it.
+    /// Use [#thenComposeOptional(ExceptionalFunction)] if `fn` can return a null child.
+    public <U extends @Nullable Object> Task<U> thenCompose(ExceptionalFunction<T, Task<U>, ?> fn) {
+        return thenComposeAsync(null, fn);
+    }
+
+    /// Selects the child on the task scheduler after success, then runs it.
+    public <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalFunction<T, Task<U>, ?> fn) {
+        return thenComposeAsync(Schedulers.tasks(), fn);
+    }
+
+    /// Maps the successful result to a child and runs it. The executor selects where `fn` runs.
+    public <U extends @Nullable Object> Task<U> thenComposeAsync(@Nullable Executor executor, ExceptionalFunction<T, Task<U>, ?> fn) {
+        Objects.requireNonNull(fn);
+        return composeAfterSuccess(executor, fn).setName(getCaller());
+    }
+
+    /// Runs the child selected by the callback and forwards its outcome.
+    private <U extends @Nullable Object> Task<U> composeAfterSuccess(@Nullable Executor executor, ExceptionalFunction<T, Task<U>, ?> fn) {
+        return new Task<U>() {
+            /// {@inheritDoc}
             @Override
-            public Collection<Task<?>> getDependents() {
-                return Collections.singleton(Task.this);
+            public U execute(TaskExecutionContext context) throws Exception {
+                Task<U> next = context.runAfter(Task.this, executor, fn);
+                return context.delegateTo(next);
             }
+        }.setSignificance(TaskSignificance.MODERATE);
+    }
 
+    /// Runs the selected child after success, or returns `null` if `fn` supplies no child.
+    public <U extends @Nullable Object> Task<@Nullable U> thenComposeOptional(ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+        return thenComposeOptionalAsync(null, fn);
+    }
+
+    /// Selects an optional child on the task scheduler. A missing child yields `null`.
+    public <U extends @Nullable Object> Task<@Nullable U> thenComposeOptionalAsync(ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+        return thenComposeOptionalAsync(Schedulers.tasks(), fn);
+    }
+
+    /// Selects an optional child on the callback executor. A missing child yields `null`.
+    public <U extends @Nullable Object> Task<@Nullable U> thenComposeOptionalAsync(@Nullable Executor executor, ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+        Objects.requireNonNull(fn);
+        return new Task<@Nullable U>() {
+            /// {@inheritDoc}
             @Override
-            public boolean isRelyingOnDependents() {
-                return false;
+            public @Nullable U execute(TaskExecutionContext context) throws Exception {
+                @Nullable Task<U> next = context.runAfter(Task.this, executor, fn);
+                return next == null ? null : context.delegateTo(next);
             }
-        }.setExecutor(executor).setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
     }
 
-    /**
-     * Returns a new Task with the same exception as this task, that executes
-     * the given action when this task completes.
-     *
-     * <p>When this task is complete, the given action is invoked with the
-     * result (or {@code null} if none), a boolean value represents the
-     * execution status of this task, and the exception (or {@code null}
-     * if none) of this task as arguments.  The returned task is completed
-     * when the action returns.  If the supplied action itself encounters an
-     * exception, then the returned task exceptionally completes with this
-     * exception unless this task also completed exceptionally.
-     *
-     * @param action the action to perform
-     * @return the new Task
-     */
-    public Task<Void> whenComplete(Executor executor, FinalizedCallbackWithResult<T> action) {
-        return whenComplete(executor, (exception -> action.execute(getResult(), exception)));
+    /// Observes this task's result or failure as in [#whenCompleteAsync(Executor, ExceptionalBiConsumer)].
+    public final Task<T> whenComplete(ExceptionalBiConsumer<? super @Nullable T, ? super @Nullable Throwable, ?> action) {
+        return whenCompleteAsync(null, action);
     }
 
-    public Task<Result<T>> wrapResult() {
-        return new Task<Result<T>>() {
-            {
-                setSignificance(TaskSignificance.MODERATE);
-            }
-
-            @Override
-            public void execute() throws Exception {
-                if (isDependentsSucceeded() != (Task.this.getException() == null))
-                    throw new AssertionError("When whenComplete succeeded, Task.exception must be null.", Task.this.getException());
-
-                if (isDependentsSucceeded()) {
-                    setResult(Result.success(Task.this.getResult()));
-                } else {
-                    setSignificance(TaskSignificance.MINOR);
-                    setResult(Result.failure(Task.this.getException()));
-                }
-            }
-
-            @Override
-            public Collection<Task<?>> getDependents() {
-                return Collections.singleton(Task.this);
-            }
-
-            @Override
-            public boolean isRelyingOnDependents() {
-                return false;
-            }
-        }.setExecutor(executor).setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+    /// Observes this task's result or failure on the task scheduler.
+    public final Task<T> whenCompleteAsync(ExceptionalBiConsumer<? super @Nullable T, ? super @Nullable Throwable, ?> action) {
+        return whenCompleteAsync(Schedulers.tasks(), action);
     }
 
-    /**
-     * Returns a new Task with the same exception as this task, that executes
-     * the given actions when this task completes.
-     *
-     * <p>When this task is complete, the given success action is invoked, the
-     * given failure action is invoked with the exception of this task.  The
-     * returned task is completed when the action returns.  If the supplied
-     * action itself encounters an exception, then the returned task exceptionally
-     * completes with this exception unless this task also
-     * completed exceptionally.
-     *
-     * @param success the action to perform when this task successfully completed
-     * @param failure the action to perform when this task exceptionally returned
-     * @return the new Task
-     */
-    public final <E1 extends Exception, E2 extends Exception> Task<Void> whenComplete(Executor executor, ExceptionalRunnable<E1> success, ExceptionalConsumer<Exception, E2> failure) {
-        return whenComplete(executor, exception -> {
-            if (exception == null) {
-                if (success != null)
-                    try {
-                        success.run();
-                    } catch (Exception e) {
-                        LOG.warning("Failed to execute " + success, e);
-                        if (failure != null)
-                            failure.accept(e);
-                    }
-            } else {
-                if (failure != null)
-                    failure.accept(exception);
-            }
-        });
-    }
-
-    /**
-     * Returns a new Task with the same exception as this task, that executes
-     * the given actions when this task completes.
-     *
-     * <p>When this task is complete, the given success action is invoked with
-     * the result, the given failure action is invoked with the exception of
-     * this task.  The returned task is completed when the action returns.  If
-     * the supplied action itself encounters an exception, then the returned
-     * task exceptionally completes with this exception unless this task also
-     * completed exceptionally.
-     *
-     * @param success the action to perform when this task successfully completed
-     * @param failure the action to perform when this task exceptionally returned
-     * @return the new Task
-     */
-    public <E1 extends Exception, E2 extends Exception> Task<Void> whenComplete(Executor executor, ExceptionalConsumer<T, E1> success, ExceptionalConsumer<Exception, E2> failure) {
-        return whenComplete(executor, () -> success.accept(getResult()), failure);
-    }
-
-    public Task<T> withStage(String stage) {
-        return new StageTask(stage);
-    }
-
-    /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
-    /// The wrapper returns the original result once `done` is true.
-    public Task<T> withFakeProgress(@Nullable TaskName name, BooleanSupplier done, double k) {
-        return new FakeProgressTask(done, k).setExecutor(Schedulers.defaultScheduler()).setName(name).setSignificance(TaskSignificance.MAJOR);
-    }
-
-    /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
-    /// The wrapper returns the original result once `done` is true.
-    public Task<T> withFakeProgress(@Nullable String name, BooleanSupplier done, double k) {
-        return withFakeProgress(name != null ? new TaskName.Simple(name) : null, done, k);
-    }
-
-    public record StagesHint(String stage, List<String> aliases) {
-        public StagesHint(String stage) {
-            this(stage, List.of());
-        }
-    }
-
-    public Task<T> withStagesHints(String... hints) {
-        return withStagesHints(Arrays.stream(hints).map(StagesHint::new).toList());
-    }
-
-    public Task<T> withStagesHints(StagesHint... hints) {
-        return new StagesHintTask(List.of(hints));
-    }
-
-    public Task<T> withStagesHints(List<StagesHint> hints) {
-        return new StagesHintTask(hints);
-    }
-
-    public class StagesHintTask extends Task<T> {
-        private final List<StagesHint> hints;
-
-        public StagesHintTask(List<StagesHint> hints) {
-            this.hints = hints;
-            setSignificance(TaskSignificance.MODERATE);
-        }
-
-        @Override
-        public Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
-        }
-
-        @Override
-        public void execute() {
-            setResult(Task.this.getResult());
-        }
-
-        public List<StagesHint> getHints() {
-            return hints;
-        }
-    }
-
-    public Task<T> withCounter(String countStage) {
-        return new CountTask(countStage);
-    }
-
-    public static Task<Void> runAsync(ExceptionalRunnable<?> closure) {
-        return runAsync(Schedulers.defaultScheduler(), closure);
-    }
-
-    /// Creates a named task that runs `closure` on the default scheduler.
-    public static Task<Void> runAsync(@Nullable TaskName name, ExceptionalRunnable<?> closure) {
-        return runAsync(name, Schedulers.defaultScheduler(), closure);
-    }
-
-    /// Creates a named task that runs `closure` on the default scheduler.
-    public static Task<Void> runAsync(@Nullable String name, ExceptionalRunnable<?> closure) {
-        return runAsync(name != null ? new TaskName.Simple(name) : null, closure);
-    }
-
-    public static Task<Void> runAsync(Executor executor, ExceptionalRunnable<?> closure) {
-        return runAsync(getCaller(), executor, closure).setSignificance(TaskSignificance.MODERATE);
-    }
-
-    /// Creates a named task that runs `closure` on `executor`.
-    public static Task<Void> runAsync(@Nullable TaskName name, Executor executor, ExceptionalRunnable<?> closure) {
-        return new SimpleTask<>(closure.toCallable()).setExecutor(executor).setName(name);
-    }
-
-    /// Creates a named task that runs `closure` on `executor`.
-    public static Task<Void> runAsync(@Nullable String name, Executor executor, ExceptionalRunnable<?> closure) {
-        return runAsync(name != null ? new TaskName.Simple(name) : null, executor, closure);
-    }
-
-    public static <T> Task<T> composeAsync(ExceptionalSupplier<Task<T>, ?> fn) {
-        return composeAsync(getCaller(), fn).setSignificance(TaskSignificance.MODERATE);
-    }
-
-    /// Creates a named task that evaluates `fn` and runs the returned child task.
-    public static <T> Task<T> composeAsync(@Nullable TaskName name, ExceptionalSupplier<Task<T>, ?> fn) {
+    /// Calls `action` with `(result, null)` or `(null, failure)`, including errors and cancellation.
+    /// Forwards the source outcome on success. If the observer fails, its exception propagates
+    /// on source success and is suppressed on a distinct source failure.
+    /// Cancelling the continuation before it starts skips the observer.
+    public Task<T> whenCompleteAsync(@Nullable Executor executor, ExceptionalBiConsumer<? super @Nullable T, ? super @Nullable Throwable, ?> action) {
+        Objects.requireNonNull(action);
         return new Task<T>() {
-            Task<T> then;
-
+            /// {@inheritDoc}
             @Override
-            public void execute() throws Exception {
-                then = fn.get();
-                if (then != null)
-                    then.storeTo(this::setResult);
+            public T execute(TaskExecutionContext context) throws Exception {
+                T value;
+                try {
+                    value = context.delegateTo(Task.this);
+                } catch (Throwable failure) {
+                    try {
+                        context.delegateTo(executor, () -> {
+                            action.accept(null, failure);
+                            return null;
+                        });
+                    } catch (Throwable callbackFailure) {
+                        if (callbackFailure != failure)
+                            failure.addSuppressed(callbackFailure);
+                    }
+                    throw failure;
+                }
+                return context.delegateTo(executor, () -> {
+                    action.accept(value, null);
+                    return value;
+                });
+            }
+        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+    }
+
+    /// Maps this task's result or failure as in [#handleAsync(Executor, ExceptionalBiFunction)].
+    public <U extends @Nullable Object> Task<U> handle(ExceptionalBiFunction<? super @Nullable T, ? super @Nullable Throwable, ? extends U, ?> fn) {
+        return handleAsync(null, fn);
+    }
+
+    /// Maps this task's result or failure on the task scheduler.
+    public <U extends @Nullable Object> Task<U> handleAsync(ExceptionalBiFunction<? super @Nullable T, ? super @Nullable Throwable, ? extends U, ?> fn) {
+        return handleAsync(Schedulers.tasks(), fn);
+    }
+
+    /// Calls `fn` with `(result, null)` or `(null, failure)`, including errors and cancellation.
+    /// The handler supplies the new result or failure. Cancelling the continuation before it starts
+    /// skips the handler, and tree cancellation takes precedence over its returned value.
+    public <U extends @Nullable Object> Task<U> handleAsync(@Nullable Executor executor, ExceptionalBiFunction<? super @Nullable T, ? super @Nullable Throwable, ? extends U, ?> fn) {
+        Objects.requireNonNull(fn);
+        return new Task<U>() {
+            /// {@inheritDoc}
+            @Override
+            public U execute(TaskExecutionContext context) throws Exception {
+                T value;
+                try {
+                    value = context.delegateTo(Task.this);
+                } catch (Throwable failure) {
+                    return context.delegateTo(executor, () -> fn.apply(null, failure));
+                }
+                return context.delegateTo(executor, () -> fn.apply(value, null));
+            }
+        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+    }
+
+    /// Represents the result or any source failure as a [Result], including errors and child cancellation.
+    /// Cancelling the root still prevents publication of the result.
+    public Task<Result<T>> wrapResult() {
+        //noinspection NullableProblems
+        return handle((value, failure) -> failure == null ? Result.success(value) : Result.failure(failure));
+    }
+
+    /// Returns the stage this task declares when dispatched, or `null` to
+    /// inherit its parent's stage. A root task returning `null` runs outside any stage.
+    /// The stage covers this task and is inherited by children until they declare their own.
+    /// The stage succeeds if this task succeeds, even if it recovers from a child failure.
+    ///
+    /// @implSpec The default implementation returns `null`.
+    public @Nullable TaskStage getStage() {
+        return null;
+    }
+
+    /// Returns a wrapper that declares `stage` around this task. Stages opened by
+    /// this task during execution are nested inside `stage`.
+    public Task<T> withStage(TaskStage stage) {
+        Objects.requireNonNull(stage);
+        return new Decorator<>(this, TaskSignificance.MODERATE) {
+            /// Returns the stage enclosing the wrapped task.
+            @Override
+            public TaskStage getStage() {
+                return stage;
+            }
+        };
+    }
+
+    /// Returns the stage rows this task declares for display, in presentation order.
+    /// A hint can declare a row before any task enters the corresponding stage.
+    ///
+    /// @implSpec The default implementation returns an empty list.
+    public @Unmodifiable List<TaskStage.Hint> getStageHints() {
+        return List.of();
+    }
+
+    /// Returns a wrapper with one hint per stage, in argument order.
+    public Task<T> withStageHints(TaskStage... stages) {
+        return withStageHints(Arrays.stream(stages).map(TaskStage.Hint::new).toList());
+    }
+
+    /// Returns a wrapper with an immutable snapshot of the supplied hints.
+    public Task<T> withStageHints(TaskStage.Hint... hints) {
+        return withStageHints(List.of(hints));
+    }
+
+    /// Returns a wrapper that declares the supplied rows in order.
+    /// The wrapper takes an immutable snapshot of the hints.
+    public Task<T> withStageHints(List<TaskStage.Hint> hints) {
+        @Unmodifiable List<TaskStage.Hint> rows = List.copyOf(hints);
+        return new Decorator<>(this, TaskSignificance.MODERATE) {
+            /// Returns the stage rows supplied to the wrapper.
+            @Override
+            public @Unmodifiable List<TaskStage.Hint> getStageHints() {
+                return rows;
+            }
+        };
+    }
+
+    /// Returns a wrapper that reports one completed item in its inherited stage
+    /// after obtaining this task's successful result.
+    public Task<T> withCounter() {
+        return new Decorator<>(this, TaskSignificance.MINOR) {
+            /// Reports the item after the source publishes its result.
+            @Override
+            void onSourceSuccess(TaskExecutionContext context) {
+                context.completeStageItem();
+            }
+        };
+    }
+
+    /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
+    /// The wrapper returns the original result once `done` is true.
+    ///
+    /// @param k positive finite scale controlling the rate at which the estimate approaches its upper bound
+    public Task<T> withFakeProgress(TaskName name, BooleanSupplier done, double k) {
+        return new FakeProgressTask<>(this, done, k).setName(name);
+    }
+
+    /// Creates a task that returns `value` when run.
+    public static <V extends @Nullable Object> Task<V> completed(V value) {
+        return new Task<V>() {
+            /// {@inheritDoc}
+            @Override
+            public V execute(TaskExecutionContext context) {
+                return value;
+            }
+        }.setSignificance(TaskSignificance.MINOR);
+    }
+
+    /// Creates a task that throws `failure` when its body runs.
+    ///
+    /// @throws NullPointerException if `failure` is null
+    public static <V extends @Nullable Object> Task<V> failed(Throwable failure) {
+        Objects.requireNonNull(failure);
+        return new Task<V>() {
+            /// {@inheritDoc}
+            @Override
+            public V execute(TaskExecutionContext context) {
+                throw rethrow(failure);
+            }
+        }.setSignificance(TaskSignificance.MINOR);
+    }
+
+    /// Creates a task with no executor preference that runs `closure` and returns `null`.
+    public static Task<@Nullable Void> runAsync(ExceptionalRunnable<?> closure) {
+        return runAsync(null, closure);
+    }
+
+    /// Creates a task that runs `closure` and returns `null`, with an optional executor preference.
+    public static Task<@Nullable Void> runAsync(@Nullable Executor executor, ExceptionalRunnable<?> closure) {
+        return supplyAsync(executor, closure.toCallable());
+    }
+
+    /// Creates a task with no executor preference that returns the value of `callable`.
+    public static <V extends @Nullable Object> Task<V> supplyAsync(Callable<V> callable) {
+        return supplyAsync(null, callable);
+    }
+
+    /// Creates a task that returns the value of `callable`, with an optional executor preference.
+    public static <V extends @Nullable Object> Task<V> supplyAsync(@Nullable Executor executor, Callable<V> callable) {
+        return new Task<V>() {
+            /// {@inheritDoc}
+            @Override
+            protected @Nullable Executor getExecutor() {
+                return executor;
             }
 
+            /// {@inheritDoc}
             @Override
-            public Collection<Task<?>> getDependencies() {
-                return then == null ? Collections.emptySet() : Collections.singleton(then);
+            public V execute(TaskExecutionContext context) throws Exception {
+                return callable.call();
             }
-        }.setName(name);
+        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
     }
 
-    /// Creates a named task that evaluates `fn` and runs the returned child task.
-    public static <T> Task<T> composeAsync(@Nullable String name, ExceptionalSupplier<Task<T>, ?> fn) {
-        return composeAsync(name != null ? new TaskName.Simple(name) : null, fn);
+    /// Creates a task that calls `fn` on its own thread and returns the supplied child's result.
+    /// Use [#composeOptionalAsync(ExceptionalSupplier)] if `fn` can return a null child.
+    public static <T extends @Nullable Object> Task<T> composeAsync(ExceptionalSupplier<Task<T>, ?> fn) {
+        return composeAsync(null, fn);
     }
 
-    public static <T> Task<T> composeAsync(Executor executor, ExceptionalSupplier<Task<T>, ?> fn) {
-        return composeAsync(fn).setExecutor(executor);
+    /// Calls `fn` on `executor`, or on the composed task's thread if `null`, and runs the supplied child.
+    public static <T extends @Nullable Object> Task<T> composeAsync(@Nullable Executor executor, ExceptionalSupplier<Task<T>, ?> fn) {
+        return new Task<T>() {
+            /// {@inheritDoc}
+            @Override
+            public T execute(TaskExecutionContext context) throws Exception {
+                context.checkCancellation();
+                Task<T> child = context.delegateTo(executor, () -> {
+                    context.checkCancellation();
+                    return fn.get();
+                });
+                return context.delegateTo(child);
+            }
+        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
     }
 
-    public static <V> Task<V> supplyAsync(Callable<V> callable) {
-        return supplyAsync(getCaller(), callable).setSignificance(TaskSignificance.MODERATE);
+    /// Calls `fn` on the composed task's thread and returns the supplied child's result.
+    /// If `fn` returns `null`, the task succeeds with `null` without dispatching a child.
+    public static <T extends @Nullable Object> Task<@Nullable T> composeOptionalAsync(ExceptionalSupplier<@Nullable Task<T>, ?> fn) {
+        return new Task<@Nullable T>() {
+            /// {@inheritDoc}
+            @Override
+            public @Nullable T execute(TaskExecutionContext context) throws Exception {
+                @Nullable Task<T> next = fn.get();
+                return next == null ? null : context.delegateTo(next);
+            }
+        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
     }
 
-    public static <V> Task<V> supplyAsync(Executor executor, Callable<V> callable) {
-        return supplyAsync(getCaller(), executor, callable).setSignificance(TaskSignificance.MODERATE);
+    /// Creates a task that waits for `future` and returns its result. Cancelling the root
+    /// does not cancel the future or interrupt a running wait. Future cancellation propagates
+    /// as a [CancellationException].
+    public static <T extends @Nullable Object> Task<T> fromCompletableFuture(CompletableFuture<T> future) {
+        return new Task<T>() {
+            /// {@inheritDoc}
+            @Override
+            public T execute(TaskExecutionContext context) throws Exception {
+                try {
+                    return future.get();
+                } catch (ExecutionException e) {
+                    throw rethrow(Objects.requireNonNullElse(Lang.resolveException(e), e));
+                }
+            }
+        }.setSignificance(TaskSignificance.MINOR);
     }
 
-    /// Creates a named task that supplies the value computed by `callable` on the default scheduler.
-    public static <V> Task<V> supplyAsync(@Nullable TaskName name, Callable<V> callable) {
-        return supplyAsync(name, Schedulers.defaultScheduler(), callable);
-    }
-
-    /// Creates a named task that supplies the value computed by `callable` on the default scheduler.
-    public static <V> Task<V> supplyAsync(@Nullable String name, Callable<V> callable) {
-        return supplyAsync(name != null ? new TaskName.Simple(name) : null, callable);
-    }
-
-    /// Creates a named task that supplies the value computed by `callable` on `executor`.
-    public static <V> Task<V> supplyAsync(@Nullable TaskName name, Executor executor, Callable<V> callable) {
-        return new SimpleTask<>(callable).setExecutor(executor).setName(name);
-    }
-
-    /// Creates a named task that supplies the value computed by `callable` on `executor`.
-    public static <V> Task<V> supplyAsync(@Nullable String name, Executor executor, Callable<V> callable) {
-        return supplyAsync(name != null ? new TaskName.Simple(name) : null, executor, callable);
-    }
-
-    public static <V> Task<V> completed(V value) {
-        return fromCompletableFuture(CompletableFuture.completedFuture(value));
-    }
-
-    /// Creates a task backed by a future that has already completed exceptionally.
-    ///
-    /// The failure is processed by the task executor when the task is submitted;
-    /// this method does not start execution or notify task listeners.
-    ///
-    /// @param <V> the task's result type
-    /// @param failure the exception completing the backing future
-    /// @return a new task backed by the failed future
-    /// @throws NullPointerException if failure is null
-    public static <V> @NotNull Task<V> failed(@NotNull Exception failure) {
-        return fromCompletableFuture(CompletableFuture.failedFuture(failure));
-    }
-
-    /**
-     * Returns a new Task that is completed when all of the given Tasks
-     * complete.  If any of the given Tasks complete exceptionally,
-     * then the returned Task also does so.  Otherwise, the results, if
-     * any, of the given Tasks are not reflected in the returned Task,
-     * but may be obtained by inspecting them individually. If no Tasks
-     * are provided, returns a Task completed with the value {@code null}.
-     *
-     * @param tasks the Tasks
-     * @return a new Task that is completed when all of the given Tasks complete
-     */
+    /// Returns a task that runs all supplied children and collects successful results in array order.
+    /// See [#allOf(Collection)]. The array is retained until execution.
     @SafeVarargs
-    public static <T> Task<List<T>> allOf(Task<? extends T>... tasks) {
+    public static <T extends @Nullable Object> Task<List<T>> allOf(Task<? extends T>... tasks) {
+        //noinspection NullableProblems
         return allOf(Arrays.asList(tasks));
     }
 
-    /**
-     * Returns a new Task that is completed when all of the given Tasks
-     * complete.  If any of the given Tasks complete exceptionally,
-     * then the returned Task also does so.  Otherwise, the results, if
-     * any, of the given Tasks are not reflected in the returned Task,
-     * but may be obtained by inspecting them individually. If no Tasks
-     * are provided, returns a Task completed with the value {@code null}.
-     *
-     * @param tasks the Tasks
-     * @return a new Task that is completed when all of the given Tasks complete
-     */
-    public static <T> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks) {
-        return new Task<>() {
-            {
-                setSignificance(TaskSignificance.MINOR);
-            }
-
+    /// Returns a task that runs the supplied children, waits for them all, and collects their results
+    /// in iteration order. The returned list is mutable and is empty when there are no children.
+    /// A child failure prevents publication of the result list and leaves successful siblings' results
+    /// available through [#resultNow()]. Children may execute concurrently.
+    ///
+    /// The returned task retains the collection and snapshots its elements when execution starts.
+    public static <T extends @Nullable Object> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks) {
+        //noinspection NullableProblems
+        return new Task<List<T>>() {
+            /// {@inheritDoc}
             @Override
-            public void execute() {
-                setResult(tasks.stream().map(Task::getResult).collect(Collectors.toList()));
+            public List<T> execute(TaskExecutionContext context) throws Exception {
+                return context.runAll(tasks);
             }
-
-            @Override
-            public Collection<? extends Task<?>> getDependents() {
-                return tasks;
-            }
-        };
+        }.setSignificance(TaskSignificance.MINOR);
     }
 
-    public static <T, U> Task<Pair<T, U>> combine(Task<? extends T> task1, Task<? extends U> task2) {
-        return new Task<>() {
-            {
-                setSignificance(TaskSignificance.MINOR);
-            }
-
+    /// Returns a batch task that admits at most `maxConcurrency` independent branches at a time.
+    /// The collection is snapshotted when execution starts. See [TaskExecutionContext#runAll(Collection, int)].
+    ///
+    /// @throws IllegalArgumentException if `maxConcurrency` is not positive
+    public static <T extends @Nullable Object> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks, int maxConcurrency) {
+        if (maxConcurrency <= 0)
+            throw new IllegalArgumentException("maxConcurrency must be positive");
+        //noinspection NullableProblems
+        return new Task<List<T>>() {
+            /// {@inheritDoc}
             @Override
-            public void execute() {
-                setResult(Pair.pair(task1.getResult(), task2.getResult()));
+            public List<T> execute(TaskExecutionContext context) throws Exception {
+                return context.runAll(tasks, maxConcurrency);
             }
-
-            @Override
-            public Collection<? extends Task<?>> getDependents() {
-                return List.of(task1, task2);
-            }
-        };
+        }.setSignificance(TaskSignificance.MINOR);
     }
 
-    /**
-     * Returns a new task that runs the given tasks sequentially
-     * and returns the result of the last task.
-     *
-     * @param tasks tasks to run sequentially
-     * @return the combination of these tasks
-     */
-    public static Task<?> runSequentially(Task<?>... tasks) {
-        if (tasks.length == 0) {
-            return new SimpleTask<>(() -> null);
+    /// Returns a task that waits for both children and pairs their results in argument order.
+    /// The children may run concurrently. Failure of either child fails the combined task.
+    public static <T extends @Nullable Object, U extends @Nullable Object> Task<Pair<T, U>> combine(Task<? extends T> task1, Task<? extends U> task2) {
+        return new Task<Pair<T, U>>() {
+            /// {@inheritDoc}
+            @Override
+            public Pair<T, U> execute(TaskExecutionContext context) throws Exception {
+                //noinspection NullableProblems
+                context.runAll(List.of(task1, task2));
+                return Pair.pair(task1.resultNow(), task2.resultNow());
+            }
+        }.setSignificance(TaskSignificance.MINOR);
+    }
+
+    /// Reserves an unbound task as a root or returns the existing binding.
+    private Binding reserveRootIfUnbound() {
+        @Nullable Binding current = executionBinding;
+        if (current != null)
+            return current;
+        Binding root = Binding.root();
+        current = (@Nullable Binding) EXECUTION_BINDING.compareAndExchange(this, null, root);
+        return current == null ? root : current;
+    }
+
+    /// Returns the execution to its first submitter, or null if another caller owns submission.
+    private @Nullable TaskExecution tryRootSubmission() {
+        if (state != State.NEW)
+            return null;
+        Binding binding = reserveRootIfUnbound();
+        return binding.isRoot() && STATE_HANDLE.compareAndSet(this, State.NEW, State.READY)
+                ? binding.owner() : null;
+    }
+
+    /// Observes an existing submission and reports any interruption received while waiting.
+    private boolean awaitSubmitted() {
+        Binding binding = binding();
+        return !isDone() && binding.owner().awaitShared(this, binding);
+    }
+
+    /// Returns the execution binding of a reserved or submitted task.
+    final Binding binding() {
+        return Objects.requireNonNull(executionBinding);
+    }
+
+    /// Returns whether the execution has published its outcome.
+    final boolean isDone() {
+        State current = state;
+        return current == State.SUCCEEDED || current.hasFailure();
+    }
+
+    /// Reserves a new child, or returns false if its published outcome can be reused.
+    ///
+    /// @param decoratorSource whether the child is the source dispatched together with its parent decorator
+    /// @throws IllegalStateException if the task is reserved or already executing
+    final boolean tryMarkReadyAsChild(Binding parent, boolean decoratorSource) {
+        if (executionBinding == null && EXECUTION_BINDING.compareAndSet(this, null, new Binding(parent, decoratorSource))) {
+            state = State.READY;
+            return true;
         }
+        if (isDone())
+            return false;
+        throw new IllegalStateException("Task is reserved as a root or has already been submitted: " + displayName());
+    }
 
-        Task<?> task = tasks[0];
-        for (int i = 1; i < tasks.length; i++) {
-            task = task.thenComposeAsync(tasks[i]);
+    /// Returns the published result of a completed task or rethrows its recorded failure.
+    final T completedOutcome() throws Exception {
+        if (state == State.SUCCEEDED)
+            return successfulResult();
+        throw rethrow(exceptionNow());
+    }
+
+    /// Marks the task as running before start listeners are notified.
+    final void markRunning() {
+        state = State.RUNNING;
+    }
+
+    /// Reads the return value after the caller has observed [State#SUCCEEDED].
+    @SuppressWarnings("unchecked")
+    private T successfulResult() {
+        //noinspection DataFlowIssue
+        return (T) outcome;
+    }
+
+    /// Publishes the outcome before the terminal state and wakes waiting observers.
+    /// A null failure denotes success, including when the result is null.
+    final void finish(@Nullable T result, @Nullable Throwable failure) {
+        Binding binding = binding();
+        if (failure == null) {
+            outcome = result;
+            state = State.SUCCEEDED;
+        } else {
+            outcome = failure;
+            state = failure instanceof CancellationException ? State.CANCELLED : State.FAILED;
         }
-        return task;
+        binding.setWork(null);
+        if (!binding.isRoot())
+            executionBinding = Binding.FINISHED_CHILD;
     }
 
-    public static <T> Task<T> fromCompletableFuture(CompletableFuture<T> future) {
-        return new CompletableFutureTask<T>() {
-            @Override
-            public CompletableFuture<T> getFuture(TaskCompletableFuture executor) {
-                return future;
-            }
-        };
-    }
-
-    public enum TaskSignificance {
-        MAJOR,
-        MODERATE,
-        MINOR;
-
-        public boolean shouldLog() {
-            return this != MINOR;
-        }
-
-        public boolean shouldShow() {
-            return this == MAJOR;
-        }
-    }
-
-    public enum TaskState {
-        READY,
-        RUNNING,
-        EXECUTED,
-        SUCCEEDED,
-        FAILED
-    }
-
-    @FunctionalInterface
-    public interface FinalizedCallback {
-        void execute(Exception exception) throws Exception;
-    }
-
-    @FunctionalInterface
-    public interface FinalizedCallbackWithResult<T> {
-        void execute(T result, Exception exception) throws Exception;
+    /// Rethrows the original failure across task APIs that declare checked exceptions as [Exception].
+    @SuppressWarnings("unchecked")
+    static <E extends Throwable> RuntimeException rethrow(Throwable failure) throws E {
+        throw (E) failure;
     }
 
     /// Prefix identifying framework frames excluded from generated task names.
@@ -1226,180 +856,48 @@ public abstract class Task<T> {
         });
     }
 
-    private static final class SimpleTask<T> extends Task<T> {
+    /// Execution state published by the task executor.
+    public enum State {
+        /// The task has not been submitted.
+        NEW,
+        /// The task has been submitted and its body has not started.
+        READY,
+        /// Execution has started and the final outcome has yet to be published.
+        RUNNING,
+        /// The executor has published the successful result.
+        SUCCEEDED,
+        /// The executor has recorded a failure other than cancellation.
+        FAILED,
+        /// The executor has recorded a [CancellationException].
+        CANCELLED;
 
-        private final Callable<T> callable;
-
-        SimpleTask(Callable<T> callable) {
-            this.callable = callable;
-        }
-
-        @Override
-        public void execute() throws Exception {
-            setResult(callable.call());
-        }
-    }
-
-    private class UniApply<R> extends Task<R> {
-        private final ExceptionalFunction<T, R, ?> callable;
-
-        UniApply(ExceptionalFunction<T, R, ?> callable) {
-            this.callable = callable;
-        }
-
-        @Override
-        public Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
-        }
-
-        @Override
-        public void execute() throws Exception {
-            setResult(callable.apply(Task.this.getResult()));
+        /// Returns whether a failure has been published for this state.
+        private boolean hasFailure() {
+            return this == FAILED || this == CANCELLED;
         }
     }
 
-    /**
-     * A task that combines two tasks and make sure [pred] runs before succ.
-     *
-     * @author huangyuhui
-     */
-    private final class UniCompose<U> extends Task<U> {
+    /// A stage decorator that shares its source's executor when both run together.
+    abstract static class Decorator<T extends @Nullable Object> extends Task<T> {
+        /// The child whose executor and result this decorator shares.
+        final Task<T> source;
 
-        private final boolean relyingOnDependents;
-        private Task<U> succ;
-        private final ExceptionalFunction<T, Task<U>, ?> fn;
-
-        /**
-         * A task that combines two tasks and make sure pred runs before succ.
-         *
-         * @param fn                  a callback that returns the task runs after pred, succ will be executed asynchronously. You can do something that relies on the result of pred.
-         * @param relyingOnDependents true if this task chain will be broken when task pred fails.
-         */
-        UniCompose(ExceptionalSupplier<Task<U>, ?> fn, boolean relyingOnDependents) {
-            this(result -> fn.get(), relyingOnDependents);
+        /// Wraps the source with the given logging and display policy.
+        private Decorator(Task<T> source, TaskSignificance significance) {
+            this.source = source;
+            setSignificance(significance);
         }
 
-        /**
-         * A task that combines two tasks and make sure pred runs before succ.
-         *
-         * @param fn                  a callback that returns the task runs after pred, succ will be executed asynchronously. You can do something that relies on the result of pred.
-         * @param relyingOnDependents true if this task chain will be broken when task pred fails.
-         */
-        UniCompose(ExceptionalFunction<T, Task<U>, ?> fn, boolean relyingOnDependents) {
-            this.fn = fn;
-            this.relyingOnDependents = relyingOnDependents;
-
-            setSignificance(TaskSignificance.MODERATE);
-            setName(fn.toString());
-        }
-
+        /// Runs the source as a child in this decorator's stage.
         @Override
-        public void execute() throws Exception {
-            setName(fn.toString());
-            succ = fn.apply(Task.this.getResult());
-            if (succ != null)
-                succ.storeTo(this::setResult);
+        public final T execute(TaskExecutionContext context) throws Exception {
+            T result = context.run(source);
+            onSourceSuccess(context);
+            return result;
         }
 
-        @Override
-        public Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
-        }
-
-        @Override
-        public Collection<Task<?>> getDependencies() {
-            return succ == null ? Collections.emptySet() : Collections.singleton(succ);
-        }
-
-        @Override
-        public boolean isRelyingOnDependents() {
-            return relyingOnDependents;
-        }
-    }
-
-    private final class StageTask extends Task<T> {
-        private StageTask(String stage) {
-            this.setStage(stage);
-            setSignificance(TaskSignificance.MODERATE);
-        }
-
-        @Override
-        public Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
-        }
-
-        @Override
-        public void execute() {
-            setResult(Task.this.getResult());
-        }
-    }
-
-    private final class FakeProgressTask extends Task<T> {
-        private static final double MAX_VALUE = 0.98D;
-
-        private final BooleanSupplier done;
-
-        private final double k;
-
-        private FakeProgressTask(BooleanSupplier done, double k) {
-            this.done = done;
-            this.k = k;
-        }
-
-        @Override
-        public Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
-        }
-
-        @Override
-        public void execute() throws InterruptedException {
-            if (!done.getAsBoolean()) {
-                updateProgress(0.0D);
-
-                final long start = System.currentTimeMillis();
-                final double k2 = k / MAX_VALUE;
-                while (!done.getAsBoolean()) {
-                    updateProgressImmediately(-k / ((System.currentTimeMillis() - start) / 1000D + k2) + MAX_VALUE);
-
-                    Thread.sleep(1000);
-                }
-            }
-
-            updateProgress(1.0D);
-            setResult(Task.this.getResult());
-        }
-    }
-
-    public final class CountTask extends Task<T> {
-        private final String countStage;
-
-        private CountTask(String countStage) {
-            this.countStage = countStage;
-            setSignificance(TaskSignificance.MINOR);
-        }
-
-        public String getCountStage() {
-            return countStage;
-        }
-
-        @Override
-        public Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
-        }
-
-        @Override
-        public void execute() throws Exception {
-            setResult(Task.this.getResult());
-        }
-
-        @Override
-        public boolean doPostExecute() {
-            return true;
-        }
-
-        @Override
-        public void postExecute() throws Exception {
-            notifyPropertiesChanged();
+        /// Called after the source succeeds and before this decorator returns its result.
+        void onSourceSuccess(TaskExecutionContext context) {
         }
     }
 }

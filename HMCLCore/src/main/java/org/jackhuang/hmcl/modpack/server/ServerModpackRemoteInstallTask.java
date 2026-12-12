@@ -4,22 +4,22 @@ package org.jackhuang.hmcl.modpack.server;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.GameBuilder;
+import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
 
 /// Installs or updates a remote server modpack using the mode selected at construction.
-public class ServerModpackRemoteInstallTask extends Task<Void> {
+public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
 
     private final GameInstanceID instanceId;
 
@@ -28,8 +28,6 @@ public class ServerModpackRemoteInstallTask extends Task<Void> {
 
     private final DefaultDependencyManager dependency;
     private final DefaultGameRepository repository;
-    private final List<Task<?>> dependencies = new ArrayList<>(1);
-    private final List<Task<?>> dependents = new ArrayList<>(1);
     private final ServerModpackManifest manifest;
 
     /// Creates a task that installs a new remote server modpack instance.
@@ -80,6 +78,9 @@ public class ServerModpackRemoteInstallTask extends Task<Void> {
         this.updateTarget = updateTarget;
         this.dependency = dependencyManager;
         this.repository = dependencyManager.getGameRepository();
+        if (this.updateTarget != null) {
+            dependencyManager.validateGameInstance(this.updateTarget);
+        }
         this.manifest = manifest;
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
@@ -95,41 +96,40 @@ public class ServerModpackRemoteInstallTask extends Task<Void> {
             }
         } catch (JsonParseException | IOException ignore) {
         }
+    }
 
-        onDone().register(event -> {
-            if (this.updateTarget == null && event.isFailed())
-                repository.removeInstanceFromDisk(instanceId);
-        });
-
-        try (GameBuilder builder = this.updateTarget == null
-                ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(this.updateTarget)) {
-            builder.enableIsolation();
-            for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
-                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                if (componentType != null)
-                    builder.component(componentType, addon.getVersion());
+    @Override
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        boolean newInstallationReserved = false;
+        try {
+            try (DefaultGameBuilder builder = this.updateTarget == null
+                    ? dependency.newGameBuilder(instanceId)
+                    : dependency.newGameBuilder(this.updateTarget);
+                 Closeable cleanup = builder::abort) {
+                newInstallationReserved = this.updateTarget == null;
+                builder.enableIsolation();
+                for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
+                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                    if (componentType != null)
+                        builder.component(componentType, addon.getVersion());
+                }
+                context.run(builder.buildAsync());
             }
-            dependents.add(builder.buildAsync());
+            context.run(new ServerModpackCompletionTask(
+                    dependency,
+                    repository.getInstance(instanceId),
+                    new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList())));
+            return null;
+        } catch (Throwable failure) {
+            if (newInstallationReserved) {
+                try {
+                    repository.removeInstanceFromDisk(instanceId);
+                } catch (Throwable cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
         }
-    }
-
-    @Override
-    public List<Task<?>> getDependents() {
-        return dependents;
-    }
-
-    @Override
-    public List<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public void execute() throws Exception {
-        dependencies.add(new ServerModpackCompletionTask(
-                dependency,
-                repository.getInstance(instanceId),
-                new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList())));
     }
 
     public static final String MODPACK_TYPE = "Server";

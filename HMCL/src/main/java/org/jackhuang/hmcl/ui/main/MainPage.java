@@ -35,6 +35,8 @@ import org.jackhuang.hmcl.setting.DownloadProviders;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
@@ -57,6 +59,7 @@ import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.UnmodifiableView;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -359,14 +362,21 @@ public final class MainPage extends StackPane implements DecoratorPage {
                     String gameVersion = version.getGameVersion().toString();
                     GameInstanceID instanceId = new GameInstanceID(gameVersion);
 
-                    try (HMCLGameBuilder builder = dependency.newGameBuilder(instanceId)) {
-                        return builder
-                                .component(GameComponentType.GAME, gameVersion)
-                                .buildAsync()
-                                .thenApplyAsync(ignored -> repository.getInstance(instanceId));
-                    }
+                    return new Task<HMCLGameInstance>() {
+                        /// Installs the latest vanilla game instance and aborts any uncommitted draft on cancellation.
+                        @Override
+                        public HMCLGameInstance execute(TaskExecutionContext context) throws Exception {
+                            try (HMCLGameBuilder builder = dependency.newGameBuilder(instanceId);
+                                 Closeable cleanup = builder::abort) {
+                                context.run(builder
+                                        .component(GameComponentType.GAME, gameVersion)
+                                        .buildAsync());
+                            }
+                            return repository.getInstance(instanceId);
+                        }
+                    }.setSignificance(TaskSignificance.MODERATE);
                 })
-                .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                     if (exception == null) {
                         repository.setSelectedInstance(result);
                         Instances.launch(result);

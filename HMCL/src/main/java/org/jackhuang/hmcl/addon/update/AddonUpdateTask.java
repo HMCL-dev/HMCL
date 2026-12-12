@@ -9,25 +9,28 @@ import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskSignificance;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-public class AddonUpdateTask extends Task<Void> {
-    private final Collection<Task<?>> dependents = new ArrayList<>();
+public class AddonUpdateTask extends Task<@Nullable Void> {
+    private static final TaskStage STAGE = new TaskStage("addon.check_update.confirm");
+
+    private final List<Task<?>> dependents = new ArrayList<>();
     private final List<LocalAddonFile<?>> failedAddons = new ArrayList<>();
 
     public AddonUpdateTask(DownloadProvider downloadProvider, Path addonDirectory, List<AddonUpdate> addons) {
-        setStage("addon.check_update.confirm");
-        getProperties().put("total", addons.size());
-
+        setSignificance(TaskSignificance.MODERATE);
         for (AddonUpdate addon : addons) {
             LocalAddonFile<?> local = addon.localAddonFile();
             RemoteAddon.Version remote = addon.targetVersion();
@@ -45,7 +48,7 @@ public class AddonUpdateTask extends Task<Void> {
                                     .setName(remote.name())
                                     .thenRunAsync(Schedulers.javafx(), () -> local.setOld(true))
                                     .thenRunAsync(Schedulers.io(), () -> Files.move(tempFile, targetFile))
-                                    .whenComplete(Schedulers.javafx(), exception -> {
+                                    .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                                         try {
                                             Files.deleteIfExists(tempFile);
                                         } catch (Exception e) {
@@ -67,12 +70,12 @@ public class AddonUpdateTask extends Task<Void> {
                                             }
                                         }
                                     })
-                    ).whenComplete(Schedulers.javafx(), exception -> {
+                    ).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                         if (exception != null) {
                             LOG.warning("Failed to update addon", exception);
                             failedAddons.add(local);
                         }
-                    }).withCounter("addon.check_update.confirm"));
+                    }).withCounter());
         }
     }
 
@@ -81,28 +84,14 @@ public class AddonUpdateTask extends Task<Void> {
     }
 
     @Override
-    public Collection<Task<?>> getDependents() {
-        return dependents;
+    public TaskStage getStage() {
+        return STAGE;
     }
 
     @Override
-    public boolean doPreExecute() {
-        return true;
-    }
-
-    @Override
-    public void preExecute() {
-        notifyPropertiesChanged();
-    }
-
-    @Override
-    public boolean isRelyingOnDependents() {
-        return false;
-    }
-
-    @Override
-    public void execute() throws Exception {
-        if (!isDependentsSucceeded())
-            throw getException();
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        context.addStageItems(dependents.size());
+        context.runAll(dependents);
+        return null;
     }
 }

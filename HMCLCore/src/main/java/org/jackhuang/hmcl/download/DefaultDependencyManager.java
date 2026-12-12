@@ -11,6 +11,8 @@ import org.jackhuang.hmcl.download.neoforge.NeoForgeInstallTask;
 import org.jackhuang.hmcl.download.optifine.OptiFineInstallTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -144,6 +146,9 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
     static void abortDraftAfterFailure(
             DefaultGameRepositoryDraft draft,
             Throwable failure) {
+        if (!draft.isOpen()) {
+            return;
+        }
         try {
             draft.abort();
         } catch (IOException cleanupFailure) {
@@ -167,41 +172,40 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
     /// @param instanceId the instance to update
     /// @param updater    the asynchronous manifest update
     /// @return the task that commits the updated instance
-    public <E extends Exception> Task<Void> updateInstanceAsync(
+    public <E extends Exception> Task<@Nullable Void> updateInstanceAsync(
             GameInstanceID instanceId,
             ExceptionalFunction<GameInstance, Task<GameInstanceManifest>, E> updater) {
-        return Task.composeAsync(() -> {
-            DefaultGameRepositoryDraft draft = repository.openDraft();
-            try {
-                GameInstance instance = draft.getBaseSnapshot().getInstance(instanceId);
-                return Objects.requireNonNull(updater.apply(instance), "Instance updater returned null")
-                        .thenComposeAsync(manifest -> {
-                            if (!instanceId.equals(manifest.id())) {
-                                throw new IllegalArgumentException(
-                                        "Instance updater changed id from " + instanceId + " to " + manifest.id());
-                            }
-                            GameInstanceManifest previous = instance.getResolvedManifest();
-                            GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
-                            draft.put(manifest);
-                            if (instanceId.equals(resolved.jar())
-                                    && (!instanceId.equals(previous.jar())
-                                    || !isSameClientDownload(previous.getDownloadInfo(), resolved.getDownloadInfo()))) {
-                                return new GameDownloadTask(this, resolved).thenAcceptAsync(
-                                        jar -> draft.putPrimaryJar(instanceId, jar));
-                            }
-                            return null;
-                        }).thenRunAsync(() -> {
-                            draft.commit();
-                        }).whenComplete(exception -> {
-                            if (draft.isOpen()) {
-                                draft.abort();
-                            }
-                        });
-            } catch (Throwable exception) {
-                abortDraftAfterFailure(draft, exception);
-                throw exception;
+        return new Task<@Nullable Void>() {
+            /// Opens a draft, runs the manifest updater, stages any replaced client JAR, and commits.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                DefaultGameRepositoryDraft draft = repository.openDraft();
+                try {
+                    GameInstance instance = draft.getBaseSnapshot().getInstance(instanceId);
+                    GameInstanceManifest manifest = context.run(
+                            Objects.requireNonNull(updater.apply(instance), "Instance updater returned null"));
+                    if (!instanceId.equals(manifest.id())) {
+                        throw new IllegalArgumentException(
+                                "Instance updater changed id from " + instanceId + " to " + manifest.id());
+                    }
+                    GameInstanceManifest previous = instance.getResolvedManifest();
+                    GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
+                    draft.put(manifest);
+                    if (instanceId.equals(resolved.jar())
+                            && (!instanceId.equals(previous.jar())
+                            || !isSameClientDownload(previous.getDownloadInfo(), resolved.getDownloadInfo()))) {
+                        Path jar = context.run(new GameDownloadTask(DefaultDependencyManager.this, resolved));
+                        draft.putPrimaryJar(instanceId, jar);
+                    }
+                    context.checkCancellation();
+                    draft.commit();
+                    return null;
+                } catch (Throwable failure) {
+                    abortDraftAfterFailure(draft, failure);
+                    throw failure;
+                }
             }
-        });
+        }.setSignificance(TaskSignificance.MODERATE);
     }
 
     /// Compares client identity by checksum, falling back to URL and size when neither has one.
@@ -222,16 +226,16 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
         validateGameInstance(instance);
 
         return Task.allOf(
-                Task.composeAsync(() -> {
+                Task.composeOptionalAsync(() -> {
                     Path instanceJar = instance.getInstanceJarFile();
 
                     return Files.notExists(instanceJar) || FileUtils.size(instanceJar) == 0L
                             ? new GameDownloadTask(this, manifest).thenAcceptAsync(
                             cachedJar -> FileUtils.copyFile(cachedJar, instanceJar))
                             : null;
-                }).thenComposeAsync(checkPatchCompletionAsync(instance, manifest, integrityCheck)),
+                }).thenCompose(checkPatchCompletionAsync(instance, manifest, integrityCheck)),
                 new GameAssetDownloadTask(this, manifest, GameAssetDownloadTask.DOWNLOAD_INDEX_IF_NECESSARY, integrityCheck)
-                        .setSignificance(Task.TaskSignificance.MODERATE),
+                        .setSignificance(TaskSignificance.MODERATE),
                 new GameLibrariesTask(this, manifest, integrityCheck)
         );
     }
@@ -248,7 +252,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
             boolean integrityCheck) {
         validateGameInstance(instance);
 
-        return Task.composeAsync(() -> {
+        return Task.composeOptionalAsync(() -> {
             List<Task<?>> tasks = new ArrayList<>(0);
 
             GameVersionNumber detectedVersion = instance.getVersion();
@@ -334,8 +338,8 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                                         : updated;
                             });
                 })
-                .withStage("hmcl.install.%s:%s".formatted(
-                        componentVersion.getComponentType().getPatchId(),
+                .withStage(InstallStages.component(
+                        componentVersion.getComponentType(),
                         componentVersion.getSelfVersion()));
     }
 
@@ -360,7 +364,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                         Optional.ofNullable(versions.getRemoteVersion(componentVersion))
                                 .orElseThrow(() -> new IOException(
                                         "Remote component " + componentType + " has no version " + componentVersion))))
-                .withStage("hmcl.install.%s:%s".formatted(componentType, componentVersion));
+                .withStage(InstallStages.component(componentType, componentVersion));
     }
 
     /// Installs a component using a working manifest that may be ahead of the instance's stored state.
@@ -415,7 +419,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                         Optional.ofNullable(versions.getRemoteVersion(componentVersion))
                                 .orElseThrow(() -> new IOException(
                                         "Remote component " + componentType + " has no version " + componentVersion))))
-                .withStage("hmcl.install.%s:%s".formatted(componentType, componentVersion));
+                .withStage(InstallStages.component(componentType, componentVersion));
     }
 
     /// Installs a component from a local installer jar into a registered instance.

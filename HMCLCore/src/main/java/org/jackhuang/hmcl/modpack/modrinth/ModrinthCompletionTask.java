@@ -5,10 +5,14 @@ package org.jackhuang.hmcl.modpack.modrinth;
 import org.jackhuang.hmcl.addon.mod.ModManager;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskSignificance;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -19,7 +23,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -30,7 +33,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Completes missing files for an installed Modrinth modpack.
 @NotNullByDefault
-public class ModrinthCompletionTask extends Task<Void> {
+public class ModrinthCompletionTask extends Task<@Nullable Void> {
 
     /// The dependency manager used to download remote files.
     private final DefaultDependencyManager dependency;
@@ -46,9 +49,6 @@ public class ModrinthCompletionTask extends Task<Void> {
 
     /// Keys of optional files the user chose not to install; `null` means install all.
     private @Nullable Set<String> excludedFiles;
-
-    /// Download tasks produced during [#execute()].
-    private final List<Task<?>> dependencies = new ArrayList<>();
 
     /// Whether every required download has at least one usable URL.
     private final AtomicBoolean allNameKnown = new AtomicBoolean(true);
@@ -103,24 +103,19 @@ public class ModrinthCompletionTask extends Task<Void> {
                 LOG.warning("Unable to read Modrinth modpack manifest.json", e);
             }
 
-        setStage("hmcl.modpack.download");
         setSignificance(TaskSignificance.MODERATE);
     }
 
+    /// Returns the modpack download stage.
     @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
+    public TaskStage getStage() {
+        return InstallStages.MODPACK_DOWNLOAD;
     }
 
     @Override
-    public boolean isRelyingOnDependencies() {
-        return false;
-    }
-
-    @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         if (manifest == null)
-            return;
+            return null;
 
         Path runDirectory = FileUtils.toAbsolute(instance.getRunDirectory());
         Path modsDirectory = runDirectory.resolve("mods");
@@ -131,6 +126,7 @@ public class ModrinthCompletionTask extends Task<Void> {
                     List.copyOf(excludedFiles));
         }
 
+        List<Task<?>> dependencies = new ArrayList<>();
         for (ModrinthManifest.File file : manifest.getFiles()) {
             if (file.env() != null && file.env().getOrDefault("client", "required").equals("unsupported"))
                 continue;
@@ -154,27 +150,21 @@ public class ModrinthCompletionTask extends Task<Void> {
                     filePath);
             task.setCacheRepository(dependency.getCacheRepository());
             task.setCaching(true);
-            dependencies.add(task.withCounter("hmcl.modpack.download"));
+            dependencies.add(task.withCounter());
         }
 
         if (!dependencies.isEmpty()) {
-            getProperties().put("total", dependencies.size());
-            notifyPropertiesChanged();
+            context.addStageItems(dependencies.size());
         }
-    }
 
-    @Override
-    public boolean doPostExecute() {
-        return true;
-    }
+        boolean dependenciesSucceeded = context.tryRunAll(dependencies);
 
-    @Override
-    public void postExecute() throws Exception {
         // Let this task fail if the curse manifest has not been completed.
         // But continue other downloads.
         if (notFound.get())
             throw new ModpackCompletionException(new FileNotFoundException());
-        if (!allNameKnown.get() || !isDependenciesSucceeded())
+        if (!allNameKnown.get() || !dependenciesSucceeded)
             throw new ModpackCompletionException();
+        return null;
     }
 }

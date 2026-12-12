@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.download;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -106,19 +107,18 @@ public class DefaultGameBuilder extends GameBuilder {
             if (gameVersion == null)
                 throw new IllegalStateException("GameBuilder.gameVersion must be set");
 
-            var hints = new ArrayList<Task.StagesHint>();
+            var hints = new ArrayList<TaskStage.Hint>();
 
             components.forEach((componentType, version) -> {
-                hints.add(new Task.StagesHint(
-                        "hmcl.install.%s:%s".formatted(
-                                componentType.getPatchId(),
-                                version instanceof ComponentRemoteVersion remoteVersion
-                                        ? remoteVersion.getSelfVersion()
-                                        : (String) version)));
+                hints.add(new TaskStage.Hint(InstallStages.component(
+                        componentType,
+                        version instanceof ComponentRemoteVersion remoteVersion
+                                ? remoteVersion.getSelfVersion()
+                                : (String) version)));
 
                 if (componentType == GameComponentType.GAME) {
-                    hints.add(new Task.StagesHint("hmcl.install.libraries"));
-                    hints.add(new Task.StagesHint("hmcl.install.assets"));
+                    hints.add(new TaskStage.Hint(InstallStages.LIBRARIES));
+                    hints.add(new TaskStage.Hint(InstallStages.ASSETS));
                 }
             });
 
@@ -154,7 +154,7 @@ public class DefaultGameBuilder extends GameBuilder {
             Task<?> buildTask = libraryTask.thenComposeAsync(manifest -> {
                         GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
                         return new GameDownloadTask(dependencyManager, resolved)
-                                .withStage("hmcl.install.game:" + gameVersion)
+                                .withStage(InstallStages.component(GameComponentType.GAME, gameVersion))
                                 .thenApplyAsync(minecraftJar -> {
                                     draft.put(resolved.withPatches(manifest.patches()));
                                     draft.putPrimaryJar(instanceId, minecraftJar);
@@ -163,12 +163,12 @@ public class DefaultGameBuilder extends GameBuilder {
                                     return instance;
                                 });
                     })
-                    .whenComplete(exception -> {
+                    .whenComplete((ignored, exception) -> {
                         if (draft.isOpen()) {
                             draft.abort();
                         }
                     })
-                    .withStagesHints(hints);
+                    .withStageHints(hints);
             draftTransferred = true;
             return buildTask;
         } catch (RuntimeException | Error failure) {

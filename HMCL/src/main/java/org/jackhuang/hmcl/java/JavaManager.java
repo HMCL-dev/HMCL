@@ -190,7 +190,7 @@ public final class JavaManager {
     }
 
     public static void refresh(Runnable onFinished) {
-        Task.supplyAsync(() -> searchPotentialJavaExecutables(false)).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        Task.supplyAsync(() -> searchPotentialJavaExecutables(false)).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             try {
                 if (result != null) {
                     LATCH.await();
@@ -204,7 +204,8 @@ public final class JavaManager {
     }
 
     public static Task<JavaRuntime> getAddJavaTask(Path binary) {
-        return Task.supplyAsync("Get Java", () -> JavaManager.getJava(binary))
+        return Task.supplyAsync(() -> JavaManager.getJava(binary))
+                .setName("Get Java")
                 .thenApplyAsync(Schedulers.javafx(), javaRuntime -> {
                     if (!JavaManager.isCompatible(javaRuntime.getPlatform())) {
                         throw new UnsupportedPlatformException("Incompatible platform: " + javaRuntime.getPlatform());

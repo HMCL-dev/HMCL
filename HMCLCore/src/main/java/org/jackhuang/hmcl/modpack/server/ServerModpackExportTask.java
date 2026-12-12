@@ -10,12 +10,14 @@ import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.Zipper;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -28,7 +30,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Exports one registered game instance as an HMCL server modpack archive.
 @NotNullByDefault
-public class ServerModpackExportTask extends Task<Void> {
+public class ServerModpackExportTask extends Task<@Nullable Void> {
     /// The fixed instance snapshot exported by this task.
     private final DefaultGameInstance instance;
 
@@ -47,59 +49,59 @@ public class ServerModpackExportTask extends Task<Void> {
         this.instance = instance;
         this.exportInfo = exportInfo.validate();
         this.modpackFile = modpackFile;
-
-        onDone().register(event -> {
-            if (event.isFailed()) {
-                try {
-                    Files.deleteIfExists(modpackFile);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete modpack file: " + modpackFile, e);
-                }
-            }
-        });
     }
 
     /// {@inheritDoc}
     @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         var instanceId = instance.getId();
         ArrayList<String> blackList = new ArrayList<>(ModAdviser.MODPACK_BLACK_LIST);
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try (Zipper zip = new Zipper(modpackFile)) {
-            Path runDirectory = instance.getRunDirectory();
-            List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
-            zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
-                if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
-                    Path file = runDirectory.resolve(path);
-                    if (Files.isRegularFile(file)) {
-                        String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
-                        files.add(new ModpackConfiguration.FileInformation(relativePath, DigestUtils.digestToString("SHA-1", file)));
+        try {
+            try (Zipper zip = new Zipper(modpackFile)) {
+                Path runDirectory = instance.getRunDirectory();
+                List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
+                zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
+                    if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
+                        Path file = runDirectory.resolve(path);
+                        if (Files.isRegularFile(file)) {
+                            String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
+                            files.add(new ModpackConfiguration.FileInformation(relativePath, DigestUtils.digestToString("SHA-1", file)));
+                        }
+                        return true;
+                    } else {
+                        return false;
                     }
-                    return true;
-                } else {
-                    return false;
+                }, context.progress()::update);
+
+                GameVersionNumber version = instance.getVersion();
+                if (version == GameVersionNumber.unknown()) {
+                    throw new IOException("Cannot parse the version of " + instanceId);
                 }
-            }, this::updateProgress);
+                String gameVersion = version.toString();
+                List<ServerModpackManifest.Addon> addons = new ArrayList<>();
+                addons.add(new ServerModpackManifest.Addon(GameComponentType.GAME.getPatchId(), gameVersion));
 
-            GameVersionNumber version = instance.getVersion();
-            if (version == GameVersionNumber.unknown()) {
-                throw new IOException("Cannot parse the version of " + instanceId);
-            }
-            String gameVersion = version.toString();
-            List<ServerModpackManifest.Addon> addons = new ArrayList<>();
-            addons.add(new ServerModpackManifest.Addon(GameComponentType.GAME.getPatchId(), gameVersion));
-
-            for (GameComponentAnalyzer.Mark mark : instance.getAnalyzer()) {
-                if ((mark.componentType().isModLoader() || mark.componentType() == GameComponentType.OPTIFINE)
-                        && mark.version() != null) {
-                    addons.add(new ServerModpackManifest.Addon(mark.componentType().getPatchId(), mark.version()));
+                for (GameComponentAnalyzer.Mark mark : instance.getAnalyzer()) {
+                    if ((mark.componentType().isModLoader() || mark.componentType() == GameComponentType.OPTIFINE)
+                            && mark.version() != null) {
+                        addons.add(new ServerModpackManifest.Addon(mark.componentType().getPatchId(), mark.version()));
+                    }
                 }
-            }
 
-            ServerModpackManifest manifest = new ServerModpackManifest(exportInfo.getName(), exportInfo.getAuthor(), exportInfo.getVersion(), exportInfo.getDescription(), StringUtils.removeSuffix(exportInfo.getFileApi(), "/"), files, addons);
-            zip.putTextFile(JsonUtils.GSON.toJson(manifest), "server-manifest.json");
+                ServerModpackManifest manifest = new ServerModpackManifest(exportInfo.getName(), exportInfo.getAuthor(), exportInfo.getVersion(), exportInfo.getDescription(), StringUtils.removeSuffix(exportInfo.getFileApi(), "/"), files, addons);
+                zip.putTextFile(JsonUtils.GSON.toJson(manifest), "server-manifest.json");
+            }
+            return null;
+        } catch (Throwable failure) {
+            try {
+                Files.deleteIfExists(modpackFile);
+            } catch (IOException e) {
+                LOG.warning("Failed to delete modpack file: " + modpackFile, e);
+            }
+            throw failure;
         }
     }
 

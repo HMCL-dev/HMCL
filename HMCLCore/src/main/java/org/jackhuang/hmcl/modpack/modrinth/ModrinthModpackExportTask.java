@@ -14,6 +14,8 @@ import org.jackhuang.hmcl.modpack.ModAdviser;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -33,7 +35,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Exports one registered game instance as a Modrinth modpack archive.
 @NotNullByDefault
-public class ModrinthModpackExportTask extends Task<Void> {
+public class ModrinthModpackExportTask extends Task<@Nullable Void> {
     /// The fixed instance snapshot exported by this task.
     private final DefaultGameInstance instance;
 
@@ -56,16 +58,6 @@ public class ModrinthModpackExportTask extends Task<Void> {
         this.modManager = instance.getModManager();
         this.info = info.validate();
         this.modpackFile = modpackFile;
-
-        onDone().register(event -> {
-            if (event.isFailed()) {
-                try {
-                    Files.deleteIfExists(modpackFile);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete modpack file: " + modpackFile, e);
-                }
-            }
-        });
     }
 
     /// Returns a remote-file manifest entry for a local file when one can be identified.
@@ -133,84 +125,95 @@ public class ModrinthModpackExportTask extends Task<Void> {
 
     /// {@inheritDoc}
     @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        TaskProgress taskProgress = context.progress();
         var instanceId = instance.getId();
         ArrayList<String> blackList = new ArrayList<>(ModAdviser.MODPACK_BLACK_LIST);
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try (var zip = new Zipper(modpackFile)) {
-            Path runDirectory = instance.getRunDirectory();
-            List<ModrinthManifest.File> files = new ArrayList<>();
-            Set<String> filesInManifest = new HashSet<>();
+        try {
+            try (var zip = new Zipper(modpackFile)) {
+                Path runDirectory = instance.getRunDirectory();
+                List<ModrinthManifest.File> files = new ArrayList<>();
+                Set<String> filesInManifest = new HashSet<>();
 
-            List<Path> resourceDirs = Stream.of("resourcepacks", "shaderpacks", "mods").map(runDirectory::resolve).filter(Files::exists).toList();
+                List<Path> resourceDirs = Stream.of("resourcepacks", "shaderpacks", "mods").map(runDirectory::resolve).filter(Files::exists).toList();
 
-            List<Path> paths = new ArrayList<>();
-            for (Path dir : resourceDirs) {
-                try (var stream = Files.walk(dir)) {
-                    paths.addAll(stream.filter(Files::isRegularFile).toList());
-                }
-            }
-
-            long current = 0;
-            for (var file : paths) {
-                updateProgress(0.5 * ++current / paths.size());
-                String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
-
-                if (!info.getWhitelist().contains(relativePath)) {
-                    continue;
-                }
-
-                try {
-                    ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
-                    if (fileEntry != null) {
-                        files.add(fileEntry);
-                        filesInManifest.add(relativePath);
+                List<Path> paths = new ArrayList<>();
+                for (Path dir : resourceDirs) {
+                    try (var stream = Files.walk(dir)) {
+                        paths.addAll(stream.filter(Files::isRegularFile).toList());
                     }
-                } catch (IOException e) {
-                    LOG.warning("Failed to process file: " + file, e);
                 }
-            }
 
-            zip.putDirectoryProgressed(runDirectory, "client-overrides", path -> {
-                String relativePath = path.replace(File.separatorChar, '/');
-                if (filesInManifest.contains(relativePath)) {
-                    return false;
+                long current = 0;
+                for (var file : paths) {
+                    taskProgress.update(0.5 * ++current / paths.size());
+                    String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
+
+                    if (!info.getWhitelist().contains(relativePath)) {
+                        continue;
+                    }
+
+                    try {
+                        ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
+                        if (fileEntry != null) {
+                            files.add(fileEntry);
+                            filesInManifest.add(relativePath);
+                        }
+                    } catch (IOException e) {
+                        LOG.warning("Failed to process file: " + file, e);
+                    }
                 }
-                return Modpack.acceptFile(path, blackList, info.getWhitelist());
-            }, progress -> updateProgress(0.5 + 0.5 * progress));
 
-            GameVersionNumber version = instance.getVersion();
-            if (version == GameVersionNumber.unknown()) {
-                throw new IOException("Cannot parse the version of " + instanceId);
+                zip.putDirectoryProgressed(runDirectory, "client-overrides", path -> {
+                    String relativePath = path.replace(File.separatorChar, '/');
+                    if (filesInManifest.contains(relativePath)) {
+                        return false;
+                    }
+                    return Modpack.acceptFile(path, blackList, info.getWhitelist());
+                }, progress -> taskProgress.update(0.5 + 0.5 * progress));
+
+                GameVersionNumber version = instance.getVersion();
+                if (version == GameVersionNumber.unknown()) {
+                    throw new IOException("Cannot parse the version of " + instanceId);
+                }
+                String gameVersion = version.toString();
+                GameComponentAnalyzer analyzer = instance.getAnalyzer();
+
+                Map<String, String> dependencies = new HashMap<>();
+                dependencies.put("minecraft", gameVersion);
+
+                Optional.ofNullable(analyzer.getVersion(GameComponentType.FORGE)).ifPresent(forgeVersion ->
+                        dependencies.put("forge", forgeVersion));
+                Optional.ofNullable(analyzer.getVersion(GameComponentType.NEO_FORGE)).ifPresent(neoForgeVersion ->
+                        dependencies.put("neoforge", neoForgeVersion));
+                Optional.ofNullable(analyzer.getVersion(GameComponentType.FABRIC)).ifPresent(fabricVersion ->
+                        dependencies.put("fabric-loader", fabricVersion));
+                Optional.ofNullable(analyzer.getVersion(GameComponentType.QUILT)).ifPresent(quiltVersion ->
+                        dependencies.put("quilt-loader", quiltVersion));
+
+                ModrinthManifest manifest = new ModrinthManifest(
+                        "minecraft",
+                        1,
+                        info.getVersion(),
+                        info.getName(),
+                        info.getDescription(),
+                        files,
+                        dependencies
+                );
+
+                zip.putTextFile(JsonUtils.GSON.toJson(manifest), "modrinth.index.json");
             }
-            String gameVersion = version.toString();
-            GameComponentAnalyzer analyzer = instance.getAnalyzer();
-
-            Map<String, String> dependencies = new HashMap<>();
-            dependencies.put("minecraft", gameVersion);
-
-            Optional.ofNullable(analyzer.getVersion(GameComponentType.FORGE)).ifPresent(forgeVersion ->
-                    dependencies.put("forge", forgeVersion));
-            Optional.ofNullable(analyzer.getVersion(GameComponentType.NEO_FORGE)).ifPresent(neoForgeVersion ->
-                    dependencies.put("neoforge", neoForgeVersion));
-            Optional.ofNullable(analyzer.getVersion(GameComponentType.FABRIC)).ifPresent(fabricVersion ->
-                    dependencies.put("fabric-loader", fabricVersion));
-            Optional.ofNullable(analyzer.getVersion(GameComponentType.QUILT)).ifPresent(quiltVersion ->
-                    dependencies.put("quilt-loader", quiltVersion));
-
-            ModrinthManifest manifest = new ModrinthManifest(
-                    "minecraft",
-                    1,
-                    info.getVersion(),
-                    info.getName(),
-                    info.getDescription(),
-                    files,
-                    dependencies
-            );
-
-            zip.putTextFile(JsonUtils.GSON.toJson(manifest), "modrinth.index.json");
+            return null;
+        } catch (Throwable failure) {
+            try {
+                Files.deleteIfExists(modpackFile);
+            } catch (IOException e) {
+                LOG.warning("Failed to delete modpack file: " + modpackFile, e);
+            }
+            throw failure;
         }
     }
 
