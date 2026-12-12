@@ -22,6 +22,7 @@ import org.jackhuang.hmcl.modpack.multimc.MultiMCInstanceConfiguration;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
+import org.jackhuang.hmcl.modpack.server.ServerModpackLocalInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
 import org.jackhuang.hmcl.task.DownloadException;
 import org.jackhuang.hmcl.task.Task;
@@ -564,7 +565,70 @@ public final class DefaultGameInstanceTest {
         }
     }
 
-    /// A retry can update both a file replaced by a failed sync and one that failed to download.
+    /// A queued install must not split its files between the original and replacement directories.
+    @Test
+    public void testQueuedModpackInstallRejectsChangedLayout(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("original"));
+        DefaultCacheRepository cache = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        DefaultDependencyManager manager = new DefaultDependencyManager(repository, new TestDownloadProvider(cache), cache);
+        GameInstanceID id = new GameInstanceID("instance");
+        Path original = repository.getLayout().getInstanceRoot(id);
+        ServerModpackManifest manifest = new ServerModpackManifest("test", "", "1", "", "",
+                List.of(), List.of(new ServerModpackManifest.Addon("game", "1")));
+        ServerModpackLocalInstallTask install = new ServerModpackLocalInstallTask(manager,
+                tempDirectory.resolve("pack.zip"), manifest.toModpack(), manifest, id);
+
+        repository.setBaseDirectory(tempDirectory.resolve("replacement"));
+        assertThrows(IllegalStateException.class, install::run);
+        assertFalse(install.hasModifiedInstance());
+        assertFalse(Files.exists(original));
+        assertFalse(Files.exists(repository.getLayout().getInstanceRoot(id)));
+        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
+            assertTrue(draft.isOpen());
+        }
+    }
+
+    /// Cancelling during publication must retain the committed component version for later syncs.
+    @Test
+    public void testServerModpackCancellationDuringCommit(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        DefaultCacheRepository cache = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id));
+        DefaultGameInstance instance = repository.getInstance(id);
+        DefaultDependencyManager manager = new DefaultDependencyManager(repository, new TestDownloadProvider(cache), cache) {
+            /// Publishes a local manifest without fetching game metadata or a client JAR.
+            @Override
+            public DefaultGameBuilder newGameBuilder(GameInstance target) {
+                GameInstanceManifest updated = new GameInstanceManifest(id).withMainClass("Updated");
+                DefaultGameRepositoryDraft draft = openGameBuilderDraft(updated, (DefaultGameInstance) target);
+                return new DefaultGameBuilder(this, id, (DefaultGameInstance) target, draft, updated) {
+                    /// Commits the same draft that the sync observes on cancellation.
+                    @Override
+                    public Task<?> buildAsync() {
+                        return Task.supplyAsync(draft::commit);
+                    }
+                };
+            }
+        };
+        Path config = instance.getModpackConfigurationFile();
+        String api = tempDirectory.toUri().toString().replaceFirst("/$", "");
+        ServerModpackManifest installed = new ServerModpackManifest("test", "", "1", "", api,
+                List.of(), List.of(new ServerModpackManifest.Addon("game", "1")));
+        JsonUtils.writeToJsonFile(config, new ModpackConfiguration<>(installed, "Server", "test", "1", List.of()));
+        JsonUtils.writeToJsonFile(tempDirectory.resolve("server-manifest.json"),
+                new ServerModpackManifest("test", "", "2", "", api,
+                        List.of(), List.of(new ServerModpackManifest.Addon("game", "2"))));
+
+        ServerModpackCompletionTask sync = new ServerModpackCompletionTask(manager, instance);
+        repository.snapshotProperty().addListener((observable, previous, current) -> sync.cancel());
+        assertThrows(CancellationException.class, sync::run);
+        assertEquals("Updated", repository.getInstanceManifest(id).mainClass());
+        assertEquals("2", JsonUtils.fromNonNullJson(Files.readString(config),
+                ModpackConfiguration.typeOf(ServerModpackManifest.class)).getManifest().getAddons().get(0).getVersion());
+    }
+
+    /// A queued retry uses the hashes recorded by the preceding partially successful sync.
     @Test
     public void testPartialServerModpackUpdate(@TempDir Path tempDirectory) throws Exception {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
@@ -585,6 +649,7 @@ public final class DefaultGameInstanceTest {
         Files.writeString(root.resolve("b"), "1");
         Files.writeString(root.resolve("c"), "user");
 
+        ServerModpackCompletionTask retry = new ServerModpackCompletionTask(manager, instance);
         Files.writeString(remote.resolve("a"), "2");
         JsonUtils.writeToJsonFile(manifestFile, new ServerModpackManifest("test", "", "2", "", api,
                 List.of(serverFile("a", "2"), serverFile("b", "2"), serverFile("c", "2")), List.of()));
@@ -596,7 +661,7 @@ public final class DefaultGameInstanceTest {
         Files.writeString(remote.resolve("b"), "3");
         JsonUtils.writeToJsonFile(manifestFile, new ServerModpackManifest("test", "", "3", "", api,
                 List.of(serverFile("a", "3"), serverFile("b", "3"), serverFile("c", "3")), List.of()));
-        new ServerModpackCompletionTask(manager, instance).run();
+        retry.run();
         assertEquals("3", Files.readString(root.resolve("a")));
         assertEquals("3", Files.readString(root.resolve("b")));
         assertEquals("user", Files.readString(root.resolve("c")));

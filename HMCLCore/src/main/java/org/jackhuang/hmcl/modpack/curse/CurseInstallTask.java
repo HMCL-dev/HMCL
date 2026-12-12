@@ -37,6 +37,9 @@ public final class CurseInstallTask extends Task<@Nullable Void> implements Modp
 
     private final DefaultDependencyManager dependencyManager;
     private final DefaultGameRepository repository;
+
+    /// Layout used to prepare the archive and configuration destinations.
+    private final DefaultGameRepositoryLayout layout;
     private final Path zipFile;
     private final Modpack modpack;
     private final CurseManifest manifest;
@@ -47,7 +50,6 @@ public final class CurseInstallTask extends Task<@Nullable Void> implements Modp
 
     /// Optional remote icon URL supplied by the install source.
     private final @Nullable String iconUrl;
-    private final Path run;
 
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<CurseManifest> config;
@@ -146,9 +148,10 @@ public final class CurseInstallTask extends Task<@Nullable Void> implements Modp
             dependencyManager.validateGameInstance(this.updateTarget);
         }
 
-        this.run = repository.getLayout().getInstanceRoot(instanceId);
+        this.layout = repository.getLayout();
+        Path run = layout.getInstanceRoot(instanceId);
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Curse modpack. Cannot update this instance.");
 
@@ -165,7 +168,7 @@ public final class CurseInstallTask extends Task<@Nullable Void> implements Modp
         this.config = config;
 
         dependents.add(new ModpackInstallTask<>(zipFile, run, Collections.singletonList(manifest.overrides()), any -> true, config).withStage(InstallStages.MODPACK));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList(manifest.overrides()), manifest, CurseModpackProvider.INSTANCE, manifest.name(), manifest.version(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage(InstallStages.MODPACK));
+        dependents.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList(manifest.overrides()), manifest, CurseModpackProvider.INSTANCE, manifest.name(), manifest.version(), json).withStage(InstallStages.MODPACK));
 
         @Nullable WebURL iconUri = NetworkUtils.toWebURLOrNull(iconUrl);
         if (iconUri != null) {
@@ -209,6 +212,7 @@ public final class CurseInstallTask extends Task<@Nullable Void> implements Modp
                     ? dependencyManager.newGameBuilder(instanceId)
                     : dependencyManager.newGameBuilder(this.updateTarget);
                  Closeable cleanup = builder::abort) {
+                builder.checkLayout(layout);
                 newInstallationReserved = this.updateTarget == null;
                 builder.enableIsolation()
                         .component(GameComponentType.GAME, manifest.minecraft().gameVersion());
@@ -229,6 +233,7 @@ public final class CurseInstallTask extends Task<@Nullable Void> implements Modp
                 context.runAll(tasks);
             }
 
+            Path root = layout.getInstanceRoot(instanceId);
             if (config != null) {
                 Set<String> newOverridesMods = getNewOverridesMods();
                 Set<CurseManifestFile> newManifestFiles = manifest.files() != null ? new HashSet<>(manifest.files()) : Collections.emptySet();
@@ -238,7 +243,7 @@ public final class CurseInstallTask extends Task<@Nullable Void> implements Modp
                 // CurseForge manifest where fileName is missing. CurseCompletionTask
                 // resolves those file names and writes the enriched manifest to
                 // manifest.json, so read from there when available.
-                Path oldManifestFile = repository.getLayout().getInstanceRoot(instanceId).resolve("manifest.json");
+                Path oldManifestFile = root.resolve("manifest.json");
                 @Nullable List<CurseManifestFile> oldFiles = config.getManifest().files();
                 if (Files.exists(oldManifestFile)) {
                     try {
@@ -255,14 +260,13 @@ public final class CurseInstallTask extends Task<@Nullable Void> implements Modp
                 for (CurseManifestFile oldCurseManifestFile : oldFiles) {
                     if (StringUtils.isBlank(oldCurseManifestFile.fileName())) continue;
                     String relativePath = "mods/" + oldCurseManifestFile.fileName();
-                    Path oldFile = run.resolve(relativePath);
+                    Path oldFile = root.resolve(relativePath);
                     if (Files.notExists(oldFile)) continue;
                     if (!newManifestFiles.contains(oldCurseManifestFile) && !newOverridesMods.contains(relativePath))
                         Files.deleteIfExists(oldFile);
                 }
             }
 
-            Path root = repository.getLayout().getInstanceRoot(instanceId);
             Files.createDirectories(root);
             JsonUtils.writeToJsonFile(root.resolve("manifest.json"), manifest);
 
@@ -285,7 +289,7 @@ public final class CurseInstallTask extends Task<@Nullable Void> implements Modp
             context.run(new CurseCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
             return null;
         } catch (Throwable ex) {
-            if (newInstallationReserved && !(ex instanceof ModpackCompletionException)) {
+            if (newInstallationReserved && repository.getLayout() == layout && !(ex instanceof ModpackCompletionException)) {
                 try {
                     repository.removeInstanceFromDisk(instanceId);
                 } catch (Throwable cleanupFailure) {

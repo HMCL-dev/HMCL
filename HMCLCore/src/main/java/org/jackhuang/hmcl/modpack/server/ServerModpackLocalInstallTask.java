@@ -40,6 +40,9 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> implemen
     private final @Nullable DefaultGameInstance updateTarget;
 
     private final DefaultGameRepository repository;
+
+    /// Layout used to prepare the archive and configuration destinations.
+    private final DefaultGameRepositoryLayout layout;
     private final List<Task<?>> dependents = new ArrayList<>(4);
 
     /// Creates a task that installs a new local server modpack instance.
@@ -108,9 +111,10 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> implemen
         if (this.updateTarget != null) {
             dependencyManager.validateGameInstance(this.updateTarget);
         }
-        Path run = repository.getLayout().getInstanceRoot(instanceId);
+        this.layout = repository.getLayout();
+        Path run = layout.getInstanceRoot(instanceId);
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
 
@@ -126,7 +130,7 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> implemen
         }
 
         dependents.add(new ModpackInstallTask<>(zipFile, run, Collections.singletonList("/overrides"), any -> true, config).withStage(InstallStages.MODPACK));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, ServerModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage(InstallStages.MODPACK));
+        dependents.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, ServerModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), json).withStage(InstallStages.MODPACK));
     }
 
     @Override
@@ -137,6 +141,7 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> implemen
                     ? dependencyManager.newGameBuilder(instanceId)
                     : dependencyManager.newGameBuilder(this.updateTarget);
                  Closeable cleanup = builder::abort) {
+                builder.checkLayout(layout);
                 newInstallationReserved = this.updateTarget == null;
                 builder.enableIsolation();
                 for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
@@ -153,7 +158,7 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> implemen
             }
             return null;
         } catch (Throwable failure) {
-            if (newInstallationReserved) {
+            if (newInstallationReserved && repository.getLayout() == layout) {
                 try {
                     repository.removeInstanceFromDisk(instanceId);
                 } catch (Throwable cleanupFailure) {

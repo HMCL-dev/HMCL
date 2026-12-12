@@ -33,6 +33,9 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
 
     private final DefaultDependencyManager dependencyManager;
     private final DefaultGameRepository repository;
+
+    /// Layout used to prepare the archive and configuration destinations.
+    private final DefaultGameRepositoryLayout layout;
     private final Path zipFile;
     private final Modpack modpack;
     private final ModrinthManifest manifest;
@@ -43,7 +46,6 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
 
     /// Optional remote icon URL supplied by the install source.
     private final @Nullable String iconUrl;
-    private final Path run;
 
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<ModrinthManifest> config;
@@ -143,9 +145,10 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
         if (this.updateTarget != null) {
             dependencyManager.validateGameInstance(this.updateTarget);
         }
-        this.run = repository.getLayout().getInstanceRoot(instanceId);
+        this.layout = repository.getLayout();
+        Path run = layout.getInstanceRoot(instanceId);
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Modrinth modpack. Cannot update this instance.");
 
@@ -163,7 +166,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
 
         List<String> subDirectories = Arrays.asList("/client-overrides", "/overrides");
         dependents.add(new ModpackInstallTask<>(zipFile, run, subDirectories, any -> true, config).withStage(InstallStages.MODPACK));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.getName(), manifest.getVersionId(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage(InstallStages.MODPACK));
+        dependents.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.getName(), manifest.getVersionId(), json).withStage(InstallStages.MODPACK));
 
         @Nullable WebURL iconUri = NetworkUtils.toWebURLOrNull(iconUrl);
         if (iconUri != null) {
@@ -185,6 +188,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
                     ? dependencyManager.newGameBuilder(instanceId)
                     : dependencyManager.newGameBuilder(this.updateTarget);
                  Closeable cleanup = builder::abort) {
+                builder.checkLayout(layout);
                 newInstallationReserved = this.updateTarget == null;
                 builder.enableIsolation();
                 builder.component(GameComponentType.GAME, manifest.getGameVersion());
@@ -218,10 +222,11 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
                 context.runAll(tasks);
             }
 
+            Path root = layout.getInstanceRoot(instanceId);
             if (config != null) {
                 // For update, remove mods not listed in new manifest
                 for (ModrinthManifest.File oldManifestFile : config.getManifest().getFiles()) {
-                    Path oldFile = run.resolve(oldManifestFile.path());
+                    Path oldFile = root.resolve(oldManifestFile.path());
                     if (!Files.exists(oldFile)) continue;
                     if (manifest.getFiles().stream().noneMatch(oldManifestFile::equals)) {
                         Files.deleteIfExists(oldFile);
@@ -229,7 +234,6 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
                 }
             }
 
-            Path root = repository.getLayout().getInstanceRoot(instanceId);
             Files.createDirectories(root);
             JsonUtils.writeToJsonFile(root.resolve("modrinth.index.json"), manifest);
 
@@ -252,7 +256,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
             context.run(new ModrinthCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
             return null;
         } catch (Throwable ex) {
-            if (newInstallationReserved && !(ex instanceof ModpackCompletionException)) {
+            if (newInstallationReserved && repository.getLayout() == layout && !(ex instanceof ModpackCompletionException)) {
                 try {
                     repository.removeInstanceFromDisk(instanceId);
                 } catch (Throwable cleanupFailure) {

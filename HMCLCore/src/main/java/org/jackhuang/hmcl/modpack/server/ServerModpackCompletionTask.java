@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -38,6 +39,9 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// Synchronizes an installed server modpack with its remote manifest.
 @NotNullByDefault
 public class ServerModpackCompletionTask extends Task<@Nullable Void> {
+
+    /// The active writer for each configuration, shared across instance snapshots.
+    private static final ConcurrentHashMap<Path, ServerModpackCompletionTask> ACTIVE_SYNCS = new ConcurrentHashMap<>();
 
     /// The dependency manager used for downloads and game-component updates.
     private final DefaultDependencyManager dependencyManager;
@@ -71,21 +75,26 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         dependencyManager.validateGameInstance(instance);
         this.dependencyManager = dependencyManager;
         this.instance = instance;
-        this.configurationFile = instance.getModpackConfigurationFile();
-
-        if (manifest == null) {
-            try {
-                if (Files.exists(configurationFile)) {
-                    this.manifest = JsonUtils.fromJsonFile(configurationFile, ModpackConfiguration.typeOf(ServerModpackManifest.class));
-                }
-            } catch (Exception e) {
-                LOG.warning("Unable to read Server modpack manifest.json", e);
-            }
-        } else {
-            this.manifest = manifest;
-        }
-
+        this.configurationFile = instance.getModpackConfigurationFile().toAbsolutePath().normalize();
+        this.manifest = manifest;
         setSignificance(TaskSignificance.MODERATE);
+    }
+
+    /// Serializes updates to the same configuration, including recovery after partial failure.
+    @Override
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        @Nullable ServerModpackCompletionTask previous;
+        while ((previous = ACTIVE_SYNCS.putIfAbsent(configurationFile, this)) != null) {
+            // Wait for the previous writer, then retry from disk regardless of its outcome.
+            previous.test();
+            context.checkCancellation();
+        }
+        try {
+            sync(context);
+            return null;
+        } finally {
+            ACTIVE_SYNCS.remove(configurationFile, this);
+        }
     }
 
     /// Returns the modpack download stage.
@@ -99,9 +108,17 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
     }
 
     /// Synchronizes the files and components, retaining completed changes if a download fails.
-    @Override
-    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        if (manifest == null || StringUtils.isBlank(manifest.getManifest().getFileApi())) return null;
+    private void sync(TaskExecutionContext context) throws Exception {
+        if (manifest == null) {
+            try {
+                if (Files.exists(configurationFile)) {
+                    manifest = JsonUtils.fromJsonFile(configurationFile, ModpackConfiguration.typeOf(ServerModpackManifest.class));
+                }
+            } catch (Exception e) {
+                LOG.warning("Unable to read Server modpack manifest.json", e);
+            }
+        }
+        if (manifest == null || StringUtils.isBlank(manifest.getManifest().getFileApi())) return;
 
         String remoteManifestJson = context.run(new GetTask(WebURL.parse(manifest.getManifest().getFileApi() + "/server-manifest.json")));
         ServerModpackManifest remoteManifest;
@@ -171,15 +188,13 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         try (@Nullable DefaultGameBuilder builder = oldAddons.equals(newAddons) ? null : dependencyManager.newGameBuilder(instance);
              @Nullable Closeable cleanup = builder == null ? null : builder::abort) {
             List<Task<?>> dependencies = new ArrayList<>();
-            @Nullable Task<?> components = null;
             if (builder != null) {
                 for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
                     @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
                     if (componentType != null)
                         builder.component(componentType, addon.getVersion());
                 }
-                components = builder.buildAsync();
-                dependencies.add(components);
+                dependencies.add(builder.buildAsync());
             }
             dependencies.addAll(downloads.values());
             deleteRemovedFiles(context, rootPath, remoteFiles);
@@ -190,7 +205,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
                 try {
                     Set<String> removed = files.keySet();
                     removed.removeAll(remoteFiles);
-                    boolean updated = components != null && components.getState() == State.SUCCEEDED;
+                    boolean updated = builder != null && builder.isCommitted();
                     recordPartialUpdate(rootPath, downloads, removed, updated ? remoteManifest : null, failure);
                 } catch (Exception cleanupFailure) {
                     failure.addSuppressed(cleanupFailure);
@@ -204,7 +219,6 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
 
         Files.createDirectories(configurationFile.getParent());
         JsonUtils.writeToJsonFile(configurationFile, new ModpackConfiguration<>(remoteManifest, this.manifest.getType(), this.manifest.getName(), this.manifest.getVersion(), remoteManifest.getFiles()));
-        return null;
     }
 
     /// Keeps the old hashes for failed downloads so the next sync can still replace those files.
