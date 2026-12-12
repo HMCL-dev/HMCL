@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.instances;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.jfoenix.controls.*;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
@@ -24,6 +26,7 @@ import javafx.scene.control.*;
 import javafx.scene.image.Image;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -43,6 +46,7 @@ import org.jackhuang.hmcl.addon.mod.ModProjectInfo;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.update.AddonCheckUpdatesTask;
+import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
@@ -57,11 +61,13 @@ import org.jackhuang.hmcl.ui.animation.AnimationUtils;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
+import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.Lazy;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.i18n.I18n;
+import org.jackhuang.hmcl.util.io.CSVTable;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
@@ -71,10 +77,15 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 
@@ -84,6 +95,7 @@ import static org.jackhuang.hmcl.util.Pair.pair;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Displays installed mods and supports managing and exporting the selected entries.
 public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> implements PageAware {
     /// Switches between toolbar modes.
     private final TransitionPane toolbarPane = new TransitionPane();
@@ -113,6 +125,24 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     private @Nullable HMCLGameInstance gameInstance;
 
     final EnumSet<ModLoaderType> supportedLoaders = EnumSet.noneOf(ModLoaderType.class);
+
+    /// Stores remote links for a local mod, using empty strings for unavailable links.
+    /// @param curseForgeUrl  The CurseForge project page URL, or an empty string.
+    /// @param curseForgeFileUrl  The CurseForge file URL, or an empty string.
+    /// @param curseForgeDownloadPage  The CurseForge download page URL, or an empty string.
+    /// @param modrinthUrl  The Modrinth project page URL, or an empty string.
+    /// @param modrinthFileUrl  The Modrinth file URL, or an empty string.
+    /// @param hasNetworkError  Whether an I/O failure interrupted either remote lookup.
+    private record RemoteModInfo(String curseForgeUrl, String curseForgeFileUrl, String curseForgeDownloadPage,
+                                 String modrinthUrl, String modrinthFileUrl, boolean hasNetworkError) {
+    }
+
+    /// Remote lookup results shared by export tasks and their retries.
+    private final Map<Path, RemoteModInfo> remoteModInfoCache = new ConcurrentHashMap<>();
+    /// Successfully computed SHA-1 digests for the current export.
+    private final Map<Path, String> sha1Cache = new ConcurrentHashMap<>();
+    /// Successfully computed SHA-512 digests for the current export.
+    private final Map<Path, String> sha512Cache = new ConcurrentHashMap<>();
 
     private long modLoadRequestId;
 
@@ -231,6 +261,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                                             .toList()
                             )
                     ),
+                    createToolbarButton(i18n("mods.export"), SVG.DOWNLOAD, this::showExportDialog),
                     selectAll,
                     createToolbarButton(i18n("button.cancel"), SVG.CANCEL, () ->
                             listView.getSelectionModel().clearSelection())
@@ -266,14 +297,14 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             placeholderContainer.getStyleClass().add("notice-pane");
             Label placeholderLabel = new Label(i18n("mods.empty"));
             placeholderLabel.textProperty().bind(
-                Bindings.createStringBinding(() -> {
-                    if (isSearching.get()) {
-                        return i18n("search.no_results_found");
-                    } else {
-                        return i18n("mods.empty");
-                    }
-                },
-                isSearching)
+                    Bindings.createStringBinding(() -> {
+                                if (isSearching.get()) {
+                                    return i18n("search.no_results_found");
+                                } else {
+                                    return i18n("mods.empty");
+                                }
+                            },
+                            isSearching)
             );
             placeholderContainer.getChildren().add(placeholderLabel);
             listView.setPlaceholder(placeholderContainer);
@@ -483,6 +514,536 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         Controllers.navigate(Controllers.getDownloadPage());
     }
 
+    /// Prompts for a destination and exports the selected mods in a background task.
+    /// Does nothing if no game instance is available or the file chooser is cancelled.
+    /// The selected entries and fields are copied before the task starts; the entries
+    /// themselves remain shared. Remote lookup failures offer a retry after the file is written.
+    ///
+    /// @param selectedMods the selected entries in export order
+    /// @param format the export format: "csv", "json", or "custom"
+    /// @param fields the field names in export order for CSV and JSON
+    /// @param customTemplate the template for custom text; must be non-null for "custom"
+    ///                       and may be null for CSV and JSON
+    public void exportMods(List<ModInfoObject> selectedMods, String format, Set<String> fields, @Nullable String customTemplate) {
+        @Nullable HMCLGameInstance instance = gameInstance;
+        if (instance == null) {
+            return;
+        }
+
+        remoteModInfoCache.clear();
+        sha1Cache.clear();
+        sha512Cache.clear();
+
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle(i18n("mods.export.title"));
+        String extension;
+        if (format.equals("csv")) {
+            extension = ".csv";
+        } else if (format.equals("json")) {
+            extension = ".json";
+        } else {
+            extension = ".txt";
+        }
+        FileChooser.ExtensionFilter filter = format.equals("csv")
+                ? new FileChooser.ExtensionFilter(i18n("mods.export.format.csv"), "*" + extension)
+                : format.equals("json")
+                ? new FileChooser.ExtensionFilter(i18n("mods.export.format.json"), "*" + extension)
+                : new FileChooser.ExtensionFilter(i18n("mods.export.format.txt"), "*" + extension);
+        chooser.getExtensionFilters().setAll(filter);
+        chooser.setInitialFileName(instance.getId() + "_mods" + extension);
+        @Nullable Path targetPath = FileUtils.toPath(chooser.showSaveDialog(Controllers.getStage()));
+        if (targetPath == null) return;
+
+        final List<ModInfoObject> modsSnapshot = new ArrayList<>(selectedMods);
+        final Path outputPath = targetPath;
+        final String exportFormat = format;
+        final @Nullable String template = customTemplate;
+
+        final Set<String> fieldsSnapshot = new LinkedHashSet<>();
+        if (format.equals("custom") && customTemplate != null) {
+            int i = 0;
+            while (i < customTemplate.length()) {
+                if (customTemplate.charAt(i) == '{') {
+                    int end = customTemplate.indexOf('}', i);
+                    if (end != -1) {
+                        fieldsSnapshot.add(customTemplate.substring(i + 1, end));
+                        i = end + 1;
+                    } else {
+                        i++;
+                    }
+                } else {
+                    i++;
+                }
+            }
+        } else {
+            fieldsSnapshot.addAll(fields);
+        }
+
+        exportModsWithRetry(modsSnapshot, fieldsSnapshot, exportFormat, template, outputPath);
+    }
+
+    /// Starts an export and offers retries when remote metadata lookup fails.
+    private void exportModsWithRetry(List<ModInfoObject> mods, Set<String> fields, String format, @Nullable String template, Path outputPath) {
+        exportModsWithRetry(mods, fields, format, template, outputPath, null);
+    }
+
+    /// Starts an export, restricting metadata retries to `failedPaths` when supplied.
+    private void exportModsWithRetry(List<ModInfoObject> mods, Set<String> fields, String format, @Nullable String template, Path outputPath, @Nullable Set<Path> failedPaths) {
+        ExportTask task = new ExportTask(mods, fields, format, template, outputPath);
+        if (failedPaths != null) {
+            task.failedModPaths.addAll(failedPaths);
+        }
+
+        Controllers.taskDialog(
+                task
+                        .whenComplete(Schedulers.javafx(), (networkErrorCount, exception) -> {
+                            if (exception instanceof CancellationException) {
+                                // The export was cancelled by the user; no file was written.
+                                return;
+                            }
+
+                            if (exception != null) {
+                                LOG.warning("Failed to export mods", exception);
+                                String errorMessage = StringUtils.isBlank(exception.getMessage()) ? exception.toString() : exception.getMessage();
+                                Controllers.dialog(errorMessage, i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                                return;
+                            }
+
+                            if (networkErrorCount != null && networkErrorCount > 0) {
+                                Controllers.confirm(
+                                        i18n("mods.export.network_error"),
+                                        i18n("mods.export.title"),
+                                        MessageDialogPane.MessageType.WARNING,
+                                        () -> {
+                                            task.getFailedModPaths().forEach(remoteModInfoCache::remove);
+                                            exportModsWithRetry(mods, fields, format, template, outputPath, task.getFailedModPaths());
+                                        },
+                                        () -> {
+                                            Controllers.dialog(i18n("mods.export.success"), i18n("mods.export.title"));
+                                        }
+                                );
+                            } else {
+                                Controllers.dialog(i18n("mods.export.success"), i18n("mods.export.title"));
+                            }
+                        }),
+                i18n("mods.export.title"), TaskCancellationAction.NORMAL);
+    }
+
+    /// Custom Task class for exporting mods with progress updates.
+    private class ExportTask extends Task<Integer> {
+        /// The selected mod entries copied when the export was requested.
+        private final List<ModInfoObject> mods;
+        /// The requested fields in export order.
+        private final Set<String> fields;
+        /// The output format: `csv`, `json`, or `custom`.
+        private final String format;
+        /// The custom text template, or `null` for CSV and JSON.
+        private final @Nullable String template;
+        /// The file to create or overwrite with exported data.
+        private final Path targetPath;
+        /// The mutable set of paths requiring remote metadata retries.
+        private final Set<Path> failedModPaths = ConcurrentHashMap.newKeySet();
+        /// The number of mods whose remote lookups failed in this attempt.
+        private final AtomicInteger networkErrorCount = new AtomicInteger(0);
+
+        /// Creates an export task for the captured selection and output settings.
+        ExportTask(List<ModInfoObject> mods, Set<String> fields, String format, @Nullable String template, Path targetPath) {
+            this.mods = mods;
+            this.fields = fields;
+            this.format = format;
+            this.template = template;
+            this.targetPath = targetPath;
+            setName(i18n("mods.export.exporting"));
+        }
+
+        /// Returns the live, mutable set of paths requiring remote metadata retries.
+        Set<Path> getFailedModPaths() {
+            return failedModPaths;
+        }
+
+        /// Fetches requested metadata, writes the output, and reports the remote lookup failure count.
+        @Override
+        public void execute() throws Exception {
+            networkErrorCount.set(0);
+
+            prefetchDataWithProgress();
+
+            // Cancellation is cooperative: abort before creating or overwriting the target file.
+            if (isCancelled()) {
+                throw new InterruptedException();
+            }
+
+            if (format.equals("csv")) {
+                exportToCSVWithProgress();
+            } else if (format.equals("json")) {
+                exportToJSONWithProgress();
+            } else {
+                exportToCustomTextWithProgress();
+            }
+
+            setResult(networkErrorCount.get());
+        }
+
+        /// Fetches requested links and digests, processing at most three mods concurrently.
+        private void prefetchDataWithProgress() throws InterruptedException {
+            boolean needsCurseForgeInfo = fields.stream().anyMatch(f ->
+                    f.equals("curseForgeUrl") || f.equals("curseForgeFileUrl") ||
+                            f.equals("curseForgeDownloadPage"));
+            boolean needsModrinthInfo = fields.stream().anyMatch(f ->
+                    f.equals("modrinthUrl") || f.equals("modrinthFileUrl"));
+            boolean needsRemoteInfo = needsCurseForgeInfo || needsModrinthInfo;
+            boolean needsSha1 = fields.contains("sha1");
+            boolean needsSha512 = fields.contains("sha512");
+
+            if (!needsRemoteInfo && !needsSha1 && !needsSha512) {
+                return;
+            }
+
+            List<ModInfoObject> modsToProcess;
+            if (failedModPaths.isEmpty()) {
+                modsToProcess = mods;
+            } else {
+                modsToProcess = mods.stream()
+                        .filter(m -> failedModPaths.contains(m.getModInfo().getFile()))
+                        .toList();
+            }
+
+            final int totalTasks = modsToProcess.size();
+            if (totalTasks == 0) return;
+
+            Semaphore semaphore = new Semaphore(3);
+            AtomicInteger completedTasks = new AtomicInteger(0);
+            List<CompletableFuture<Void>> futures = new ArrayList<>();
+
+            for (ModInfoObject modInfo : modsToProcess) {
+                // Stop dispatching remaining remote lookups once the user cancels;
+                // at most the in-flight permits (3) still finish before join() returns.
+                if (isCancelled()) {
+                    break;
+                }
+
+                LocalModFile mod = modInfo.getModInfo();
+                Path filePath = mod.getFile();
+
+                try {
+                    semaphore.acquire();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+
+                futures.add(CompletableFuture.runAsync(() -> {
+                    try {
+                        if (needsRemoteInfo) {
+                            RemoteModInfo remoteInfo = getRemoteModInfo(mod, needsCurseForgeInfo, needsModrinthInfo);
+                            if (remoteInfo.hasNetworkError) {
+                                networkErrorCount.incrementAndGet();
+                                failedModPaths.add(filePath);
+                            } else {
+                                failedModPaths.remove(filePath);
+                            }
+                        }
+                        if (needsSha1) {
+                            computeSha1Cached(filePath);
+                        }
+                        if (needsSha512) {
+                            computeSha512Cached(filePath);
+                        }
+                    } catch (Exception e) {
+                        LOG.warning("Failed to prefetch data for " + filePath, e);
+                    } finally {
+                        semaphore.release();
+                        updateProgress(completedTasks.incrementAndGet(), totalTasks);
+                    }
+                }, Schedulers.io()));
+            }
+
+            // Wait for the scheduled prefetch tasks to complete
+            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+
+            // Propagate cancellation to execute() so the output file is never written.
+            if (isCancelled()) {
+                throw new InterruptedException();
+            }
+        }
+
+        /// Writes one expanded template per mod as UTF-8 text, replacing the target file.
+        private void exportToCustomTextWithProgress() throws IOException {
+            StringBuilder sb = new StringBuilder();
+            for (ModInfoObject modInfo : mods) {
+                sb.append(applyTemplate(modInfo, Objects.requireNonNull(template, "template")));
+                sb.append(System.lineSeparator());
+            }
+            Files.writeString(targetPath, sb.toString(), StandardCharsets.UTF_8);
+        }
+
+        /// Writes selected fields as a CSV table with a header row, replacing the target file.
+        private void exportToCSVWithProgress() throws IOException {
+            CSVTable table = new CSVTable();
+
+            List<String> orderedFields = new ArrayList<>(fields);
+
+            List<String> headers = getFieldHeaders(orderedFields);
+            for (int col = 0; col < headers.size(); col++) {
+                table.set(col, 0, headers.get(col));
+            }
+
+            int row = 1;
+            for (ModInfoObject mod : mods) {
+                List<String> values = getFieldValues(mod, orderedFields);
+                for (int col = 0; col < values.size(); col++) {
+                    table.set(col, row, values.get(col));
+                }
+                row++;
+            }
+
+            table.write(targetPath);
+        }
+
+        /// Writes selected fields as a UTF-8 JSON array, replacing the target file.
+        private void exportToJSONWithProgress() throws IOException {
+            List<Map<String, String>> jsonData = new ArrayList<>();
+            for (ModInfoObject mod : mods) {
+                Map<String, String> modData = new LinkedHashMap<>();
+                for (String field : fields) {
+                    modData.put(field, getFieldValue(mod, field));
+                }
+                jsonData.add(modData);
+            }
+
+            Gson gson = new GsonBuilder().setPrettyPrinting().create();
+            String json = gson.toJson(jsonData);
+            Files.writeString(targetPath, json, StandardCharsets.UTF_8);
+        }
+    }
+
+    /// Expands recognized field placeholders; unknown fields produce empty strings.
+    private String applyTemplate(ModInfoObject modInfo, String template) {
+        // Parse template with {field} placeholders
+        StringBuilder result = new StringBuilder();
+        int i = 0;
+        while (i < template.length()) {
+            if (template.charAt(i) == '{') {
+                int end = template.indexOf('}', i);
+                if (end != -1) {
+                    String field = template.substring(i + 1, end);
+                    result.append(getFieldValue(modInfo, field));
+                    i = end + 1;
+                } else {
+                    result.append(template.charAt(i));
+                    i++;
+                }
+            } else {
+                result.append(template.charAt(i));
+                i++;
+            }
+        }
+        return result.toString();
+    }
+
+    /// Returns CSV labels in the supplied field order, preserving unknown identifiers.
+    private List<String> getFieldHeaders(List<String> fields) {
+        List<String> headers = new ArrayList<>();
+        for (String field : fields) {
+            headers.add(switch (field) {
+                case "name" -> "Name";
+                case "version" -> "Version";
+                case "modid" -> "Mod ID";
+                case "gameVersion" -> "Game Version";
+                case "authors" -> "Authors";
+                case "description" -> "Description";
+                case "url" -> "URL";
+                case "active" -> "Active";
+                case "modLoaderType" -> "Mod Loader Type";
+                case "mcmodId" -> "MCMod ID";
+                case "abbr" -> "Abbreviation";
+                case "chineseName" -> "Chinese Name";
+                case "sha1" -> "SHA1";
+                case "sha512" -> "SHA512";
+                case "curseForgeUrl" -> "CurseForge URL";
+                case "curseForgeFileUrl" -> "CurseForge File URL";
+                case "curseForgeDownloadPage" -> "CurseForge Download Page";
+                case "modrinthUrl" -> "Modrinth URL";
+                case "modrinthFileUrl" -> "Modrinth File URL";
+                default -> field;
+            });
+        }
+        return headers;
+    }
+
+    /// Returns field values for a mod in the supplied order.
+    private List<String> getFieldValues(ModInfoObject modInfo, List<String> fields) {
+        List<String> values = new ArrayList<>();
+        for (String field : fields) {
+            values.add(getFieldValue(modInfo, field));
+        }
+        return values;
+    }
+
+    /// Returns the requested metadata value, resolving links or digests when needed.
+    private String getFieldValue(ModInfoObject modInfo, String field) {
+        LocalModFile mod = modInfo.getModInfo();
+        @Nullable ModProjectInfo projectInfo = modInfo.getProjectInfo();
+
+        return switch (field) {
+            case "name" -> mod.getName() != null ? mod.getName() : "";
+            case "version" -> mod.getVersion() != null ? mod.getVersion() : "";
+            case "modid" -> mod.getId() != null ? mod.getId() : "";
+            case "gameVersion" -> mod.getGameVersion() != null ? mod.getGameVersion() : "";
+            case "authors" -> mod.getAuthors() != null ? mod.getAuthors() : "";
+            case "description" -> mod.getDescription() != null ? mod.getDescription().toStringSingleLine() : "";
+            case "url" -> mod.getUrl() != null ? mod.getUrl() : "";
+            case "active" -> String.valueOf(mod.isActive());
+            case "modLoaderType" -> mod.getModLoaderType() != null ? mod.getModLoaderType().name() : "";
+            case "mcmodId" ->
+                    projectInfo != null && projectInfo.mcmodId() > 0 ? Integer.toString(projectInfo.mcmodId()) : "";
+            case "abbr" -> projectInfo != null ? projectInfo.abbrName() : "";
+            case "chineseName" -> {
+                if (projectInfo == null || !StringUtils.containsChinese(projectInfo.mainName())) {
+                    yield "";
+                }
+                yield StringUtils.removeEmoji(projectInfo.mainName());
+            }
+            case "sha1" -> {
+                @Nullable String sha1 = computeSha1Cached(mod.getFile());
+                yield sha1 != null ? sha1 : "";
+            }
+            case "sha512" -> {
+                @Nullable String sha512 = computeSha512Cached(mod.getFile());
+                yield sha512 != null ? sha512 : "";
+            }
+            case "curseForgeUrl" -> {
+                RemoteModInfo remoteInfo = getRemoteModInfo(mod);
+                yield remoteInfo.curseForgeUrl;
+            }
+            case "curseForgeFileUrl" -> {
+                RemoteModInfo remoteInfo = getRemoteModInfo(mod);
+                yield remoteInfo.curseForgeFileUrl;
+            }
+            case "curseForgeDownloadPage" -> {
+                RemoteModInfo remoteInfo = getRemoteModInfo(mod);
+                yield remoteInfo.curseForgeDownloadPage;
+            }
+            case "modrinthUrl" -> {
+                RemoteModInfo remoteInfo = getRemoteModInfo(mod);
+                yield remoteInfo.modrinthUrl;
+            }
+            case "modrinthFileUrl" -> {
+                RemoteModInfo remoteInfo = getRemoteModInfo(mod);
+                yield remoteInfo.modrinthFileUrl;
+            }
+            default -> "";
+        };
+    }
+
+    private @Nullable String computeSha1(Path path) {
+        try {
+            return DigestUtils.digestToString("SHA-1", path);
+        } catch (IOException e) {
+            LOG.warning("Failed to compute SHA1 for " + path, e);
+            return null;
+        }
+    }
+
+    private @Nullable String computeSha512(Path path) {
+        try {
+            return DigestUtils.digestToString("SHA-512", path);
+        } catch (IOException e) {
+            LOG.warning("Failed to compute SHA512 for " + path, e);
+            return null;
+        }
+    }
+
+    /// Computes SHA1 hash with caching to avoid redundant computation.
+    /// @param path The file path to compute hash for
+    /// @return The SHA1 hash string, or null if computation failed
+    private @Nullable String computeSha1Cached(Path path) {
+        return sha1Cache.computeIfAbsent(path, p -> computeSha1(p));
+    }
+
+    /// Computes SHA512 hash with caching to avoid redundant computation.
+    /// @param path The file path to compute hash for
+    /// @return The SHA512 hash string, or null if computation failed
+    private @Nullable String computeSha512Cached(Path path) {
+        return sha512Cache.computeIfAbsent(path, p -> computeSha512(p));
+    }
+
+    /// Looks up remote metadata from both platforms.
+    private RemoteModInfo getRemoteModInfo(LocalModFile mod) {
+        return getRemoteModInfo(mod, true, true);
+    }
+
+    /// Looks up remote metadata, querying only the sources required by the selected fields.
+    /// Failures of sources that were not queried do not set {@code hasNetworkError}, so an
+    /// outage of an irrelevant platform neither delays the export nor triggers retry prompts.
+    ///
+    /// @param mod               the local mod to look up
+    /// @param queryCurseForge   whether CurseForge links are needed
+    /// @param queryModrinth     whether Modrinth links are needed
+    private RemoteModInfo getRemoteModInfo(LocalModFile mod, boolean queryCurseForge, boolean queryModrinth) {
+        Path filePath = mod.getFile();
+        @Nullable RemoteModInfo cached = remoteModInfoCache.get(filePath);
+        if (cached != null) {
+            return cached;
+        }
+
+        String curseForgeUrl = "";
+        String curseForgeFileUrl = "";
+        String curseForgeDownloadPage = "";
+        String modrinthUrl = "";
+        String modrinthFileUrl = "";
+        boolean hasNetworkError = false;
+
+        DownloadProvider downloadProvider = DownloadProviders.getDownloadProvider();
+
+        // Fetch CurseForge info
+        if (queryCurseForge && CurseForgeRemoteAddonRepository.isAvailable()) {
+            try {
+                RemoteAddonRepository curseForgeRepo = CurseForgeRemoteAddonRepository.getInstance();
+                Optional<RemoteAddon.Version> curseForgeVersion = curseForgeRepo.getRemoteVersionByLocalFile(filePath);
+                if (curseForgeVersion.isPresent()) {
+                    RemoteAddon.Version version = curseForgeVersion.get();
+                    curseForgeFileUrl = Objects.toString(version.file().url(), "");
+                    RemoteAddon addon = curseForgeRepo.getAddonById(downloadProvider, version.projectId());
+                    curseForgeUrl = Objects.toString(addon.pageUrl(), "");
+                    if (!curseForgeUrl.isEmpty()) {
+                        curseForgeDownloadPage = curseForgeUrl + "/download/" + version.versionId();
+                    }
+                }
+            } catch (IOException e) {
+                hasNetworkError = true;
+                LOG.warning("Failed to get CurseForge mod info for " + filePath, e);
+            }
+        }
+
+        // Fetch Modrinth info
+        if (queryModrinth) {
+            try {
+                RemoteAddonRepository modrinthRepo = ModrinthRemoteAddonRepository.getInstance();
+                Optional<RemoteAddon.Version> modrinthVersion = modrinthRepo.getRemoteVersionByLocalFile(filePath);
+                if (modrinthVersion.isPresent()) {
+                    RemoteAddon.Version version = modrinthVersion.get();
+                    modrinthFileUrl = Objects.toString(version.file().url(), "");
+                    RemoteAddon addon = modrinthRepo.getAddonById(downloadProvider, version.projectId());
+                    modrinthUrl = Objects.toString(addon.pageUrl(), "");
+                }
+            } catch (IOException e) {
+                hasNetworkError = true;
+                LOG.warning("Failed to get Modrinth mod info for " + filePath, e);
+            }
+        }
+
+        RemoteModInfo result = new RemoteModInfo(
+                curseForgeUrl,
+                curseForgeFileUrl,
+                curseForgeDownloadPage,
+                modrinthUrl,
+                modrinthFileUrl,
+                hasNetworkError);
+        remoteModInfoCache.put(filePath, result);
+        return result;
+    }
+
     public void rollback(LocalModFile from, LocalModFile to) {
         try {
             modManager.rollback(from, to);
@@ -502,6 +1063,156 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
     public GameInstanceID getInstanceId() {
         return gameInstance != null ? gameInstance.getId() : null;
+    }
+
+    /// Describes an export field and its initial selection state.
+    /// @param id  The field identifier used in exported data and templates.
+    /// @param displayName  The resource key for the field label.
+    /// @param selectedByDefault  Whether the field is selected when the dialog opens.
+    private record FieldInfo(String id, String displayName, boolean selectedByDefault) {
+    }
+
+    /// Opens format, field, and template controls for exporting the selected mods.
+    private void showExportDialog() {
+        ToggleGroup formatGroup = new ToggleGroup();
+        JFXRadioButton csvRadio = new JFXRadioButton("CSV");
+        JFXRadioButton jsonRadio = new JFXRadioButton("JSON");
+        JFXRadioButton customRadio = new JFXRadioButton(i18n("mods.export.format.custom"));
+        csvRadio.setToggleGroup(formatGroup);
+        jsonRadio.setToggleGroup(formatGroup);
+        customRadio.setToggleGroup(formatGroup);
+        csvRadio.setSelected(true);
+
+        List<FieldInfo> fieldInfos = List.of(
+                new FieldInfo("name", i18n("mods.export.field.name"), true),
+                new FieldInfo("version", i18n("mods.export.field.version"), true),
+                new FieldInfo("modid", i18n("mods.export.field.modid"), true),
+                new FieldInfo("gameVersion", i18n("mods.export.field.game_version"), false),
+                new FieldInfo("authors", i18n("mods.export.field.authors"), false),
+                new FieldInfo("description", i18n("mods.export.field.description"), false),
+                new FieldInfo("url", i18n("mods.export.field.url"), false),
+                new FieldInfo("active", i18n("mods.export.field.active"), false),
+                new FieldInfo("modLoaderType", i18n("mods.export.field.mod_loader_type"), false),
+                new FieldInfo("mcmodId", i18n("mods.export.field.mcmod_id"), false),
+                new FieldInfo("abbr", i18n("mods.export.field.abbr"), false),
+                new FieldInfo("chineseName", i18n("mods.export.field.chinese_name"), false),
+                new FieldInfo("sha1", "SHA1", false),
+                new FieldInfo("sha512", "SHA-512", false),
+                new FieldInfo("curseForgeUrl", i18n("mods.export.field.curseforge_url"), false),
+                new FieldInfo("curseForgeFileUrl", i18n("mods.export.field.curseforge_file_url"), false),
+                new FieldInfo("curseForgeDownloadPage", i18n("mods.export.field.curseforge_download_page"), false),
+                new FieldInfo("modrinthUrl", i18n("mods.export.field.modrinth_url"), false),
+                new FieldInfo("modrinthFileUrl", i18n("mods.export.field.modrinth_file_url"), false)
+        );
+
+        Map<String, JFXCheckBox> checkBoxes = new LinkedHashMap<>();
+        VBox fieldsBox = new VBox(8);
+        for (FieldInfo info : fieldInfos) {
+            JFXCheckBox checkBox = new JFXCheckBox(i18n(info.displayName));
+            checkBox.setSelected(info.selectedByDefault);
+            checkBoxes.put(info.id, checkBox);
+            fieldsBox.getChildren().add(checkBox);
+        }
+        fieldsBox.setAlignment(Pos.CENTER_LEFT);
+
+        Label formatLabel = new Label(i18n("mods.export.format"));
+        Label fieldsLabel = new Label(i18n("mods.export.fields"));
+        Label templateLabel = new Label(i18n("mods.export.template"));
+
+        JFXTextField templateTextField = new JFXTextField("- {name}, {version}, {modid}");
+
+        Label placeholdersLabel = new Label(i18n("mods.export.placeholders"));
+        FlowPane placeholdersPane = new FlowPane(5, 5);
+        placeholdersPane.setAlignment(Pos.CENTER_LEFT);
+        for (FieldInfo info : fieldInfos) {
+            String placeholderText = "{" + info.id + "}";
+            JFXButton btn = FXUtils.newBorderButton(placeholderText);
+            btn.setOnAction(ev -> FXUtils.copyText(placeholderText));
+            placeholdersPane.getChildren().add(btn);
+        }
+
+        HBox formatBox = new HBox(10, csvRadio, jsonRadio, customRadio);
+        formatBox.setAlignment(Pos.CENTER_LEFT);
+
+        VBox templateBox = new VBox(5, templateLabel, templateTextField, placeholdersLabel, placeholdersPane);
+        templateBox.setAlignment(Pos.CENTER_LEFT);
+        templateBox.setMaxWidth(360);
+        templateBox.setVisible(false);
+        templateBox.setManaged(false);
+
+        csvRadio.setOnAction(e -> {
+            fieldsLabel.setVisible(true);
+            fieldsLabel.setManaged(true);
+            fieldsBox.setVisible(true);
+            fieldsBox.setManaged(true);
+            templateBox.setVisible(false);
+            templateBox.setManaged(false);
+        });
+        jsonRadio.setOnAction(e -> {
+            fieldsLabel.setVisible(true);
+            fieldsLabel.setManaged(true);
+            fieldsBox.setVisible(true);
+            fieldsBox.setManaged(true);
+            templateBox.setVisible(false);
+            templateBox.setManaged(false);
+        });
+        customRadio.setOnAction(e -> {
+            fieldsLabel.setVisible(false);
+            fieldsLabel.setManaged(false);
+            fieldsBox.setVisible(false);
+            fieldsBox.setManaged(false);
+            templateBox.setVisible(true);
+            templateBox.setManaged(true);
+        });
+
+        VBox contentBox = new VBox(12, formatLabel, formatBox, fieldsLabel, fieldsBox, templateBox);
+        contentBox.setAlignment(Pos.CENTER_LEFT);
+        contentBox.setMaxWidth(380);
+        contentBox.setPadding(new Insets(0, 0, 12, 0));
+
+        ScrollPane scrollPane = new ScrollPane(contentBox);
+        ScrollUtils.installSmoothScrolling(scrollPane);
+        scrollPane.setFitToWidth(true);
+        scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        scrollPane.setMaxHeight(400);
+        scrollPane.setPrefHeight(350);
+
+        JFXDialogLayout dialogLayout = new JFXDialogLayout();
+        dialogLayout.setHeading(new Label(i18n("mods.export.title")));
+        dialogLayout.setBody(scrollPane);
+
+        JFXButton exportButton = new JFXButton(i18n("button.export"));
+        exportButton.getStyleClass().add("dialog-accept");
+        exportButton.setOnAction(e -> {
+            String format;
+            Set<String> fields = new LinkedHashSet<>();
+            @Nullable String customTemplate = null;
+
+            if (customRadio.isSelected()) {
+                format = "custom";
+                customTemplate = templateTextField.getText();
+            } else {
+                format = csvRadio.isSelected() ? "csv" : "json";
+                checkBoxes.forEach((id, chk) -> {
+                    if (chk.isSelected()) {
+                        fields.add(id);
+                    }
+                });
+            }
+
+            dialogLayout.fireEvent(new DialogCloseEvent());
+            exportMods(getListView().getSelectionModel().getSelectedItems(), format, fields, customTemplate);
+        });
+
+        JFXButton cancelButton = new JFXButton(i18n("button.cancel"));
+        cancelButton.setButtonType(JFXButton.ButtonType.FLAT);
+        cancelButton.getStyleClass().add("dialog-cancel");
+        cancelButton.setOnAction(ev -> dialogLayout.fireEvent(new DialogCloseEvent()));
+
+        dialogLayout.setActions(exportButton, cancelButton);
+
+        Controllers.dialog(dialogLayout);
     }
 
     /// Shows the requested toolbar and focuses the search input when appropriate.
@@ -689,22 +1400,32 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             if (StringUtils.isNotBlank(modInfo.getModInfo().getUrl())) {
                 JFXHyperlink officialPageButton = new JFXHyperlink(i18n("mods.url"));
-                officialPageButton.setExternalLink(modInfo.getModInfo().getUrl());
+                officialPageButton.setOnAction(e -> {
+                    fireEvent(new DialogCloseEvent());
+                    FXUtils.openLink(modInfo.getModInfo().getUrl());
+                });
+
                 getActions().add(officialPageButton);
             }
 
             @Nullable String mcmodUrl = modInfo.getProjectInfo() != null ? modInfo.getProjectInfo().mcmodUrl() : null;
             if (mcmodUrl == null) {
                 JFXHyperlink searchButton = new JFXHyperlink(i18n("mods.mcmod.search"));
-                searchButton.setExternalLink(NetworkUtils.withQuery("https://search.mcmod.cn/s", mapOf(
-                        pair("key", modInfo.getModInfo().getName()),
-                        pair("site", "all"),
-                        pair("filter", "0")
-                )));
+                searchButton.setOnAction(e -> {
+                    fireEvent(new DialogCloseEvent());
+                    FXUtils.openLink(NetworkUtils.withQuery("https://search.mcmod.cn/s", mapOf(
+                            pair("key", modInfo.getModInfo().getName()),
+                            pair("site", "all"),
+                            pair("filter", "0")
+                    )));
+                });
                 getActions().add(searchButton);
             } else {
                 JFXHyperlink mcmodButton = new JFXHyperlink(i18n("mods.mcmod.page"));
-                mcmodButton.setExternalLink(mcmodUrl);
+                mcmodButton.setOnAction(e -> {
+                    fireEvent(new DialogCloseEvent());
+                    FXUtils.openLink(mcmodUrl);
+                });
                 getActions().add(mcmodButton);
             }
 
