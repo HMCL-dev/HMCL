@@ -60,7 +60,7 @@ Bitte lies vor deinem ersten Beitrag den [Leitfaden für Mitwirkende](./Contribu
 
 ## Mitwirkende
 
-Seit 2015 haben [![über 150](https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=0969da)](https://github.com/HMCL-dev/HMCL/graphs/contributors) Mitwirkende zur Entwicklung von HMCL beigetragen. Vielen Dank für euren Einsatz!
+Seit 2015 haben <a href="https://github.com/HMCL-dev/HMCL/graphs/contributors"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=21262d"><img src="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=f6f8fa" height="16" alt="über 150"></picture></a> Mitwirkende zur Entwicklung von HMCL beigetragen. Vielen Dank für euren Einsatz!
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 
