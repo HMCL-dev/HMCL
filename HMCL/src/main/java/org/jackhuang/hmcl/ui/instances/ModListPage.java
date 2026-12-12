@@ -216,8 +216,26 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             toolbarSelecting.getChildren().setAll(
                     createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
-                        Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () -> {
-                            removeSelected(listView.getSelectionModel().getSelectedItems());
+                        List<ModInfoObject> selectedMods = listView.getSelectionModel().getSelectedItems().stream()
+                            .filter(Objects::nonNull)
+                            .toList();
+
+                        if (selectedMods.isEmpty()) return;
+
+                        List<String> modNames = selectedMods.stream()
+                            .map(mod -> {
+                                LocalModFile modInfo = mod.getModInfo();
+                                String name = modInfo.getName();
+                                return StringUtils.isBlank(name) ? modInfo.getFileName() : name;
+                            })
+                            .toList();
+
+                        String message = modNames.size() == 1
+                            ? i18n("mods.delete.confirm", modNames.get(0))
+                            : i18n("mods.delete.confirm.multiple", modNames.size(), String.join("\n", modNames));
+
+                        Controllers.confirmPlainText(message, i18n("button.remove"), () -> {
+                            removeSelected(selectedMods);
                         }, null);
                     }),
                     createToolbarButton(i18n("mods.enable"), SVG.CHECK, () ->
@@ -386,7 +404,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         }).start();
     }
 
-    void removeSelected(ObservableList<ModInfoObject> selectedItems) {
+    void removeSelected(Collection<ModInfoObject> selectedItems) {
         List<String> failed = new ArrayList<>();
         selectedItems.stream()
                 .filter(Objects::nonNull)
