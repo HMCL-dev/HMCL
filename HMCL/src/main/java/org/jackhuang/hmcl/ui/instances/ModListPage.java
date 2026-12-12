@@ -127,29 +127,14 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     final EnumSet<ModLoaderType> supportedLoaders = EnumSet.noneOf(ModLoaderType.class);
 
     /// Stores remote links for a local mod, using empty strings for unavailable links.
-    private static final class RemoteModInfo {
-        /// The CurseForge project page URL, or an empty string.
-        final String curseForgeUrl;
-        /// The CurseForge file URL, or an empty string.
-        final String curseForgeFileUrl;
-        /// The CurseForge download page URL, or an empty string.
-        final String curseForgeDownloadPage;
-        /// The Modrinth project page URL, or an empty string.
-        final String modrinthUrl;
-        /// The Modrinth file URL, or an empty string.
-        final String modrinthFileUrl;
-        /// Whether an I/O failure interrupted either remote lookup.
-        final boolean hasNetworkError;
-
-        /// Creates a lookup result containing the available links and failure status.
-        RemoteModInfo(String curseForgeUrl, String curseForgeFileUrl, String curseForgeDownloadPage, String modrinthUrl, String modrinthFileUrl, boolean hasNetworkError) {
-            this.curseForgeUrl = curseForgeUrl;
-            this.curseForgeFileUrl = curseForgeFileUrl;
-            this.curseForgeDownloadPage = curseForgeDownloadPage;
-            this.modrinthUrl = modrinthUrl;
-            this.modrinthFileUrl = modrinthFileUrl;
-            this.hasNetworkError = hasNetworkError;
-        }
+    /// @param curseForgeUrl  The CurseForge project page URL, or an empty string.
+    /// @param curseForgeFileUrl  The CurseForge file URL, or an empty string.
+    /// @param curseForgeDownloadPage  The CurseForge download page URL, or an empty string.
+    /// @param modrinthUrl  The Modrinth project page URL, or an empty string.
+    /// @param modrinthFileUrl  The Modrinth file URL, or an empty string.
+    /// @param hasNetworkError  Whether an I/O failure interrupted either remote lookup.
+    private record RemoteModInfo(String curseForgeUrl, String curseForgeFileUrl, String curseForgeDownloadPage,
+                                 String modrinthUrl, String modrinthFileUrl, boolean hasNetworkError) {
     }
 
     /// Remote lookup results shared by export tasks and their retries.
