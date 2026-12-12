@@ -206,7 +206,6 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
         try {
             ProjectVersion projectVersion = HttpRequest.GET(PREFIX + "/v2/version_file/" + sha1,
                             pair("algorithm", "sha1"))
-                    .header("Accept-Encoding", "gzip")
                     .getJson(ProjectVersion.class);
             return projectVersion.toVersion();
         } catch (ResponseCodeException e) {
@@ -306,7 +305,6 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
             for (DownloadCandidate candidate : candidates.getCandidates()) {
                 try {
                     List<ProjectVersion> versions = HttpRequest.GET(candidate.displayUrl())
-                            .header("Accept-Encoding", "gzip")
                             .getJson(listTypeOf(ProjectVersion.class));
                     return versions.stream().map(ProjectVersion::toVersion).flatMap(Optional::stream);
                 } catch (IOException e) {
@@ -337,9 +335,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
 
             for (DownloadCandidate candidate : candidates.getCandidates()) {
                 try {
-                    ProjectVersion version = HttpRequest.GET(candidate.displayUrl())
-                            .header("Accept-Encoding", "gzip")
-                            .getJson(ProjectVersion.class);
+                    ProjectVersion version = HttpRequest.GET(candidate.displayUrl()).getJson(ProjectVersion.class);
                     return version.changelog();
                 } catch (IOException e) {
                     IOException wrapper = new IOException("Failed to get addon changelog: " + candidate.displayUrl(), e);
