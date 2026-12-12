@@ -9,15 +9,24 @@ import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameVerificationFixTask;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackConfiguration;
+import org.jackhuang.hmcl.modpack.ModpackConfiguration.FileInformation;
+import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.modpack.curse.CurseCompletionTask;
 import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackCompletionTask;
+import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackExportTask;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthCompletionTask;
+import org.jackhuang.hmcl.modpack.modrinth.ModrinthModpackExportTask;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCInstanceConfiguration;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
+import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
+import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
+import org.jackhuang.hmcl.task.DownloadException;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -553,6 +562,79 @@ public final class DefaultGameInstanceTest {
         try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
             assertTrue(draft.isOpen());
         }
+    }
+
+    /// A retry can update both a file replaced by a failed sync and one that failed to download.
+    @Test
+    public void testPartialServerModpackUpdate(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        DefaultCacheRepository cache = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        DefaultDependencyManager manager = new DefaultDependencyManager(repository, new TestDownloadProvider(cache), cache);
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id));
+        DefaultGameInstance instance = repository.getInstance(id);
+        Path root = instance.getInstanceRoot();
+        Path remote = Files.createDirectories(tempDirectory.resolve("remote/overrides"));
+        Path manifestFile = remote.resolveSibling("server-manifest.json");
+        String api = remote.getParent().toUri().toString().replaceFirst("/$", "");
+        ServerModpackManifest installed = new ServerModpackManifest("test", "", "1", "", api,
+                List.of(serverFile("a", "1"), serverFile("b", "1"), serverFile("c", "1")), List.of());
+        JsonUtils.writeToJsonFile(instance.getModpackConfigurationFile(),
+                new ModpackConfiguration<>(installed, "Server", "test", "1", installed.getFiles()));
+        Files.writeString(root.resolve("a"), "1");
+        Files.writeString(root.resolve("b"), "1");
+        Files.writeString(root.resolve("c"), "user");
+
+        Files.writeString(remote.resolve("a"), "2");
+        JsonUtils.writeToJsonFile(manifestFile, new ServerModpackManifest("test", "", "2", "", api,
+                List.of(serverFile("a", "2"), serverFile("b", "2"), serverFile("c", "2")), List.of()));
+        assertThrows(DownloadException.class, () -> new ServerModpackCompletionTask(manager, instance).run());
+        assertEquals("2", Files.readString(root.resolve("a")));
+        assertEquals("1", Files.readString(root.resolve("b")));
+
+        Files.writeString(remote.resolve("a"), "3");
+        Files.writeString(remote.resolve("b"), "3");
+        JsonUtils.writeToJsonFile(manifestFile, new ServerModpackManifest("test", "", "3", "", api,
+                List.of(serverFile("a", "3"), serverFile("b", "3"), serverFile("c", "3")), List.of()));
+        new ServerModpackCompletionTask(manager, instance).run();
+        assertEquals("3", Files.readString(root.resolve("a")));
+        assertEquals("3", Files.readString(root.resolve("b")));
+        assertEquals("user", Files.readString(root.resolve("c")));
+    }
+
+    /// Describes the expected UTF-8 content of a server modpack file.
+    private static FileInformation serverFile(String path, String content) {
+        return new FileInformation(path, DigestUtils.digestToString("SHA-1", content.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /// Cancellation stops compression and removes only archives opened by the cancelled task.
+    @Test
+    public void testCancelledModpackExport(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        writeVersionJar(repository.getLayout().getInstanceJarFile(id), "1.20.1");
+        DefaultGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Files.writeString(instance.getRunDirectory().resolve("sample.txt"), "sample");
+        ModpackExportInfo info = new ModpackExportInfo().setName("test").setVersion("1").setFileApi("");
+        Path output = tempDirectory.resolve("export.zip");
+        for (Task<?> export : List.of(new ServerModpackExportTask(instance, info, output),
+                new McbbsModpackExportTask(instance, info, output), new ModrinthModpackExportTask(instance, info, output))) {
+            export.addTaskListener(new TaskListener() {
+                /// Cancels as soon as the archive is open.
+                @Override
+                public void onTaskProgress(Task<?> task, double fraction) {
+                    export.cancel();
+                }
+            });
+            assertThrows(CancellationException.class, export::run);
+            assertFalse(Files.exists(output));
+        }
+
+        Files.writeString(output, "existing");
+        Task<?> cancelled = new ServerModpackExportTask(instance, info, output);
+        cancelled.cancel();
+        assertThrows(CancellationException.class, cancelled::run);
+        assertEquals("existing", Files.readString(output));
     }
 
     /// Modpack update does not roll back over user changes when the target changes before mutation starts.

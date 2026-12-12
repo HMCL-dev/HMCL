@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
+import org.jackhuang.hmcl.modpack.ModpackConfiguration.FileInformation;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
@@ -22,6 +23,7 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -96,6 +98,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         return addons.stream().collect(Collectors.toMap(ServerModpackManifest.Addon::getId, ServerModpackManifest.Addon::getVersion));
     }
 
+    /// Synchronizes the files and components, retaining completed changes if a download fails.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         if (manifest == null || StringUtils.isBlank(manifest.getManifest().getFileApi())) return null;
@@ -108,7 +111,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             throw new IOException(e);
         }
 
-        List<Task<?>> dependencies = new ArrayList<>();
+        Map<FileInformation, Task<?>> downloads = new LinkedHashMap<>();
         Map<String, String> oldAddons = toMap(manifest.getManifest().getAddons());
         Map<String, String> newAddons = toMap(remoteManifest.getAddons());
 
@@ -155,7 +158,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             }
 
             if (download) {
-                dependencies.add(new FileDownloadTask(
+                downloads.put(file, new FileDownloadTask(
                         remoteManifest.getFileApi() + "/overrides/" + file.getPath(),
                         actualPath,
                         new FileDownloadTask.IntegrityCheck(getHashAlgorithm(file.getHash()), file.getHash()))
@@ -163,29 +166,91 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             }
         }
 
-        int downloadCount = dependencies.size();
-        if (downloadCount > 0)
-            context.addStageItems(downloadCount);
-        if (!Objects.equals(oldAddons, newAddons)) {
-            try (DefaultGameBuilder builder = dependencyManager.newGameBuilder(instance);
-                 Closeable cleanup = builder::abort) {
+        if (!downloads.isEmpty())
+            context.addStageItems(downloads.size());
+        try (@Nullable DefaultGameBuilder builder = oldAddons.equals(newAddons) ? null : dependencyManager.newGameBuilder(instance);
+             @Nullable Closeable cleanup = builder == null ? null : builder::abort) {
+            List<Task<?>> dependencies = new ArrayList<>();
+            @Nullable Task<?> components = null;
+            if (builder != null) {
                 for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
                     @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
                     if (componentType != null)
                         builder.component(componentType, addon.getVersion());
                 }
-                dependencies.add(0, builder.buildAsync());
-                deleteRemovedFiles(context, rootPath, remoteFiles);
-                context.runAll(dependencies);
+                components = builder.buildAsync();
+                dependencies.add(components);
             }
-        } else {
+            dependencies.addAll(downloads.values());
             deleteRemovedFiles(context, rootPath, remoteFiles);
-            context.runAll(dependencies);
+            try {
+                context.runAll(dependencies);
+            } catch (Exception | Error failure) {
+                boolean interrupted = Thread.interrupted();
+                try {
+                    Set<String> removed = files.keySet();
+                    removed.removeAll(remoteFiles);
+                    boolean updated = components != null && components.getState() == State.SUCCEEDED;
+                    recordPartialUpdate(rootPath, downloads, removed, updated ? remoteManifest : null, failure);
+                } catch (Exception cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                } finally {
+                    if (interrupted)
+                        Thread.currentThread().interrupt();
+                }
+                throw failure;
+            }
         }
 
         Files.createDirectories(configurationFile.getParent());
         JsonUtils.writeToJsonFile(configurationFile, new ModpackConfiguration<>(remoteManifest, this.manifest.getType(), this.manifest.getName(), this.manifest.getVersion(), remoteManifest.getFiles()));
         return null;
+    }
+
+    /// Keeps the old hashes for failed downloads so the next sync can still replace those files.
+    private void recordPartialUpdate(Path root, Map<FileInformation, Task<?>> downloads, Set<String> removed,
+                                     @Nullable ServerModpackManifest updatedComponents, Throwable failure) throws IOException {
+        List<FileInformation> written = new ArrayList<>();
+        for (var entry : downloads.entrySet()) {
+            FileInformation file = entry.getKey();
+            State state = entry.getValue().getState();
+            if (state == State.SUCCEEDED) {
+                written.add(file);
+            } else if (state != State.NEW) {
+                // Cancellation can be reported after the download has replaced its destination.
+                Path path = root.resolve(file.getPath());
+                try {
+                    if (Files.isRegularFile(path) && file.getHash().equalsIgnoreCase(
+                            DigestUtils.digestToString(getHashAlgorithm(file.getHash()), path)))
+                        written.add(file);
+                } catch (IOException e) {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (written.isEmpty() && removed.isEmpty() && updatedComponents == null)
+            return;
+
+        ModpackConfiguration<ServerModpackManifest> installed = Objects.requireNonNull(manifest);
+        ServerModpackManifest old = installed.getManifest();
+        ServerModpackManifest partial = new ServerModpackManifest(old.getName(), old.getAuthor(), old.getVersion(),
+                old.getDescription(), old.getFileApi(), updatedFiles(old.getFiles(), written, removed),
+                updatedComponents == null ? old.getAddons() : updatedComponents.getAddons());
+        JsonUtils.writeToJsonFile(configurationFile, installed.setManifest(partial)
+                .setOverrides(updatedFiles(installed.getOverrides(), written, removed)));
+    }
+
+    /// Applies completed changes by path without discarding unrelated entries.
+    private static @Unmodifiable List<FileInformation> updatedFiles(List<FileInformation> previous,
+            List<FileInformation> written, Set<String> removed) {
+        Map<String, FileInformation> files = new LinkedHashMap<>();
+        for (FileInformation file : previous) {
+            if (!removed.contains(file.getPath()))
+                files.put(file.getPath(), file);
+        }
+        for (FileInformation file : written)
+            files.put(file.getPath(), file);
+        return List.copyOf(files.values());
     }
 
     /// Removes files tracked by the previous manifest that are absent from the remote manifest.

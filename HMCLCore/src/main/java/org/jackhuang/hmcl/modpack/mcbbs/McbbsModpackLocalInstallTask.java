@@ -19,6 +19,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.Closeable;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -176,7 +177,9 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> imp
             context.runAll(dependencies);
             return null;
         } catch (Throwable failure) {
-            if (newInstallationReserved && !(failure instanceof ModpackCompletionException)) {
+            boolean recoverable = failure instanceof ModpackCompletionException
+                    && !(failure.getCause() instanceof FileNotFoundException);
+            if (newInstallationReserved && !recoverable) {
                 try {
                     repository.removeInstanceFromDisk(instanceId);
                 } catch (Throwable cleanupFailure) {

@@ -68,6 +68,24 @@ final class TaskExecutionContextTest {
         }
     }
 
+    /// A direct executor retains access to the enclosing worker for both inline and queued children.
+    @Test
+    void directExecutorReturnsToEnclosingWorker() throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Thread thread = worker.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
+            Task<Thread> root = task(worker, parent -> parent.run(task(Runnable::run, context -> {
+                assertSame(thread, context.run(Task.supplyAsync(worker, Thread::currentThread)));
+                assertSame(thread, context.call(worker, Thread::currentThread));
+                assertSame(thread, context.runAll(List.of(Task.supplyAsync(worker, Thread::currentThread))).get(0));
+                return context.run(task(Schedulers.io(), child -> child.call(worker, Thread::currentThread)));
+            })));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertSame(thread, root.run()));
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
     /// An interrupted parent can still service a queued descendant on its own worker.
     @Test
     void interruptedWaitDrainsQueuedDescendant() throws Exception {

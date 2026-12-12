@@ -386,12 +386,21 @@ final class TaskExecution {
         return active != null && active.size() >= MAX_INLINE_DEPTH;
     }
 
-    /// Returns the executor whose work the caller can execute inline.
+    /// Returns the innermost executor on the calling thread.
     private static @Nullable Executor currentExecutor() {
         @Nullable Work<?> current = CURRENT_WORK.get();
         if (current != null)
             return current.executor;
         return Platform.isFxApplicationThread() ? Schedulers.javafx() : null;
+    }
+
+    /// Tests whether this thread can run work inline, including through a nested direct executor.
+    private static boolean isCurrentExecutor(Executor executor) {
+        for (@Nullable Work<?> work = CURRENT_WORK.get(); work != null; work = work.previousOnThread) {
+            if (work.executor == executor)
+                return true;
+        }
+        return executor == Schedulers.javafx() && Platform.isFxApplicationThread();
     }
 
     /// Opens stages from the outermost decorator inward and resolves the source executor once.
@@ -493,7 +502,7 @@ final class TaskExecution {
 
         /// Runs on the current worker when possible, otherwise submits and waits.
         private void runReady(boolean propagateWaitInterruption) throws Exception {
-            boolean sameExecutor = executor == currentExecutor();
+            boolean sameExecutor = isCurrentExecutor(executor);
             boolean stackHandoff = sameExecutor && (executor instanceof UnboundedExecutorService
                     || executor == Schedulers.tasks()) && atInlineLimit();
             if (!sameExecutor || stackHandoff) {
@@ -755,7 +764,7 @@ final class TaskExecution {
         /// {@inheritDoc}
         @Override
         public <T extends @Nullable Object> T call(@Nullable Executor executor, Callable<T> action) throws Exception {
-            if (executor == null || executor == currentExecutor())
+            if (executor == null || isCurrentExecutor(executor))
                 return action.call();
             return submitCallback(executor, action).await(true);
         }
@@ -765,7 +774,7 @@ final class TaskExecution {
         public <T extends @Nullable Object> T delegateTo(@Nullable Executor requested, Callable<T> action) throws Exception {
             Executor target = requested != null ? requested : resultExecutor;
             resultExecutor = executor;
-            if (target != currentExecutor()) {
+            if (!isCurrentExecutor(target)) {
                 Work<T> work = submitCallback(target, action);
                 work.awaitCompletion(true);
                 resultExecutor = target;
@@ -955,6 +964,9 @@ final class TaskExecution {
         /// Enclosing submission, including one synchronously running this root.
         private final @Nullable Work<?> parent;
 
+        /// Enclosing work on the same thread, accessed only by that thread while running.
+        private @Nullable Work<?> previousOnThread;
+
         /// Accepted, unclaimed descendants on constrained executors, guarded by the wait lock.
         private @Nullable Map<Executor, Set<Work<?>>> pending;
 
@@ -999,7 +1011,7 @@ final class TaskExecution {
         private @Nullable Work<?> availableFor(@Nullable Executor worker, boolean includeSelf) {
             if (worker == null)
                 return null;
-            @Nullable Work<?> next = queuedFor(worker, includeSelf);
+            @Nullable Work<?> next = queuedForCurrentThread(includeSelf);
             if (next != null || dependencies == null || worker instanceof UnboundedExecutorService)
                 return next;
             // Follow only waits inside this branch. Inline tasks can share an anchor.
@@ -1014,7 +1026,7 @@ final class TaskExecution {
                     @Nullable Work<?> target = wait.binding.dispatch.work;
                     if (target == null || wait.target.isDone())
                         continue;
-                    next = target.queuedFor(worker, true);
+                    next = target.queuedForCurrentThread(true);
                     if (next != null)
                         return next;
                     branches.push(target);
@@ -1024,11 +1036,18 @@ final class TaskExecution {
         }
 
         /// Looks up accepted work on this branch without following shared waits.
-        private @Nullable Work<?> queuedFor(Executor worker, boolean includeSelf) {
-            if (includeSelf && dispatchState == DispatchState.QUEUED && executor == worker)
+        private @Nullable Work<?> queuedForCurrentThread(boolean includeSelf) {
+            if (includeSelf && dispatchState == DispatchState.QUEUED && isCurrentExecutor(executor))
                 return this;
-            @Nullable Set<Work<?>> available = pending == null ? null : pending.get(worker);
-            return available != null ? available.iterator().next() : null;
+            if (pending == null)
+                return null;
+            for (@Nullable Work<?> work = CURRENT_WORK.get(); work != null; work = work.previousOnThread) {
+                @Nullable Set<Work<?>> available = pending.get(work.executor);
+                if (available != null)
+                    return available.iterator().next();
+            }
+            @Nullable Set<Work<?>> fx = pending.get(Schedulers.javafx());
+            return fx != null && Platform.isFxApplicationThread() ? fx.iterator().next() : null;
         }
 
         /// Submits the work, then registers it with its batch window and waiting workers as needed.
@@ -1114,7 +1133,7 @@ final class TaskExecution {
         void awaitCompletion(boolean propagateWaitInterruption) throws InterruptedException {
             @Nullable Executor current = currentExecutor();
             boolean interrupted = false;
-            boolean stackHandoff = !canBeHelped && current == executor && ForkJoinTask.getPool() == executor;
+            boolean stackHandoff = !canBeHelped && ForkJoinTask.getPool() == executor && isCurrentExecutor(executor);
             try {
                 if (stackHandoff || current instanceof UnboundedExecutorService || current == null) {
                     while (!isDone()) {
@@ -1199,18 +1218,20 @@ final class TaskExecution {
 
         /// Executor dispatches restore the thread for its next event. Inline calls retain wait interruptions.
         private void runInContext(boolean restoreInterrupt) {
-            if (canBeHelped && !tryStart())
+            // A fork-join stack handoff can also be claimed by the waiting worker on saturation.
+            if (!(executor instanceof UnboundedExecutorService) && !tryStart())
                 return;
             boolean interrupted = restoreInterrupt && Thread.currentThread().isInterrupted();
-            @Nullable Work<?> previous = CURRENT_WORK.get();
+            previousOnThread = CURRENT_WORK.get();
             CURRENT_WORK.set(this);
             try {
                 super.run();
             } finally {
-                if (previous == null)
+                if (previousOnThread == null)
                     CURRENT_WORK.remove();
                 else
-                    CURRENT_WORK.set(previous);
+                    CURRENT_WORK.set(previousOnThread);
+                previousOnThread = null;
                 if (restoreInterrupt) {
                     if (interrupted)
                         Thread.currentThread().interrupt();

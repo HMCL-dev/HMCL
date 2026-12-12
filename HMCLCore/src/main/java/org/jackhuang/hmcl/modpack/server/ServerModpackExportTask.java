@@ -40,6 +40,9 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
     /// The archive written by this task.
     private final Path modpackFile;
 
+    /// Whether this task opened the destination for writing.
+    private boolean archiveOpened;
+
     /// Creates a server modpack export task.
     ///
     /// @param instance    the registered instance snapshot to export
@@ -59,49 +62,57 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try {
-            try (Zipper zip = new Zipper(modpackFile)) {
-                Path runDirectory = instance.getRunDirectory();
-                List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
-                zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
-                    if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
-                        Path file = runDirectory.resolve(path);
-                        if (Files.isRegularFile(file)) {
-                            String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
-                            files.add(new ModpackConfiguration.FileInformation(relativePath, DigestUtils.digestToString("SHA-1", file)));
-                        }
-                        return true;
-                    } else {
-                        return false;
+        try (Zipper zip = new Zipper(modpackFile)) {
+            archiveOpened = true;
+            Path runDirectory = instance.getRunDirectory();
+            List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
+            zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
+                context.checkCancellation();
+                if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
+                    Path file = runDirectory.resolve(path);
+                    if (Files.isRegularFile(file)) {
+                        String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
+                        files.add(new ModpackConfiguration.FileInformation(relativePath, DigestUtils.digestToString("SHA-1", file)));
                     }
-                }, context.progress()::update);
-
-                GameVersionNumber version = instance.getVersion();
-                if (version == GameVersionNumber.unknown()) {
-                    throw new IOException("Cannot parse the version of " + instanceId);
+                    return true;
+                } else {
+                    return false;
                 }
-                String gameVersion = version.toString();
-                List<ServerModpackManifest.Addon> addons = new ArrayList<>();
-                addons.add(new ServerModpackManifest.Addon(GameComponentType.GAME.getPatchId(), gameVersion));
+            }, progress -> {
+                context.progress().update(progress);
+                context.checkCancellation();
+            });
 
-                for (GameComponentAnalyzer.Mark mark : instance.getAnalyzer()) {
-                    if ((mark.componentType().isModLoader() || mark.componentType() == GameComponentType.OPTIFINE)
-                            && mark.version() != null) {
-                        addons.add(new ServerModpackManifest.Addon(mark.componentType().getPatchId(), mark.version()));
-                    }
-                }
-
-                ServerModpackManifest manifest = new ServerModpackManifest(exportInfo.getName(), exportInfo.getAuthor(), exportInfo.getVersion(), exportInfo.getDescription(), StringUtils.removeSuffix(exportInfo.getFileApi(), "/"), files, addons);
-                zip.putTextFile(JsonUtils.GSON.toJson(manifest), "server-manifest.json");
+            GameVersionNumber version = instance.getVersion();
+            if (version == GameVersionNumber.unknown()) {
+                throw new IOException("Cannot parse the version of " + instanceId);
             }
-            return null;
-        } catch (Throwable failure) {
+            String gameVersion = version.toString();
+            List<ServerModpackManifest.Addon> addons = new ArrayList<>();
+            addons.add(new ServerModpackManifest.Addon(GameComponentType.GAME.getPatchId(), gameVersion));
+
+            for (GameComponentAnalyzer.Mark mark : instance.getAnalyzer()) {
+                if ((mark.componentType().isModLoader() || mark.componentType() == GameComponentType.OPTIFINE)
+                        && mark.version() != null) {
+                    addons.add(new ServerModpackManifest.Addon(mark.componentType().getPatchId(), mark.version()));
+                }
+            }
+
+            ServerModpackManifest manifest = new ServerModpackManifest(exportInfo.getName(), exportInfo.getAuthor(), exportInfo.getVersion(), exportInfo.getDescription(), StringUtils.removeSuffix(exportInfo.getFileApi(), "/"), files, addons);
+            zip.putTextFile(JsonUtils.GSON.toJson(manifest), "server-manifest.json");
+        }
+        return null;
+    }
+
+    /// Removes this task's archive on failure, including cancellation after compression.
+    @Override
+    protected void onFinished(@Nullable Throwable failure) {
+        if (archiveOpened && failure != null) {
             try {
                 Files.deleteIfExists(modpackFile);
             } catch (IOException e) {
                 LOG.warning("Failed to delete modpack file: " + modpackFile, e);
             }
-            throw failure;
         }
     }
 
