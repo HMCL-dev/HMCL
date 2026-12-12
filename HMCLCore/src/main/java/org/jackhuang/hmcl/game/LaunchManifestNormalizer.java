@@ -57,6 +57,9 @@ public final class LaunchManifestNormalizer {
             repaired = repairBootstrapLauncher(repaired, analyzer);
         }
 
+        if (analyzer.has(GameComponentType.NEO_FORGE))
+            repaired = removeLaunchWrapperTweakers(repaired);
+
         if (analyzer.has(GameComponentType.LEGACY_FABRIC)) {
             // LegacyFabric adds higher-version ASM dependencies such as org.ow2.asm:asm,
             // which conflict with the original org.ow2.asm:asm-all and cause launch failure.
@@ -209,6 +212,18 @@ public final class LaunchManifestNormalizer {
                 }
             }
         }
+        return builder.build();
+    }
+
+    /// Removes loader tweak classes that NeoForge cannot consume.
+    private static GameInstanceManifest removeLaunchWrapperTweakers(GameInstanceManifest manifest) {
+        GameInstanceLibraryBuilder builder = new GameInstanceLibraryBuilder(manifest);
+        List<String> tweakers = new ArrayList<>(GameComponentAnalyzer.FORGE_TWEAKERS);
+        tweakers.addAll(GameComponentAnalyzer.OPTIFINE_TWEAKERS);
+        tweakers.add(GameComponentAnalyzer.LITELOADER_TWEAKER);
+        if (tweakers.stream().noneMatch(builder::hasTweakClass))
+            return manifest;
+        tweakers.forEach(builder::removeTweakClass);
         return builder.build();
     }
 

@@ -151,6 +151,8 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
                     Controllers.dialog(i18n("install.failed.cleanroom_not_compatible_with_forge"), i18n("install.failed"), MessageDialogPane.MessageType.ERROR, next);
                 case UnsupportedInstallationException.FORGE_1_17_OPTIFINE_H1_PRE2 ->
                     Controllers.dialog(i18n("install.failed.optifine_forge_1.17"), i18n("install.failed"), MessageDialogPane.MessageType.ERROR, next);
+                case UnsupportedInstallationException.NEO_FORGE_OPTIFINE_K3_PRE3 ->
+                    Controllers.dialog(i18n("install.failed.optifine_neoforge"), i18n("install.failed"), MessageDialogPane.MessageType.ERROR, next);
                 default ->
                     Controllers.dialog(i18n("install.failed.optifine_conflict"), i18n("install.failed"), MessageDialogPane.MessageType.ERROR, next);
             }

@@ -171,10 +171,17 @@ public class InstallerItem extends Control {
             InstallerItem quilt = new InstallerItem(GameComponentType.QUILT, style);
             InstallerItem quiltApi = new InstallerItem(GameComponentType.QUILT_API, style);
 
+            // OptiFine HD U K3 pre3+ supports NeoForge on Minecraft 26.3+.
+            boolean optiFineCompatibleWithNeoForge = gameVersion != null && gameVersion.compareTo("26.3") >= 0;
+
             Map<InstallerItem, Set<InstallerItem>> incompatibleMap = new HashMap<>();
             mutualIncompatible(incompatibleMap, forge, fabric, quilt, neoForge, cleanroom, legacyfabric);
             addIncompatibles(incompatibleMap, liteLoader, fabric, quilt, neoForge, cleanroom, legacyfabric);
-            addIncompatibles(incompatibleMap, optiFine, fabric, quilt, neoForge, cleanroom, liteLoader, legacyfabric);
+            if (optiFineCompatibleWithNeoForge) {
+                addIncompatibles(incompatibleMap, optiFine, fabric, quilt, cleanroom, liteLoader, legacyfabric);
+            } else {
+                addIncompatibles(incompatibleMap, optiFine, fabric, quilt, neoForge, cleanroom, liteLoader, legacyfabric);
+            }
             addIncompatibles(incompatibleMap, fabricApi, forge, quiltApi, neoForge, liteLoader, optiFine, cleanroom, legacyfabric, legacyfabricApi);
             addIncompatibles(incompatibleMap, quiltApi, forge, fabric, fabricApi, neoForge, liteLoader, optiFine, cleanroom, legacyfabric, legacyfabricApi);
             addIncompatibles(incompatibleMap, legacyfabricApi, forge, fabric, fabricApi, neoForge, liteLoader, optiFine, cleanroom, quilt, quiltApi);
