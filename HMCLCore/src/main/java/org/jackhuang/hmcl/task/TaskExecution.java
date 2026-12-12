@@ -35,6 +35,7 @@ final class TaskExecution {
     private static volatile Thread.@Nullable UncaughtExceptionHandler uncaughtExceptionHandler;
 
     /// Guards queued work and waits, which can link independently started executions.
+    /// Untimed waits on conditions from this lock participate in [ForkJoinPool] compensation.
     private static final ReentrantLock WAIT_LOCK = new ReentrantLock();
 
     /// Other task bodies or lifecycle callbacks currently observing a result in this execution.
@@ -801,8 +802,9 @@ final class TaskExecution {
         /// Waits for a slot, cancellation, or interruption, servicing work that needs the submitting worker.
         void awaitSlot() {
             @Nullable Executor current = currentExecutor();
-            // The task scheduler supplies workers for queued branches. Its submitting worker
-            // can service callbacks without getting stuck inside a slow branch itself.
+            // The task scheduler supplies workers for queued branches (either virtual threads or
+            // ForkJoinPool compensation triggered by Condition.await). Its submitting worker can
+            // service callbacks without getting stuck inside a slow branch itself.
             boolean helpQueuedBranches = current != Schedulers.tasks();
             while (true) {
                 @Nullable Work<?> next = null;
