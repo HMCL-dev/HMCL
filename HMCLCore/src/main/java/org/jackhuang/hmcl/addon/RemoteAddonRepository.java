@@ -33,6 +33,10 @@ public interface RemoteAddonRepository {
 
     Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id) throws IOException;
 
+    default Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id, String gameVersion) throws IOException {
+        return getRemoteVersionsById(downloadProvider, id).filter(version -> version.gameVersions().contains(gameVersion));
+    }
+
     @Nullable
     String getAddonChangelog(DownloadProvider downloadProvider, String addonId, String versionId) throws IOException;
 

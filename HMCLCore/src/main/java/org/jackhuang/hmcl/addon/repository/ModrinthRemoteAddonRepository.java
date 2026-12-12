@@ -206,6 +206,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
         try {
             ProjectVersion projectVersion = HttpRequest.GET(PREFIX + "/v2/version_file/" + sha1,
                             pair("algorithm", "sha1"))
+                    .header("Accept-Encoding", "gzip")
                     .getJson(ProjectVersion.class);
             return projectVersion.toVersion();
         } catch (ResponseCodeException e) {
@@ -279,16 +280,33 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
 
     @Override
     public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id) throws IOException {
+        return getRemoteVersions(downloadProvider, id, List.of());
+    }
+
+    @Override
+    public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id, String gameVersion) throws IOException {
+        return getRemoteVersions(downloadProvider, id, List.of(gameVersion))
+                .filter(version -> version.gameVersions().contains(gameVersion));
+    }
+
+    private static Stream<RemoteAddon.Version> getRemoteVersions(DownloadProvider downloadProvider, String id, List<String> gameVersions) throws IOException {
         SEMAPHORE.acquireUninterruptibly();
         try {
             id = StringUtils.removePrefix(id, "local-");
 
-            DownloadCandidates candidates = downloadProvider.getVersionListCandidates(PREFIX + "/v2/project/" + id + "/version?include_changelog=false");
+            Map<String, String> query = new LinkedHashMap<>();
+            query.put("include_changelog", "false");
+            if (!gameVersions.isEmpty()) {
+                query.put("game_versions", JsonUtils.UGLY_GSON.toJson(gameVersions));
+            }
+            String url = NetworkUtils.withQuery(PREFIX + "/v2/project/" + id + "/version", query);
+            DownloadCandidates candidates = downloadProvider.getVersionListCandidates(url);
             IOException exception = null;
 
             for (DownloadCandidate candidate : candidates.getCandidates()) {
                 try {
                     List<ProjectVersion> versions = HttpRequest.GET(candidate.displayUrl())
+                            .header("Accept-Encoding", "gzip")
                             .getJson(listTypeOf(ProjectVersion.class));
                     return versions.stream().map(ProjectVersion::toVersion).flatMap(Optional::stream);
                 } catch (IOException e) {
@@ -319,7 +337,9 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
 
             for (DownloadCandidate candidate : candidates.getCandidates()) {
                 try {
-                    ProjectVersion version = HttpRequest.GET(candidate.displayUrl()).getJson(ProjectVersion.class);
+                    ProjectVersion version = HttpRequest.GET(candidate.displayUrl())
+                            .header("Accept-Encoding", "gzip")
+                            .getJson(ProjectVersion.class);
                     return version.changelog();
                 } catch (IOException e) {
                     IOException wrapper = new IOException("Failed to get addon changelog: " + candidate.displayUrl(), e);
