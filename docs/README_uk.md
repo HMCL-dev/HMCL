@@ -60,7 +60,7 @@ HMCL — це відкритий проект, який розвиває спі�
 
 ## Учасники
 
-З 2015 року в розробці HMCL взяли участь понад 140 людей. Дякуємо за вашу працю!
+З 2015 року в розробці HMCL взяли участь [![понад 150](https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=0969da)](https://github.com/HMCL-dev/HMCL/graphs/contributors) людей. Дякуємо за вашу працю!
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 

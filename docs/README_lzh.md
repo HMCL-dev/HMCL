@@ -61,7 +61,7 @@ HMCL 乃社群共驅之開源項目，迎諸君獻碼或建言。
 
 ## 貢獻者
 
-自乙未年（2015）始，百四十余人參與 HMCL，謝其勤勞！
+自乙未年（2015）始，凡 [![百五十餘](https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=0969da)](https://github.com/HMCL-dev/HMCL/graphs/contributors) 人參與 HMCL，謝其勤勞！
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 
