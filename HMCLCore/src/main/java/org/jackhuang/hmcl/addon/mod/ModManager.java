@@ -15,6 +15,9 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.tree.ZipFileTree;
+import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
@@ -52,6 +55,10 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
     }
 
     private String gameVersion;
+    /// Ordered candidate locales used to resolve mod archive localizations during refresh.
+    private @NotNull @Unmodifiable List<@NotNull Locale> candidateLocales = List.of();
+    /// Whether the bound game version supports Minecraft 1.13+ JSON language files.
+    private boolean supportsJsonLanguageFiles;
     private final HashMap<Pair<String, ModLoaderType>, LocalMod> localMods = new HashMap<>();
     private final EnumSet<ModLoaderType> supportedLoaders = EnumSet.noneOf(ModLoaderType.class);
     private GameComponentAnalyzer analyzer;
@@ -161,6 +168,8 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
                     }
                 }
             }
+            if (modInfo != null && !modInfo.isOld() && supportsJsonLanguageFiles && !candidateLocales.isEmpty())
+                modInfo.setLocalization(ModLocalization.read(tree, modInfo.getId(), candidateLocales));
         } catch (Exception e) {
             LOG.warning("Failed to open mod file " + file, e);
         }
@@ -187,10 +196,13 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         }
     }
 
+    /// Analyzes the bound instance's game version and installed mod loader components.
     public void analyze() throws IOException {
         lock.lock();
         try {
-            gameVersion = instance.getVersion().toString();
+            @NotNull GameVersionNumber version = instance.getVersion();
+            gameVersion = version.toString();
+            supportsJsonLanguageFiles = version.isAtLeast("1.13", "18w02a");
             analyzer = instance.getAnalyzer();
         } catch (NoSuchGameInstanceException e) {
             throw new IOException(e);
@@ -199,42 +211,62 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         }
     }
 
+    /// Reloads all local mods from disk using the previously configured candidate locales.
     @Override
     public void refresh() throws IOException {
         lock.lock();
         try {
-            localFiles.clear();
-            localMods.clear();
-
-            analyze();
-
-            boolean supportSubfolders = analyzer.has(GameComponentType.FORGE)
-                    || analyzer.has(GameComponentType.QUILT)
-                    || analyzer.has(GameComponentType.CLEANROOM)
-                    || analyzer.has(GameComponentType.LITELOADER);
-
-            if (Files.isDirectory(getDirectory())) {
-                try (DirectoryStream<Path> modsDirectoryStream = Files.newDirectoryStream(getDirectory())) {
-                    for (Path subitem : modsDirectoryStream) {
-                        if (supportSubfolders && Files.isDirectory(subitem) && !".connector".equalsIgnoreCase(subitem.getFileName().toString())) {
-                            try (DirectoryStream<Path> subitemDirectoryStream = Files.newDirectoryStream(subitem)) {
-                                for (Path subsubitem : subitemDirectoryStream) {
-                                    addModInfo(subsubitem);
-                                }
-                            }
-                        } else {
-                            addModInfo(subitem);
-                        }
-                    }
-                }
-            }
-
-            updateSupportedLoaders();
-
-            loaded = true;
+            refreshLocked();
         } finally {
             lock.unlock();
         }
+    }
+
+    /// Reloads all local mods from disk and resolves mod archive localizations using `candidateLocales`.
+    ///
+    /// @param candidateLocales ordered candidate locales from most specific to most general,
+    ///                         or `null` / empty to skip reading archive localizations
+    public void refresh(@Nullable List<@NotNull Locale> candidateLocales) throws IOException {
+        lock.lock();
+        try {
+            this.candidateLocales = candidateLocales == null ? List.of() : List.copyOf(candidateLocales);
+            refreshLocked();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /// Reloads local mod metadata while holding [#lock].
+    private void refreshLocked() throws IOException {
+        loaded = false;
+        localFiles.clear();
+        localMods.clear();
+
+        analyze();
+
+        boolean supportSubfolders = analyzer.has(GameComponentType.FORGE)
+                || analyzer.has(GameComponentType.QUILT)
+                || analyzer.has(GameComponentType.CLEANROOM)
+                || analyzer.has(GameComponentType.LITELOADER);
+
+        if (Files.isDirectory(getDirectory())) {
+            try (DirectoryStream<Path> modsDirectoryStream = Files.newDirectoryStream(getDirectory())) {
+                for (Path subitem : modsDirectoryStream) {
+                    if (supportSubfolders && Files.isDirectory(subitem) && !".connector".equalsIgnoreCase(subitem.getFileName().toString())) {
+                        try (DirectoryStream<Path> subitemDirectoryStream = Files.newDirectoryStream(subitem)) {
+                            for (Path subsubitem : subitemDirectoryStream) {
+                                addModInfo(subsubitem);
+                            }
+                        }
+                    } else {
+                        addModInfo(subitem);
+                    }
+                }
+            }
+        }
+
+        updateSupportedLoaders();
+        loaded = true;
     }
 
     @Override
