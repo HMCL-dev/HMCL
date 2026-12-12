@@ -60,7 +60,7 @@ HMCL — це відкритий проект, який розвиває спі�
 
 ## Учасники
 
-З 2015 року в розробці HMCL взяли участь <a href="https://github.com/HMCL-dev/HMCL/graphs/contributors"><picture><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=f6f8fa"><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=21262d"><img src="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=6e7781" height="20" align="middle" alt="понад 150"></picture></a> людей. Дякуємо за вашу працю!
+З 2015 року в розробці HMCL взяли участь <a href="https://github.com/HMCL-dev/HMCL/graphs/contributors"><picture><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=f6f8fa"><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=21262d"><img src="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=6e7781" height="20" align="absmiddle" alt="понад 150"></picture></a> людей. Дякуємо за вашу працю!
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 
