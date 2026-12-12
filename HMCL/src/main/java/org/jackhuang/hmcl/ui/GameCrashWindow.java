@@ -25,6 +25,7 @@ import org.jackhuang.hmcl.setting.StyleSheets;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.theme.Themes;
+import org.jackhuang.hmcl.ui.construct.ExpandablePane;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.SpinnerPane;
 import org.jackhuang.hmcl.ui.construct.TwoLineListItem;
@@ -314,6 +315,30 @@ public class GameCrashWindow extends Stage {
                 titlePane.getChildren().setAll(title);
             }
 
+            VBox feedbackPane = new VBox(8);
+            {
+                Label reasonTitle = new Label(i18n("game.crash.reason"));
+                reasonTitle.getStyleClass().add("two-line-item-second-large-title");
+
+                ScrollPane reasonPane = new ScrollPane(reasonTextFlow);
+                reasonTextFlow.getStyleClass().add("crash-reason-text-flow");
+                reasonPane.setFitToWidth(true);
+                reasonPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+                reasonPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+
+                feedbackTextFlow.getStyleClass().add("crash-reason-text-flow");
+
+                feedbackPane.setPadding(new Insets(8));
+                VBox.setVgrow(feedbackPane, Priority.ALWAYS);
+                FXUtils.onChangeAndOperate(feedbackTextFlow.visibleProperty(), visible -> {
+                    if (visible) {
+                        feedbackPane.getChildren().setAll(new VBox(reasonTitle, reasonPane, feedbackTextFlow));
+                    } else {
+                        feedbackPane.getChildren().setAll(new VBox(reasonTitle, reasonPane));
+                    }
+                });
+            }
+
             HBox infoPane = new HBox(8);
             {
                 infoPane.setPadding(new Insets(8));
@@ -375,6 +400,8 @@ public class GameCrashWindow extends Stage {
 
             VBox gameDirPane = new VBox(8);
             {
+                gameDirPane.setPadding(new Insets(8));
+
                 TwoLineListItem gameDir = new TwoLineListItem();
                 gameDir.getStyleClass().setAll("two-line-item-second-large");
                 gameDir.setTitle(i18n("game.directory"));
@@ -387,26 +414,7 @@ public class GameCrashWindow extends Stage {
                 javaDir.setSubtitle(launchOptions.getJava().getBinary().toAbsolutePath().toString());
                 FXUtils.installFastTooltip(javaDir, i18n("settings.game.java_directory"));
 
-                Label reasonTitle = new Label(i18n("game.crash.reason"));
-                reasonTitle.getStyleClass().add("two-line-item-second-large-title");
-
-                ScrollPane reasonPane = new ScrollPane(reasonTextFlow);
-                reasonTextFlow.getStyleClass().add("crash-reason-text-flow");
-                reasonPane.setFitToWidth(true);
-                reasonPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-                reasonPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
-
-                feedbackTextFlow.getStyleClass().add("crash-reason-text-flow");
-
-                gameDirPane.setPadding(new Insets(8));
-                VBox.setVgrow(gameDirPane, Priority.ALWAYS);
-                FXUtils.onChangeAndOperate(feedbackTextFlow.visibleProperty(), visible -> {
-                    if (visible) {
-                        gameDirPane.getChildren().setAll(gameDir, javaDir, new VBox(reasonTitle, reasonPane, feedbackTextFlow));
-                    } else {
-                        gameDirPane.getChildren().setAll(gameDir, javaDir, new VBox(reasonTitle, reasonPane));
-                    }
-                });
+                gameDirPane.getChildren().setAll(gameDir, javaDir);
             }
 
             HBox toolBar = new HBox();
@@ -455,7 +463,11 @@ public class GameCrashWindow extends Stage {
                 toolBar.getChildren().setAll(exportButtonPane, logButton, helpButton);
             }
 
-            getChildren().setAll(titlePane, infoPane, moddedPane, gameDirPane, toolBar);
+            ExpandablePane expandablePane = new ExpandablePane();
+            expandablePane.setText(i18n("game.crash.more_info"));
+            expandablePane.getContent().addAll(infoPane, moddedPane, gameDirPane);
+
+            getChildren().setAll(titlePane, feedbackPane, expandablePane, toolBar);
         }
 
     }
