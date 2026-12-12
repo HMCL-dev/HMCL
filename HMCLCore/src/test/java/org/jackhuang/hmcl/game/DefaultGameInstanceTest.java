@@ -9,6 +9,7 @@ import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameVerificationFixTask;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.modpack.curse.CurseCompletionTask;
 import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthCompletionTask;
@@ -16,6 +17,7 @@ import org.jackhuang.hmcl.modpack.multimc.MultiMCInstanceConfiguration;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -34,6 +36,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -529,6 +532,115 @@ public final class DefaultGameInstanceTest {
         }
     }
 
+    /// Cancelling a builder's task before starting still releases its transferred repository draft.
+    @Test
+    public void testGameBuilderBuildTaskCancelledBeforeStartAbortsReservedDraft(@TempDir Path tempDirectory)
+            throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
+                repository,
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
+        Task<?> buildTask;
+        try (DefaultGameBuilder builder = dependencyManager.newGameBuilder(new GameInstanceID("instance"))) {
+            builder.component(GameComponentType.GAME, "1.21.1");
+            buildTask = builder.buildAsync();
+        }
+
+        buildTask.cancel();
+        assertFalse(buildTask.test());
+        assertTrue(buildTask.isCancelled());
+        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
+            assertTrue(draft.isOpen());
+        }
+    }
+
+    /// Modpack update does not roll back over user changes when the target changes before mutation starts.
+    @Test
+    public void testModpackUpdateSkipsRollbackWhenTargetChangesBeforeModification(@TempDir Path tempDirectory)
+            throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID instanceId = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(instanceId));
+        DefaultGameInstance original = repository.getInstance(instanceId);
+        Path userFile = original.getInstanceRoot().resolve("user.txt");
+        Files.writeString(userFile, "before");
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
+                repository,
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
+
+        /// Simulates an update task whose target changes after backup and before draft reservation.
+        final class ChangingTargetUpdateTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+            /// Executes after backup has been created and fails while reserving the stale target.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                Files.writeString(userFile, "after");
+                repository.refresh();
+                try (DefaultGameBuilder ignored = dependencyManager.newGameBuilder(original)) {
+                    throw new AssertionError("Expected stale target reservation to fail");
+                }
+            }
+
+            /// {@inheritDoc}
+            @Override
+            public boolean hasModifiedInstance() {
+                return false;
+            }
+        }
+
+        ModpackUpdateTask updateTask = new ModpackUpdateTask(original, new ChangingTargetUpdateTask());
+        assertFalse(updateTask.test());
+        assertEquals("Game instance has changed: instance", updateTask.exceptionNow().getMessage());
+        assertEquals("after", Files.readString(userFile));
+    }
+
+    /// Backup restoration failure takes precedence over cancellation so callers report the broken rollback.
+    @Test
+    public void testModpackUpdatePropagatesRestoreFailureOverCancellation(@TempDir Path tempDirectory)
+            throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game")) {
+            /// Simulates a failed removal during rollback after a partial update.
+            @Override
+            public boolean removeInstanceFromDisk(GameInstanceID id) {
+                return false;
+            }
+        };
+        GameInstanceID instanceId = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(instanceId));
+        DefaultGameInstance instance = repository.getInstance(instanceId);
+
+        /// Marks the instance modified and then reports cancellation.
+        final class CancelledAfterModifyTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+            /// Whether the target instance has been marked modified.
+            private volatile boolean modified;
+
+            /// Marks modification and throws cancellation.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) {
+                modified = true;
+                throw new CancellationException("Cancelled by user");
+            }
+
+            /// {@inheritDoc}
+            @Override
+            public boolean hasModifiedInstance() {
+                return modified;
+            }
+        }
+
+        ModpackUpdateTask updateTask = new ModpackUpdateTask(instance, new CancelledAfterModifyTask());
+        assertFalse(updateTask.test());
+        assertFalse(updateTask.isCancelled());
+        Throwable failure = updateTask.exceptionNow();
+        assertTrue(failure instanceof IOException, () -> "Expected IOException but got " + failure);
+        assertTrue(failure.getMessage().contains("Failed to restore modpack backup from "));
+        assertEquals(1, failure.getSuppressed().length);
+        assertTrue(failure.getSuppressed()[0] instanceof CancellationException);
+    }
+
     /// A MultiMC task declared as a new installation rejects an existing id without deleting it.
     @Test
     public void testMultiMCInstallTaskDoesNotInferUpdateFromExistingInstance(
@@ -721,7 +833,7 @@ public final class DefaultGameInstanceTest {
 
     /// Minimal repository implementation for snapshot-bound instance tests.
     @NotNullByDefault
-    private static final class TestRepository extends DefaultGameRepository {
+    private static class TestRepository extends DefaultGameRepository {
 
         /// Creates a test repository rooted at the given directory.
         ///

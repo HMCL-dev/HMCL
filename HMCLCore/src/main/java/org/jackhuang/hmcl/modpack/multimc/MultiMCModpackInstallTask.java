@@ -14,6 +14,7 @@ import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
+import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
@@ -47,7 +48,9 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// @implNote To guarantee all features of MultiMC Modpack Scheme is super hard.
 /// As f\*\*\* MMC never provides a detailed API docs, most codes below is guessed from its source code.
 /// **FUNCTIONS OF GAMES MIGHT NOT BE COMPLETELY THE SAME WITH MMC.**
-public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.ResolvedInstance> {
+public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.ResolvedInstance> implements ModpackUpdateTask.TrackedUpdate {
+    /// Whether this execution has reserved the target instance and started mutating it.
+    private volatile boolean instanceModified;
 
     private final Path zipFile;
     private final Modpack modpack;
@@ -197,12 +200,17 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             draft = openedDraft;
             try {
                 // Construction fixes the mode; the captured snapshot only verifies that it is still valid.
-                boolean targetExists = openedDraft.getBaseSnapshot().hasInstance(instanceId);
-                if (this.updateTarget == null && targetExists) {
+                @Nullable DefaultGameInstance currentInstance = openedDraft.getBaseSnapshot().findInstance(instanceId);
+                if (this.updateTarget == null && currentInstance != null) {
                     throw new IllegalStateException("Game instance already exists: " + instanceId);
                 }
-                if (this.updateTarget != null && !targetExists) {
-                    throw new IllegalStateException("Game instance no longer exists: " + instanceId);
+                if (this.updateTarget != null) {
+                    if (currentInstance == null) {
+                        throw new IllegalStateException("Game instance no longer exists: " + instanceId);
+                    }
+                    if (currentInstance != this.updateTarget) {
+                        throw new IllegalStateException("Game instance has changed: " + instanceId);
+                    }
                 }
 
                 openedDraft.put(new GameInstanceManifest(instanceId));
@@ -276,6 +284,8 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             }
 
             // Stage #2: Resolve all Json-Patch
+            context.checkCancellation();
+            instanceModified = true;
             context.runAll(dependents);
 
             // Stage #3: Build Json-Patch artifact.
@@ -452,6 +462,12 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             }
         }
         remoteJarMods.clear();
+    }
+
+    /// {@inheritDoc}
+    @Override
+    public boolean hasModifiedInstance() {
+        return instanceModified;
     }
 
     private static boolean testPath(Path root) {

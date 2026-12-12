@@ -427,13 +427,24 @@ final class TaskExecution {
         }
     }
 
-    /// Publishes the outcome, notifies task listeners, then closes the stage declared by this task, if any.
+    /// Releases task resources, publishes the outcome, notifies listeners, then closes the task's stage.
     private <T extends @Nullable Object> void finishTask(Task<T> task, TaskStage.@Nullable Scope scope,
                                                          @Nullable T result, @Nullable Throwable failure) {
-        task.finish(result, failure);
-        notifyListeners(listener -> listener.onTaskFinished(task, scope, failure));
+        try {
+            task.onFinished(failure);
+        } catch (Throwable cleanupFailure) {
+            if (failure == null) {
+                failure = cleanupFailure;
+                result = null;
+            } else if (cleanupFailure != failure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+        }
+        @Nullable Throwable finalFailure = failure;
+        task.finish(result, finalFailure);
+        notifyListeners(listener -> listener.onTaskFinished(task, scope, finalFailure));
         if (scope != null && scope.task() == task)
-            notifyListeners(listener -> listener.onStageFinished(scope, failure));
+            notifyListeners(listener -> listener.onStageFinished(scope, finalFailure));
     }
 
     /// Retains the first batch failure, giving errors precedence over ordinary exceptions.

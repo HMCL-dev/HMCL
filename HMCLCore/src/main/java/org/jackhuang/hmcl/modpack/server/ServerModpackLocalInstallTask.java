@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
+import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -25,7 +26,9 @@ import java.util.Collections;
 import java.util.List;
 
 /// Installs or updates a local server modpack using the mode selected at construction.
-public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
+public class ServerModpackLocalInstallTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+    /// Whether this execution has reserved the target instance and started mutating it.
+    private volatile boolean instanceModified;
 
     private final DefaultDependencyManager dependencyManager;
     private final Path zipFile;
@@ -144,6 +147,8 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
                 List<Task<?>> tasks = new ArrayList<>(dependents.size() + 1);
                 tasks.add(builder.buildAsync());
                 tasks.addAll(dependents);
+                context.checkCancellation();
+                instanceModified = true;
                 context.runAll(tasks);
             }
             return null;
@@ -157,5 +162,11 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
             }
             throw failure;
         }
+    }
+
+    /// {@inheritDoc}
+    @Override
+    public boolean hasModifiedInstance() {
+        return instanceModified;
     }
 }

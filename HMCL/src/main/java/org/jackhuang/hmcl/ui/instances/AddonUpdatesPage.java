@@ -166,9 +166,9 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         );
         Controllers.taskDialog(
                 task.whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
+                    fireEvent(new PageCloseEvent());
                     if (exception instanceof CancellationException)
                         return;
-                    fireEvent(new PageCloseEvent());
                     if (!task.getFailedAddons().isEmpty()) {
                         Controllers.dialog(i18n("addon.check_update.failed_download") + "\n" +
                                         task.getFailedAddons().stream().map(LocalAddonFile::getFileName).collect(Collectors.joining("\n")),

@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
+import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -19,7 +20,9 @@ import java.nio.file.Path;
 import java.util.Collections;
 
 /// Installs or updates a remote server modpack using the mode selected at construction.
-public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
+public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+    /// Whether this execution has reserved the target instance and started mutating it.
+    private volatile boolean instanceModified;
 
     private final GameInstanceID instanceId;
 
@@ -113,7 +116,10 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
                     if (componentType != null)
                         builder.component(componentType, addon.getVersion());
                 }
-                context.run(builder.buildAsync());
+                Task<?> buildTask = builder.buildAsync();
+                context.checkCancellation();
+                instanceModified = true;
+                context.run(buildTask);
             }
             context.run(new ServerModpackCompletionTask(
                     dependency,
@@ -130,6 +136,12 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
             }
             throw failure;
         }
+    }
+
+    /// {@inheritDoc}
+    @Override
+    public boolean hasModifiedInstance() {
+        return instanceModified;
     }
 
     public static final String MODPACK_TYPE = "Server";

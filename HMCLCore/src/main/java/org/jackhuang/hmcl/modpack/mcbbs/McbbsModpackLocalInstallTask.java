@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
+import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -27,7 +28,9 @@ import java.util.List;
 import java.util.Optional;
 
 /// Installs or updates a local MCBBS modpack using the mode selected at construction.
-public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
+public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+    /// Whether this execution has reserved the target instance and started mutating it.
+    private volatile boolean instanceModified;
 
     private final DefaultDependencyManager dependencyManager;
     private final Path zipFile;
@@ -146,6 +149,8 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
                 List<Task<?>> tasks = new ArrayList<>(dependents.size() + 1);
                 tasks.add(builder.buildAsync());
                 tasks.addAll(dependents);
+                context.checkCancellation();
+                instanceModified = true;
                 context.runAll(tasks);
             }
 
@@ -180,6 +185,12 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
             }
             throw failure;
         }
+    }
+
+    /// {@inheritDoc}
+    @Override
+    public boolean hasModifiedInstance() {
+        return instanceModified;
     }
 
     private static final String PATCH_NAME = "mcbbs";

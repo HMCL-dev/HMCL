@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.modpack;
 
 import org.jackhuang.hmcl.game.DefaultGameInstance;
+import org.jackhuang.hmcl.game.DefaultGameRepository;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -16,6 +17,12 @@ import java.nio.file.Path;
 /// Runs a modpack update with an instance-directory backup and rollback on failure.
 @NotNullByDefault
 public class ModpackUpdateTask extends Task<@Nullable Void> {
+
+    /// Reports whether an update task has begun mutating the target instance on disk.
+    public interface TrackedUpdate {
+        /// Returns `true` once this task has reserved the target instance and started mutating it.
+        boolean hasModifiedInstance();
+    }
 
     /// The fixed pre-update instance snapshot.
     private final DefaultGameInstance instance;
@@ -46,9 +53,18 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
     }
 
     /// Copies the instance directory into the backup directory, runs the update task,
-    /// and restores the backup if the update fails.
+    /// and restores the backup if the update fails after modifying the instance.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        DefaultGameRepository repository = instance.getRepository();
+        @Nullable DefaultGameInstance current = repository.getSnapshot().findInstance(instance.getId());
+        if (current == null) {
+            throw new IllegalStateException("Game instance no longer exists: " + instance.getId());
+        }
+        if (current != instance) {
+            throw new IllegalStateException("Game instance has changed: " + instance.getId());
+        }
+
         FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
         if (context.isCancelled()) {
             FileUtils.deleteDirectoryQuietly(backupFolder);
@@ -59,16 +75,34 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
             // Keep backup game version for further repair.
             return null;
         } catch (Throwable failure) {
+            boolean modified = updateTask instanceof TrackedUpdate tracked
+                    ? tracked.hasModifiedInstance()
+                    : updateTask.getState() != State.NEW;
+            if (!modified) {
+                FileUtils.deleteDirectoryQuietly(backupFolder);
+                throw failure;
+            }
             try {
                 // Restore backup
-                if (!instance.getRepository().removeInstanceFromDisk(instance.getId())) {
+                if (!repository.removeInstanceFromDisk(instance.getId())) {
                     throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
                 }
 
                 FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
-                instance.getRepository().refresh();
+                repository.refresh();
             } catch (Throwable restoreFailure) {
-                failure.addSuppressed(restoreFailure);
+                if (restoreFailure instanceof Error) {
+                    if (restoreFailure != failure) {
+                        restoreFailure.addSuppressed(failure);
+                    }
+                    throw restoreFailure;
+                }
+                IOException wrapped = new IOException(
+                        "Failed to restore modpack backup from " + backupFolder, restoreFailure);
+                if (failure != restoreFailure) {
+                    wrapped.addSuppressed(failure);
+                }
+                throw wrapped;
             }
             throw failure;
         }

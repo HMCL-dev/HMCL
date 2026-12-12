@@ -5,15 +5,19 @@ package org.jackhuang.hmcl.download;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /// Installs a new game instance or replaces an existing instance in an exclusive
@@ -151,24 +155,52 @@ public class DefaultGameBuilder extends GameBuilder {
                 }
             }
 
-            Task<?> buildTask = libraryTask.thenComposeAsync(manifest -> {
+            Task<GameInstanceManifest> componentsTask = libraryTask;
+            @Unmodifiable List<TaskStage.Hint> stageHints = List.copyOf(hints);
+            Task<DefaultGameInstance> buildTask = new Task<DefaultGameInstance>() {
+                /// Declares the component, library, and asset stage rows for this build.
+                @Override
+                public @Unmodifiable List<TaskStage.Hint> getStageHints() {
+                    return stageHints;
+                }
+
+                /// Installs configured components, downloads the client JAR, and commits the draft.
+                @Override
+                public DefaultGameInstance execute(TaskExecutionContext context) throws Exception {
+                    try {
+                        GameInstanceManifest manifest = context.run(componentsTask);
                         GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
-                        return new GameDownloadTask(dependencyManager, resolved)
-                                .withStage(InstallStages.component(GameComponentType.GAME, gameVersion))
-                                .thenApplyAsync(minecraftJar -> {
-                                    draft.put(resolved.withPatches(manifest.patches()));
-                                    draft.putPrimaryJar(instanceId, minecraftJar);
-                                    DefaultGameInstance instance = draft.commit().getInstance(instanceId);
-                                    onInstanceCommitted(instance);
-                                    return instance;
-                                });
-                    })
-                    .whenComplete((ignored, exception) -> {
-                        if (draft.isOpen()) {
+                        Path minecraftJar = context.run(new GameDownloadTask(dependencyManager, resolved)
+                                .withStage(InstallStages.component(GameComponentType.GAME, gameVersion)));
+                        draft.put(resolved.withPatches(manifest.patches()));
+                        draft.putPrimaryJar(instanceId, minecraftJar);
+                        context.checkCancellation();
+                        DefaultGameInstance instance = draft.commit().getInstance(instanceId);
+                        onInstanceCommitted(instance);
+                        return instance;
+                    } catch (Throwable failure) {
+                        DefaultDependencyManager.abortDraftAfterFailure(draft, failure);
+                        throw failure;
+                    }
+                }
+
+                /// Releases the transferred draft if this build task finishes before its body starts.
+                @Override
+                protected void onFinished(@Nullable Throwable failure) {
+                    if (!draft.isOpen()) {
+                        return;
+                    }
+                    if (failure != null) {
+                        DefaultDependencyManager.abortDraftAfterFailure(draft, failure);
+                    } else {
+                        try {
                             draft.abort();
+                        } catch (IOException e) {
+                            throw new UncheckedIOException("Cannot abort game builder draft", e);
                         }
-                    })
-                    .withStageHints(hints);
+                    }
+                }
+            }.setSignificance(TaskSignificance.MODERATE);
             draftTransferred = true;
             return buildTask;
         } catch (RuntimeException | Error failure) {

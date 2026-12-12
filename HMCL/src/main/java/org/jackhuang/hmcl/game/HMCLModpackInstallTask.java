@@ -10,6 +10,7 @@ import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
+import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -27,7 +28,9 @@ import java.util.regex.Matcher;
 
 /// Installs or updates an HMCL modpack by rebuilding its recognized game components.
 @NotNullByDefault
-public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
+public final class HMCLModpackInstallTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+    /// Whether this execution has reserved the target instance and started mutating it.
+    private volatile boolean instanceModified;
     private final Path zipFile;
     private final GameInstanceID instanceId;
 
@@ -154,6 +157,8 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
                     }
                 }
                 Task<?> buildTask = builder.buildAsync();
+                context.checkCancellation();
+                instanceModified = true;
                 context.runAll(dependents);
                 context.run(buildTask);
             }
@@ -168,6 +173,12 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
             }
             throw failure;
         }
+    }
+
+    /// {@inheritDoc}
+    @Override
+    public boolean hasModifiedInstance() {
+        return instanceModified;
     }
 
 }

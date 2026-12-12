@@ -31,7 +31,9 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// Install a downloaded CurseForge modpack.
 ///
 /// @author huangyuhui
-public final class CurseInstallTask extends Task<@Nullable Void> {
+public final class CurseInstallTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+    /// Whether this execution has reserved the target instance and started mutating it.
+    private volatile boolean instanceModified;
 
     private final DefaultDependencyManager dependencyManager;
     private final DefaultGameRepository repository;
@@ -222,6 +224,8 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
                 List<Task<?>> tasks = new ArrayList<>(dependents.size() + 1);
                 tasks.add(builder.buildAsync());
                 tasks.addAll(dependents);
+                context.checkCancellation();
+                instanceModified = true;
                 context.runAll(tasks);
             }
 
@@ -290,5 +294,11 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
             }
             throw ex;
         }
+    }
+
+    /// {@inheritDoc}
+    @Override
+    public boolean hasModifiedInstance() {
+        return instanceModified;
     }
 }
