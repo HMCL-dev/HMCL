@@ -60,7 +60,7 @@ Bitte lies vor deinem ersten Beitrag den [Leitfaden für Mitwirkende](./Contribu
 
 ## Mitwirkende
 
-Seit 2015 haben über 140 Mitwirkende zur Entwicklung von HMCL beigetragen. Vielen Dank für euren Einsatz!
+Seit 2015 haben über 150 Mitwirkende zur Entwicklung von HMCL beigetragen. Vielen Dank für euren Einsatz!
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 
