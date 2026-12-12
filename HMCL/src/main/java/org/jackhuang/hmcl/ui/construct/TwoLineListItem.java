@@ -313,6 +313,12 @@ public class TwoLineListItem extends Region {
         getTags().addAll(tags.stream().map(tag -> new Tag(tag, Tag.Type.NORMAL)).toList());
     }
 
+    /// Replace existed tags with normal tags in iteration order, retaining duplicate text.
+    /// The collection and its elements must be non-null.
+    public void setTags(Collection<String> tags) {
+        getTags().setAll(tags.stream().map(tag -> new Tag(tag, Tag.Type.NORMAL)).toList());
+    }
+
     /// Appends each distinct text not already present, in iteration order.
     /// Text is compared using [String#equals(Object)] regardless of type.
     /// The collection and its elements must be non-null.
