@@ -97,8 +97,11 @@ public final class UserSettings extends ObservableSetting implements JsonSchemaS
     }
 
     /// The number of launcher log files to retain.
+    ///
+    /// A positive value retains at most that many log files, `0` uses [org.jackhuang.hmcl.util.logging.Logger#DEFAULT_LOG_RETENTION],
+    /// and a negative value disables automatic cleanup.
     @SerializedName("logRetention")
-    private final IntegerProperty logRetention = new SimpleIntegerProperty(20);
+    private final IntegerProperty logRetention = new SimpleIntegerProperty(0);
 
     /// Returns the log retention property.
     public IntegerProperty logRetentionProperty() {
