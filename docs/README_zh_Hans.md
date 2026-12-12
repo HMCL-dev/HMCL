@@ -60,7 +60,7 @@ HMCL 是一个社区驱动的开源项目，欢迎任何人参与贡献代码或
 
 ## 贡献者
 
-自 2015 年以来，HMCL 已经有 <a href="https://github.com/HMCL-dev/HMCL/graphs/contributors"><picture><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=f6f8fa"><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=21262d"><img src="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=6e7781" height="16" alt="超过 150"></picture></a> 位贡献者参与其中，感谢他们的辛勤付出！
+自 2015 年以来，HMCL 已经有 <a href="https://github.com/HMCL-dev/HMCL/graphs/contributors"><picture><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=f6f8fa"><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=21262d"><img src="https://img.shields.io/github/contributors-anon/HMCL-dev/HMCL?label=&style=flat-square&color=6e7781" height="28" alt="超过 150"></picture></a> 位贡献者参与其中，感谢他们的辛勤付出！
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 
