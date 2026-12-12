@@ -37,6 +37,9 @@ public final class GameListPopupMenu extends StackPane {
 
     private static final String KEY = GameListPopupMenu.class.getName() + ".popup";
 
+    /// The horizontal gap between a row and the popup edges, wide enough to keep rows clear of the scroll bar.
+    private static final double ROW_MARGIN = 10;
+
     public static boolean hideShowing(Node owner) {
         JFXPopup popup = (JFXPopup) owner.getProperties().get(KEY);
         if (popup != null && popup.isShowing()) {
@@ -123,7 +126,7 @@ public final class GameListPopupMenu extends StackPane {
 
         /// Creates a popup row with a leading icon and the shared advanced-item text styling.
         public Cell(ListView<GameItem> listView) {
-            this.setPadding(Insets.EMPTY);
+            this.setPadding(new Insets(0, ROW_MARGIN, 0, ROW_MARGIN));
 
             this.imageView = new ImageContainer(32);
             this.imageView.setMouseTransparent(true);
@@ -141,9 +144,10 @@ public final class GameListPopupMenu extends StackPane {
             this.ripplerContainer = new RipplerContainer(content);
 
             StackPane rootPane = new StackPane();
-            rootPane.getStyleClass().add("advanced-list-item");
+            rootPane.getStyleClass().addAll("advanced-list-item", "game-list-popup-item");
             rootPane.getChildren().setAll(ripplerContainer);
-            rootPane.maxWidthProperty().bind(listView.widthProperty().subtract(5));
+            rootPane.maxWidthProperty().bind(listView.widthProperty().subtract(ROW_MARGIN * 2));
+            FXUtils.setOverflowHidden(rootPane, 8);
 
             FXUtils.onClicked(rootPane, () -> {
                 @Nullable GameItem item = getItem();
