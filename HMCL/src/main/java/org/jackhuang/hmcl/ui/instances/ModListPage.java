@@ -36,11 +36,7 @@ import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.AddonProjectInfoRegistry;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
-import org.jackhuang.hmcl.addon.mod.LocalModFile;
-import org.jackhuang.hmcl.addon.mod.ModLoaderType;
-import org.jackhuang.hmcl.addon.mod.ModLocalization;
-import org.jackhuang.hmcl.addon.mod.ModManager;
-import org.jackhuang.hmcl.addon.mod.ModProjectInfo;
+import org.jackhuang.hmcl.addon.mod.*;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.update.AddonCheckUpdatesTask;
@@ -586,9 +582,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 displayName = localModFile.getFileName();
             boolean useChinese = I18n.isUseChinese();
             String localizedName = localization.name().trim();
-            if (!localizedName.isEmpty() && !displayName.equalsIgnoreCase(localizedName))
-                return (useChinese && !abbreviation.isEmpty() ? "[" + abbreviation.trim() + "] " : "")
-                        + localizedName + " (" + displayName + ")";
+            if (!localizedName.isEmpty()) {
+                String prefix = useChinese && !abbreviation.isEmpty() ? "[" + abbreviation.trim() + "] " : "";
+                String originalName = displayName.equalsIgnoreCase(localizedName) ? "" : " (" + displayName + ")";
+                return prefix + localizedName + originalName;
+            }
             if (projectInfo != null && useChinese) {
                 String chineseName = projectInfo.mainName();
                 if (StringUtils.containsChinese(chineseName) && StringUtils.isNotBlank(chineseName)
