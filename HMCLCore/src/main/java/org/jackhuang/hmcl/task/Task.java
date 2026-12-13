@@ -144,10 +144,12 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Releases task-owned resources before the terminal outcome is published, including when this
     /// task is cancelled or rejected before [#execute(TaskExecutionContext)] starts.
+    /// A non-cancellation failure thrown here takes precedence over cancellation.
     ///
     /// @param failure the recorded failure or cancellation, or `null` on success
+    /// @throws Exception if cleanup fails
     /// @implSpec The default implementation does nothing.
-    protected void onFinished(@Nullable Throwable failure) {
+    protected void onFinished(@Nullable Throwable failure) throws Exception {
     }
 
     /// Starts this task if necessary and returns the shared result or rethrows its failure.

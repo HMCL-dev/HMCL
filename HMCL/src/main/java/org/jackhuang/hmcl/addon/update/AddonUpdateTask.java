@@ -6,6 +6,7 @@ import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
@@ -21,6 +22,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -60,8 +62,9 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
             @Override
             public @Nullable Void execute(TaskExecutionContext context) throws Exception {
                 @Nullable Path tempFile = null;
-                boolean markedOld = false;
-                boolean moved = false;
+                AtomicBoolean markedOld = new AtomicBoolean();
+                AtomicBoolean moved = new AtomicBoolean();
+                AtomicBoolean updated = new AtomicBoolean();
                 try {
                     tempFile = context.call(Schedulers.io(), () -> Files.createTempFile("hmcl-addon-update-", ".tmp"));
                     context.run(new FileDownloadTask(downloadProvider.getDownloadCandidates(remote.file().url()), tempFile)
@@ -69,29 +72,19 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
                     context.checkCancellation();
                     context.call(Schedulers.javafx(), () -> {
                         local.setOld(true);
+                        markedOld.set(true);
                         return null;
                     });
-                    markedOld = true;
                     Path downloaded = tempFile;
                     context.call(Schedulers.io(), () -> {
                         Files.move(downloaded, targetFile);
+                        moved.set(true);
                         return null;
                     });
-                    moved = true;
                     // Complete UI state updates even if cancellation arrived after the file swap.
                     boolean interrupted = Thread.interrupted();
                     try {
-                        context.call(Schedulers.javafx(), () -> {
-                            local.onUpdated(newFileName);
-                            if (!local.keepOldFiles()) {
-                                try {
-                                    local.delete();
-                                } catch (IOException e) {
-                                    LOG.warning("Failed to delete outdated addon: " + local.getFile(), e);
-                                }
-                            }
-                            return null;
-                        });
+                        finalizeUpdatedAddon(context, local, newFileName, updated);
                     } finally {
                         if (interrupted) {
                             Thread.currentThread().interrupt();
@@ -101,7 +94,14 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
                 } catch (Throwable failure) {
                     boolean interrupted = Thread.interrupted();
                     try {
-                        if (markedOld && !moved) {
+                        if (moved.get() && !updated.get()) {
+                            try {
+                                finalizeUpdatedAddon(context, local, newFileName, updated);
+                            } catch (Throwable finalizeFailure) {
+                                if (finalizeFailure != failure)
+                                    failure.addSuppressed(finalizeFailure);
+                            }
+                        } else if (markedOld.get() && !moved.get()) {
                             try {
                                 context.call(Schedulers.javafx(), () -> {
                                     local.setOld(false);
@@ -114,7 +114,7 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
                                     failure.addSuppressed(restoreFailure);
                             }
                         }
-                        if (!(failure instanceof CancellationException)) {
+                        if (!(failure instanceof CancellationException) && !(failure instanceof InterruptedException)) {
                             LOG.warning("Failed to update addon", failure);
                             try {
                                 context.call(Schedulers.javafx(), () -> {
@@ -154,6 +154,28 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
         }.withCounter();
     }
 
+    /// Updates UI state and removes the superseded file once the new addon has moved into place.
+    private static void finalizeUpdatedAddon(
+            TaskExecutionContext context,
+            LocalAddonFile<?> local,
+            String newFileName,
+            AtomicBoolean updated) throws Exception {
+        context.call(Schedulers.javafx(), () -> {
+            if (!updated.compareAndSet(false, true)) {
+                return null;
+            }
+            local.onUpdated(newFileName);
+            if (!local.keepOldFiles()) {
+                try {
+                    local.delete();
+                } catch (IOException e) {
+                    LOG.warning("Failed to delete outdated addon: " + local.getFile(), e);
+                }
+            }
+            return null;
+        });
+    }
+
     public List<LocalAddonFile<?>> getFailedAddons() {
         return failedAddons;
     }
@@ -166,7 +188,7 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         context.addStageItems(dependents.size());
-        context.runAll(dependents);
+        context.runAll(dependents, FetchTask.getDownloadExecutorConcurrency());
         return null;
     }
 }

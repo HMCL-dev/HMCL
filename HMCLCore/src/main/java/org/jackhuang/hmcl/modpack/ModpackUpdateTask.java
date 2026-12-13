@@ -11,7 +11,6 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -107,14 +106,14 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
 
     /// Restores the backup if cancellation occurred after [#execute(TaskExecutionContext)] returned.
     @Override
-    protected void onFinished(@Nullable Throwable failure) {
+    protected void onFinished(@Nullable Throwable failure) throws IOException {
         if (failure == null || !backupCreated || rolledBack) {
             return;
         }
         try {
             rollback();
         } catch (IOException restoreFailure) {
-            throw new UncheckedIOException(
+            throw new IOException(
                     "Failed to restore modpack backup from " + backupFolder, restoreFailure);
         }
     }

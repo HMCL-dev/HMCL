@@ -1782,6 +1782,33 @@ final class TaskExecutionContextTest {
                 () -> Task.completed(0).withFakeProgress(new TaskName.Simple("fake"), () -> true, scale));
     }
 
+    /// A non-cancellation cleanup failure from onFinished takes precedence over cancellation.
+    @Test
+    void cleanupFailureOverridesCancellation() {
+        IOException cleanupFailure = new IOException("Restore failed");
+        Task<@Nullable Void> task = new Task<>() {
+            /// Cancels the root right before returning so cancellation triggers post-body cleanup.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) {
+                cancel();
+                return null;
+            }
+
+            /// Reports a cleanup failure after cancellation.
+            @Override
+            protected void onFinished(@Nullable Throwable failure) throws IOException {
+                assertInstanceOf(CancellationException.class, failure);
+                throw cleanupFailure;
+            }
+        };
+
+        assertFalse(task.test());
+        assertEquals(Task.State.FAILED, task.getState());
+        assertSame(cleanupFailure, task.exceptionNow());
+        assertEquals(1, cleanupFailure.getSuppressed().length);
+        assertInstanceOf(CancellationException.class, cleanupFailure.getSuppressed()[0]);
+    }
+
     /// Creates a task exposing its context to a test body.
     private static <T extends @Nullable Object> Task<T> task(Body<T> body) {
         return task(null, body);

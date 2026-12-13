@@ -28,6 +28,11 @@ final class TaskExecution {
     /// Tasks whose bodies or lifecycle callbacks are on the calling thread's stack.
     private static final ThreadLocal<@Nullable ArrayDeque<Binding>> ACTIVE_TASKS = new ThreadLocal<>();
 
+    /// Sentinel executor for a non-executable helping anchor on threads outside any task executor.
+    private static final Executor NO_EXECUTOR = command -> {
+        throw new AssertionError("Sentinel executor cannot run work");
+    };
+
     /// Maximum number of nested task bodies on a worker before dispatching another submission.
     private static final int MAX_INLINE_DEPTH = 32;
 
@@ -299,14 +304,28 @@ final class TaskExecution {
         }
     }
 
-    /// Delivers the start event before dispatch, where waiting for the root would block its launch.
+    /// Delivers the start event before dispatch, exposing a helping anchor so shared waiters
+    /// on constrained executors can service nested work submitted synchronously by listeners.
     private void notifyExecutionStarted(Task<?> root) {
         Binding binding = root.binding();
+        @Nullable Executor current = currentExecutor();
+        Work<@Nullable Void> anchor = new Work<>(current != null ? current : NO_EXECUTOR, () -> null, null, false);
+        @Nullable Work<?> previous = CURRENT_WORK.get();
+        anchor.previousOnThread = previous;
+        CURRENT_WORK.set(anchor);
         binding.enter();
+        binding.setWork(anchor);
         try {
             notifyListeners(listener -> listener.onExecutionStarted(root));
         } finally {
             binding.leave();
+            if (binding.work == anchor)
+                binding.setWork(null);
+            if (previous == null)
+                CURRENT_WORK.remove();
+            else
+                CURRENT_WORK.set(previous);
+            anchor.previousOnThread = null;
         }
     }
 
@@ -389,8 +408,11 @@ final class TaskExecution {
     /// Returns the innermost executor on the calling thread.
     private static @Nullable Executor currentExecutor() {
         @Nullable Work<?> current = CURRENT_WORK.get();
-        if (current != null)
-            return current.executor;
+        if (current != null) {
+            if (current.executor != NO_EXECUTOR)
+                return current.executor;
+            return Platform.isFxApplicationThread() ? Schedulers.javafx() : null;
+        }
         return Platform.isFxApplicationThread() ? Schedulers.javafx() : null;
     }
 
@@ -443,6 +465,11 @@ final class TaskExecution {
             task.onFinished(failure);
         } catch (Throwable cleanupFailure) {
             if (failure == null) {
+                failure = cleanupFailure;
+                result = null;
+            } else if (failure instanceof CancellationException && !(cleanupFailure instanceof CancellationException)) {
+                if (cleanupFailure != failure)
+                    cleanupFailure.addSuppressed(failure);
                 failure = cleanupFailure;
                 result = null;
             } else if (cleanupFailure != failure) {

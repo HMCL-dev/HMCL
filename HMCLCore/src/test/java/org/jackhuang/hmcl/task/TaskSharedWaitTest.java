@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -357,6 +358,45 @@ final class TaskSharedWaitTest {
         });
         assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(42, root.run()));
         assertTrue(listenerReturned.get());
+    }
+
+    /// A shared waiter on a single-threaded executor helps nested work submitted by the root's start listener.
+    @Test
+    void sharedWaiterHelpsNestedWorkFromStartListener() throws Exception {
+        ExecutorService single = Executors.newSingleThreadExecutor();
+        CountDownLatch listenerEntered = new CountDownLatch(1);
+        CountDownLatch waiterStarted = new CountDownLatch(1);
+        AtomicInteger nestedResult = new AtomicInteger();
+        try {
+            Task<Integer> root = Task.completed(7);
+            root.addTaskListener(new TaskListener() {
+                /// Waits until the single-threaded waiter begins observing the root, then runs work on its executor.
+                @Override
+                public void onExecutionStarted(Task<?> task) {
+                    listenerEntered.countDown();
+                    try {
+                        assertTrue(waiterStarted.await(10, TimeUnit.SECONDS));
+                        nestedResult.set(Task.supplyAsync(single, () -> 42).run());
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+            Task<Integer> waiter = Task.supplyAsync(single, () -> {
+                waiterStarted.countDown();
+                return root.run();
+            });
+            Thread starter = new Thread(root::start);
+            starter.start();
+            assertTrue(listenerEntered.await(10, TimeUnit.SECONDS));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                assertEquals(7, waiter.run());
+                starter.join();
+            });
+            assertEquals(42, nestedResult.get());
+        } finally {
+            single.shutdownNow();
+        }
     }
 
     /// Bounds the wait for dispatched work so a missed cycle releases the caller and its listener.
