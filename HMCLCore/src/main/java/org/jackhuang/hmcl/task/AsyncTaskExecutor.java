@@ -29,6 +29,8 @@ public final class AsyncTaskExecutor extends TaskExecutor {
         taskListeners.forEach(TaskListener::onStart);
         future = executeTasks(null, Collections.singleton(firstTask))
                 .thenApplyAsync(exception -> {
+                    // A handler may have recovered a child failure.
+                    this.exception = exception;
                     boolean success = exception == null;
 
                     if (!success) {
@@ -121,8 +123,11 @@ public final class AsyncTaskExecutor extends TaskExecutor {
 
                     task.setCancelled(this::isCancelled);
                     task.setState(Task.TaskState.READY);
-                    if (parentTask != null && task.getStage() == null)
-                        task.setStage(parentTask.getStage());
+                    if (task.getStage() != null) {
+                        task.setInheritedStage(task.getStage());
+                    } else if (parentTask != null) {
+                        task.setInheritedStage(parentTask.getInheritedStage());
+                    }
 
                     if (task.getSignificance().shouldLog())
                         LOG.trace("Executing task: " + task.displayName());

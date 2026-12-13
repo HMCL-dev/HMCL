@@ -118,7 +118,8 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
         return true;
     }
 
-    public static void alertFailureMessage(Exception exception, Runnable next) {
+    /// Displays an installation failure unless the operation was cancelled.
+    public static void alertFailureMessage(Throwable exception, @Nullable Runnable next) {
         if (exception instanceof LibraryDownloadException) {
             String message = i18n("launch.failed.download_library", ((LibraryDownloadException) exception).getLibrary().name()) + "\n";
             if (exception.getCause() instanceof ResponseCodeException rce) {
