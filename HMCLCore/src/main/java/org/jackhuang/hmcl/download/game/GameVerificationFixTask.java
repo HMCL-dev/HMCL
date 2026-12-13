@@ -39,7 +39,7 @@ public final class GameVerificationFixTask extends Task<Void> {
         this.gameVersion = gameVersion;
         this.manifest = manifest;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Removes legacy Mojang signature entries when this is a pre-1.6 Forge installation.

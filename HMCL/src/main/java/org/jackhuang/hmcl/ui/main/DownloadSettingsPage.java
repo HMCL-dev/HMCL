@@ -356,7 +356,7 @@ public class DownloadSettingsPage extends StackPane {
                         cleanButton.setGraphic(null);
                         cleanButton.setText(txt);
                         cleaningCache = false;
-                    }).setSignificance(Task.TaskSignificance.MINOR)
+                    }).setSignificance(Task.Significance.MINOR)
                     .start();
         }
     }
