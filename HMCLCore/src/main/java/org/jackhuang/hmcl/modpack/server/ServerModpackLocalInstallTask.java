@@ -45,6 +45,9 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> implemen
     private final DefaultGameRepositoryLayout layout;
     private final List<Task<?>> dependents = new ArrayList<>(4);
 
+    /// Whether this execution reserved a previously absent instance root.
+    private boolean newInstallationReserved;
+
     /// Creates a task that installs a new local server modpack instance.
     ///
     /// @param dependencyManager the dependency manager for the target repository
@@ -135,37 +138,40 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> implemen
 
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        boolean newInstallationReserved = false;
+        try (DefaultGameBuilder builder = this.updateTarget == null
+                ? dependencyManager.newGameBuilder(instanceId)
+                : dependencyManager.newGameBuilder(this.updateTarget);
+             Closeable cleanup = builder::abort) {
+            builder.checkLayout(layout);
+            newInstallationReserved = this.updateTarget == null;
+            builder.enableIsolation();
+            for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
+                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                if (componentType != null)
+                    builder.component(componentType, addon.getVersion());
+            }
+            Task<?> buildTask = builder.buildAsync();
+            context.checkCancellation();
+            instanceModified = true;
+            context.runAll(dependents);
+            context.run(buildTask);
+        }
+        return null;
+    }
+
+    /// Removes a newly reserved instance if installation fails or is cancelled.
+    @Override
+    protected void onFinished(@Nullable Throwable failure) {
+        if (failure == null || !newInstallationReserved || repository.getLayout() != layout) {
+            return;
+        }
+        boolean interrupted = Thread.interrupted();
         try {
-            try (DefaultGameBuilder builder = this.updateTarget == null
-                    ? dependencyManager.newGameBuilder(instanceId)
-                    : dependencyManager.newGameBuilder(this.updateTarget);
-                 Closeable cleanup = builder::abort) {
-                builder.checkLayout(layout);
-                newInstallationReserved = this.updateTarget == null;
-                builder.enableIsolation();
-                for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
-                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                    if (componentType != null)
-                        builder.component(componentType, addon.getVersion());
-                }
-                List<Task<?>> tasks = new ArrayList<>(dependents.size() + 1);
-                tasks.add(builder.buildAsync());
-                tasks.addAll(dependents);
-                context.checkCancellation();
-                instanceModified = true;
-                context.runAll(tasks);
+            repository.removeInstanceFromDisk(instanceId);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
-            return null;
-        } catch (Throwable failure) {
-            if (newInstallationReserved && repository.getLayout() == layout) {
-                try {
-                    repository.removeInstanceFromDisk(instanceId);
-                } catch (Throwable cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
-            throw failure;
         }
     }
 

@@ -43,6 +43,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -785,6 +786,125 @@ public final class DefaultGameInstanceTest {
         assertTrue(failure.getMessage().contains("Failed to restore modpack backup from "));
         assertEquals(1, failure.getSuppressed().length);
         assertTrue(failure.getSuppressed()[0] instanceof CancellationException);
+    }
+
+    /// Modpack update clears thread interruption while restoring its backup, and skips removal if the game directory changed.
+    @Test
+    public void testModpackUpdateRestoresBackupSafelyOnInterruptAndDirectoryChange(@TempDir Path tempDirectory)
+            throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game")) {
+            /// Mirrors HMCLGameRepository, where flushing pending writes fails if the current thread is interrupted.
+            @Override
+            protected void flushPendingInstanceWrites() throws IOException {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new IOException("Interrupted while waiting for pending instance writes");
+                }
+            }
+        };
+        GameInstanceID instanceId = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(instanceId));
+        DefaultGameInstance original = repository.getInstance(instanceId);
+        Path marker = original.getInstanceRoot().resolve("marker.txt");
+        Files.writeString(marker, "before");
+
+        /// Modifies the instance, interrupts the worker thread, and fails via interruption.
+        final class InterruptedUpdateTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+            /// Whether the target instance has been modified.
+            private volatile boolean modified;
+
+            /// {@inheritDoc}
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                modified = true;
+                Files.writeString(marker, "mutated");
+                Thread.currentThread().interrupt();
+                throw new InterruptedException("Interrupted during update");
+            }
+
+            /// {@inheritDoc}
+            @Override
+            public boolean hasModifiedInstance() {
+                return modified;
+            }
+        }
+
+        ModpackUpdateTask interruptedUpdate = new ModpackUpdateTask(original, new InterruptedUpdateTask());
+        assertFalse(interruptedUpdate.test());
+        assertTrue(interruptedUpdate.isCancelled());
+        assertEquals("before", Files.readString(marker));
+
+        DefaultGameInstance current = repository.getInstance(instanceId);
+        Path replacementDir = tempDirectory.resolve("replacement");
+
+        /// Modifies the instance, switches the repository directory, and fails.
+        final class DirectorySwitchingUpdateTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+            /// Whether the target instance has been modified.
+            private volatile boolean modified;
+
+            /// {@inheritDoc}
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                modified = true;
+                Files.writeString(current.getInstanceRoot().resolve("marker.txt"), "mutated");
+                repository.setBaseDirectory(replacementDir);
+                repository.save(new GameInstanceManifest(instanceId));
+                Files.writeString(repository.getInstance(instanceId).getInstanceRoot().resolve("keep.txt"), "safe");
+                throw new IOException("Update failed after directory switch");
+            }
+
+            /// {@inheritDoc}
+            @Override
+            public boolean hasModifiedInstance() {
+                return modified;
+            }
+        }
+
+        ModpackUpdateTask switchedUpdate = new ModpackUpdateTask(current, new DirectorySwitchingUpdateTask());
+        assertFalse(switchedUpdate.test());
+        assertEquals("safe", Files.readString(repository.getInstance(instanceId).getInstanceRoot().resolve("keep.txt")));
+    }
+
+    /// Modpack update restores its backup when cancellation arrives as the inner update finishes.
+    @Test
+    public void testModpackUpdateRestoresBackupOnPostUpdateCancellation(@TempDir Path tempDirectory)
+            throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID instanceId = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(instanceId));
+        DefaultGameInstance instance = repository.getInstance(instanceId);
+        Path marker = instance.getInstanceRoot().resolve("marker.txt");
+        Files.writeString(marker, "before");
+
+        /// Completes its mutation and requests cancellation on the enclosing update task before returning.
+        final class MutatingTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+            /// Enclosing update task cancelled once mutation completes.
+            private @Nullable ModpackUpdateTask owner;
+            /// Whether the target instance has been modified.
+            private volatile boolean modified;
+
+            /// {@inheritDoc}
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                modified = true;
+                Files.writeString(marker, "mutated");
+                Objects.requireNonNull(owner).cancel();
+                return null;
+            }
+
+            /// {@inheritDoc}
+            @Override
+            public boolean hasModifiedInstance() {
+                return modified;
+            }
+        }
+
+        MutatingTask inner = new MutatingTask();
+        ModpackUpdateTask updateTask = new ModpackUpdateTask(instance, inner);
+        inner.owner = updateTask;
+
+        assertFalse(updateTask.test());
+        assertTrue(updateTask.isCancelled());
+        assertEquals("before", Files.readString(marker));
     }
 
     /// A MultiMC task declared as a new installation rejects an existing id without deleting it.

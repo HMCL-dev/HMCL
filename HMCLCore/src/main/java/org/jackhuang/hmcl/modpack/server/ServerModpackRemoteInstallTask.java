@@ -31,7 +31,13 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> impleme
 
     private final DefaultDependencyManager dependency;
     private final DefaultGameRepository repository;
+
+    /// Layout captured when this installation or update task was created.
+    private final DefaultGameRepositoryLayout layout;
     private final ServerModpackManifest manifest;
+
+    /// Whether this execution reserved a previously absent instance root.
+    private boolean newInstallationReserved;
 
     /// Creates a task that installs a new remote server modpack instance.
     ///
@@ -85,8 +91,9 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> impleme
             dependencyManager.validateGameInstance(this.updateTarget);
         }
         this.manifest = manifest;
+        this.layout = repository.getLayout();
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
 
@@ -103,38 +110,47 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> impleme
 
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        boolean newInstallationReserved = false;
+        try (DefaultGameBuilder builder = this.updateTarget == null
+                ? dependency.newGameBuilder(instanceId)
+                : dependency.newGameBuilder(this.updateTarget);
+             Closeable cleanup = builder::abort) {
+            builder.checkLayout(layout);
+            newInstallationReserved = this.updateTarget == null;
+            builder.enableIsolation();
+            for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
+                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                if (componentType != null)
+                    builder.component(componentType, addon.getVersion());
+            }
+            Task<?> buildTask = builder.buildAsync();
+            context.checkCancellation();
+            instanceModified = true;
+            context.run(buildTask);
+        }
+        DefaultGameInstance installed = repository.getInstance(instanceId);
+        if (installed.getLayout() != layout) {
+            throw new IllegalStateException("Game directory has changed: " + instanceId);
+        }
+        context.run(new ServerModpackCompletionTask(
+                dependency,
+                installed,
+                new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList())));
+        return null;
+    }
+
+    /// Removes a newly reserved instance if installation fails or is cancelled.
+    @Override
+    protected void onFinished(@Nullable Throwable failure) {
+        if (failure == null || !newInstallationReserved || repository.getLayout() != layout) {
+            return;
+        }
+        boolean interrupted = Thread.interrupted();
         try {
-            try (DefaultGameBuilder builder = this.updateTarget == null
-                    ? dependency.newGameBuilder(instanceId)
-                    : dependency.newGameBuilder(this.updateTarget);
-                 Closeable cleanup = builder::abort) {
-                newInstallationReserved = this.updateTarget == null;
-                builder.enableIsolation();
-                for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
-                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                    if (componentType != null)
-                        builder.component(componentType, addon.getVersion());
-                }
-                Task<?> buildTask = builder.buildAsync();
-                context.checkCancellation();
-                instanceModified = true;
-                context.run(buildTask);
+            repository.removeInstanceFromDisk(instanceId);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
-            context.run(new ServerModpackCompletionTask(
-                    dependency,
-                    repository.getInstance(instanceId),
-                    new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList())));
-            return null;
-        } catch (Throwable failure) {
-            if (newInstallationReserved) {
-                try {
-                    repository.removeInstanceFromDisk(instanceId);
-                } catch (Throwable cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
-            throw failure;
         }
     }
 

@@ -47,6 +47,9 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> imp
     private final MinecraftInstanceTask<McbbsModpackManifest> instanceTask;
     private final List<Task<?>> dependents = new ArrayList<>(4);
 
+    /// Whether this execution reserved a previously absent instance root.
+    private boolean newInstallationReserved;
+
     /// Creates a task that installs a new MCBBS modpack instance.
     ///
     /// @param dependencyManager the dependency manager for the target repository
@@ -138,60 +141,66 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> imp
 
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        boolean newInstallationReserved = false;
+        try (DefaultGameBuilder builder = this.updateTarget == null
+                ? dependencyManager.newGameBuilder(instanceId)
+                : dependencyManager.newGameBuilder(this.updateTarget);
+             Closeable cleanup = builder::abort) {
+            builder.checkLayout(layout);
+            newInstallationReserved = this.updateTarget == null;
+            builder.enableIsolation();
+            for (McbbsModpackManifest.Addon addon : manifest.getAddons()) {
+                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                if (componentType != null)
+                    builder.component(componentType, addon.getVersion());
+            }
+            Task<?> buildTask = builder.buildAsync();
+            context.checkCancellation();
+            instanceModified = true;
+            context.runAll(dependents);
+            context.run(buildTask);
+        }
+
+        List<Task<?>> dependencies = new ArrayList<>(2);
+        GameInstanceManifest instanceManifest = repository.getInstanceManifest(instanceId);
+        Optional<GameInstancePatch> mcbbsPatch = instanceManifest.getPatches().stream().filter(patch -> PATCH_NAME.equals(patch.id())).findFirst();
+        if (this.updateTarget == null) {
+            GameInstancePatch patch = new GameInstancePatch(PATCH_NAME).withLibraries(manifest.getLibraries());
+            dependencies.add(repository.saveAsync(instanceManifest.addPatch(patch)));
+        } else if (mcbbsPatch.isPresent()) {
+            // This mcbbs modpack was installed by HMCL.
+            GameInstancePatch patch = mcbbsPatch.get().withLibraries(manifest.getLibraries());
+            dependencies.add(repository.saveAsync(instanceManifest.addPatch(patch)));
+        } else {
+            // This mcbbs modpack was installed by other launchers.
+            // TODO: maintain libraries.
+        }
+
+        dependencies.add(new McbbsModpackCompletionTask(
+                dependencyManager,
+                repository.getInstance(instanceId),
+                instanceTask.resultNow()));
+        context.runAll(dependencies);
+        return null;
+    }
+
+    /// Removes a newly reserved instance if installation fails or is cancelled, preserving recoverable completion failures.
+    @Override
+    protected void onFinished(@Nullable Throwable failure) {
+        if (failure == null || !newInstallationReserved || repository.getLayout() != layout) {
+            return;
+        }
+        boolean recoverable = failure instanceof ModpackCompletionException
+                && !(failure.getCause() instanceof FileNotFoundException);
+        if (recoverable) {
+            return;
+        }
+        boolean interrupted = Thread.interrupted();
         try {
-            try (DefaultGameBuilder builder = this.updateTarget == null
-                    ? dependencyManager.newGameBuilder(instanceId)
-                    : dependencyManager.newGameBuilder(this.updateTarget);
-                 Closeable cleanup = builder::abort) {
-                builder.checkLayout(layout);
-                newInstallationReserved = this.updateTarget == null;
-                builder.enableIsolation();
-                for (McbbsModpackManifest.Addon addon : manifest.getAddons()) {
-                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                    if (componentType != null)
-                        builder.component(componentType, addon.getVersion());
-                }
-                List<Task<?>> tasks = new ArrayList<>(dependents.size() + 1);
-                tasks.add(builder.buildAsync());
-                tasks.addAll(dependents);
-                context.checkCancellation();
-                instanceModified = true;
-                context.runAll(tasks);
+            repository.removeInstanceFromDisk(instanceId);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
-
-            List<Task<?>> dependencies = new ArrayList<>(2);
-            GameInstanceManifest instanceManifest = repository.getInstanceManifest(instanceId);
-            Optional<GameInstancePatch> mcbbsPatch = instanceManifest.getPatches().stream().filter(patch -> PATCH_NAME.equals(patch.id())).findFirst();
-            if (this.updateTarget == null) {
-                GameInstancePatch patch = new GameInstancePatch(PATCH_NAME).withLibraries(manifest.getLibraries());
-                dependencies.add(repository.saveAsync(instanceManifest.addPatch(patch)));
-            } else if (mcbbsPatch.isPresent()) {
-                // This mcbbs modpack was installed by HMCL.
-                GameInstancePatch patch = mcbbsPatch.get().withLibraries(manifest.getLibraries());
-                dependencies.add(repository.saveAsync(instanceManifest.addPatch(patch)));
-            } else {
-                // This mcbbs modpack was installed by other launchers.
-                // TODO: maintain libraries.
-            }
-
-            dependencies.add(new McbbsModpackCompletionTask(
-                    dependencyManager,
-                    repository.getInstance(instanceId),
-                    instanceTask.resultNow()));
-            context.runAll(dependencies);
-            return null;
-        } catch (Throwable failure) {
-            boolean recoverable = failure instanceof ModpackCompletionException
-                    && !(failure.getCause() instanceof FileNotFoundException);
-            if (newInstallationReserved && repository.getLayout() == layout && !recoverable) {
-                try {
-                    repository.removeInstanceFromDisk(instanceId);
-                } catch (Throwable cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
-            throw failure;
         }
     }
 

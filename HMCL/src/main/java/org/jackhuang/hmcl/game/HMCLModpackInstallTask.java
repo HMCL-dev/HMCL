@@ -38,9 +38,13 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> implement
     private final @Nullable DefaultGameInstance updateTarget;
 
     private final HMCLGameRepository repository;
+    /// Layout used to prepare the archive and configuration destinations.
+    private final DefaultGameRepositoryLayout layout;
     private final DefaultDependencyManager dependency;
     private final Modpack modpack;
     private final List<Task<?>> dependents = new ArrayList<>(4);
+    /// Whether this execution reserved a previously absent instance root.
+    private boolean newInstallationReserved;
 
     /// Creates a task that installs a new HMCL modpack instance.
     ///
@@ -97,8 +101,9 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> implement
             dependency.validateGameInstance(this.updateTarget);
         }
 
-        Path run = repository.getLayout().getInstanceRoot(this.instanceId);
-        Path json = repository.getLayout().getModpackConfigurationFile(this.instanceId);
+        this.layout = repository.getLayout();
+        Path run = layout.getInstanceRoot(this.instanceId);
+        Path json = layout.getModpackConfigurationFile(this.instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a HMCL modpack. Cannot update this instance.");
 
@@ -114,7 +119,7 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> implement
         }
 
         dependents.add(new ModpackInstallTask<>(zipFile, run, List.of("/minecraft"), it -> !"pack.json".equals(it), config));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, List.of("/minecraft"), modpack, HMCLModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), repository.getLayout().getModpackConfigurationFile(this.instanceId)).withStage(InstallStages.MODPACK));
+        dependents.add(new MinecraftInstanceTask<>(zipFile, List.of("/minecraft"), modpack, HMCLModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), json).withStage(InstallStages.MODPACK));
     }
 
     /// Reads the legacy pack manifest and schedules one builder for all recognized components.
@@ -123,55 +128,60 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> implement
     /// patch-structured manifest instead of attempting to mutate the legacy flattened manifest.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        boolean newInstallationReserved = false;
-        try {
-            String json = CompressingUtils.readTextZipEntry(zipFile, "minecraft/pack.json");
-            GameInstanceManifest originalManifest = JsonUtils.fromNonNullJson(json, GameInstanceManifest.class)
-                    .withId(instanceId)
-                    .withJar(null);
-            GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(originalManifest, null);
+        String json = CompressingUtils.readTextZipEntry(zipFile, "minecraft/pack.json");
+        GameInstanceManifest originalManifest = JsonUtils.fromNonNullJson(json, GameInstanceManifest.class)
+                .withId(instanceId)
+                .withJar(null);
+        GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(originalManifest, null);
 
-            try (DefaultGameBuilder builder = updateTarget == null
-                    ? dependency.newGameBuilder(instanceId)
-                    : dependency.newGameBuilder(updateTarget);
-                 Closeable cleanup = builder::abort) {
-                newInstallationReserved = this.updateTarget == null;
-                builder.enableIsolation();
+        try (DefaultGameBuilder builder = updateTarget == null
+                ? dependency.newGameBuilder(instanceId)
+                : dependency.newGameBuilder(updateTarget);
+             Closeable cleanup = builder::abort) {
+            builder.checkLayout(layout);
+            newInstallationReserved = this.updateTarget == null;
+            builder.enableIsolation();
 
-                String gameVersion = modpack.getGameVersion();
-                builder.component(GameComponentType.GAME, gameVersion);
-                for (GameComponentAnalyzer.Mark mark : analyzer) {
-                    if (mark.componentType() == GameComponentType.GAME) {
-                        continue;
-                    }
+            String gameVersion = modpack.getGameVersion();
+            builder.component(GameComponentType.GAME, gameVersion);
+            for (GameComponentAnalyzer.Mark mark : analyzer) {
+                if (mark.componentType() == GameComponentType.GAME) {
+                    continue;
+                }
 
-                    @Nullable String componentVersion = mark.version();
-                    if (componentVersion != null) {
-                        if (mark.componentType() == GameComponentType.OPTIFINE) {
-                            Matcher matcher = GameComponentAnalyzer.OPTIFINE_VERSION_PATTERN.matcher(componentVersion);
-                            if (matcher.matches()) {
-                                componentVersion = matcher.group("optifine");
-                            }
+                @Nullable String componentVersion = mark.version();
+                if (componentVersion != null) {
+                    if (mark.componentType() == GameComponentType.OPTIFINE) {
+                        Matcher matcher = GameComponentAnalyzer.OPTIFINE_VERSION_PATTERN.matcher(componentVersion);
+                        if (matcher.matches()) {
+                            componentVersion = matcher.group("optifine");
                         }
-                        builder.component(mark.componentType(), componentVersion);
                     }
-                }
-                Task<?> buildTask = builder.buildAsync();
-                context.checkCancellation();
-                instanceModified = true;
-                context.runAll(dependents);
-                context.run(buildTask);
-            }
-            return null;
-        } catch (Throwable failure) {
-            if (newInstallationReserved) {
-                try {
-                    repository.removeInstanceFromDisk(this.instanceId);
-                } catch (Throwable cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
+                    builder.component(mark.componentType(), componentVersion);
                 }
             }
-            throw failure;
+            Task<?> buildTask = builder.buildAsync();
+            context.checkCancellation();
+            instanceModified = true;
+            context.runAll(dependents);
+            context.run(buildTask);
+        }
+        return null;
+    }
+
+    /// Removes a newly reserved instance if installation fails or is cancelled.
+    @Override
+    protected void onFinished(@Nullable Throwable failure) {
+        if (failure == null || !newInstallationReserved || repository.getLayout() != layout) {
+            return;
+        }
+        boolean interrupted = Thread.interrupted();
+        try {
+            repository.removeInstanceFromDisk(this.instanceId);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

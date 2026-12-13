@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -32,51 +33,125 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
     public AddonUpdateTask(DownloadProvider downloadProvider, Path addonDirectory, List<AddonUpdate> addons) {
         setSignificance(TaskSignificance.MODERATE);
         for (AddonUpdate addon : addons) {
-            LocalAddonFile<?> local = addon.localAddonFile();
-            RemoteAddon.Version remote = addon.targetVersion();
-            boolean isDisabled = local.isDisabled();
-            String fileName = remote.file().filename();
-            if (isDisabled)
-                fileName = StringUtils.addSuffix(fileName, LocalAddonManager.DISABLED_EXTENSION);
-            String newFileName = fileName;
-            Path targetFile = addonDirectory.resolve(newFileName);
-
-            dependents.add(Task
-                    .supplyAsync(Schedulers.io(), () -> Files.createTempFile("hmcl-addon-update-", ".tmp"))
-                    .thenComposeAsync(tempFile ->
-                            new FileDownloadTask(downloadProvider.getDownloadCandidates(remote.file().url()), tempFile)
-                                    .setName(remote.name())
-                                    .thenRunAsync(Schedulers.javafx(), () -> local.setOld(true))
-                                    .thenRunAsync(Schedulers.io(), () -> Files.move(tempFile, targetFile))
-                                    .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
-                                        try {
-                                            Files.deleteIfExists(tempFile);
-                                        } catch (Exception e) {
-                                            LOG.warning("Failed to delete temp file " + tempFile, e);
-                                        }
-                                        if (exception != null) {
-                                            // restore state if failed
-                                            local.setOld(false);
-                                            if (isDisabled)
-                                                local.markDisabled();
-                                        } else {
-                                            local.onUpdated(newFileName);
-                                            if (!local.keepOldFiles()) {
-                                                try {
-                                                    local.delete();
-                                                } catch (IOException e) {
-                                                    LOG.warning("Failed to delete outdated addon: " + local.getFile(), e);
-                                                }
-                                            }
-                                        }
-                                    })
-                    ).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
-                        if (exception != null) {
-                            LOG.warning("Failed to update addon", exception);
-                            failedAddons.add(local);
-                        }
-                    }).withCounter());
+            dependents.add(createUpdateTask(downloadProvider, addonDirectory, addon));
         }
+    }
+
+    /// Creates a task that downloads one addon update, swaps it in place, and rolls back only completed mutations on failure.
+    private Task<@Nullable Void> createUpdateTask(
+            DownloadProvider downloadProvider,
+            Path addonDirectory,
+            AddonUpdate addon) {
+        LocalAddonFile<?> local = addon.localAddonFile();
+        RemoteAddon.Version remote = addon.targetVersion();
+        boolean isDisabled = local.isDisabled();
+        String fileName = remote.file().filename();
+        if (isDisabled)
+            fileName = StringUtils.addSuffix(fileName, LocalAddonManager.DISABLED_EXTENSION);
+        String newFileName = fileName;
+        Path targetFile = addonDirectory.resolve(newFileName);
+
+        return new Task<@Nullable Void>() {
+            {
+                setSignificance(TaskSignificance.MODERATE);
+            }
+
+            /// {@inheritDoc}
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                @Nullable Path tempFile = null;
+                boolean markedOld = false;
+                boolean moved = false;
+                try {
+                    tempFile = context.call(Schedulers.io(), () -> Files.createTempFile("hmcl-addon-update-", ".tmp"));
+                    context.run(new FileDownloadTask(downloadProvider.getDownloadCandidates(remote.file().url()), tempFile)
+                            .setName(remote.name()));
+                    context.checkCancellation();
+                    context.call(Schedulers.javafx(), () -> {
+                        local.setOld(true);
+                        return null;
+                    });
+                    markedOld = true;
+                    Path downloaded = tempFile;
+                    context.call(Schedulers.io(), () -> {
+                        Files.move(downloaded, targetFile);
+                        return null;
+                    });
+                    moved = true;
+                    // Complete UI state updates even if cancellation arrived after the file swap.
+                    boolean interrupted = Thread.interrupted();
+                    try {
+                        context.call(Schedulers.javafx(), () -> {
+                            local.onUpdated(newFileName);
+                            if (!local.keepOldFiles()) {
+                                try {
+                                    local.delete();
+                                } catch (IOException e) {
+                                    LOG.warning("Failed to delete outdated addon: " + local.getFile(), e);
+                                }
+                            }
+                            return null;
+                        });
+                    } finally {
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return null;
+                } catch (Throwable failure) {
+                    boolean interrupted = Thread.interrupted();
+                    try {
+                        if (markedOld && !moved) {
+                            try {
+                                context.call(Schedulers.javafx(), () -> {
+                                    local.setOld(false);
+                                    if (isDisabled)
+                                        local.markDisabled();
+                                    return null;
+                                });
+                            } catch (Throwable restoreFailure) {
+                                if (restoreFailure != failure)
+                                    failure.addSuppressed(restoreFailure);
+                            }
+                        }
+                        if (!(failure instanceof CancellationException)) {
+                            LOG.warning("Failed to update addon", failure);
+                            try {
+                                context.call(Schedulers.javafx(), () -> {
+                                    failedAddons.add(local);
+                                    return null;
+                                });
+                            } catch (Throwable recordFailure) {
+                                if (recordFailure != failure)
+                                    failure.addSuppressed(recordFailure);
+                            }
+                        }
+                    } finally {
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    throw failure;
+                } finally {
+                    if (tempFile != null) {
+                        Path toDelete = tempFile;
+                        boolean interrupted = Thread.interrupted();
+                        try {
+                            context.call(Schedulers.io(), () -> {
+                                Files.deleteIfExists(toDelete);
+                                return null;
+                            });
+                        } catch (Throwable e) {
+                            LOG.warning("Failed to delete temp file " + toDelete, e);
+                        } finally {
+                            if (interrupted) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                    }
+                }
+            }
+        }.withCounter();
     }
 
     public List<LocalAddonFile<?>> getFailedAddons() {

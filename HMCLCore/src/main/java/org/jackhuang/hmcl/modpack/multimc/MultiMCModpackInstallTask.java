@@ -63,6 +63,9 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
     private final DefaultGameRepository repository;
     private final DefaultDependencyManager dependencyManager;
 
+    /// Layout captured when this installation or update task was created.
+    private final DefaultGameRepositoryLayout layout;
+
     private final Map<Library, Path> remoteJarMods = new IdentityHashMap<>();
 
     /// Previous modpack configuration when updating, or `null` for a new installation.
@@ -134,7 +137,9 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             dependencyManager.validateGameInstance(this.updateTarget);
         }
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        this.layout = repository.getLayout();
+
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a MultiMC modpack. Cannot update this instance.");
 
@@ -199,6 +204,9 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             DefaultGameRepositoryDraft openedDraft = repository.openDraft();
             draft = openedDraft;
             try {
+                if (openedDraft.getBaseSnapshot().getLayout() != layout) {
+                    throw new IllegalStateException("Game directory has changed: " + instanceId);
+                }
                 // Construction fixes the mode; the captured snapshot only verifies that it is still valid.
                 @Nullable DefaultGameInstance currentInstance = openedDraft.getBaseSnapshot().findInstance(instanceId);
                 if (this.updateTarget == null && currentInstance != null) {
@@ -394,19 +402,25 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             context.checkCancellation();
             requireDraft().commit();
             return artifact;
-        } catch (Throwable failure) {
-            abortOpenDraft();
-            if (newInstallationReserved) {
-                try {
-                    repository.removeInstanceFromDisk(instanceId);
-                } catch (Throwable cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
-            throw failure;
         } finally {
             cleanupDownloadedJarmods();
             abortOpenDraft();
+        }
+    }
+
+    /// Removes a newly reserved instance if installation fails or is cancelled.
+    @Override
+    protected void onFinished(@Nullable Throwable failure) {
+        if (failure == null || !newInstallationReserved || repository.getLayout() != layout) {
+            return;
+        }
+        boolean interrupted = Thread.interrupted();
+        try {
+            repository.removeInstanceFromDisk(instanceId);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

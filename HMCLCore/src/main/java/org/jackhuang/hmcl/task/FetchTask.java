@@ -102,6 +102,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         if (SEMAPHORE != null)
             SEMAPHORE.acquire();
         try {
+            execution.checkCancellation();
             for (DownloadCandidate candidate : candidates.getCandidates()) {
                 WebURL url = candidate.url();
                 if (url == null) {

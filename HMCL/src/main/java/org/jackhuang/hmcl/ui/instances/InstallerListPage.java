@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.*;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class InstallerListPage extends ListPaneBase<InstallerItem> {
     private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
@@ -110,7 +111,13 @@ public class InstallerListPage extends ListPaneBase<InstallerItem> {
                             publishedInstance -> repository.getDependency().removeComponentAsync(
                                     publishedInstance,
                                     component.getComponentType()))
-                    .whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable exception) -> reloadCurrentInstance())
+                    .handleAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable exception) -> {
+                        if (exception != null) {
+                            LOG.warning("Failed to remove component " + component.getComponentType(), exception);
+                        }
+                        reloadCurrentInstance();
+                        return null;
+                    })
                     .start());
 
             getItems().add(component);
@@ -130,7 +137,13 @@ public class InstallerListPage extends ListPaneBase<InstallerItem> {
                             publishedInstance -> repository.getDependency().removeComponentAsync(
                                     publishedInstance,
                                     mark.componentType()))
-                    .whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable exception) -> reloadCurrentInstance())
+                    .handleAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable exception) -> {
+                        if (exception != null) {
+                            LOG.warning("Failed to remove component " + mark.componentType(), exception);
+                        }
+                        reloadCurrentInstance();
+                        return null;
+                    })
                     .start());
 
             getItems().add(installerItem);

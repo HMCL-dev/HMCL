@@ -27,11 +27,11 @@ import org.jackhuang.hmcl.ui.construct.URLValidator;
 import org.jackhuang.hmcl.ui.wizard.WizardController;
 import org.jackhuang.hmcl.ui.wizard.WizardPage;
 import org.jackhuang.hmcl.util.SettingsMap;
-import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_FILE;
 import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_NAME;
@@ -112,17 +112,21 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
                 if (url.endsWith("server-manifest.json")) {
                     // if urlString ends with .json, we assume that the url is server-manifest.json
                     Controllers.taskDialog(new GetTask(WebURL.parse(url)).whenCompleteAsync(Schedulers.javafx(), (result, e) -> {
-                        ServerModpackManifest manifest = JsonUtils.fromMaybeMalformedJson(result, ServerModpackManifest.class);
-                        if (manifest == null) {
-                            handler.reject(i18n("modpack.type.server.malformed"));
-                        } else if (e == null) {
-                            handler.resolve();
-                            controller.getSettings().put(MODPACK_SERVER_MANIFEST, manifest);
-                            controller.onNext();
-                        } else {
+                        if (e instanceof CancellationException) {
+                            handler.reject("");
+                        } else if (e != null) {
                             handler.reject(e.getMessage());
+                        } else {
+                            ServerModpackManifest manifest = JsonUtils.fromMaybeMalformedJson(result, ServerModpackManifest.class);
+                            if (manifest == null) {
+                                handler.reject(i18n("modpack.type.server.malformed"));
+                            } else {
+                                handler.resolve();
+                                controller.getSettings().put(MODPACK_SERVER_MANIFEST, manifest);
+                                controller.onNext();
+                            }
                         }
-                    }), i18n("message.downloading"), TaskCancellationAction.NORMAL);
+                    }), i18n("message.downloading"), ignored -> handler.reject(""));
                 } else {
                     // otherwise we still consider the file as modpack zip file
                     // since casually the url may not ends with ".zip"
@@ -134,12 +138,14 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
                                             handler.resolve();
                                             controller.getSettings().put(MODPACK_FILE, modpack);
                                             controller.onNext();
+                                        } else if (e instanceof CancellationException) {
+                                            handler.reject("");
                                         } else {
                                             handler.reject(e.getMessage());
                                         }
                                     }),
                             i18n("message.downloading"),
-                            TaskCancellationAction.NORMAL
+                            ignored -> handler.reject("")
                     );
                 }
             } catch (Exception e) {

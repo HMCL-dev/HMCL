@@ -11,6 +11,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -32,6 +33,12 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
 
     /// A randomly named backup directory that was unused when this task was created.
     private final Path backupFolder;
+
+    /// Whether the pre-update backup directory was created and still requires rollback on failure.
+    private boolean backupCreated;
+
+    /// Whether rollback or backup cleanup has already run for a failure.
+    private boolean rolledBack;
 
     /// Creates an update task that backs up and restores a registered instance as one operation.
     ///
@@ -66,30 +73,20 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         }
 
         FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
+        backupCreated = true;
         if (context.isCancelled()) {
+            rolledBack = true;
             FileUtils.deleteDirectoryQuietly(backupFolder);
             context.checkCancellation();
         }
         try {
             context.run(updateTask);
+            context.checkCancellation();
             // Keep backup game version for further repair.
             return null;
         } catch (Throwable failure) {
-            boolean modified = updateTask instanceof TrackedUpdate tracked
-                    ? tracked.hasModifiedInstance()
-                    : updateTask.getState() != State.NEW;
-            if (!modified) {
-                FileUtils.deleteDirectoryQuietly(backupFolder);
-                throw failure;
-            }
             try {
-                // Restore backup
-                if (!repository.removeInstanceFromDisk(instance.getId())) {
-                    throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
-                }
-
-                FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
-                repository.refresh();
+                rollback();
             } catch (Throwable restoreFailure) {
                 if (restoreFailure instanceof Error) {
                     if (restoreFailure != failure) {
@@ -105,6 +102,50 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
                 throw wrapped;
             }
             throw failure;
+        }
+    }
+
+    /// Restores the backup if cancellation occurred after [#execute(TaskExecutionContext)] returned.
+    @Override
+    protected void onFinished(@Nullable Throwable failure) {
+        if (failure == null || !backupCreated || rolledBack) {
+            return;
+        }
+        try {
+            rollback();
+        } catch (IOException restoreFailure) {
+            throw new UncheckedIOException(
+                    "Failed to restore modpack backup from " + backupFolder, restoreFailure);
+        }
+    }
+
+    /// Removes the unused backup or restores it to the original instance root, isolating thread interruption.
+    private void rollback() throws IOException {
+        rolledBack = true;
+        boolean modified = updateTask instanceof TrackedUpdate tracked
+                ? tracked.hasModifiedInstance()
+                : updateTask.getState() != State.NEW;
+        if (!modified) {
+            FileUtils.deleteDirectoryQuietly(backupFolder);
+            return;
+        }
+        DefaultGameRepository repository = instance.getRepository();
+        boolean interrupted = Thread.interrupted();
+        try {
+            if (repository.getLayout() != instance.getLayout()) {
+                throw new IOException("Game directory has changed before restoring backup: " + instance.getId());
+            }
+            // Restore backup
+            if (!repository.removeInstanceFromDisk(instance.getId())) {
+                throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
+            }
+
+            FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
+            repository.refresh();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 }
