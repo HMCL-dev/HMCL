@@ -28,7 +28,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Semaphore;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.Checksum;
@@ -229,9 +231,15 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     }
 
     public static Map<Path, Optional<RemoteAddon.Version>> getRemoteVersionsByLocalFiles(Collection<Path> files) {
+        return getRemoteVersionsByLocalFiles(files, () -> false);
+    }
+
+    public static Map<Path, Optional<RemoteAddon.Version>> getRemoteVersionsByLocalFiles(
+            Collection<Path> files, BooleanSupplier cancelled) {
         SimpleMultimap<Long, Path, List<Path>> filesByFingerprint = new SimpleMultimap<>(LinkedHashMap::new, ArrayList::new);
         Map<Path, Optional<RemoteAddon.Version>> versions = new HashMap<>();
         for (Path file : new LinkedHashSet<>(files)) {
+            if (cancelled.getAsBoolean()) throw new CancellationException();
             try {
                 long hash = calculateFingerprint(file);
                 if (hash == IGNORED_FINGERPRINT) {
@@ -245,9 +253,10 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
 
         List<Long> hashes = new ArrayList<>(filesByFingerprint.keys());
         for (int start = 0; start < hashes.size(); start += FINGERPRINT_BATCH_SIZE) {
+            if (cancelled.getAsBoolean()) throw new CancellationException();
             var batch = hashes.subList(start, Math.min(start + FINGERPRINT_BATCH_SIZE, hashes.size()));
             try {
-                var result = matchFingerprints(batch);
+                var result = matchFingerprints(batch, cancelled);
                 var matches = result.exactMatches().stream()
                         .map(FingerprintMatch::file)
                         .collect(Collectors.toMap(CurseAddon.LatestFile::fileFingerprint, CurseAddon.LatestFile::toVersion));
@@ -259,6 +268,8 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
                         }
                     }
                 }
+            } catch (CancellationException e) {
+                throw e;
             } catch (IOException | RuntimeException e) {
                 LOG.warning("Failed to match a batch of CurseForge fingerprints", e);
             }
@@ -268,8 +279,13 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     }
 
     private static FingerprintMatchesResult matchFingerprints(Collection<Long> hashes) throws IOException {
+        return matchFingerprints(hashes, () -> false);
+    }
+
+    private static FingerprintMatchesResult matchFingerprints(Collection<Long> hashes, BooleanSupplier cancelled) throws IOException {
         SEMAPHORE.acquireUninterruptibly();
         try {
+            if (cancelled.getAsBoolean()) throw new CancellationException();
             return withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
                     .json(mapOf(pair("fingerprints", hashes)))
                     .retry(DEFAULT_RETRY_COUNT)
