@@ -86,9 +86,17 @@ public class AdvancedListBox extends ScrollPane {
     /// @param leftGraphic the item icon, or null for no icon
     /// @return this list box
     public AdvancedListBox addNavigationDrawerTab(TabController controller, TabItem<?> tab, String title, @Nullable SVG leftGraphic) {
+        return addNavigationDrawerTab(controller, tab, title, leftGraphic, (Consumer<AdvancedListItem>) null);
+    }
+
+    public AdvancedListBox addNavigationDrawerTab(TabController controller, TabItem<?> tab, String title,
+                                                  @Nullable SVG leftGraphic,
+                                                  @Nullable Consumer<AdvancedListItem> initializer) {
         AdvancedListItem item = createNavigationDrawerItem(title, leftGraphic);
         item.activeProperty().bind(controller.selectedTabProperty().isEqualTo(tab));
         item.setOnAction(e -> controller.selectTab(tab));
+        if (initializer != null)
+            initializer.accept(item);
         return add(item);
     }
 
@@ -97,6 +105,12 @@ public class AdvancedListBox extends ScrollPane {
     /// @return this list box
     public AdvancedListBox addNavigationDrawerTab(TabController controller, TabItem<?> tab, String title,
                                                   SVG unselectedGraphic, SVG selectedGraphic) {
+        return addNavigationDrawerTab(controller, tab, title, unselectedGraphic, selectedGraphic, null);
+    }
+
+    public AdvancedListBox addNavigationDrawerTab(TabController controller, TabItem<?> tab, String title,
+                                                  SVG unselectedGraphic, SVG selectedGraphic,
+                                                  @Nullable Consumer<AdvancedListItem> initializer) {
         AdvancedListItem item = createNavigationDrawerItem(title, null);
         item.activeProperty().bind(controller.selectedTabProperty().isEqualTo(tab));
         item.setOnAction(e -> controller.selectTab(tab));
@@ -106,6 +120,8 @@ public class AdvancedListBox extends ScrollPane {
         AdvancedListItem.setMargin(leftGraphic, AdvancedListItem.LEFT_ICON_MARGIN);
         FXUtils.onChange(item.activeProperty(), active -> leftGraphic.setIcon(active ? selectedGraphic : unselectedGraphic, Motion.SHORT4));
         item.setLeftGraphic(leftGraphic);
+        if (initializer != null)
+            initializer.accept(item);
         return add(item);
     }
 

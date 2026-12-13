@@ -275,15 +275,17 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
         if (this.instance.get() == null)
             throw new IllegalStateException();
 
-        // If we jumped to game list page and deleted this version
+        // If we jumped to game list page and deleted or renamed this version
         // and back to this page, we should return to main page.
-        if (!getRepository().isLoaded() ||
-                !getRepository().hasInstance(getInstanceId())) {
+        @Nullable GameInstanceID instanceId = getInstanceId();
+        HMCLGameRepository repository = getRepository();
+        if (instanceId == null || repository == null || !repository.isLoaded()
+                || !repository.hasInstance(instanceId)) {
             Platform.runLater(() -> fireEvent(new PageCloseEvent()));
             return;
         }
 
-        loadInstance(getInstanceId(), getRepository());
+        loadInstance(instanceId, repository);
     }
 
     private void onBrowse(String sub) {

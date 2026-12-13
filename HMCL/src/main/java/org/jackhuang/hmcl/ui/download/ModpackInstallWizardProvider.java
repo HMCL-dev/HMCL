@@ -17,17 +17,19 @@ import org.jackhuang.hmcl.ui.wizard.WizardController;
 import org.jackhuang.hmcl.ui.wizard.WizardProvider;
 import org.jackhuang.hmcl.util.SettingsMap;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public final class ModpackInstallWizardProvider implements WizardProvider {
     private final HMCLGameRepository repository;
     private final Path file;
-    private final String updateVersion;
+    private final @Nullable GameInstanceID updateInstanceId;
     private String iconUrl;
     private boolean hasSource;
 
@@ -43,10 +45,10 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
         this(repository, null, updateInstanceId);
     }
 
-    public ModpackInstallWizardProvider(HMCLGameRepository repository, Path modpackFile, GameInstanceID updateInstanceId) {
+    public ModpackInstallWizardProvider(HMCLGameRepository repository, @Nullable Path modpackFile, @Nullable GameInstanceID updateInstanceId) {
         this.repository = repository;
         this.file = modpackFile;
-        this.updateVersion = updateInstanceId != null ? updateInstanceId.toString() : null;
+        this.updateInstanceId = updateInstanceId;
     }
 
     public void setIconUrl(String iconUrl) {
@@ -57,8 +59,8 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
     public void start(SettingsMap settings) {
         if (file != null)
             settings.put(LocalModpackPage.MODPACK_FILE, file);
-        if (updateVersion != null)
-            settings.put(LocalModpackPage.MODPACK_NAME, updateVersion);
+        if (updateInstanceId != null)
+            settings.put(LocalModpackPage.MODPACK_NAME, updateInstanceId.toString());
         if (StringUtils.isNotBlank(iconUrl))
             settings.put(LocalModpackPage.MODPACK_ICON_URL, iconUrl);
         settings.put(ModpackPage.GAME_DIRECTORY, repository.getGameDirectory());
@@ -81,19 +83,17 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
 
         if ((selected == null && serverModpackManifest == null) || modpack == null || name == null) return null;
 
-        GameInstanceID instanceId = new GameInstanceID(name);
-
-        if (updateVersion != null) {
-            if (selected == null && serverModpackManifest == null) {
-                Controllers.dialog(i18n("modpack.unsupported"), i18n("message.error"), MessageType.ERROR);
-                return null;
-            }
+        if (updateInstanceId != null) {
             try {
+                Task<?> updateTask;
                 if (serverModpackManifest != null) {
-                    return ModpackHelper.getUpdateTask(repository, serverModpackManifest, instanceId, ModpackHelper.readModpackConfiguration(repository.getLayout().getModpackConfigurationFile(instanceId)));
+                    updateTask = ModpackHelper.getUpdateTask(repository, serverModpackManifest, updateInstanceId,
+                            ModpackHelper.readModpackConfiguration(repository.getLayout().getModpackConfigurationFile(updateInstanceId)));
                 } else {
-                    return ModpackHelper.getUpdateTask(repository, selected, instanceId, ModpackHelper.readModpackConfiguration(repository.getLayout().getModpackConfigurationFile(instanceId)), excludedFiles);
+                    updateTask = ModpackHelper.getUpdateTask(repository, selected, updateInstanceId,
+                            ModpackHelper.readModpackConfiguration(repository.getLayout().getModpackConfigurationFile(updateInstanceId)), excludedFiles);
                 }
+                return renameInstanceAfterUpdate(updateTask, new GameInstanceID(name));
             } catch (UnsupportedModpackException | ManuallyCreatedModpackException e) {
                 Controllers.dialog(i18n("modpack.unsupported"), i18n("message.error"), MessageType.ERROR);
             } catch (MismatchedModpackTypeException e) {
@@ -103,6 +103,7 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
             }
             return null;
         } else {
+            GameInstanceID instanceId = new GameInstanceID(name);
             if (serverModpackManifest != null) {
                 return ModpackHelper.getInstallTask(repository, serverModpackManifest, instanceId, modpack)
                         .thenRunAsync(Schedulers.javafx(), () -> repository.setSelectedInstance(repository.getInstance(instanceId)));
@@ -113,16 +114,44 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
         }
     }
 
+    private Task<?> renameInstanceAfterUpdate(Task<?> updateTask, GameInstanceID targetId) {
+        @Nullable GameInstanceID updatingId = updateInstanceId;
+        if (updatingId == null || updatingId.equals(targetId))
+            return updateTask;
+
+        // Keep the stage hints of the update task, which would otherwise be lost when wrapping it.
+        List<Task.StagesHint> hints = updateTask instanceof Task<?>.StagesHintTask hintedTask
+                ? hintedTask.getHints()
+                : List.of();
+
+        Task<?> renameTask = Task.runAsync(Schedulers.io(), () -> {
+            if (!repository.renameInstance(updatingId, targetId))
+                throw new IOException("Failed to rename instance " + updatingId + " to " + targetId);
+        }).thenComposeAsync(repository.refreshAsync())
+                .thenRunAsync(Schedulers.javafx(), () -> {
+                    @Nullable HMCLGameInstance renamed = repository.findInstance(targetId);
+                    if (renamed != null)
+                        repository.setSelectedInstance(renamed);
+                });
+
+        Task<?> result = updateTask.thenComposeAsync(renameTask);
+        return hints.isEmpty() ? result : result.withStagesHints(hints);
+    }
+
     @Override
     public Object finish(SettingsMap settings) {
-        settings.put("title", i18n("install.modpack.installation", settings.get(LocalModpackPage.MODPACK_NAME)));
-        settings.put("success_message", i18n("install.success"));
+        String name = settings.get(LocalModpackPage.MODPACK_NAME);
+        String successMessage = i18n(updateInstanceId != null ? "instance.update.success" : "install.success");
+        settings.put("title", updateInstanceId != null
+                ? i18n("instance.update.installation", name)
+                : i18n("install.modpack.installation", name));
+        settings.put("success_message", successMessage);
         settings.put(FailureCallback.KEY, (ignored, exception, next) -> {
             if (exception instanceof ModpackCompletionException) {
                 if (exception.getCause() instanceof FileNotFoundException) {
                     Controllers.dialog(i18n("modpack.type.curse.not_found"), i18n("install.failed"), MessageType.ERROR, next);
                 } else {
-                    Controllers.dialog(i18n("install.success"), i18n("install.success"), MessageType.SUCCESS, next);
+                    Controllers.dialog(successMessage, successMessage, MessageType.SUCCESS, next);
                 }
             } else {
                 UpdateInstallerWizardProvider.alertFailureMessage(exception, next);

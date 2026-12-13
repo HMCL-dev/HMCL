@@ -45,7 +45,10 @@ public final class RemoteModpackPage extends ModpackPage {
         String name = controller.getSettings().get(MODPACK_NAME);
         if (name != null) {
             txtModpackName.setText(name);
-            txtModpackName.setDisable(true);
+            txtModpackName.getValidators().setAll(
+                    new RequiredValidator(),
+                    new Validator(i18n("install.new_game.already_exists"), str -> !repository.instanceIdConflicts(str) || str.equals(name)),
+                    new Validator(i18n("install.new_game.malformed"), HMCLGameRepository::isValidInstanceId));
         } else {
             txtModpackName.setText(LocalModpackPage.processModpackName(manifest.getName()));
             txtModpackName.getValidators().addAll(

@@ -353,6 +353,7 @@ public final class TaskListPane extends StackPane {
             // @formatter:off
             message = switch (stageKey) {
                 case "hmcl.modpack" ->                  i18n("install.modpack");
+                case "hmcl.modpack.update" ->           i18n("instance.update");
                 case "hmcl.modpack.download" ->         i18n("launch.state.modpack");
                 case "hmcl.install.assets" ->           i18n("assets.download");
                 case "hmcl.install.libraries" ->        i18n("libraries.download");
