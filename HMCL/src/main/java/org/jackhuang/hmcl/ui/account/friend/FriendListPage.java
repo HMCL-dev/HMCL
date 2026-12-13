@@ -249,7 +249,6 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
             boolean matchesCategory = switch (selection) {
                 case FRIENDS -> item.relationship() == Relationship.FRIEND;
                 case REQUESTS -> item.relationship() != Relationship.FRIEND;
-                case ALL -> true;
             };
             return matchesCategory && (query.isEmpty() || item.friend().name().toLowerCase(Locale.ROOT).contains(query)
                     || item.friend().profileId().toString().contains(query));
@@ -260,18 +259,19 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     private void updateEmptyState() {
         if (currentFriends == null) return;
 
-        if (rows.isEmpty()) {
-            setOnFailedAction(e -> addButton.fire());
-            setFailedReason(i18n("account.friend.empty"));
-        } else if (visibleRows.isEmpty()) {
-            setOnFailedAction(e -> {
-                search.clear();
-                category.set(Category.ALL);
-            });
-            setFailedReason(i18n("account.friend.no_matches"));
-        } else {
+        if (!visibleRows.isEmpty()) {
             setOnFailedAction(null);
             setFailedReason(null);
+        } else if (category.get() == Category.FRIENDS && currentFriends.friends().isEmpty()) {
+            setOnFailedAction(e -> addButton.fire());
+            setFailedReason(i18n("account.friend.empty"));
+        } else if (category.get() == Category.REQUESTS
+                && currentFriends.incomingRequests().isEmpty() && currentFriends.outgoingRequests().isEmpty()) {
+            setOnFailedAction(null);
+            setFailedReason(i18n("search.no_results_found"));
+        } else {
+            setOnFailedAction(e -> search.clear());
+            setFailedReason(i18n("account.friend.no_matches"));
         }
     }
 
@@ -285,13 +285,11 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     }
 
     enum Category {
-        ALL,
         FRIENDS,
         REQUESTS;
 
         String label() {
             return switch (this) {
-                case ALL -> i18n("account.friend.filter.all");
                 case FRIENDS -> i18n("account.friend.filter.friends");
                 case REQUESTS -> i18n("account.friend.filter.requests");
             };

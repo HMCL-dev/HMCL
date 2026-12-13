@@ -44,7 +44,7 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
     private static long preparationTime;
     private final FilteredList<Account> accounts = new FilteredList<>(Accounts.getAccounts(), account -> account instanceof FriendControl);
     private final ObjectProperty<Account> selectedAccount = new SimpleObjectProperty<>();
-    private final ObjectProperty<Category> category = new SimpleObjectProperty<>(Category.ALL);
+    private final ObjectProperty<Category> category = new SimpleObjectProperty<>(Category.FRIENDS);
     private final ReadOnlyObjectWrapper<State> state = new ReadOnlyObjectWrapper<>(State.fromTitle(i18n("account.friend")));
 
     public static void prepareSelectedAccount() {
@@ -60,8 +60,6 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
 
     public FriendPage() {
         getSidebar()
-                .addNavigationDrawerItem(Category.ALL.label(), SVG.FORMAT_LIST_BULLETED,
-                        () -> category.set(Category.ALL), item -> item.activeProperty().bind(category.isEqualTo(Category.ALL)))
                 .addNavigationDrawerItem(Category.FRIENDS.label(), SVG.GROUP,
                         () -> category.set(Category.FRIENDS), item -> item.activeProperty().bind(category.isEqualTo(Category.FRIENDS)))
                 .addNavigationDrawerItem(Category.REQUESTS.label(), SVG.PERSON_ADD,
