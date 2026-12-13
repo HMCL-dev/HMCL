@@ -98,10 +98,13 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         addEventHandler(Navigator.NavigationEvent.NAVIGATED, e -> gameList.scrollToSelected());
 
         addEventFilter(KeyEvent.KEY_PRESSED, e -> {
-            if (e.isShortcutDown() && e.getCode() == KeyCode.F) {
+            if (SearchablePage.SEARCH_SHORTCUT.match(e)) {
                 gameList.openSearch();
                 e.consume();
-            } else if (e.getCode() == KeyCode.ESCAPE && gameList.isSearchBarVisible()) {
+            }
+        });
+        addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+            if (e.getCode() == KeyCode.ESCAPE && gameList.isSearchBarVisible()) {
                 gameList.closeSearch();
                 e.consume();
             }
@@ -138,6 +141,8 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         private final JFXTextField searchField = new JFXTextField();
         /// Whether the search mechanism is currently active.
         private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
+        /// Debounces filter updates while the user is typing.
+        private final PauseTransition searchPause = new PauseTransition(Duration.millis(100));
 
         private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
 
@@ -170,25 +175,17 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                 searchBar.setPadding(new Insets(0, 5, 0, 5));
                 searchField.setPromptText(i18n("search"));
                 HBox.setHgrow(searchField, Priority.ALWAYS);
-                PauseTransition pause = new PauseTransition(Duration.millis(100));
-                pause.setOnFinished(e -> filteredList.setPredicate(createPredicate(searchField.getText())));
+                searchPause.setOnFinished(e -> filteredList.setPredicate(createPredicate(searchField.getText())));
                 searchField.textProperty().addListener((observable, oldValue, newValue) -> {
                     if (isSearching.get() || !StringUtils.isBlank(newValue)) {
-                        pause.setRate(1);
-                        pause.playFromStart();
+                        searchPause.setRate(1);
+                        searchPause.playFromStart();
                     }
                 });
 
-                JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, () -> {
-                    changeToolbar(toolbarNormal);
-                    searchField.clear();
+                JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, this::closeSearch);
 
-                    pause.stop();
-                    filteredList.setPredicate(null);
-                    isSearching.set(false);
-                });
-
-                onEscPressed(searchField, closeSearchBar::fire);
+                onEscPressed(searchField, this::closeSearch);
 
                 searchBar.getChildren().setAll(searchField, closeSearchBar);
 
@@ -282,13 +279,9 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         }
 
         /// Opens the search bar and focuses the input field.
+        @Override
         public void openSearch() {
             changeToolbar(searchBar);
-        }
-
-        /// Returns whether the search mechanism is currently active.
-        public boolean isSearching() {
-            return isSearching.get();
         }
 
         @Override
@@ -296,12 +289,14 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
             return toolbarPane.getCurrentNode() == searchBar;
         }
 
-        /// Closes the search bar and resets the filter.
+        /// Closes the search bar, stops the debounce timer, and resets the filter.
+        @Override
         public void closeSearch() {
-            changeToolbar(toolbarNormal);
+            searchPause.stop();
+            isSearching.set(false);
             searchField.clear();
             filteredList.setPredicate(null);
-            isSearching.set(false);
+            changeToolbar(toolbarNormal);
         }
     }
 }

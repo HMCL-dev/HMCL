@@ -239,18 +239,16 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             setToolbar(toolbarPane);
 
-            addEventFilter(KeyEvent.KEY_PRESSED, e -> {
-                if (e.isShortcutDown() && e.getCode() == KeyCode.F) {
-                    openSearch();
+            addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+                if (e.getCode() != KeyCode.ESCAPE) {
+                    return;
+                }
+                if (isSearchBarVisible()) {
+                    closeSearch();
                     e.consume();
-                } else if (e.getCode() == KeyCode.ESCAPE) {
-                    if (listView.getSelectionModel().getSelectedItem() != null) {
-                        listView.getSelectionModel().clearSelection();
-                        e.consume();
-                    } else if (isSearchBarVisible()) {
-                        closeSearch();
-                        e.consume();
-                    }
+                } else if (listView.getSelectionModel().getSelectedItem() != null) {
+                    listView.getSelectionModel().clearSelection();
+                    e.consume();
                 }
             });
         }
@@ -505,10 +503,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
     @Override
     public void closeSearch() {
-        searchField.clear();
         searchPause.stop();
-
         isSearching.set(false);
+        searchField.clear();
         filteredItems.setPredicate(null);
 
         changeToolbar(getListView().getSelectionModel().getSelectedItem() == null ? toolbarNormal : toolbarSelecting);

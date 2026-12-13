@@ -184,18 +184,16 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> implem
                 }
             });
 
-            addEventFilter(KeyEvent.KEY_PRESSED, e -> {
-                if (e.isShortcutDown() && e.getCode() == KeyCode.F) {
-                    openSearch();
+            addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+                if (e.getCode() != KeyCode.ESCAPE) {
+                    return;
+                }
+                if (isSearchBarVisible()) {
+                    closeSearch();
                     e.consume();
-                } else if (e.getCode() == KeyCode.ESCAPE) {
-                    if (listView.getSelectionModel().getSelectedItem() != null) {
-                        listView.getSelectionModel().clearSelection();
-                        e.consume();
-                    } else if (isSearchBarVisible()) {
-                        closeSearch();
-                        e.consume();
-                    }
+                } else if (listView.getSelectionModel().getSelectedItem() != null) {
+                    listView.getSelectionModel().clearSelection();
+                    e.consume();
                 }
             });
         }
@@ -957,9 +955,9 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> implem
 
     @Override
     public void closeSearch() {
-        searchField.clear();
         searchPause.stop();
         isSearching.set(false);
+        searchField.clear();
         filteredItems.setPredicate(null);
         changeToolbar(getListView().getSelectionModel().getSelectedItem() == null ? toolbarNormal : toolbarSelecting);
     }

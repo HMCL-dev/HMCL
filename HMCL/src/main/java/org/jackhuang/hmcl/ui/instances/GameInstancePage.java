@@ -9,7 +9,6 @@ import javafx.beans.property.*;
 import javafx.beans.value.ChangeListener;
 import javafx.event.Event;
 import javafx.event.EventType;
-import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
@@ -117,21 +116,15 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
 
         addEventFilter(KeyEvent.KEY_PRESSED, e -> {
             TabItem<?> selected = tabController.getSelectedTab();
-            if (selected != null && selected.isInitialized() && selected.getNode() instanceof SearchablePage page) {
-                if (e.isShortcutDown() && e.getCode() == KeyCode.F) {
-                    page.openSearch();
-                    e.consume();
-                }
+            if (selected != null && selected.isInitialized()) {
+                SearchablePage.tryOpenSearch(selected.getNode(), e);
             }
         });
 
         addEventHandler(KeyEvent.KEY_PRESSED, e -> {
             TabItem<?> selected = tabController.getSelectedTab();
-            if (selected != null && selected.isInitialized() && selected.getNode() instanceof SearchablePage page) {
-                if (e.getCode() == KeyCode.ESCAPE && page.isSearchBarVisible()) {
-                    page.closeSearch();
-                    e.consume();
-                }
+            if (selected != null && selected.isInitialized()) {
+                SearchablePage.tryCloseSearch(selected.getNode(), e);
             }
         });
 

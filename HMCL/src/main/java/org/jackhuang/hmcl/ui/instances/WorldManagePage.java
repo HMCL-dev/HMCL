@@ -5,7 +5,6 @@ package org.jackhuang.hmcl.ui.instances;
 import com.jfoenix.controls.JFXPopup;
 import javafx.application.Platform;
 import javafx.beans.property.*;
-import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.game.World;
@@ -80,21 +79,15 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
 
         this.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
             TabItem<?> selected = tabController.getSelectedTab();
-            if (selected != null && selected.isInitialized() && selected.getNode() instanceof SearchablePage page) {
-                if (e.isShortcutDown() && e.getCode() == KeyCode.F) {
-                    page.openSearch();
-                    e.consume();
-                }
+            if (selected != null && selected.isInitialized()) {
+                SearchablePage.tryOpenSearch(selected.getNode(), e);
             }
         });
 
         this.addEventHandler(KeyEvent.KEY_PRESSED, e -> {
             TabItem<?> selected = tabController.getSelectedTab();
-            if (selected != null && selected.isInitialized() && selected.getNode() instanceof SearchablePage page) {
-                if (e.getCode() == KeyCode.ESCAPE && page.isSearchBarVisible()) {
-                    page.closeSearch();
-                    e.consume();
-                }
+            if (selected != null && selected.isInitialized()) {
+                SearchablePage.tryCloseSearch(selected.getNode(), e);
             }
         });
 
