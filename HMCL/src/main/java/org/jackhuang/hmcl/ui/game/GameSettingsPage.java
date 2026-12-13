@@ -636,6 +636,7 @@ public final class GameSettingsPage<S extends GameSettings> extends StackPane
             jvmSettings.getContent().add(notUseJavawPane);
             notUseJavawPane.setTitle(i18n("settings.advanced.not_use_javaw"));
             notUseJavawPane.setSubtitle(i18n("settings.advanced.windows_only"));
+            notUseJavawPane.setDisable(SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS);
 
             var noJVMArgsPane = createInheritableBooleanButton(GameSettings::noJVMOptionsProperty);
             jvmSettings.getContent().add(noJVMArgsPane);
@@ -842,11 +843,13 @@ public final class GameSettingsPage<S extends GameSettings> extends StackPane
             nativeLibrarySettings.getContent().add(useNativeGLFWORsdlPane);
             useNativeGLFWORsdlPane.setTitle(i18n("settings.advanced.use_native_glfw_or_sdl"));
             useNativeGLFWORsdlPane.setSubtitle(i18n("settings.advanced.linux_freebsd_only"));
+            useNativeGLFWORsdlPane.setDisable(SystemInfo.CURRENT_OS != OperatingSystem.LINUX && SystemInfo.CURRENT_OS != OperatingSystem.FREEBSD);
 
             var useNativeOpenALPane = createIndependentBooleanButton(GameSettings::useNativeOpenALProperty);
             nativeLibrarySettings.getContent().add(useNativeOpenALPane);
             useNativeOpenALPane.setTitle(i18n("settings.advanced.use_native_openal"));
             useNativeOpenALPane.setSubtitle(i18n("settings.advanced.linux_freebsd_only"));
+            useNativeOpenALPane.setDisable(SystemInfo.CURRENT_OS != OperatingSystem.LINUX && SystemInfo.CURRENT_OS != OperatingSystem.FREEBSD);
         }
 
     }
