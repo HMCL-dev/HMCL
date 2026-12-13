@@ -10,11 +10,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -495,6 +497,264 @@ final class TaskSharedWaitTest {
             });
             assertEquals(11, declaredResult.get());
             assertEquals(22, stageResult.get());
+        } finally {
+            single.shutdownNow();
+        }
+    }
+
+    /// Using an outer task's context inside a nested root retains the outer worker's helping chain.
+    @Test
+    void outerContextRetainsParentWorkAcrossNestedRoot() throws Exception {
+        ExecutorService executorA = Executors.newSingleThreadExecutor();
+        ExecutorService executorB = Executors.newSingleThreadExecutor();
+        AtomicInteger callbacks = new AtomicInteger();
+        try {
+            Task<Integer> parent = new Task<>() {
+                /// Runs on executorA and waits for an outer child on executorB.
+                @Override
+                protected Executor getExecutor() {
+                    return executorA;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext parentContext) throws Exception {
+                    return parentContext.run(new Task<Integer>() {
+                        /// Runs on executorB and invokes an independent root on the same worker.
+                        @Override
+                        protected Executor getExecutor() {
+                            return executorB;
+                        }
+
+                        /// {@inheritDoc}
+                        @Override
+                        public Integer execute(TaskExecutionContext outerContext) throws Exception {
+                            Runnable callViaOuter = () -> {
+                                try {
+                                    callbacks.addAndGet(outerContext.run(Task.supplyAsync(executorA, () -> 1)));
+                                } catch (Exception e) {
+                                    throw new AssertionError(e);
+                                }
+                            };
+                            Task<Integer> root = new Task<>() {
+                                /// Declares a stage to exercise stage and completion listeners.
+                                @Override
+                                public TaskStage getStage() {
+                                    return new TaskStage("nested.outer.ctx");
+                                }
+
+                                /// Runs inline on executorB.
+                                @Override
+                                protected Executor getExecutor() {
+                                    return executorB;
+                                }
+
+                                /// {@inheritDoc}
+                                @Override
+                                public Integer execute(TaskExecutionContext context) {
+                                    callViaOuter.run();
+                                    return 42;
+                                }
+
+                                /// {@inheritDoc}
+                                @Override
+                                protected void onFinished(@Nullable Throwable failure) {
+                                    callViaOuter.run();
+                                }
+                            };
+                            root.addTaskListener(new TaskListener() {
+                                /// {@inheritDoc}
+                                @Override
+                                public void onExecutionStarted(Task<?> task) {
+                                    callViaOuter.run();
+                                }
+
+                                /// {@inheritDoc}
+                                @Override
+                                public void onStageStarted(TaskStage.Scope scope) {
+                                    callViaOuter.run();
+                                }
+
+                                /// {@inheritDoc}
+                                @Override
+                                public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                                    callViaOuter.run();
+                                }
+
+                                /// {@inheritDoc}
+                                @Override
+                                public void onStageFinished(TaskStage.Scope scope, @Nullable Throwable failure) {
+                                    callViaOuter.run();
+                                }
+                            });
+                            return root.run();
+                        }
+                    });
+                }
+            };
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(42, parent.run()));
+            assertEquals(6, callbacks.get());
+        } finally {
+            executorA.shutdownNow();
+            executorB.shutdownNow();
+        }
+    }
+
+    /// A worker waiting on an outer task can still help callbacks emitted by a root helped during awaitShared.
+    @Test
+    void helpedRootCompletionCallbacksRemainHelpable() throws Exception {
+        ExecutorService executorA = Executors.newSingleThreadExecutor();
+        ExecutorService executorB = Executors.newSingleThreadExecutor();
+        AtomicInteger callbacks = new AtomicInteger();
+        try {
+            Task<Integer> parent = new Task<>() {
+                /// Runs on executorA and waits for the outer child on executorB.
+                @Override
+                protected Executor getExecutor() {
+                    return executorA;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext parentContext) throws Exception {
+                    return parentContext.run(new Task<Integer>() {
+                        /// Starts an independent root on executorB and immediately helps it via shared wait.
+                        @Override
+                        protected Executor getExecutor() {
+                            return executorB;
+                        }
+
+                        /// {@inheritDoc}
+                        @Override
+                        public Integer execute(TaskExecutionContext outerContext) throws Exception {
+                            Runnable callA = () -> {
+                                try {
+                                    callbacks.addAndGet(Task.supplyAsync(executorA, () -> 1).run());
+                                } catch (Exception e) {
+                                    throw new AssertionError(e);
+                                }
+                            };
+                            Task<Integer> root = new Task<>() {
+                                /// Declares a stage so onStageFinished also runs on the helping worker.
+                                @Override
+                                public TaskStage getStage() {
+                                    return new TaskStage("helped.finish");
+                                }
+
+                                /// Targets executorB so outer helps run this submission while awaiting it.
+                                @Override
+                                protected Executor getExecutor() {
+                                    return executorB;
+                                }
+
+                                /// {@inheritDoc}
+                                @Override
+                                public Integer execute(TaskExecutionContext context) {
+                                    return 42;
+                                }
+                            };
+                            root.addTaskListener(new TaskListener() {
+                                /// {@inheritDoc}
+                                @Override
+                                public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                                    callA.run();
+                                }
+
+                                /// {@inheritDoc}
+                                @Override
+                                public void onStageFinished(TaskStage.Scope scope, @Nullable Throwable failure) {
+                                    callA.run();
+                                }
+                            });
+                            root.start();
+                            return root.run();
+                        }
+                    });
+                }
+            };
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(42, parent.run()));
+            assertEquals(2, callbacks.get());
+        } finally {
+            executorA.shutdownNow();
+            executorB.shutdownNow();
+        }
+    }
+
+    /// Shared waiters on a constrained executor can help nested work launched from pre-execution onFinished cleanup.
+    @ParameterizedTest
+    @ValueSource(strings = {"prepare", "cancel", "reject"})
+    void preExecutionFailureCleanupRemainsHelpable(String mode) throws Exception {
+        ExecutorService single = Executors.newSingleThreadExecutor();
+        CountDownLatch cleanupEntered = new CountDownLatch(1);
+        CountDownLatch observerStarted = new CountDownLatch(1);
+        AtomicInteger cleanupResult = new AtomicInteger();
+        try {
+            Executor rejecting = command -> {
+                throw new RejectedExecutionException("Rejected");
+            };
+            Task<Integer> root = new Task<>() {
+                /// Fails in getExecutor or targets a distinct executor so pre-execution paths trigger cleanup.
+                @Override
+                protected Executor getExecutor() {
+                    if ("prepare".equals(mode))
+                        throw new IllegalStateException("Prepare failed");
+                    return "reject".equals(mode) ? rejecting : Schedulers.io();
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext context) {
+                    throw new AssertionError("Body should not run");
+                }
+
+                /// Waits for the single-threaded observer and then submits nested work to that executor.
+                @Override
+                protected void onFinished(@Nullable Throwable failure) {
+                    cleanupEntered.countDown();
+                    try {
+                        assertTrue(observerStarted.await(10, TimeUnit.SECONDS));
+                        cleanupResult.set(Task.supplyAsync(single, () -> 42).run());
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            };
+            if ("cancel".equals(mode))
+                root.cancel();
+
+            Task<?> observer = Task.supplyAsync(single, () -> {
+                observerStarted.countDown();
+                try {
+                    root.run();
+                    throw new AssertionError("Expected root failure");
+                } catch (Exception expected) {
+                    return expected;
+                }
+            });
+            CompletableFuture<Throwable> starter = CompletableFuture.supplyAsync(() -> {
+                try {
+                    root.run();
+                    throw new AssertionError("Expected root failure");
+                } catch (Throwable expected) {
+                    return expected;
+                }
+            });
+            assertTrue(cleanupEntered.await(10, TimeUnit.SECONDS));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                Object observed = observer.run();
+                Throwable started = starter.get(10, TimeUnit.SECONDS);
+                if ("prepare".equals(mode)) {
+                    assertInstanceOf(IllegalStateException.class, observed);
+                    assertInstanceOf(IllegalStateException.class, started);
+                } else if ("cancel".equals(mode)) {
+                    assertInstanceOf(CancellationException.class, observed);
+                    assertInstanceOf(CancellationException.class, started);
+                } else {
+                    assertInstanceOf(RejectedExecutionException.class, observed);
+                    assertInstanceOf(RejectedExecutionException.class, started);
+                }
+            });
+            assertEquals(42, cleanupResult.get());
         } finally {
             single.shutdownNow();
         }

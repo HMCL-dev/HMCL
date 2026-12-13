@@ -282,8 +282,17 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
             reject.run();
             throw failure;
         }
-        if (listener == attachment)
+        if (listener == attachment) {
             submission = submitted;
+            submitted.whenComplete((success, failure) -> {
+                if (failure == null) {
+                    runInFX(() -> {
+                        if (listener == attachment && (running || queued.get()))
+                            finish(Boolean.TRUE.equals(success));
+                    });
+                }
+            });
+        }
         return submitted;
     }
 

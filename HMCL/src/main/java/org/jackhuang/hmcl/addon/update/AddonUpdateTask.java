@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -61,12 +62,16 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
             /// {@inheritDoc}
             @Override
             public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-                @Nullable Path tempFile = null;
+                AtomicReference<@Nullable Path> tempFileRef = new AtomicReference<>();
                 AtomicBoolean markedOld = new AtomicBoolean();
                 AtomicBoolean moved = new AtomicBoolean();
                 AtomicBoolean updated = new AtomicBoolean();
                 try {
-                    tempFile = context.call(Schedulers.io(), () -> Files.createTempFile("hmcl-addon-update-", ".tmp"));
+                    Path tempFile = context.call(Schedulers.io(), () -> {
+                        Path created = Files.createTempFile("hmcl-addon-update-", ".tmp");
+                        tempFileRef.set(created);
+                        return created;
+                    });
                     context.run(new FileDownloadTask(downloadProvider.getDownloadCandidates(remote.file().url()), tempFile)
                             .setName(remote.name()));
                     context.checkCancellation();
@@ -76,10 +81,9 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
                         markedOld.set(true);
                         return null;
                     });
-                    Path downloaded = tempFile;
                     context.call(Schedulers.io(), () -> {
                         context.checkCancellation();
-                        Files.move(downloaded, targetFile);
+                        Files.move(tempFile, targetFile);
                         moved.set(true);
                         return null;
                     });
@@ -135,8 +139,8 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
                     }
                     throw failure;
                 } finally {
-                    if (tempFile != null) {
-                        Path toDelete = tempFile;
+                    @Nullable Path toDelete = tempFileRef.get();
+                    if (toDelete != null) {
                         boolean interrupted = Thread.interrupted();
                         try {
                             context.call(Schedulers.io(), () -> {

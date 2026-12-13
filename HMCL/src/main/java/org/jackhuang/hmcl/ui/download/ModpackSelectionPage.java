@@ -108,10 +108,21 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
 
     private void onChooseRemoteFile() {
         Controllers.prompt(i18n("modpack.choose.remote.tooltip"), (url, handler) -> {
+            boolean[] settled = {false};
+            Runnable cancel = () -> {
+                if (!settled[0]) {
+                    settled[0] = true;
+                    handler.reject("");
+                }
+            };
             try {
                 if (url.endsWith("server-manifest.json")) {
                     // if urlString ends with .json, we assume that the url is server-manifest.json
                     Controllers.taskDialog(new GetTask(WebURL.parse(url)).whenCompleteAsync(Schedulers.javafx(), (result, e) -> {
+                        if (settled[0]) {
+                            return;
+                        }
+                        settled[0] = true;
                         if (e instanceof CancellationException) {
                             handler.reject("");
                         } else if (e != null) {
@@ -126,7 +137,7 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
                                 controller.onNext();
                             }
                         }
-                    }), i18n("message.downloading"), ignored -> handler.reject(""));
+                    }), i18n("message.downloading"), ignored -> cancel.run());
                 } else {
                     // otherwise we still consider the file as modpack zip file
                     // since casually the url may not ends with ".zip"
@@ -134,6 +145,10 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
                     Controllers.taskDialog(
                             new FileDownloadTask(url, modpack)
                                     .whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
+                                        if (settled[0]) {
+                                            return;
+                                        }
+                                        settled[0] = true;
                                         if (e == null) {
                                             handler.resolve();
                                             controller.getSettings().put(MODPACK_FILE, modpack);
@@ -145,11 +160,14 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
                                         }
                                     }),
                             i18n("message.downloading"),
-                            ignored -> handler.reject("")
+                            ignored -> cancel.run()
                     );
                 }
             } catch (Exception e) {
-                handler.reject(i18n("message.failed"));
+                if (!settled[0]) {
+                    settled[0] = true;
+                    handler.reject(i18n("message.failed"));
+                }
             }
         }, "", new URLValidator());
     }

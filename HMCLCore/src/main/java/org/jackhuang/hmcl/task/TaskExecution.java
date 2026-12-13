@@ -76,6 +76,33 @@ final class TaskExecution {
         }
     }
 
+    /// Tracks a worker actively helping another submission until its callbacks return.
+    private record ActiveHelp(Work<?> target, Work<?> helper) {
+        /// Links the waiter's ancestor chain to the helped submission.
+        void register() {
+            if (target.helpers == null)
+                target.helpers = Collections.newSetFromMap(new IdentityHashMap<>());
+            target.helpers.add(this);
+            for (@Nullable Work<?> node = helper; node != null; node = node.parent) {
+                if (node.helped == null)
+                    node.helped = Collections.newSetFromMap(new IdentityHashMap<>());
+                node.helped.add(this);
+            }
+        }
+
+        /// Removes the active-helping dependency once the helped submission returns.
+        void unregister() {
+            Objects.requireNonNull(target.helpers).remove(this);
+            if (target.helpers.isEmpty())
+                target.helpers = null;
+            for (@Nullable Work<?> node = helper; node != null; node = node.parent) {
+                Objects.requireNonNull(node.helped).remove(this);
+                if (node.helped.isEmpty())
+                    node.helped = null;
+            }
+        }
+    }
+
     /// Condition for shared observers, created under the lock on the first shared wait.
     private @Nullable Condition sharedChanged;
 
@@ -487,6 +514,16 @@ final class TaskExecution {
     /// @return the published terminal failure, or `null` on success
     private <T extends @Nullable Object> @Nullable Throwable finishTask(Task<T> task, TaskStage.@Nullable Scope scope,
                                                                         @Nullable T result, @Nullable Throwable failure) {
+        Binding binding = task.binding();
+        @Nullable Work<?> previous = CURRENT_WORK.get();
+        @Nullable Work<?> anchor = null;
+        if (previous == null || previous.owner() != TaskExecution.this || binding.dispatch.work != previous) {
+            // Expose a helping anchor when cleanup runs outside an active work for this task.
+            anchor = new Work<>(currentExecutorOrSentinel(), previous);
+            anchor.previousOnThread = previous;
+            CURRENT_WORK.set(anchor);
+            binding.dispatch.setWork(anchor);
+        }
         try {
             task.onFinished(failure);
         } catch (Throwable cleanupFailure) {
@@ -500,6 +537,16 @@ final class TaskExecution {
                 result = null;
             } else if (cleanupFailure != failure) {
                 failure.addSuppressed(cleanupFailure);
+            }
+        } finally {
+            if (anchor != null) {
+                if (binding.dispatch.work == anchor)
+                    binding.dispatch.setWork(null);
+                if (previous == null)
+                    CURRENT_WORK.remove();
+                else
+                    CURRENT_WORK.set(previous);
+                anchor.previousOnThread = null;
             }
         }
         @Nullable Throwable finalFailure = failure;
@@ -1027,6 +1074,12 @@ final class TaskExecution {
         /// Shared results currently awaited by this submission or a descendant.
         private @Nullable Set<SharedWait> dependencies;
 
+        /// Submissions actively being run while waiting inside this branch, guarded by the wait lock.
+        private @Nullable Set<ActiveHelp> helped;
+
+        /// Workers actively helping this submission, guarded by the wait lock.
+        private @Nullable Set<ActiveHelp> helpers;
+
         /// Registration state of a helpable submission, guarded by the wait lock.
         private DispatchState dispatchState = DispatchState.UNREGISTERED;
 
@@ -1062,8 +1115,16 @@ final class TaskExecution {
             this.canBeHelped = allowHelping && !(executor instanceof UnboundedExecutorService);
             this.window = window;
             this.changed = window == null ? null : window.changed;
-            @Nullable Work<?> current = CURRENT_WORK.get();
-            this.parent = current != null && current.owner() == TaskExecution.this ? current : synchronousParent;
+            this.parent = enclosingWork();
+        }
+
+        /// Finds the innermost active work for this execution on the calling thread, falling back to synchronousParent.
+        private @Nullable Work<?> enclosingWork() {
+            for (@Nullable Work<?> work = CURRENT_WORK.get(); work != null; work = work.previousOnThread) {
+                if (work.owner() == TaskExecution.this)
+                    return work;
+            }
+            return synchronousParent;
         }
 
         /// Returns the task tree owning this submission.
@@ -1076,24 +1137,35 @@ final class TaskExecution {
             if (worker == null)
                 return null;
             @Nullable Work<?> next = queuedForCurrentThread(includeSelf);
-            if (next != null || dependencies == null || worker instanceof UnboundedExecutorService)
+            if (next != null || (dependencies == null && helped == null) || worker instanceof UnboundedExecutorService)
                 return next;
-            // Follow only waits inside this branch. Inline tasks can share an anchor.
+            // Follow only waits and active helping inside this branch. Inline tasks can share an anchor.
             var seen = new HashSet<Work<?>>();
             var branches = new ArrayDeque<Work<?>>();
             branches.push(this);
             while (!branches.isEmpty()) {
                 Work<?> branch = branches.pop();
-                if (!seen.add(branch) || branch.dependencies == null)
+                if (!seen.add(branch))
                     continue;
-                for (SharedWait wait : branch.dependencies) {
-                    @Nullable Work<?> target = wait.binding.dispatch.work;
-                    if (target == null || wait.target.isDone())
-                        continue;
-                    next = target.queuedForCurrentThread(true);
-                    if (next != null)
-                        return next;
-                    branches.push(target);
+                if (branch.dependencies != null) {
+                    for (SharedWait wait : branch.dependencies) {
+                        @Nullable Work<?> target = wait.binding.dispatch.work;
+                        if (target == null || wait.target.isDone())
+                            continue;
+                        next = target.queuedForCurrentThread(true);
+                        if (next != null)
+                            return next;
+                        branches.push(target);
+                    }
+                }
+                if (branch.helped != null) {
+                    for (ActiveHelp help : branch.helped) {
+                        Work<?> target = help.target();
+                        next = target.queuedForCurrentThread(false);
+                        if (next != null)
+                            return next;
+                        branches.push(target);
+                    }
                 }
             }
             return null;
@@ -1143,6 +1215,8 @@ final class TaskExecution {
                     node.pending.computeIfAbsent(executor, ignored -> new LinkedHashSet<>()).add(this);
                     if (node.changed != null)
                         node.changed.signalAll();
+                    if (node.helpers != null)
+                        node.signalHelpers();
                     if (node.owner() != TaskExecution.this && node.owner().sharedWaiters != 0)
                         node.owner().signalObservers();
                 } else {
@@ -1151,6 +1225,29 @@ final class TaskExecution {
                     available.remove(this);
                     if (available.isEmpty())
                         index.remove(executor);
+                }
+            }
+        }
+
+        /// Wakes workers waiting on threads that are actively helping this submission.
+        private void signalHelpers() {
+            var seen = new HashSet<Work<?>>();
+            var pendingWorks = new ArrayDeque<Work<?>>();
+            seen.add(this);
+            pendingWorks.push(this);
+            while (!pendingWorks.isEmpty()) {
+                Work<?> current = pendingWorks.pop();
+                if (current.helpers == null)
+                    continue;
+                for (ActiveHelp help : current.helpers) {
+                    for (@Nullable Work<?> caller = help.helper(); caller != null; caller = caller.parent) {
+                        if (caller.changed != null)
+                            caller.changed.signalAll();
+                        if (caller.owner().sharedWaiters != 0)
+                            caller.owner().signalObservers();
+                        if (caller.helpers != null && seen.add(caller))
+                            pendingWorks.push(caller);
+                    }
                 }
             }
         }
@@ -1246,14 +1343,33 @@ final class TaskExecution {
                 throw new InterruptedException();
         }
 
-        /// Isolates the waiter's interrupt status from the helped work in both directions.
+        /// Isolates the waiter's interrupt status from the helped work in both directions
+        /// and keeps the helping dependency visible until all completion callbacks return.
         private void runWhileWaiting() {
+            @Nullable Work<?> helper = CURRENT_WORK.get();
+            @Nullable ActiveHelp activeHelp = helper != null && helper != this ? new ActiveHelp(this, helper) : null;
+            if (activeHelp != null) {
+                WAIT_LOCK.lock();
+                try {
+                    activeHelp.register();
+                } finally {
+                    WAIT_LOCK.unlock();
+                }
+            }
             boolean interrupted = Thread.interrupted();
             try {
                 runInContext(true);
             } finally {
                 if (interrupted)
                     Thread.currentThread().interrupt();
+                if (activeHelp != null) {
+                    WAIT_LOCK.lock();
+                    try {
+                        activeHelp.unregister();
+                    } finally {
+                        WAIT_LOCK.unlock();
+                    }
+                }
             }
         }
 
