@@ -1809,6 +1809,67 @@ final class TaskExecutionContextTest {
         assertInstanceOf(CancellationException.class, cleanupFailure.getSuppressed()[0]);
     }
 
+    /// Pre-execution cancellation propagates an onFinished cleanup failure on the first run(), including through decorators.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void preExecutionCancellationPropagatesCleanupFailureOnFirstRun(boolean decorated) {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            TaskStage sourceStage = new TaskStage("pre.cancel.source");
+            IOException cleanupFailure = new IOException("cleanup failed");
+            Task<@Nullable Void> base = new Task<>() {
+                /// Targets a distinct executor so submission reaches Context.submit().
+                @Override
+                protected Executor getExecutor() {
+                    return worker;
+                }
+
+                /// Declares a stage so the decorated variant can cancel after preparation but before submit.
+                @Override
+                public @Nullable TaskStage getStage() {
+                    return decorated ? sourceStage : null;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public @Nullable Void execute(TaskExecutionContext context) {
+                    throw new AssertionError("Cancelled task body should not run");
+                }
+
+                /// Fails cleanup when cancelled before body execution.
+                @Override
+                protected void onFinished(@Nullable Throwable failure) throws IOException {
+                    assertInstanceOf(CancellationException.class, failure);
+                    throw cleanupFailure;
+                }
+            };
+            Task<@Nullable Void> root = decorated ? base.withStage(new TaskStage("pre.cancel.outer")) : base;
+            if (decorated) {
+                root.addTaskListener(new TaskListener() {
+                    /// Cancels once the inner source has been prepared so Context.submit() rejects the prepared decorator.
+                    @Override
+                    public void onStageStarted(TaskStage.Scope scope) {
+                        if (scope.stage().equals(sourceStage)) {
+                            root.cancel();
+                        }
+                    }
+                });
+            } else {
+                root.cancel();
+            }
+
+            IOException first = assertThrows(IOException.class, root::run);
+            assertSame(cleanupFailure, first);
+            assertEquals(Task.State.FAILED, root.getState());
+            assertSame(cleanupFailure, root.exceptionNow());
+            assertSame(cleanupFailure, assertThrows(IOException.class, root::run));
+            assertEquals(1, cleanupFailure.getSuppressed().length);
+            assertInstanceOf(CancellationException.class, cleanupFailure.getSuppressed()[0]);
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
     /// Creates a task exposing its context to a test body.
     private static <T extends @Nullable Object> Task<T> task(Body<T> body) {
         return task(null, body);

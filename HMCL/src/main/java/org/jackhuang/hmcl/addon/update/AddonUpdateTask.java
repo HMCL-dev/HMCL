@@ -71,12 +71,14 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
                             .setName(remote.name()));
                     context.checkCancellation();
                     context.call(Schedulers.javafx(), () -> {
+                        context.checkCancellation();
                         local.setOld(true);
                         markedOld.set(true);
                         return null;
                     });
                     Path downloaded = tempFile;
                     context.call(Schedulers.io(), () -> {
+                        context.checkCancellation();
                         Files.move(downloaded, targetFile);
                         moved.set(true);
                         return null;

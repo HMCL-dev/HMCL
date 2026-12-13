@@ -399,6 +399,107 @@ final class TaskSharedWaitTest {
         }
     }
 
+    /// A nested start() keeps the calling task's helping chain active during onExecutionStarted.
+    @Test
+    void nestedStartListenerSharesCallersHelpingChain() throws Exception {
+        ExecutorService executorA = Executors.newSingleThreadExecutor();
+        ExecutorService executorB = Executors.newSingleThreadExecutor();
+        AtomicInteger nestedResult = new AtomicInteger();
+        try {
+            Task<Integer> root = Task.completed(7);
+            root.addTaskListener(new TaskListener() {
+                /// Synchronously submits work onto executorA while executorA waits for executorB.
+                @Override
+                public void onExecutionStarted(Task<?> task) {
+                    try {
+                        nestedResult.set(Task.supplyAsync(executorA, () -> 42).run());
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+            Task<Integer> outer = new Task<>() {
+                /// Runs on executorA and waits for a child on executorB that starts an independent root.
+                @Override
+                protected Executor getExecutor() {
+                    return executorA;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext context) throws Exception {
+                    return context.run(Task.supplyAsync(executorB, () -> {
+                        assertTrue(root.start());
+                        return 1;
+                    }));
+                }
+            };
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(1, outer.run()));
+            assertEquals(42, nestedResult.get());
+            assertEquals(7, root.run());
+        } finally {
+            executorA.shutdownNow();
+            executorB.shutdownNow();
+        }
+    }
+
+    /// A shared waiter on a single-threaded executor helps nested work submitted by stage listeners during prepare().
+    @Test
+    void sharedWaiterHelpsNestedWorkFromStageListeners() throws Exception {
+        ExecutorService single = Executors.newSingleThreadExecutor();
+        CountDownLatch declaredEntered = new CountDownLatch(1);
+        CountDownLatch waiterStarted = new CountDownLatch(1);
+        AtomicInteger declaredResult = new AtomicInteger();
+        AtomicInteger stageResult = new AtomicInteger();
+        try {
+            TaskStage stage = new TaskStage("prepare.stage");
+            Task<Integer> root = Task.completed(9).withStage(stage).withStageHints(stage);
+            root.addTaskListener(new TaskListener() {
+                /// Waits for the shared waiter on single, then runs nested work from onStagesDeclared.
+                @Override
+                public void onStagesDeclared(List<TaskStage.Hint> hints) {
+                    declaredEntered.countDown();
+                    try {
+                        assertTrue(waiterStarted.await(10, TimeUnit.SECONDS));
+                        declaredResult.set(Task.supplyAsync(single, () -> 11).run());
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+
+                /// Runs nested work on single from onStageStarted during prepare().
+                @Override
+                public void onStageStarted(TaskStage.Scope scope) {
+                    try {
+                        stageResult.set(Task.supplyAsync(single, () -> 22).run());
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+            Task<Integer> waiter = Task.supplyAsync(single, () -> {
+                waiterStarted.countDown();
+                return root.run();
+            });
+            CompletableFuture<Integer> starter = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return root.run();
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+            assertTrue(declaredEntered.await(10, TimeUnit.SECONDS));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                assertEquals(9, waiter.run());
+                assertEquals(9, starter.get(10, TimeUnit.SECONDS));
+            });
+            assertEquals(11, declaredResult.get());
+            assertEquals(22, stageResult.get());
+        } finally {
+            single.shutdownNow();
+        }
+    }
+
     /// Bounds the wait for dispatched work so a missed cycle releases the caller and its listener.
     private static Executor boundedDispatch(ExecutorService worker) {
         return command -> {

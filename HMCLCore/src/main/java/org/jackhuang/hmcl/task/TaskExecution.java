@@ -279,10 +279,10 @@ final class TaskExecution {
             work.submit();
         } catch (Throwable failure) {
             if (root.getState() == Task.State.READY) {
-                finishTask(root, null, null, failure);
+                failure = Objects.requireNonNull(finishTask(root, null, null, failure));
                 notifyExecutionFinished(root);
             }
-            throw failure;
+            throw Task.rethrow(failure);
         }
     }
 
@@ -304,19 +304,21 @@ final class TaskExecution {
         }
     }
 
-    /// Delivers the start event before dispatch, exposing a helping anchor so shared waiters
-    /// on constrained executors can service nested work submitted synchronously by listeners.
+    /// Delivers the start event before dispatch, exposing a helping anchor linked to the calling
+    /// thread's active work so both shared waiters and callers' waiters can service nested work.
     private void notifyExecutionStarted(Task<?> root) {
+        TaskListener @Unmodifiable [] listeners = taskListeners;
+        if (listeners.length == 0)
+            return;
         Binding binding = root.binding();
-        @Nullable Executor current = currentExecutor();
-        Work<@Nullable Void> anchor = new Work<>(current != null ? current : NO_EXECUTOR, () -> null, null, false);
         @Nullable Work<?> previous = CURRENT_WORK.get();
+        Work<@Nullable Void> anchor = new Work<>(currentExecutorOrSentinel(), previous);
         anchor.previousOnThread = previous;
         CURRENT_WORK.set(anchor);
         binding.enter();
         binding.setWork(anchor);
         try {
-            notifyListeners(listener -> listener.onExecutionStarted(root));
+            notifyListeners(listeners, listener -> listener.onExecutionStarted(root));
         } finally {
             binding.leave();
             if (binding.work == anchor)
@@ -361,12 +363,11 @@ final class TaskExecution {
             return root.completedOutcome();
         } catch (Throwable failure) {
             if (root.getState() == Task.State.READY) {
-                if (context != null)
-                    context.fail(failure);
-                else
-                    finishTask(root, null, null, failure);
+                failure = context != null
+                        ? context.fail(failure)
+                        : Objects.requireNonNull(finishTask(root, null, null, failure));
             }
-            throw failure;
+            throw Task.rethrow(failure);
         }
     }
 
@@ -416,6 +417,12 @@ final class TaskExecution {
         return Platform.isFxApplicationThread() ? Schedulers.javafx() : null;
     }
 
+    /// Returns the innermost executor on the calling thread, or [#NO_EXECUTOR] outside any executor.
+    private static Executor currentExecutorOrSentinel() {
+        @Nullable Executor current = currentExecutor();
+        return current != null ? current : NO_EXECUTOR;
+    }
+
     /// Tests whether this thread can run work inline, including through a nested direct executor.
     private static boolean isCurrentExecutor(Executor executor) {
         for (@Nullable Work<?> work = CURRENT_WORK.get(); work != null; work = work.previousOnThread) {
@@ -429,12 +436,21 @@ final class TaskExecution {
     private <T extends @Nullable Object> Context<T> prepare(Task<T> task, Executor inheritedExecutor,
                                                              TaskStage.@Nullable Scope scope) {
         Binding binding = task.binding();
+        @Nullable Work<?> previous = CURRENT_WORK.get();
+        @Nullable Work<?> anchor = null;
         binding.enter();
         try {
             @Unmodifiable List<TaskStage.Hint> hints = task.getStageHints();
+            @Nullable TaskStage stage = task.getStage();
+            if ((!hints.isEmpty() || stage != null) && binding.dispatch.work == null && taskListeners.length != 0) {
+                // Expose an isolated anchor for this task's stage listeners without leaking parent siblings.
+                anchor = new Work<>(currentExecutorOrSentinel(), previous);
+                anchor.previousOnThread = previous;
+                CURRENT_WORK.set(anchor);
+                binding.dispatch.setWork(anchor);
+            }
             if (!hints.isEmpty())
                 notifyListeners(listener -> listener.onStagesDeclared(hints));
-            @Nullable TaskStage stage = task.getStage();
             if (stage != null) {
                 TaskStage.Scope declared = new TaskStage.Scope(stage, task, scope);
                 scope = declared;
@@ -451,16 +467,26 @@ final class TaskExecution {
             @Nullable Executor executor = task.getExecutor();
             return new Context<>(task, executor != null ? executor : inheritedExecutor, scope, null);
         } catch (Throwable failure) {
-            finishTask(task, scope, null, failure);
-            throw failure;
+            throw Task.rethrow(Objects.requireNonNull(finishTask(task, scope, null, failure)));
         } finally {
             binding.leave();
+            if (anchor != null) {
+                if (binding.dispatch.work == anchor)
+                    binding.dispatch.setWork(null);
+                if (previous == null)
+                    CURRENT_WORK.remove();
+                else
+                    CURRENT_WORK.set(previous);
+                anchor.previousOnThread = null;
+            }
         }
     }
 
     /// Releases task resources, publishes the outcome, notifies listeners, then closes the task's stage.
-    private <T extends @Nullable Object> void finishTask(Task<T> task, TaskStage.@Nullable Scope scope,
-                                                         @Nullable T result, @Nullable Throwable failure) {
+    ///
+    /// @return the published terminal failure, or `null` on success
+    private <T extends @Nullable Object> @Nullable Throwable finishTask(Task<T> task, TaskStage.@Nullable Scope scope,
+                                                                        @Nullable T result, @Nullable Throwable failure) {
         try {
             task.onFinished(failure);
         } catch (Throwable cleanupFailure) {
@@ -481,6 +507,7 @@ final class TaskExecution {
         notifyListeners(listener -> listener.onTaskFinished(task, scope, finalFailure));
         if (scope != null && scope.task() == task)
             notifyListeners(listener -> listener.onStageFinished(scope, finalFailure));
+        return finalFailure;
     }
 
     /// Retains the first batch failure, giving errors precedence over ordinary exceptions.
@@ -568,8 +595,7 @@ final class TaskExecution {
                 work.submit();
             } catch (Throwable failure) {
                 if (task.getState() == Task.State.READY) {
-                    fail(failure);
-                    work.reject(failure);
+                    work.reject(fail(failure));
                 }
             } finally {
                 binding.leave();
@@ -638,10 +664,11 @@ final class TaskExecution {
         }
 
         /// Closes any prepared sources whose bodies were skipped before reporting this task's failure.
-        private void fail(Throwable cause) {
+        private Throwable fail(Throwable cause) {
+            Throwable effective = cause;
             if (preparedSource != null && preparedSource.task.getState() == Task.State.READY)
-                preparedSource.fail(cause);
-            finishTask(task, stageScope, null, cause);
+                effective = preparedSource.fail(effective);
+            return Objects.requireNonNull(finishTask(task, stageScope, null, effective));
         }
 
         /// {@inheritDoc}
@@ -1016,6 +1043,16 @@ final class TaskExecution {
         /// Creates a submission for the given executor.
         Work(Executor executor, Callable<T> action) {
             this(executor, action, null, true);
+        }
+
+        /// Creates a non-executable helping anchor linked to the calling thread's active work.
+        Work(Executor executor, @Nullable Work<?> parent) {
+            super(() -> null);
+            this.executor = executor;
+            this.canBeHelped = false;
+            this.window = null;
+            this.changed = null;
+            this.parent = parent;
         }
 
         /// Creates a submission and associates it with its batch window, when present.
