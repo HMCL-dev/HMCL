@@ -1236,6 +1236,10 @@ final class TaskSharedWaitTest {
                             assertThrows(IllegalStateException.class,
                                     () -> outerContext.call(executorC, self::run));
                             assertThrows(IllegalStateException.class,
+                                    () -> outerContext.call(Runnable::run, () -> outerContext.call(executorC, self::run)));
+                            assertThrows(IllegalStateException.class,
+                                    () -> outerContext.call(Runnable::run, () -> outerContext.run(Task.supplyAsync(executorC, self::run))));
+                            assertThrows(IllegalStateException.class,
                                     () -> outerContext.run(Task.supplyAsync(executorC, self::run)));
                             assertThrows(IllegalStateException.class,
                                     () -> outerContext.runAll(List.of(Task.supplyAsync(executorC, self::run))));
@@ -1249,6 +1253,55 @@ final class TaskSharedWaitTest {
         } finally {
             executorB.shutdownNow();
             executorC.shutdownNow();
+        }
+    }
+
+    /// A parent blocked on a child or bounded batch on a single-thread executor still services callbacks
+    /// triggered when a third thread reports progress on the parent's TaskProgress.
+    @Test
+    void parentOnSingleThreadHelpsCrossThreadProgressWhileAwaitingChild() {
+        ExecutorService executorA = Executors.newSingleThreadExecutor();
+        ExecutorService executorB = Executors.newSingleThreadExecutor();
+        ExecutorService external = Executors.newSingleThreadExecutor();
+        try {
+            AtomicInteger rendered = new AtomicInteger();
+            Task<Integer> root = new Task<>() {
+                /// Runs on single-threaded executorA and awaits children on executorB.
+                @Override
+                protected Executor getExecutor() {
+                    return executorA;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext context) throws Exception {
+                    TaskProgress parentProgress = context.progress();
+                    int first = context.run(Task.supplyAsync(executorB, () -> {
+                        external.submit(() -> parentProgress.update(0.25)).get(10, TimeUnit.SECONDS);
+                        return 20;
+                    }));
+                    List<Integer> batch = context.runAll(List.of(
+                            Task.supplyAsync(executorB, () -> {
+                                external.submit(() -> parentProgress.update(0.75)).get(10, TimeUnit.SECONDS);
+                                return 10;
+                            }),
+                            Task.supplyAsync(executorB, () -> 12)), 1);
+                    return first + batch.get(0) + batch.get(1);
+                }
+            };
+            root.addTaskListener(new TaskListener() {
+                /// Dispatches a render callback back to executorA from the external progress thread.
+                @Override
+                public void onTaskProgress(Task<?> task, double fraction) {
+                    assertTrue(Task.runAsync(executorA, rendered::incrementAndGet).test());
+                }
+            });
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(42, root.run()));
+            assertEquals(2, rendered.get());
+        } finally {
+            executorA.shutdownNow();
+            executorB.shutdownNow();
+            external.shutdownNow();
         }
     }
 
