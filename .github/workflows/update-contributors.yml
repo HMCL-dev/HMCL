@@ -58,13 +58,22 @@ jobs:
           git push -u origin "$branch"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
-      - name: Create pull request
-        if: steps.update.outputs.changed == 'true' && steps.existing.outputs.head == ''
+      - name: Create or update pull request
+        if: steps.update.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh pr create --repo "${{ github.repository }}" \
-            --base main \
-            --head "${{ steps.push.outputs.branch }}" \
-            --title 'docs: 更新贡献者人数' \
-            --body "由 update-contributors workflow 自动生成；去重后的贡献者门槛为 ${{ steps.update.outputs.threshold }}。"
+          body="由 update-contributors workflow 自动生成。
+          原始条目：${{ steps.update.outputs.raw }}；去重后：${{ steps.update.outputs.dedup }}；门槛：${{ steps.update.outputs.threshold }}。"
+          branch="${{ steps.push.outputs.branch }}"
+          number=$(gh pr list --repo "${{ github.repository }}" --state open --json number,headRefName \
+            --jq ".[] | select(.headRefName == \"$branch\") | .number" | head -n1)
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --repo "${{ github.repository }}" --body "$body"
+          else
+            gh pr create --repo "${{ github.repository }}" \
+              --base main \
+              --head "$branch" \
+              --title 'docs: 更新贡献者人数' \
+              --body "$body"
+          fi

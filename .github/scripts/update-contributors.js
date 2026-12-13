@@ -163,6 +163,8 @@ module.exports = async ({ github, context, core }) => {
     core.info(`Contributors: raw=${entries.length}, deduplicated=${count}, threshold=${threshold}, updated=${changedFiles}`);
     core.setOutput("changed", changedFiles > 0 ? "true" : "false");
     core.setOutput("threshold", threshold);
+    core.setOutput("raw", entries.length);
+    core.setOutput("dedup", count);
 };
 
 module.exports.countContributors = countContributors;
