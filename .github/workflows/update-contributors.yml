@@ -1,0 +1,70 @@
+name: Update Contributors Count
+
+on:
+  schedule:
+    - cron: '0 0 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'HMCL-dev/HMCL'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Find open bot pull request branch
+        id: existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          head=$(gh pr list --repo "${{ github.repository }}" --state open \
+            --json headRefName \
+            --jq '.[] | select(.headRefName | startswith("bot/update-contributors")) | .headRefName' \
+            | head -n1)
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare branch
+        run: |
+          head="${{ steps.existing.outputs.head }}"
+          if [ -n "$head" ]; then
+            git fetch origin "$head"
+            git checkout -B "$head" "origin/$head"
+          else
+            git checkout -b "bot/update-contributors-$(date -u +%Y%m%d%H%M%S)"
+          fi
+
+      - name: Update contributor count
+        id: update
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const script = require('./.github/scripts/update-contributors.js');
+            await script({ github, context, core });
+
+      - name: Commit and push
+        id: push
+        if: steps.update.outputs.changed == 'true'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/README.md docs/README_de.md docs/README_es.md docs/README_ja.md docs/README_lzh.md docs/README_ru.md docs/README_uk.md docs/README_zh_Hans.md docs/README_zh_Hant.md
+          git commit -m 'docs: 更新贡献者人数'
+          branch=$(git rev-parse --abbrev-ref HEAD)
+          git push -u origin "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Create pull request
+        if: steps.update.outputs.changed == 'true' && steps.existing.outputs.head == ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr create --repo "${{ github.repository }}" \
+            --base main \
+            --head "${{ steps.push.outputs.branch }}" \
+            --title 'docs: 更新贡献者人数' \
+            --body "由 update-contributors workflow 自动生成；去重后的贡献者门槛为 ${{ steps.update.outputs.threshold }}。"
