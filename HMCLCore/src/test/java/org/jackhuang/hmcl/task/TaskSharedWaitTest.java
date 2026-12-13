@@ -760,6 +760,303 @@ final class TaskSharedWaitTest {
         }
     }
 
+    /// An observer waiting on an inner root can help work submitted through an enclosing outer context.
+    @Test
+    void innerObserverHelpsCrossTreeOuterContextWork() throws Exception {
+        ExecutorService executorA = Executors.newSingleThreadExecutor();
+        ExecutorService executorB = Executors.newSingleThreadExecutor();
+        CountDownLatch rootEntered = new CountDownLatch(1);
+        CountDownLatch observerWaiting = new CountDownLatch(1);
+        try {
+            CompletableFuture<Task<Integer>> innerRef = new CompletableFuture<>();
+            Task<Integer> outer = new Task<>() {
+                /// Runs on executorB and starts an independent root whose body dispatches to A via outerContext.
+                @Override
+                protected Executor getExecutor() {
+                    return executorB;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext outerContext) throws Exception {
+                    Task<Integer> root = new Task<>() {
+                        /// Runs inline on executorB.
+                        @Override
+                        protected Executor getExecutor() {
+                            return executorB;
+                        }
+
+                        /// {@inheritDoc}
+                        @Override
+                        public Integer execute(TaskExecutionContext context) throws Exception {
+                            rootEntered.countDown();
+                            assertTrue(observerWaiting.await(10, TimeUnit.SECONDS));
+                            int a = outerContext.run(Task.supplyAsync(executorA, () -> 10));
+                            int b = outerContext.call(executorA, () -> 20);
+                            List<Integer> c = outerContext.runAll(List.of(Task.supplyAsync(executorA, () -> 12)));
+                            return a + b + c.get(0);
+                        }
+                    };
+                    innerRef.complete(root);
+                    return root.run();
+                }
+            };
+            CompletableFuture<Integer> outerFuture = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return outer.run();
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+            Task<Integer> root = innerRef.get(10, TimeUnit.SECONDS);
+            assertTrue(rootEntered.await(10, TimeUnit.SECONDS));
+            Task<Integer> observer = Task.supplyAsync(executorA, () -> {
+                observerWaiting.countDown();
+                return root.run();
+            });
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                assertEquals(42, observer.run());
+                assertEquals(42, outerFuture.get(10, TimeUnit.SECONDS));
+            });
+        } finally {
+            executorA.shutdownNow();
+            executorB.shutdownNow();
+        }
+    }
+
+    /// Shared waiters on a constrained executor can help nested work invoked from root preparation overrides
+    /// and from a decorated source's completion listener.
+    @Test
+    void sharedWaiterHelpsPrepareOverridesAndDecoratedSourceFinishedListener() throws Exception {
+        ExecutorService single = Executors.newSingleThreadExecutor();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch observerStarted = new CountDownLatch(1);
+        AtomicInteger callbackCount = new AtomicInteger();
+        try {
+            Task<Integer> root = new Task<>() {
+                /// Runs nested work on single before any listener or executor lookup occurs.
+                @Override
+                public @Nullable TaskStage getStage() {
+                    entered.countDown();
+                    try {
+                        assertTrue(observerStarted.await(10, TimeUnit.SECONDS));
+                        callbackCount.addAndGet(Task.supplyAsync(single, () -> 1).run());
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                    return null;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext context) {
+                    return 7;
+                }
+            };
+            Task<Integer> observer = Task.supplyAsync(single, () -> {
+                observerStarted.countDown();
+                return root.run();
+            });
+            CompletableFuture<Integer> starter = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return root.run();
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                assertEquals(7, observer.run());
+                assertEquals(7, starter.get(10, TimeUnit.SECONDS));
+            });
+            assertEquals(1, callbackCount.get());
+
+            CountDownLatch sourceFinished = new CountDownLatch(1);
+            CountDownLatch decoratorObserver = new CountDownLatch(1);
+            AtomicInteger sourceFinishedResult = new AtomicInteger();
+            TaskStage sourceStage = new TaskStage("decorated.source");
+            Task<Integer> source = new Task<>() {
+                /// Declares a stage so cancellation happens after source preparation and before submit().
+                @Override
+                public TaskStage getStage() {
+                    return sourceStage;
+                }
+
+                /// Targets another executor so cancellation occurs in Context.submit().
+                @Override
+                protected Executor getExecutor() {
+                    return Schedulers.io();
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext context) {
+                    throw new AssertionError("Should be cancelled before execute");
+                }
+            };
+            Task<Integer> decorated = source.withCounter();
+            decorated.addTaskListener(new TaskListener() {
+                /// Cancels after source preparation and runs nested work on single in source's onTaskFinished.
+                @Override
+                public void onStageStarted(TaskStage.Scope scope) {
+                    if (scope.stage().equals(sourceStage)) {
+                        decorated.cancel();
+                    }
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                    if (task == source) {
+                        sourceFinished.countDown();
+                        try {
+                            assertTrue(decoratorObserver.await(10, TimeUnit.SECONDS));
+                            sourceFinishedResult.set(Task.supplyAsync(single, () -> 99).run());
+                        } catch (Exception e) {
+                            throw new AssertionError(e);
+                        }
+                    }
+                }
+            });
+            Task<Throwable> observer2 = Task.supplyAsync(single, () -> {
+                decoratorObserver.countDown();
+                return assertThrows(CancellationException.class, decorated::run);
+            });
+            CompletableFuture<Throwable> starter2 = CompletableFuture.supplyAsync(
+                    () -> assertThrows(CancellationException.class, decorated::run));
+            assertTrue(sourceFinished.await(10, TimeUnit.SECONDS));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                assertInstanceOf(CancellationException.class, observer2.run());
+                assertInstanceOf(CancellationException.class, starter2.get(10, TimeUnit.SECONDS));
+            });
+            assertEquals(99, sourceFinishedResult.get());
+        } finally {
+            single.shutdownNow();
+        }
+    }
+
+    /// A new shared wait created during a helped submission's finish listener wakes waiters on the helper's ancestors.
+    @Test
+    void helpedCallbackSharedWaitWakesOuterWaiter() throws Exception {
+        ExecutorService executorA = Executors.newSingleThreadExecutor();
+        ExecutorService executorB = Executors.newSingleThreadExecutor();
+        ExecutorService executorC = Executors.newSingleThreadExecutor();
+        AtomicInteger nestedResult = new AtomicInteger();
+        try {
+            Task<Integer> parent = new Task<>() {
+                /// Runs on executorA and waits for executorB.
+                @Override
+                protected Executor getExecutor() {
+                    return executorA;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext parentContext) throws Exception {
+                    return parentContext.run(new Task<Integer>() {
+                        /// Starts a root targeting B, then waits for C which observes that root so B helps run it.
+                        @Override
+                        protected Executor getExecutor() {
+                            return executorB;
+                        }
+
+                        /// {@inheritDoc}
+                        @Override
+                        public Integer execute(TaskExecutionContext outerContext) throws Exception {
+                            Task<Integer> root = Task.supplyAsync(executorB, () -> 7);
+                            root.addTaskListener(new TaskListener() {
+                                /// Registers a fresh shared wait for A-bound work after root has finished.
+                                @Override
+                                public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                                    Task<Integer> nested = Task.supplyAsync(executorA, () -> 42);
+                                    nested.start();
+                                    try {
+                                        nestedResult.set(nested.run());
+                                    } catch (Exception e) {
+                                        throw new AssertionError(e);
+                                    }
+                                }
+                            });
+                            root.start();
+                            return outerContext.run(Task.supplyAsync(executorC, root::run));
+                        }
+                    });
+                }
+            };
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(7, parent.run()));
+            assertEquals(42, nestedResult.get());
+        } finally {
+            executorA.shutdownNow();
+            executorB.shutdownNow();
+            executorC.shutdownNow();
+        }
+    }
+
+    /// Wait cycle detection catches both cross-tree outer-context dispatch and cross-thread progress callbacks.
+    @Test
+    void detectsCyclesAcrossOuterContextAndCrossThreadProgress() throws Exception {
+        ExecutorService executorB = Executors.newSingleThreadExecutor();
+        ExecutorService executorC = Executors.newSingleThreadExecutor();
+        try {
+            Task<@Nullable Void> crossTree = new Task<>() {
+                /// Runs on executorB and dispatches to executorC via outerContext from inside an inner root.
+                @Override
+                protected Executor getExecutor() {
+                    return executorB;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public @Nullable Void execute(TaskExecutionContext outerContext) throws Exception {
+                    Task<@Nullable Void> root = new Task<>() {
+                        /// Runs inline on executorB.
+                        @Override
+                        protected Executor getExecutor() {
+                            return executorB;
+                        }
+
+                        /// {@inheritDoc}
+                        @Override
+                        public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                            Task<@Nullable Void> self = this;
+                            assertThrows(IllegalStateException.class,
+                                    () -> outerContext.call(executorC, self::run));
+                            assertThrows(IllegalStateException.class,
+                                    () -> outerContext.run(Task.supplyAsync(executorC, self::run)));
+                            return null;
+                        }
+                    };
+                    return root.run();
+                }
+            };
+            assertTimeoutPreemptively(Duration.ofSeconds(10), crossTree::run);
+
+            Task<@Nullable Void> progressCycle = new Task<>() {
+                /// Reports progress from another worker while waiting for that worker to return.
+                @Override
+                public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                    TaskProgress progress = context.progress();
+                    executorC.submit(() -> progress.update(0.5)).get(10, TimeUnit.SECONDS);
+                    return null;
+                }
+            };
+            AtomicBoolean rejected = new AtomicBoolean();
+            progressCycle.addTaskListener(new TaskListener() {
+                /// Re-entering the reporting task from another worker must be rejected immediately.
+                @Override
+                public void onTaskProgress(Task<?> task, double fraction) {
+                    assertThrows(IllegalStateException.class, task::run);
+                    rejected.set(true);
+                }
+            });
+            assertTimeoutPreemptively(Duration.ofSeconds(10), progressCycle::run);
+            assertTrue(rejected.get());
+        } finally {
+            executorB.shutdownNow();
+            executorC.shutdownNow();
+        }
+    }
+
     /// Bounds the wait for dispatched work so a missed cycle releases the caller and its listener.
     private static Executor boundedDispatch(ExecutorService worker) {
         return command -> {

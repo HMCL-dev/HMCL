@@ -1870,6 +1870,85 @@ final class TaskExecutionContextTest {
         }
     }
 
+    /// VirtualMachineError propagates out of tryRun and tryRunAll instead of being swallowed.
+    @Test
+    void tryRunPropagatesVirtualMachineError() {
+        OutOfMemoryError oom = new OutOfMemoryError("synthetic");
+        assertSame(oom, assertThrows(OutOfMemoryError.class,
+                () -> task(context -> context.tryRun(Task.failed(oom))).run()));
+        assertSame(oom, assertThrows(OutOfMemoryError.class,
+                () -> task(context -> context.tryRunAll(List.of(Task.failed(oom)))).run()));
+    }
+
+    /// A failing TaskName formatter does not break tryRun or tryRunAll failure tolerance.
+    @Test
+    void tryRunToleratesFailingTaskNameFormatting() throws Exception {
+        Task<?> child1 = Task.failed(new IOException("boom")).setName(() -> {
+            throw new IllegalStateException("broken name");
+        });
+        Task<?> child2 = Task.failed(new IOException("boom")).setName(() -> {
+            throw new IllegalStateException("broken name");
+        });
+        assertFalse(task(context -> context.tryRun(child1)).run());
+        assertFalse(task(context -> context.tryRunAll(List.of(child2))).run());
+    }
+
+    /// Interrupts set during an inline child's completion callbacks do not leak to its parent.
+    @Test
+    void isolatesChildInterruptStatusFromCompletionCallbacks() throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Task<@Nullable Void> child = new Task<>() {
+                /// {@inheritDoc}
+                @Override
+                public @Nullable Void execute(TaskExecutionContext context) {
+                    return null;
+                }
+
+                /// Sets the thread interrupt flag during cleanup.
+                @Override
+                protected void onFinished(@Nullable Throwable failure) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            Task<Integer> sibling = Task.completed(42);
+            Task<Integer> root = task(worker, context -> {
+                context.run(child);
+                assertFalse(Thread.currentThread().isInterrupted());
+                return context.run(sibling);
+            });
+            root.addTaskListener(new TaskListener() {
+                /// Also sets interrupt during task completion notification.
+                @Override
+                public void onTaskFinished(Task<?> finishedTask, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                    if (finishedTask == child)
+                        Thread.currentThread().interrupt();
+                }
+            });
+            assertEquals(42, root.run());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    /// Deep pure decorator chains execute and cancel iteratively without overflowing the stack.
+    @Test
+    void deepDecoratorChainCompletesWithoutStackOverflow() throws Exception {
+        Task<Integer> chain = Task.completed(42);
+        for (int i = 0; i < 6000; i++) {
+            chain = chain.withCounter();
+        }
+        assertEquals(42, chain.run());
+
+        Task<Integer> cancelled = Task.completed(1);
+        for (int i = 0; i < 6000; i++) {
+            cancelled = cancelled.withCounter();
+        }
+        cancelled.cancel();
+        assertThrows(CancellationException.class, cancelled::run);
+        assertEquals(Task.State.CANCELLED, cancelled.getState());
+    }
+
     /// Creates a task exposing its context to a test body.
     private static <T extends @Nullable Object> Task<T> task(Body<T> body) {
         return task(null, body);

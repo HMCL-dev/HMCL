@@ -80,7 +80,6 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         }
         try {
             context.run(updateTask);
-            context.checkCancellation();
             // Keep backup game version for further repair.
             return null;
         } catch (Throwable failure) {
@@ -121,6 +120,10 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
     /// Removes the unused backup or restores it to the original instance root, isolating thread interruption.
     private void rollback() throws IOException {
         rolledBack = true;
+        if (updateTask.getState() == State.SUCCEEDED) {
+            // The update already published successfully; retain the backup instead of reverting it.
+            return;
+        }
         boolean modified = updateTask instanceof TrackedUpdate tracked
                 ? tracked.hasModifiedInstance()
                 : updateTask.getState() != State.NEW;

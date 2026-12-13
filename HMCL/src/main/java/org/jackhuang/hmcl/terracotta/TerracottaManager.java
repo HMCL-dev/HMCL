@@ -155,30 +155,38 @@ public final class TerracottaManager {
         }
 
         TerracottaState.Preparing preparing = new TerracottaState.Preparing(true);
+        if (!compareAndSet(state, preparing)) {
+            return null;
+        }
 
-        Task.composeAsync(() -> getProvider().download(preparing))
-                .thenComposeOptionalAsync(pkg -> {
-                    if (!preparing.requestInstallFence()) {
-                        return null;
-                    }
-
-                    return getProvider().install(pkg).thenRunAsync(() -> {
-                        TerracottaState.Launching launching = new TerracottaState.Launching();
-                        if (compareAndSet(preparing, launching)) {
-                            launch(launching, true);
+        try {
+            Task.composeAsync(() -> getProvider().download(preparing))
+                    .thenComposeOptionalAsync(pkg -> {
+                        if (!preparing.requestInstallFence()) {
+                            return null;
                         }
-                    });
-                }).whenComplete((ignored, exception) -> {
-                    if (exception == null || exception instanceof CancellationException)
-                        return;
-                    if (exception instanceof DownloadException) {
-                        compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.NETWORK));
-                    } else {
-                        compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
-                    }
-                }).addTaskListener(preparing.downloadListener()).start();
 
-        return compareAndSet(state, preparing) ? preparing : null;
+                        return getProvider().install(pkg).thenRunAsync(() -> {
+                            TerracottaState.Launching launching = new TerracottaState.Launching();
+                            if (compareAndSet(preparing, launching)) {
+                                launch(launching, true);
+                            }
+                        });
+                    }).whenComplete((ignored, exception) -> {
+                        if (exception == null || exception instanceof CancellationException)
+                            return;
+                        if (exception instanceof DownloadException) {
+                            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.NETWORK));
+                        } else {
+                            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
+                        }
+                    }).addTaskListener(preparing.downloadListener()).start();
+        } catch (Throwable failure) {
+            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
+            throw failure;
+        }
+
+        return preparing;
     }
 
     /// Installs a local bundle and returns the preparation state if this starts a new preparation.
@@ -195,23 +203,31 @@ public final class TerracottaManager {
             preparing = previousPreparing;
         } else if (state instanceof TerracottaState.Uninitialized || state instanceof TerracottaState.Fatal && ((TerracottaState.Fatal) state).isRecoverable()) {
             preparing = new TerracottaState.Preparing(false);
+            if (!compareAndSet(state, preparing)) {
+                return null;
+            }
         } else {
             return null;
         }
 
-        Task.composeAsync(() -> getProvider().install(bundle))
-                .thenRunAsync(() -> {
-                    TerracottaState.Launching launching = new TerracottaState.Launching();
-                    if (compareAndSet(preparing, launching)) {
-                        launch(launching, true);
-                    }
-                })
-                .whenComplete((ignored, exception) -> {
-                    if (exception != null)
-                        compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
-                }).start();
+        try {
+            Task.composeAsync(() -> getProvider().install(bundle))
+                    .thenRunAsync(() -> {
+                        TerracottaState.Launching launching = new TerracottaState.Launching();
+                        if (compareAndSet(preparing, launching)) {
+                            launch(launching, true);
+                        }
+                    })
+                    .whenComplete((ignored, exception) -> {
+                        if (exception != null)
+                            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
+                    }).start();
+        } catch (Throwable failure) {
+            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
+            throw failure;
+        }
 
-        return state != preparing && compareAndSet(state, preparing) ? preparing : null;
+        return state != preparing ? preparing : null;
     }
 
     @FXThread

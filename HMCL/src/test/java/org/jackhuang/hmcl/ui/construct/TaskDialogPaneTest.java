@@ -184,6 +184,38 @@ final class TaskDialogPaneTest {
         });
     }
 
+    /// Completing the caller-visible future early does not close the dialog before the real task finishes.
+    @Test
+    void externalFutureCompletionDoesNotCloseDialogEarly() throws Exception {
+        CompletableFuture<Integer> release = new CompletableFuture<>();
+        AtomicInteger closes = new AtomicInteger();
+        TaskDialogPane pane = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(null);
+            dialog.addEventHandler(DialogCloseEvent.CLOSE, event -> closes.incrementAndGet());
+            dialog.setTask(Task.fromCompletableFuture(release));
+            CompletableFuture<Boolean> submitted = dialog.startTask();
+            assertTrue(submitted.complete(true));
+            return dialog;
+        });
+        try {
+            assertEquals(0, onFxThread(closes::get).intValue());
+            assertTrue(onFxThread(() -> TaskManager.getInstance().getTasks().contains(pane)));
+        } finally {
+            release.complete(0);
+        }
+        onFxThread(() -> {
+            assertNotNull(pane);
+            return true;
+        });
+        // Wait until the real execution finishes and drains its JavaFX completion callback.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (onFxThread(closes::get) == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(1, onFxThread(closes::get).intValue());
+        assertFalse(onFxThread(() -> TaskManager.getInstance().getTasks().contains(pane)));
+    }
+
     /// Activates the visible task-list button with the supplied accessibility label.
     private static void pressTaskAction(String label) {
         TaskListPage page = new TaskListPage();

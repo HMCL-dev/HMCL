@@ -54,6 +54,8 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
     private @Nullable Runnable onBackground;
     /// Whether the current task has started and has not yet reported completion.
     private boolean running;
+    /// Whether the current attachment has already processed terminal completion.
+    private boolean finished;
     /// Whether this task has been submitted and is waiting for an execution slot.
     private final ReadOnlyBooleanWrapper queued = new ReadOnlyBooleanWrapper(this, "queued");
     /// The current submission's completion future, retained to prevent duplicate starts.
@@ -208,14 +210,18 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
         lblProgress.setText("");
         pendingAction.set(null);
         running = false;
+        finished = false;
         runningInBackground.set(false);
         updateButtons();
 
         taskListPane.setTask(task);
     }
 
-    /// Clears active and queued state, preserving any pending action after a successful run.
+    /// Clears active and queued state once per attachment, preserving any pending action after a successful run.
     private void finish(boolean success) {
+        if (finished)
+            return;
+        finished = true;
         if (queued.get()) {
             queued.set(false);
             lblProgress.setText("");
@@ -275,24 +281,19 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
                     closeDialog();
             }
         };
+        Consumer<Boolean> onCompleted = success -> {
+            if (listener == attachment)
+                finish(success);
+        };
         CompletableFuture<Boolean> submitted;
         try {
-            submitted = TaskManager.getInstance().submit(submittedTask, parentTask, reject);
+            submitted = TaskManager.getInstance().submit(submittedTask, parentTask, reject, onCompleted);
         } catch (IllegalArgumentException failure) {
             reject.run();
             throw failure;
         }
-        if (listener == attachment) {
+        if (listener == attachment)
             submission = submitted;
-            submitted.whenComplete((success, failure) -> {
-                if (failure == null) {
-                    runInFX(() -> {
-                        if (listener == attachment && (running || queued.get()))
-                            finish(Boolean.TRUE.equals(success));
-                    });
-                }
-            });
-        }
         return submitted;
     }
 

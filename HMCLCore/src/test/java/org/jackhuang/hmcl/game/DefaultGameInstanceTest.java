@@ -28,6 +28,7 @@ import org.jackhuang.hmcl.task.DownloadException;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskListener;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -905,6 +906,63 @@ public final class DefaultGameInstanceTest {
         assertFalse(updateTask.test());
         assertTrue(updateTask.isCancelled());
         assertEquals("before", Files.readString(marker));
+    }
+
+    /// Cancelling ModpackUpdateTask after its inner update succeeds does not roll back over a replacement instance.
+    @Test
+    public void testModpackUpdateDoesNotRollbackAfterInnerSuccess(@TempDir Path tempDirectory)
+            throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID instanceId = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(instanceId));
+        DefaultGameInstance original = repository.getInstance(instanceId);
+        Path marker = original.getInstanceRoot().resolve("marker.txt");
+        Files.writeString(marker, "before");
+
+        /// Completes successfully after updating the instance.
+        final class SucceedingUpdateTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
+            /// Whether the target instance has been modified.
+            private volatile boolean modified;
+
+            /// {@inheritDoc}
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                modified = true;
+                Files.writeString(marker, "updated");
+                return null;
+            }
+
+            /// {@inheritDoc}
+            @Override
+            public boolean hasModifiedInstance() {
+                return modified;
+            }
+        }
+
+        SucceedingUpdateTask inner = new SucceedingUpdateTask();
+        ModpackUpdateTask updateTask = new ModpackUpdateTask(original, inner);
+        Path newOnly = original.getInstanceRoot().resolve("new-only.txt");
+        updateTask.addTaskListener(new TaskListener() {
+            /// Simulates replacing the instance with the same ID and cancelling the outer update after inner success.
+            @Override
+            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                if (task == inner && failure == null) {
+                    try {
+                        assertTrue(repository.removeInstanceFromDisk(instanceId));
+                        repository.save(new GameInstanceManifest(instanceId));
+                        Files.writeString(newOnly, "keep");
+                    } catch (IOException e) {
+                        throw new AssertionError(e);
+                    }
+                    updateTask.cancel();
+                }
+            }
+        });
+
+        assertFalse(updateTask.test());
+        assertTrue(updateTask.isCancelled());
+        assertEquals("keep", Files.readString(newOnly));
+        assertFalse(Files.exists(marker));
     }
 
     /// A MultiMC task declared as a new installation rejects an existing id without deleting it.

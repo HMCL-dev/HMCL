@@ -202,12 +202,19 @@ public interface TaskExecutionContext {
         return childExecutionSucceeded(children, null);
     }
 
-    /// Reports a child or batch failure and propagates cancellation before the caller continues.
+    /// Reports a child or batch failure and propagates cancellation or JVM errors before the caller continues.
     private boolean childExecutionSucceeded(Object children, @Nullable Throwable failure) {
         if (failure != null) {
+            if (failure instanceof VirtualMachineError error)
+                throw error;
             if (failure instanceof CancellationException cancelled && isCancelled())
                 throw cancelled;
-            LOG.warning("Child task failed: " + children, failure);
+            try {
+                LOG.warning("Child task failed: " + children, failure);
+            } catch (Throwable logFailure) {
+                LOG.warning("Child task failed", failure);
+                LOG.warning("Failed to format failed child task", logFailure);
+            }
         }
         if (isCancelled())
             throw new CancellationException("Cancelled while waiting for child tasks");

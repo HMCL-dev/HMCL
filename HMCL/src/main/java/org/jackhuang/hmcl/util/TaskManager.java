@@ -20,6 +20,7 @@ import org.jetbrains.annotations.UnmodifiableView;
 import java.util.ArrayDeque;
 import java.util.IdentityHashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /// Serializes independent task executions and tracks their dialogs and pending completion actions.
 ///
@@ -115,10 +116,20 @@ public final class TaskManager {
     /// Submits the task and invokes `onStartRejected` on the JavaFX thread if the start is rejected.
     /// Changes made by callers to the returned future do not trigger the callback.
     public CompletableFuture<Boolean> submit(Task<?> task, @Nullable Task<?> parent, @Nullable Runnable onStartRejected) {
+        return submit(task, parent, onStartRejected, null);
+    }
+
+    /// Submits the task and reports actual startup rejection or execution completion on the JavaFX thread.
+    /// Changes made by callers to the returned future do not trigger either callback.
+    public CompletableFuture<Boolean> submit(
+            Task<?> task,
+            @Nullable Task<?> parent,
+            @Nullable Runnable onStartRejected,
+            @Nullable Consumer<Boolean> onCompleted) {
         FXUtils.checkFxUserThread();
         @Nullable Execution existing = executions.get(task);
         if (existing != null)
-            return existing.observe(onStartRejected);
+            return existing.observe(onStartRejected, onCompleted);
 
         Group group;
         if (parent == null) {
@@ -137,7 +148,7 @@ public final class TaskManager {
         } else {
             start(execution);
         }
-        return execution.observe(onStartRejected);
+        return execution.observe(onStartRejected, onCompleted);
     }
 
     /// Starts the oldest independent execution when no group owns the slot.
@@ -199,12 +210,16 @@ public final class TaskManager {
             this.group = group;
         }
 
-        /// Observes actual startup failures independently of changes to the caller's future.
-        private CompletableFuture<Boolean> observe(@Nullable Runnable onStartRejected) {
-            if (onStartRejected != null) {
+        /// Observes actual startup failures and completions independently of changes to the caller's future.
+        private CompletableFuture<Boolean> observe(@Nullable Runnable onStartRejected, @Nullable Consumer<Boolean> onCompleted) {
+            if (onStartRejected != null || onCompleted != null) {
                 completion.whenComplete((success, failure) -> {
-                    if (failure != null)
-                        onStartRejected.run();
+                    if (failure != null) {
+                        if (onStartRejected != null)
+                            onStartRejected.run();
+                    } else if (onCompleted != null) {
+                        onCompleted.accept(Boolean.TRUE.equals(success));
+                    }
                 });
             }
             return clientCompletion;

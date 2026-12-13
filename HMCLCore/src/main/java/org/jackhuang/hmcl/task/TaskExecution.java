@@ -150,6 +150,9 @@ final class TaskExecution {
         /// Parent in the execution tree, including decorators executed inline.
         private final @Nullable Binding parent;
 
+        /// Extra active callers from another tree when dispatched through an outer execution context.
+        private final Binding @Unmodifiable @Nullable [] extraCallers;
+
         /// Binding that owns the dispatch. A decorator and its reserved sources are dispatched together.
         private final Binding dispatch;
 
@@ -160,6 +163,7 @@ final class TaskExecution {
         private Binding(@Nullable TaskExecution execution) {
             this.execution = execution;
             this.parent = null;
+            this.extraCallers = null;
             this.dispatch = this;
         }
 
@@ -167,6 +171,10 @@ final class TaskExecution {
         Binding(Binding parent, boolean decoratorSource) {
             this.execution = parent.owner();
             this.parent = parent;
+            @Nullable ArrayDeque<Binding> active = ACTIVE_TASKS.get();
+            @Nullable Binding top = active == null ? null : active.peek();
+            this.extraCallers = top != null && top.execution != this.execution
+                    ? active.toArray(Binding[]::new) : null;
             this.dispatch = decoratorSource ? parent.dispatch : this;
         }
 
@@ -230,6 +238,8 @@ final class TaskExecution {
                     throw new IllegalStateException("Cannot wait for the current task, an ancestor, or its inline source");
                 if (!seen.add(b))
                     continue;
+                if (b.extraCallers != null)
+                    Collections.addAll(pending, b.extraCallers);
                 if (b.parent != null) {
                     pending.push(b.parent);
                 } else {
@@ -459,23 +469,110 @@ final class TaskExecution {
         return executor == Schedulers.javafx() && Platform.isFxApplicationThread();
     }
 
+    /// Temporary state held for one layer while iteratively preparing a decorator chain.
+    private static final class PreparedFrame<T extends @Nullable Object> {
+        /// The task prepared at this layer.
+        private final Task<T> task;
+        /// The task's execution binding.
+        private final Binding binding;
+        /// The calling thread's previous work before this frame installed an anchor.
+        private final @Nullable Work<?> previousWork;
+        /// Effective stage scope for this task.
+        private TaskStage.@Nullable Scope scope;
+        /// Isolated helping anchor installed by this frame, if any.
+        private @Nullable Work<?> anchor;
+
+        /// Records a frame entered during preparation.
+        private PreparedFrame(Task<T> task, Binding binding, @Nullable Work<?> previousWork,
+                              TaskStage.@Nullable Scope scope) {
+            this.task = task;
+            this.binding = binding;
+            this.previousWork = previousWork;
+            this.scope = scope;
+        }
+    }
+
     /// Opens stages from the outermost decorator inward and resolves the source executor once.
     private <T extends @Nullable Object> Context<T> prepare(Task<T> task, Executor inheritedExecutor,
                                                              TaskStage.@Nullable Scope scope) {
+        if (!(task instanceof Task.Decorator<T>))
+            return prepareLeaf(task, inheritedExecutor, scope);
+        var frames = new ArrayList<PreparedFrame<T>>();
+        Task<T> current = task;
+        TaskStage.@Nullable Scope currentScope = scope;
+        @Nullable Executor resolvedExecutor = null;
+        try {
+            while (true) {
+                Binding binding = current.binding();
+                @Nullable Work<?> previous = CURRENT_WORK.get();
+                PreparedFrame<T> frame = new PreparedFrame<>(current, binding, previous, currentScope);
+                frames.add(frame);
+                binding.enter();
+                if (binding.dispatch.isRoot() && binding.dispatch.work == null)
+                    frame.anchor = installAnchor(binding.dispatch, previous);
+                @Unmodifiable List<TaskStage.Hint> hints = current.getStageHints();
+                @Nullable TaskStage stage = current.getStage();
+                if ((!hints.isEmpty() || stage != null) && binding.dispatch.work == null && taskListeners.length != 0)
+                    frame.anchor = installAnchor(binding.dispatch, previous);
+                if (!hints.isEmpty())
+                    notifyListeners(listener -> listener.onStagesDeclared(hints));
+                if (stage != null) {
+                    TaskStage.Scope declared = new TaskStage.Scope(stage, current, currentScope);
+                    currentScope = declared;
+                    frame.scope = declared;
+                    notifyListeners(listener -> listener.onStageStarted(declared));
+                }
+                if (current instanceof Task.Decorator<T> decorator) {
+                    if (isCancelledOrInterrupted())
+                        throw new CancellationException("Cancelled by user");
+                    if (!decorator.source.tryMarkReadyAsChild(binding, true)) {
+                        resolvedExecutor = inheritedExecutor;
+                        break;
+                    }
+                    current = decorator.source;
+                } else {
+                    @Nullable Executor executor = current.getExecutor();
+                    resolvedExecutor = executor != null ? executor : inheritedExecutor;
+                    break;
+                }
+            }
+            @Nullable Context<T> prepared = null;
+            for (int i = frames.size() - 1; i >= 0; i--) {
+                PreparedFrame<T> frame = frames.get(i);
+                prepared = new Context<>(frame.task, resolvedExecutor, frame.scope, prepared);
+            }
+            return Objects.requireNonNull(prepared);
+        } catch (Throwable failure) {
+            Throwable effective = failure;
+            for (int i = frames.size() - 1; i >= 0; i--) {
+                PreparedFrame<T> frame = frames.get(i);
+                effective = Objects.requireNonNull(finishTask(frame.task, frame.scope, null, effective));
+            }
+            throw Task.rethrow(effective);
+        } finally {
+            for (int i = frames.size() - 1; i >= 0; i--) {
+                PreparedFrame<T> frame = frames.get(i);
+                frame.binding.leave();
+                if (frame.anchor != null)
+                    uninstallAnchor(frame.binding.dispatch, frame.anchor, frame.previousWork);
+            }
+        }
+    }
+
+    /// Prepares a single non-decorator task without allocating a frame list.
+    private <T extends @Nullable Object> Context<T> prepareLeaf(Task<T> task, Executor inheritedExecutor,
+                                                                 TaskStage.@Nullable Scope scope) {
         Binding binding = task.binding();
         @Nullable Work<?> previous = CURRENT_WORK.get();
         @Nullable Work<?> anchor = null;
         binding.enter();
         try {
+            if (binding.dispatch.isRoot() && binding.dispatch.work == null)
+                anchor = installAnchor(binding.dispatch, previous);
             @Unmodifiable List<TaskStage.Hint> hints = task.getStageHints();
             @Nullable TaskStage stage = task.getStage();
-            if ((!hints.isEmpty() || stage != null) && binding.dispatch.work == null && taskListeners.length != 0) {
-                // Expose an isolated anchor for this task's stage listeners without leaking parent siblings.
-                anchor = new Work<>(currentExecutorOrSentinel(), previous);
-                anchor.previousOnThread = previous;
-                CURRENT_WORK.set(anchor);
-                binding.dispatch.setWork(anchor);
-            }
+            if ((!hints.isEmpty() || stage != null) && binding.dispatch.work == null && taskListeners.length != 0)
+                anchor = installAnchor(binding.dispatch, previous);
             if (!hints.isEmpty())
                 notifyListeners(listener -> listener.onStagesDeclared(hints));
             if (stage != null) {
@@ -483,30 +580,35 @@ final class TaskExecution {
                 scope = declared;
                 notifyListeners(listener -> listener.onStageStarted(declared));
             }
-            if (task instanceof Task.Decorator<T> decorator) {
-                if (isCancelledOrInterrupted())
-                    throw new CancellationException("Cancelled by user");
-                if (!decorator.source.tryMarkReadyAsChild(binding, true))
-                    return new Context<>(task, inheritedExecutor, scope, null);
-                Context<T> source = prepare(decorator.source, inheritedExecutor, scope);
-                return new Context<>(task, source.executor, scope, source);
-            }
             @Nullable Executor executor = task.getExecutor();
             return new Context<>(task, executor != null ? executor : inheritedExecutor, scope, null);
         } catch (Throwable failure) {
             throw Task.rethrow(Objects.requireNonNull(finishTask(task, scope, null, failure)));
         } finally {
             binding.leave();
-            if (anchor != null) {
-                if (binding.dispatch.work == anchor)
-                    binding.dispatch.setWork(null);
-                if (previous == null)
-                    CURRENT_WORK.remove();
-                else
-                    CURRENT_WORK.set(previous);
-                anchor.previousOnThread = null;
-            }
+            if (anchor != null)
+                uninstallAnchor(binding.dispatch, anchor, previous);
         }
+    }
+
+    /// Installs an isolated helping anchor linked to the calling thread's previous work.
+    private Work<@Nullable Void> installAnchor(Binding dispatch, @Nullable Work<?> previous) {
+        Work<@Nullable Void> anchor = new Work<>(currentExecutorOrSentinel(), previous);
+        anchor.previousOnThread = previous;
+        CURRENT_WORK.set(anchor);
+        dispatch.setWork(anchor);
+        return anchor;
+    }
+
+    /// Restores the calling thread's previous work and detaches an installed anchor.
+    private static void uninstallAnchor(Binding dispatch, Work<?> anchor, @Nullable Work<?> previous) {
+        if (dispatch.work == anchor)
+            dispatch.setWork(null);
+        if (previous == null)
+            CURRENT_WORK.remove();
+        else
+            CURRENT_WORK.set(previous);
+        anchor.previousOnThread = null;
     }
 
     /// Releases task resources, publishes the outcome, notifies listeners, then closes the task's stage.
@@ -518,43 +620,35 @@ final class TaskExecution {
         @Nullable Work<?> previous = CURRENT_WORK.get();
         @Nullable Work<?> anchor = null;
         if (previous == null || previous.owner() != TaskExecution.this || binding.dispatch.work != previous) {
-            // Expose a helping anchor when cleanup runs outside an active work for this task.
-            anchor = new Work<>(currentExecutorOrSentinel(), previous);
-            anchor.previousOnThread = previous;
-            CURRENT_WORK.set(anchor);
-            binding.dispatch.setWork(anchor);
+            // Expose a helping anchor across cleanup and completion notifications outside an active work.
+            anchor = installAnchor(binding.dispatch, previous);
         }
         try {
-            task.onFinished(failure);
-        } catch (Throwable cleanupFailure) {
-            if (failure == null) {
-                failure = cleanupFailure;
-                result = null;
-            } else if (failure instanceof CancellationException && !(cleanupFailure instanceof CancellationException)) {
-                if (cleanupFailure != failure)
-                    cleanupFailure.addSuppressed(failure);
-                failure = cleanupFailure;
-                result = null;
-            } else if (cleanupFailure != failure) {
-                failure.addSuppressed(cleanupFailure);
+            try {
+                task.onFinished(failure);
+            } catch (Throwable cleanupFailure) {
+                if (failure == null) {
+                    failure = cleanupFailure;
+                    result = null;
+                } else if (failure instanceof CancellationException && !(cleanupFailure instanceof CancellationException)) {
+                    if (cleanupFailure != failure)
+                        cleanupFailure.addSuppressed(failure);
+                    failure = cleanupFailure;
+                    result = null;
+                } else if (cleanupFailure != failure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
             }
+            @Nullable Throwable finalFailure = failure;
+            task.finish(result, finalFailure);
+            notifyListeners(listener -> listener.onTaskFinished(task, scope, finalFailure));
+            if (scope != null && scope.task() == task)
+                notifyListeners(listener -> listener.onStageFinished(scope, finalFailure));
+            return finalFailure;
         } finally {
-            if (anchor != null) {
-                if (binding.dispatch.work == anchor)
-                    binding.dispatch.setWork(null);
-                if (previous == null)
-                    CURRENT_WORK.remove();
-                else
-                    CURRENT_WORK.set(previous);
-                anchor.previousOnThread = null;
-            }
+            if (anchor != null)
+                uninstallAnchor(binding.dispatch, anchor, previous);
         }
-        @Nullable Throwable finalFailure = failure;
-        task.finish(result, finalFailure);
-        notifyListeners(listener -> listener.onTaskFinished(task, scope, finalFailure));
-        if (scope != null && scope.task() == task)
-            notifyListeners(listener -> listener.onStageFinished(scope, finalFailure));
-        return finalFailure;
     }
 
     /// Retains the first batch failure, giving errors precedence over ordinary exceptions.
@@ -652,6 +746,10 @@ final class TaskExecution {
 
         /// Publishes the task's result or failure before delivering completion notifications.
         private void execute() {
+            if (preparedSource != null) {
+                executeDecoratedChain();
+                return;
+            }
             Binding binding = task.binding();
             binding.enter();
             try {
@@ -659,30 +757,120 @@ final class TaskExecution {
                 try {
                     result = invokeBody();
                 } catch (Throwable failure) {
-                    Throwable cause = Objects.requireNonNullElse(Lang.resolveException(failure), failure);
-                    if (!binding.dispatch.isRoot())
-                        Thread.interrupted();
-                    if (cause instanceof InterruptedException) {
-                        cause = new CancellationException(cause.getMessage()).initCause(cause);
-                    }
-                    fail(cause);
+                    fail(normalizeFailure(binding, failure));
                     return;
                 }
                 finishTask(task, stageScope, result, null);
-                if (task.getSignificance().shouldLog()) {
-                    try {
-                        LOG.trace("Task finished: " + task.displayName());
-                    } catch (Throwable failure) {
-                        LOG.warning("Failed to log task completion", failure);
-                    }
-                }
+                logTaskFinished();
             } finally {
+                if (!binding.dispatch.isRoot())
+                    Thread.interrupted();
                 binding.leave();
             }
         }
 
-        /// Checks cancellation around the task body and its start notification.
-        private R invokeBody() throws Exception {
+        /// Executes a prepared decorator chain iteratively to avoid stack overflow on deep chains.
+        private void executeDecoratedChain() {
+            var entered = new ArrayDeque<Context<R>>();
+            @Nullable Context<R> current = this;
+            @Nullable Throwable chainFailure = null;
+            try {
+                while (current != null) {
+                    Binding binding = current.task.binding();
+                    binding.enter();
+                    entered.push(current);
+                    try {
+                        current.startBody();
+                    } catch (Throwable failure) {
+                        chainFailure = current.fail(normalizeFailure(binding, failure));
+                        entered.pop();
+                        binding.leave();
+                        break;
+                    }
+                    if (current.preparedSource == null) {
+                        try {
+                            R result;
+                            if (current.task instanceof Task.Decorator<R> decorator) {
+                                result = decorator.source.completedOutcome();
+                                decorator.onSourceSuccess(current);
+                            } else {
+                                result = current.task.execute(current);
+                            }
+                            current.checkCancellation();
+                            chainFailure = finishTask(current.task, current.stageScope, result, null);
+                            if (chainFailure == null)
+                                current.logTaskFinished();
+                        } catch (Throwable failure) {
+                            chainFailure = current.fail(normalizeFailure(binding, failure));
+                        } finally {
+                            entered.pop();
+                            binding.leave();
+                        }
+                        break;
+                    }
+                    current = current.preparedSource;
+                }
+
+                while (!entered.isEmpty()) {
+                    Context<R> outer = entered.pop();
+                    Binding binding = outer.task.binding();
+                    try {
+                        if (outer.preparedSource != null)
+                            outer.resultExecutor = outer.preparedSource.resultExecutor;
+                        if (chainFailure != null) {
+                            chainFailure = Objects.requireNonNull(
+                                    finishTask(outer.task, outer.stageScope, null, chainFailure));
+                            continue;
+                        }
+                        Task.Decorator<R> decorator = (Task.Decorator<R>) outer.task;
+                        try {
+                            R result = decorator.source.completedOutcome();
+                            decorator.onSourceSuccess(outer);
+                            outer.checkCancellation();
+                            chainFailure = finishTask(outer.task, outer.stageScope, result, null);
+                            if (chainFailure == null)
+                                outer.logTaskFinished();
+                        } catch (Throwable failure) {
+                            chainFailure = Objects.requireNonNull(
+                                    finishTask(outer.task, outer.stageScope, null, normalizeFailure(binding, failure)));
+                        }
+                    } finally {
+                        binding.leave();
+                    }
+                }
+            } finally {
+                while (!entered.isEmpty()) {
+                    Context<R> remaining = entered.pop();
+                    remaining.task.binding().leave();
+                }
+                if (!task.binding().dispatch.isRoot())
+                    Thread.interrupted();
+            }
+        }
+
+        /// Normalizes a thrown failure, isolating child interruption before cleanup runs.
+        private static Throwable normalizeFailure(Binding binding, Throwable failure) {
+            Throwable cause = Objects.requireNonNullElse(Lang.resolveException(failure), failure);
+            if (!binding.dispatch.isRoot())
+                Thread.interrupted();
+            if (cause instanceof InterruptedException)
+                cause = new CancellationException(cause.getMessage()).initCause(cause);
+            return cause;
+        }
+
+        /// Logs successful completion for significant tasks without failing the task if formatting throws.
+        private void logTaskFinished() {
+            if (task.getSignificance().shouldLog()) {
+                try {
+                    LOG.trace("Task finished: " + task.displayName());
+                } catch (Throwable failure) {
+                    LOG.warning("Failed to log task completion", failure);
+                }
+            }
+        }
+
+        /// Marks the task running and notifies start listeners, checking cancellation around each step.
+        private void startBody() {
             checkCancellation();
             if (task.getSignificance().shouldLog()) {
                 try {
@@ -695,12 +883,13 @@ final class TaskExecution {
             task.markRunning();
             notifyListeners(listener -> listener.onTaskStarted(task, stageScope));
             checkCancellation();
+        }
+
+        /// Checks cancellation around a single task body and its start notification.
+        private R invokeBody() throws Exception {
+            startBody();
             R result;
             if (task instanceof Task.Decorator<R> decorator) {
-                if (preparedSource != null) {
-                    preparedSource.execute();
-                    resultExecutor = preparedSource.resultExecutor;
-                }
                 result = decorator.source.completedOutcome();
                 decorator.onSourceSuccess(this);
             } else {
@@ -712,9 +901,21 @@ final class TaskExecution {
 
         /// Closes any prepared sources whose bodies were skipped before reporting this task's failure.
         private Throwable fail(Throwable cause) {
+            @Nullable ArrayDeque<Context<R>> readySources = null;
+            for (@Nullable Context<R> source = preparedSource;
+                 source != null && source.task.getState() == Task.State.READY;
+                 source = source.preparedSource) {
+                if (readySources == null)
+                    readySources = new ArrayDeque<>();
+                readySources.push(source);
+            }
             Throwable effective = cause;
-            if (preparedSource != null && preparedSource.task.getState() == Task.State.READY)
-                effective = preparedSource.fail(effective);
+            if (readySources != null) {
+                while (!readySources.isEmpty()) {
+                    Context<R> source = readySources.pop();
+                    effective = Objects.requireNonNull(finishTask(source.task, source.stageScope, null, effective));
+                }
+            }
             return Objects.requireNonNull(finishTask(task, stageScope, null, effective));
         }
 
@@ -735,7 +936,13 @@ final class TaskExecution {
         public void update(double fraction) {
             if (!(fraction >= 0 && fraction <= 1))
                 throw new IllegalArgumentException("Invalid progress: " + fraction);
-            notifyListeners(listener -> listener.onTaskProgress(task, fraction));
+            Binding binding = task.binding();
+            binding.enter();
+            try {
+                notifyListeners(listener -> listener.onTaskProgress(task, fraction));
+            } finally {
+                binding.leave();
+            }
         }
 
         /// {@inheritDoc}
@@ -798,30 +1005,59 @@ final class TaskExecution {
             boolean helpSiblings = batch.size() > 1 && !(executor instanceof UnboundedExecutorService);
             @Nullable BatchWindow window = bounded || helpSiblings ? new BatchWindow(maxConcurrency) : null;
             Binding parent = task.binding();
+            @Nullable Work<?> crossCaller = CURRENT_WORK.get();
+            if (crossCaller != null && crossCaller.owner() == TaskExecution.this)
+                crossCaller = null;
+            @Nullable List<ActiveHelp> crossHelps = crossCaller != null ? new ArrayList<>(batch.size()) : null;
             // Every encountered instance gets one entry. Only newly scheduled children have work to await.
             Map<Task<? extends T>, @Nullable Work<?>> submissions = new IdentityHashMap<>(batch.size());
             List<Task<? extends T>> admitted = new ArrayList<>(batch.size());
             @Nullable Throwable failure = null;
-            for (Task<? extends T> child : batch) {
-                try {
-                    if (bounded && window != null)
-                        window.awaitSlot();
-                    if (isCancelled()) {
-                        failure = batchFailure(failure, batchCancellation());
-                        break;
+            try {
+                for (Task<? extends T> child : batch) {
+                    try {
+                        if (bounded && window != null)
+                            window.awaitSlot();
+                        if (isCancelled()) {
+                            failure = batchFailure(failure, batchCancellation());
+                            break;
+                        }
+                        if (submissions.containsKey(child))
+                            throw new IllegalStateException("Duplicate task in batch");
+                        submissions.put(child, null);
+                        if (child.tryMarkReadyAsChild(parent, false)) {
+                            Work<?> submitted = prepare(child, executor, stageScope).submit(window, true);
+                            submissions.put(child, submitted);
+                            if (crossHelps != null && crossCaller != null && !submitted.isDone()) {
+                                ActiveHelp help = new ActiveHelp(submitted, crossCaller);
+                                WAIT_LOCK.lock();
+                                try {
+                                    help.register();
+                                    submitted.signalHelpers();
+                                } finally {
+                                    WAIT_LOCK.unlock();
+                                }
+                                crossHelps.add(help);
+                            }
+                        }
+                        admitted.add(child);
+                    } catch (Throwable e) {
+                        failure = batchFailure(failure, e);
                     }
-                    if (submissions.containsKey(child))
-                        throw new IllegalStateException("Duplicate task in batch");
-                    submissions.put(child, null);
-                    if (child.tryMarkReadyAsChild(parent, false))
-                        submissions.put(child, prepare(child, executor, stageScope).submit(window, true));
-                    admitted.add(child);
-                } catch (Throwable e) {
-                    failure = batchFailure(failure, e);
+                }
+
+                return awaitBatch(admitted, submissions, failure);
+            } finally {
+                if (crossHelps != null && !crossHelps.isEmpty()) {
+                    WAIT_LOCK.lock();
+                    try {
+                        for (ActiveHelp help : crossHelps)
+                            help.unregister();
+                    } finally {
+                        WAIT_LOCK.unlock();
+                    }
                 }
             }
-
-            return awaitBatch(admitted, submissions, failure);
         }
 
         /// Drains admitted tasks in input order, including after a submission or a wait fails.
@@ -891,12 +1127,24 @@ final class TaskExecution {
         /// Dispatches a callback in this task's binding so its worker can help dependent work.
         private <T extends @Nullable Object> Work<T> submitCallback(Executor target, Callable<T> action) {
             Binding binding = task.binding();
+            @Nullable ArrayDeque<Binding> active = ACTIVE_TASKS.get();
+            @Nullable Binding top = active == null ? null : active.peek();
+            Binding @Unmodifiable @Nullable [] extra = top != null && top.execution != TaskExecution.this
+                    ? active.toArray(Binding[]::new) : null;
             Work<T> work = new Work<>(target, () -> {
+                if (extra != null) {
+                    for (int i = extra.length - 1; i >= 0; i--)
+                        extra[i].enter();
+                }
                 binding.enter();
                 try {
                     return action.call();
                 } finally {
                     binding.leave();
+                    if (extra != null) {
+                        for (int i = 0; i < extra.length; i++)
+                            extra[i].leave();
+                    }
                 }
             });
             work.submit();
@@ -1019,28 +1267,64 @@ final class TaskExecution {
         }
     }
 
-    /// Wakes direct observers and workers that can now service a transitive callback.
+    /// Wakes direct observers and workers that can now service a transitive callback,
+    /// including workers waiting on threads actively helping an observed submission.
     private void signalObservers() {
         if (sharedChanged != null)
             sharedChanged.signalAll();
         if (observers == null)
             return;
-        var seen = new HashSet<TaskExecution>();
-        var pending = new ArrayDeque<TaskExecution>();
-        seen.add(this);
-        pending.push(this);
-        while (!pending.isEmpty()) {
-            TaskExecution tree = pending.pop();
-            for (SharedWait wait : Objects.requireNonNull(tree.observers)) {
-                for (@Nullable Work<?> node = wait.waiter; node != null; node = node.parent) {
-                    if (node.changed != null)
-                        node.changed.signalAll();
-                    TaskExecution caller = node.owner();
-                    if (caller.sharedWaiters != 0 && seen.add(caller)) {
-                        assert caller.sharedChanged != null;
-                        caller.sharedChanged.signalAll();
-                        if (caller.observers != null)
-                            pending.push(caller);
+        signalTransitive(this, null);
+    }
+
+    /// Walks shared-wait observers and active-helping chains together, waking every waiting worker once.
+    private static void signalTransitive(@Nullable TaskExecution startTree, @Nullable Work<?> startWork) {
+        var seenTrees = new HashSet<TaskExecution>();
+        var pendingTrees = new ArrayDeque<TaskExecution>();
+        var seenWorks = new HashSet<Work<?>>();
+        var pendingWorks = new ArrayDeque<Work<?>>();
+        if (startTree != null && seenTrees.add(startTree))
+            pendingTrees.push(startTree);
+        if (startWork != null && seenWorks.add(startWork))
+            pendingWorks.push(startWork);
+        while (!pendingTrees.isEmpty() || !pendingWorks.isEmpty()) {
+            while (!pendingTrees.isEmpty()) {
+                TaskExecution tree = pendingTrees.pop();
+                if (tree.observers == null)
+                    continue;
+                for (SharedWait wait : tree.observers) {
+                    for (@Nullable Work<?> node = wait.waiter; node != null; node = node.parent) {
+                        if (node.changed != null)
+                            node.changed.signalAll();
+                        if (node.helpers != null && seenWorks.add(node))
+                            pendingWorks.push(node);
+                        TaskExecution caller = node.owner();
+                        if (caller.sharedWaiters != 0 && seenTrees.add(caller)) {
+                            assert caller.sharedChanged != null;
+                            caller.sharedChanged.signalAll();
+                            if (caller.observers != null)
+                                pendingTrees.push(caller);
+                        }
+                    }
+                }
+            }
+            while (!pendingWorks.isEmpty()) {
+                Work<?> helpedWork = pendingWorks.pop();
+                if (helpedWork.helpers == null)
+                    continue;
+                for (ActiveHelp help : helpedWork.helpers) {
+                    for (@Nullable Work<?> caller = help.helper(); caller != null; caller = caller.parent) {
+                        if (caller.changed != null)
+                            caller.changed.signalAll();
+                        if (caller.helpers != null && seenWorks.add(caller))
+                            pendingWorks.push(caller);
+                        TaskExecution owner = caller.owner();
+                        if (owner.sharedWaiters != 0 && seenTrees.add(owner)) {
+                            assert owner.sharedChanged != null;
+                            owner.sharedChanged.signalAll();
+                            if (owner.observers != null)
+                                pendingTrees.push(owner);
+                        }
                     }
                 }
             }
@@ -1161,7 +1445,7 @@ final class TaskExecution {
                 if (branch.helped != null) {
                     for (ActiveHelp help : branch.helped) {
                         Work<?> target = help.target();
-                        next = target.queuedForCurrentThread(false);
+                        next = target.queuedForCurrentThread(true);
                         if (next != null)
                             return next;
                         branches.push(target);
@@ -1200,6 +1484,8 @@ final class TaskExecution {
                     return;
                 dispatchState = DispatchState.QUEUED;
                 updateAncestors(true);
+                if (helpers != null)
+                    signalHelpers();
                 signalObservers();
             } finally {
                 WAIT_LOCK.unlock();
@@ -1229,27 +1515,9 @@ final class TaskExecution {
             }
         }
 
-        /// Wakes workers waiting on threads that are actively helping this submission.
+        /// Wakes workers waiting on threads that are actively helping or synchronously awaiting this submission.
         private void signalHelpers() {
-            var seen = new HashSet<Work<?>>();
-            var pendingWorks = new ArrayDeque<Work<?>>();
-            seen.add(this);
-            pendingWorks.push(this);
-            while (!pendingWorks.isEmpty()) {
-                Work<?> current = pendingWorks.pop();
-                if (current.helpers == null)
-                    continue;
-                for (ActiveHelp help : current.helpers) {
-                    for (@Nullable Work<?> caller = help.helper(); caller != null; caller = caller.parent) {
-                        if (caller.changed != null)
-                            caller.changed.signalAll();
-                        if (caller.owner().sharedWaiters != 0)
-                            caller.owner().signalObservers();
-                        if (caller.helpers != null && seen.add(caller))
-                            pendingWorks.push(caller);
-                    }
-                }
-            }
+            signalTransitive(null, this);
         }
 
         /// Publishes a submission failure to waiters.
@@ -1293,6 +1561,18 @@ final class TaskExecution {
         /// Restores the interrupt status after the work stops and reports a wait interruption if requested.
         void awaitCompletion(boolean propagateWaitInterruption) throws InterruptedException {
             @Nullable Executor current = currentExecutor();
+            @Nullable Work<?> caller = CURRENT_WORK.get();
+            @Nullable ActiveHelp crossTree = caller != null && caller.owner() != TaskExecution.this && !isDone()
+                    ? new ActiveHelp(this, caller) : null;
+            if (crossTree != null) {
+                WAIT_LOCK.lock();
+                try {
+                    crossTree.register();
+                    signalHelpers();
+                } finally {
+                    WAIT_LOCK.unlock();
+                }
+            }
             boolean interrupted = false;
             boolean stackHandoff = !canBeHelped && ForkJoinTask.getPool() == executor && isCurrentExecutor(executor);
             try {
@@ -1336,6 +1616,14 @@ final class TaskExecution {
                     }
                 }
             } finally {
+                if (crossTree != null) {
+                    WAIT_LOCK.lock();
+                    try {
+                        crossTree.unregister();
+                    } finally {
+                        WAIT_LOCK.unlock();
+                    }
+                }
                 if (interrupted)
                     Thread.currentThread().interrupt();
             }
