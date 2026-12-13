@@ -1057,6 +1057,201 @@ final class TaskSharedWaitTest {
         }
     }
 
+    /// A shared waiter helps callbacks from child preparation, cross-tree inline dispatches, and cross-thread progress.
+    @Test
+    void sharedWaiterHelpsChildPrepareCrossTreeInlineAndCrossThreadProgress() throws Exception {
+        ExecutorService executorA = Executors.newSingleThreadExecutor();
+        ExecutorService executorB = Executors.newSingleThreadExecutor();
+        ExecutorService external = Executors.newSingleThreadExecutor();
+        try {
+            // 1. Ordinary child preparation calling work on A while A observes the child.
+            CountDownLatch childPreparing = new CountDownLatch(1);
+            CountDownLatch observerStarted = new CountDownLatch(1);
+            AtomicInteger preparedResult = new AtomicInteger();
+            Task<Integer> child = new Task<>() {
+                /// Waits for A to observe this child, then runs work on A during preparation.
+                @Override
+                public @Nullable TaskStage getStage() {
+                    childPreparing.countDown();
+                    try {
+                        assertTrue(observerStarted.await(10, TimeUnit.SECONDS));
+                        preparedResult.set(Task.supplyAsync(executorA, () -> 11).run());
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                    return null;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext context) {
+                    return 7;
+                }
+            };
+            Task<Integer> parent = new Task<>() {
+                /// Runs on executorB.
+                @Override
+                protected Executor getExecutor() {
+                    return executorB;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext context) throws Exception {
+                    return context.run(child);
+                }
+            };
+            parent.start();
+            assertTrue(childPreparing.await(10, TimeUnit.SECONDS));
+            Task<Integer> observerA = Task.supplyAsync(executorA, () -> {
+                observerStarted.countDown();
+                return child.run();
+            });
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                assertEquals(7, observerA.run());
+                assertEquals(7, parent.run());
+            });
+            assertEquals(11, preparedResult.get());
+
+            // 2. Cross-tree inline dispatch and direct-executor callback while A observes the inner root.
+            CountDownLatch innerEntered = new CountDownLatch(1);
+            CountDownLatch innerObserved = new CountDownLatch(1);
+            Task<Integer> innerHolder = new Task<>() {
+                /// Runs outer on B, enters inner inline on B, and dispatches via outerContext.
+                @Override
+                protected Executor getExecutor() {
+                    return executorB;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext outerContext) throws Exception {
+                    Task<Integer> inner = new Task<>() {
+                        /// Runs inline on B.
+                        @Override
+                        protected Executor getExecutor() {
+                            return executorB;
+                        }
+
+                        /// {@inheritDoc}
+                        @Override
+                        public Integer execute(TaskExecutionContext innerContext) throws Exception {
+                            innerEntered.countDown();
+                            assertTrue(innerObserved.await(10, TimeUnit.SECONDS));
+                            int inlineValue = outerContext.run(Task.completed(0).thenApplyAsync(executorA, x -> 20));
+                            int directValue = outerContext.call(Runnable::run, () -> outerContext.call(executorA, () -> 22));
+                            return inlineValue + directValue;
+                        }
+                    };
+                    Task<Integer> watcher = Task.supplyAsync(executorA, () -> {
+                        assertTrue(innerEntered.await(10, TimeUnit.SECONDS));
+                        innerObserved.countDown();
+                        return inner.run();
+                    });
+                    watcher.start();
+                    int result = inner.run();
+                    assertEquals(result, watcher.run());
+                    return result;
+                }
+            };
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(42, innerHolder.run()));
+
+            // 3. External thread reporting progress whose listener waits on A while A observes the root.
+            CountDownLatch rootRunning = new CountDownLatch(1);
+            CountDownLatch rootObserved = new CountDownLatch(1);
+            AtomicInteger progressResult = new AtomicInteger();
+            Task<Integer> progressRoot = new Task<>() {
+                /// Waits on an external thread that reports progress to listeners.
+                @Override
+                protected Executor getExecutor() {
+                    return executorB;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext context) throws Exception {
+                    rootRunning.countDown();
+                    assertTrue(rootObserved.await(10, TimeUnit.SECONDS));
+                    TaskProgress progress = context.progress();
+                    external.submit(() -> progress.update(0.5)).get(10, TimeUnit.SECONDS);
+                    return 9;
+                }
+            };
+            progressRoot.addTaskListener(new TaskListener() {
+                /// Runs work on A from the external progress-reporting thread.
+                @Override
+                public void onTaskProgress(Task<?> task, double fraction) {
+                    try {
+                        progressResult.set(Task.supplyAsync(executorA, () -> 33).run());
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+            progressRoot.start();
+            assertTrue(rootRunning.await(10, TimeUnit.SECONDS));
+            Task<Integer> progressWatcher = Task.supplyAsync(executorA, () -> {
+                rootObserved.countDown();
+                return progressRoot.run();
+            });
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                assertEquals(9, progressWatcher.run());
+                assertEquals(9, progressRoot.run());
+            });
+            assertEquals(33, progressResult.get());
+        } finally {
+            executorA.shutdownNow();
+            executorB.shutdownNow();
+            external.shutdownNow();
+        }
+    }
+
+    /// Borrowing an ancestor context in the same tree still rejects cycles back to the active child.
+    @Test
+    void detectsCycleWhenBorrowingAncestorContextInSameTree() {
+        ExecutorService executorB = Executors.newSingleThreadExecutor();
+        ExecutorService executorC = Executors.newSingleThreadExecutor();
+        try {
+            Task<@Nullable Void> outer = new Task<>() {
+                /// Runs on executorB.
+                @Override
+                protected Executor getExecutor() {
+                    return executorB;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public @Nullable Void execute(TaskExecutionContext outerContext) throws Exception {
+                    Task<@Nullable Void> child = new Task<>() {
+                        /// Runs inline on executorB and dispatches back to executorC through outerContext.
+                        @Override
+                        protected Executor getExecutor() {
+                            return executorB;
+                        }
+
+                        /// {@inheritDoc}
+                        @Override
+                        public @Nullable Void execute(TaskExecutionContext childContext) {
+                            Task<@Nullable Void> self = this;
+                            assertThrows(IllegalStateException.class,
+                                    () -> outerContext.call(executorC, self::run));
+                            assertThrows(IllegalStateException.class,
+                                    () -> outerContext.run(Task.supplyAsync(executorC, self::run)));
+                            assertThrows(IllegalStateException.class,
+                                    () -> outerContext.runAll(List.of(Task.supplyAsync(executorC, self::run))));
+                            return null;
+                        }
+                    };
+                    return outerContext.run(child);
+                }
+            };
+            assertTimeoutPreemptively(Duration.ofSeconds(10), outer::run);
+        } finally {
+            executorB.shutdownNow();
+            executorC.shutdownNow();
+        }
+    }
+
     /// Bounds the wait for dispatched work so a missed cycle releases the caller and its listener.
     private static Executor boundedDispatch(ExecutorService worker) {
         return command -> {

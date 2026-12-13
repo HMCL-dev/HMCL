@@ -32,16 +32,30 @@ public final class GameAssetIndexDownloadTask extends Task<@Nullable Void> {
     private final GameInstanceManifest manifest;
     private final boolean forceDownloading;
 
-    /**
-     * Constructor.
-     *
-     * @param dependencyManager the dependency manager that can provides {@link GameRepository}
-     * @param manifest the <b>resolved</b> version
-     */
+    /// Optional repository layout captured by a parent task to keep index and object paths consistent.
+    private final @Nullable GameRepositoryLayout layout;
+
+    /// Creates a task that validates and downloads the asset index for the current repository layout.
+    ///
+    /// @param dependencyManager the dependency manager that provides the [GameRepository]
+    /// @param manifest the resolved game instance manifest
+    /// @param forceDownloading whether to download the index even when a valid local copy exists
     public GameAssetIndexDownloadTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest, boolean forceDownloading) {
+        this(dependencyManager, manifest, forceDownloading, null);
+    }
+
+    /// Creates a task that validates and downloads the asset index using the supplied layout when non-null.
+    ///
+    /// @param dependencyManager the dependency manager that provides the [GameRepository]
+    /// @param manifest the resolved game instance manifest
+    /// @param forceDownloading whether to download the index even when a valid local copy exists
+    /// @param layout the repository layout to write to, or `null` to read the current layout at execution time
+    GameAssetIndexDownloadTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest,
+                               boolean forceDownloading, @Nullable GameRepositoryLayout layout) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
         this.forceDownloading = forceDownloading;
+        this.layout = layout;
         setSignificance(TaskSignificance.MODERATE);
     }
 
@@ -49,9 +63,9 @@ public final class GameAssetIndexDownloadTask extends Task<@Nullable Void> {
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         AssetIndexInfo assetIndexInfo = manifest.getAssetIndex();
-        GameRepository gameRepository = dependencyManager.getGameRepository();
+        GameRepositoryLayout targetLayout = layout != null ? layout : dependencyManager.getGameRepository().getLayout();
         String assetId = assetIndexInfo.getId();
-        Path assetIndexFile = gameRepository.getLayout().getAssetIndexFile(assetId);
+        Path assetIndexFile = targetLayout.getAssetIndexFile(assetId);
         boolean verifyHashCode = StringUtils.isNotBlank(assetIndexInfo.getSha1()) && assetIndexInfo.getUrl().contains(assetIndexInfo.getSha1());
 
         if (Files.exists(assetIndexFile) && !forceDownloading) {

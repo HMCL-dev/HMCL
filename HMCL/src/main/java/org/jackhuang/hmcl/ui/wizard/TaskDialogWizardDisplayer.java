@@ -80,7 +80,7 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
             }
             pane.setTask(task);
             Controllers.dialog(pane);
-            pane.startTask().whenComplete((success, rejected) -> {
+            pane.startTask((success, rejected) -> {
                 boolean succeeded = Boolean.TRUE.equals(success);
                 @Nullable Throwable failure = succeeded
                         ? null

@@ -173,7 +173,7 @@ final class TaskExecution {
             this.parent = parent;
             @Nullable ArrayDeque<Binding> active = ACTIVE_TASKS.get();
             @Nullable Binding top = active == null ? null : active.peek();
-            this.extraCallers = top != null && top.execution != this.execution
+            this.extraCallers = top != null && top.dispatch != parent.dispatch
                     ? active.toArray(Binding[]::new) : null;
             this.dispatch = decoratorSource ? parent.dispatch : this;
         }
@@ -508,12 +508,10 @@ final class TaskExecution {
                 PreparedFrame<T> frame = new PreparedFrame<>(current, binding, previous, currentScope);
                 frames.add(frame);
                 binding.enter();
-                if (binding.dispatch.isRoot() && binding.dispatch.work == null)
+                if (binding.dispatch.work == null)
                     frame.anchor = installAnchor(binding.dispatch, previous);
                 @Unmodifiable List<TaskStage.Hint> hints = current.getStageHints();
                 @Nullable TaskStage stage = current.getStage();
-                if ((!hints.isEmpty() || stage != null) && binding.dispatch.work == null && taskListeners.length != 0)
-                    frame.anchor = installAnchor(binding.dispatch, previous);
                 if (!hints.isEmpty())
                     notifyListeners(listener -> listener.onStagesDeclared(hints));
                 if (stage != null) {
@@ -567,12 +565,10 @@ final class TaskExecution {
         @Nullable Work<?> anchor = null;
         binding.enter();
         try {
-            if (binding.dispatch.isRoot() && binding.dispatch.work == null)
+            if (binding.dispatch.work == null)
                 anchor = installAnchor(binding.dispatch, previous);
             @Unmodifiable List<TaskStage.Hint> hints = task.getStageHints();
             @Nullable TaskStage stage = task.getStage();
-            if ((!hints.isEmpty() || stage != null) && binding.dispatch.work == null && taskListeners.length != 0)
-                anchor = installAnchor(binding.dispatch, previous);
             if (!hints.isEmpty())
                 notifyListeners(listener -> listener.onStagesDeclared(hints));
             if (stage != null) {
@@ -611,6 +607,15 @@ final class TaskExecution {
         anchor.previousOnThread = null;
     }
 
+    /// Tests whether the calling thread's work already propagates queued callbacks to the target work.
+    private static boolean isDescendantWork(@Nullable Work<?> work, Work<?> ancestor) {
+        for (@Nullable Work<?> current = work; current != null; current = current.parent) {
+            if (current == ancestor)
+                return true;
+        }
+        return false;
+    }
+
     /// Releases task resources, publishes the outcome, notifies listeners, then closes the task's stage.
     ///
     /// @return the published terminal failure, or `null` on success
@@ -623,6 +628,8 @@ final class TaskExecution {
             // Expose a helping anchor across cleanup and completion notifications outside an active work.
             anchor = installAnchor(binding.dispatch, previous);
         }
+        boolean isolateInterrupt = !binding.isRoot();
+        boolean interruptedBefore = isolateInterrupt && Thread.interrupted();
         try {
             try {
                 task.onFinished(failure);
@@ -646,6 +653,12 @@ final class TaskExecution {
                 notifyListeners(listener -> listener.onStageFinished(scope, finalFailure));
             return finalFailure;
         } finally {
+            if (isolateInterrupt) {
+                if (interruptedBefore)
+                    Thread.currentThread().interrupt();
+                else
+                    Thread.interrupted();
+            }
             if (anchor != null)
                 uninstallAnchor(binding.dispatch, anchor, previous);
         }
@@ -712,7 +725,27 @@ final class TaskExecution {
                 // A root entered from another tree or directly on JavaFX needs its own helping index.
                 Work<?> inline = newWork(null, true);
                 task.binding().setWork(inline);
-                inline.runInContext(false);
+                @Nullable ActiveHelp crossTree = current != null ? new ActiveHelp(inline, current) : null;
+                if (crossTree != null) {
+                    WAIT_LOCK.lock();
+                    try {
+                        crossTree.register();
+                    } finally {
+                        WAIT_LOCK.unlock();
+                    }
+                }
+                try {
+                    inline.runInContext(false, false);
+                } finally {
+                    if (crossTree != null) {
+                        WAIT_LOCK.lock();
+                        try {
+                            crossTree.unregister();
+                        } finally {
+                            WAIT_LOCK.unlock();
+                        }
+                    }
+                }
                 inline.completedOutcome();
             }
         }
@@ -936,27 +969,63 @@ final class TaskExecution {
         public void update(double fraction) {
             if (!(fraction >= 0 && fraction <= 1))
                 throw new IllegalArgumentException("Invalid progress: " + fraction);
-            Binding binding = task.binding();
-            binding.enter();
-            try {
-                notifyListeners(listener -> listener.onTaskProgress(task, fraction));
-            } finally {
-                binding.leave();
-            }
+            notifyProgressListeners(listener -> listener.onTaskProgress(task, fraction));
         }
 
         /// {@inheritDoc}
         @Override
         public void addStageItems(int count) {
             if (stageScope != null)
-                notifyListeners(listener -> listener.onStageProgress(stageScope, 0, count));
+                notifyProgressListeners(listener -> listener.onStageProgress(stageScope, 0, count));
         }
 
         /// {@inheritDoc}
         @Override
         public void completeStageItem() {
             if (stageScope != null)
-                notifyListeners(listener -> listener.onStageProgress(stageScope, 1, 0));
+                notifyProgressListeners(listener -> listener.onStageProgress(stageScope, 1, 0));
+        }
+
+        /// Delivers a progress notification while linking external threads to this task's observers.
+        private void notifyProgressListeners(Consumer<TaskListener> notification) {
+            Binding binding = task.binding();
+            binding.enter();
+            @Nullable Work<?> previous = CURRENT_WORK.get();
+            @Nullable Work<?> ownerWork = binding.dispatch.work;
+            @Nullable Work<@Nullable Void> anchor = null;
+            @Nullable ActiveHelp help = null;
+            if (taskListeners.length != 0 && ownerWork != null && !isDescendantWork(previous, ownerWork)) {
+                anchor = new Work<>(currentExecutorOrSentinel(), previous);
+                anchor.previousOnThread = previous;
+                CURRENT_WORK.set(anchor);
+                help = new ActiveHelp(anchor, ownerWork);
+                WAIT_LOCK.lock();
+                try {
+                    help.register();
+                } finally {
+                    WAIT_LOCK.unlock();
+                }
+            }
+            try {
+                notifyListeners(notification);
+            } finally {
+                if (help != null) {
+                    WAIT_LOCK.lock();
+                    try {
+                        help.unregister();
+                    } finally {
+                        WAIT_LOCK.unlock();
+                    }
+                }
+                if (anchor != null) {
+                    if (previous == null)
+                        CURRENT_WORK.remove();
+                    else
+                        CURRENT_WORK.set(previous);
+                    anchor.previousOnThread = null;
+                }
+                binding.leave();
+            }
         }
 
         /// {@inheritDoc}
@@ -1129,7 +1198,7 @@ final class TaskExecution {
             Binding binding = task.binding();
             @Nullable ArrayDeque<Binding> active = ACTIVE_TASKS.get();
             @Nullable Binding top = active == null ? null : active.peek();
-            Binding @Unmodifiable @Nullable [] extra = top != null && top.execution != TaskExecution.this
+            Binding @Unmodifiable @Nullable [] extra = top != null && top.dispatch != binding.dispatch
                     ? active.toArray(Binding[]::new) : null;
             Work<T> work = new Work<>(target, () -> {
                 if (extra != null) {
@@ -1472,7 +1541,29 @@ final class TaskExecution {
 
         /// Submits the work, then registers it with its batch window and waiting workers as needed.
         void submit() {
-            executor.execute(this);
+            @Nullable Work<?> caller = CURRENT_WORK.get();
+            @Nullable ActiveHelp crossTree = caller != null && caller.owner() != TaskExecution.this
+                    ? new ActiveHelp(this, caller) : null;
+            if (crossTree != null) {
+                WAIT_LOCK.lock();
+                try {
+                    crossTree.register();
+                } finally {
+                    WAIT_LOCK.unlock();
+                }
+            }
+            try {
+                executor.execute(this);
+            } finally {
+                if (crossTree != null) {
+                    WAIT_LOCK.lock();
+                    try {
+                        crossTree.unregister();
+                    } finally {
+                        WAIT_LOCK.unlock();
+                    }
+                }
+            }
             if ((!canBeHelped && window == null) || isDone())
                 return;
             WAIT_LOCK.lock();
@@ -1646,7 +1737,7 @@ final class TaskExecution {
             }
             boolean interrupted = Thread.interrupted();
             try {
-                runInContext(true);
+                runInContext(true, true);
             } finally {
                 if (interrupted)
                     Thread.currentThread().interrupt();
@@ -1681,14 +1772,16 @@ final class TaskExecution {
         /// Runs this submission once in its assigned executor context.
         @Override
         public void run() {
-            runInContext(true);
+            runInContext(true, false);
         }
 
         /// Executor dispatches restore the thread for its next event. Inline calls retain wait interruptions.
-        private void runInContext(boolean restoreInterrupt) {
+        private void runInContext(boolean restoreInterrupt, boolean helped) {
             // A fork-join stack handoff can also be claimed by the waiting worker on saturation.
             if (!(executor instanceof UnboundedExecutorService) && !tryStart())
                 return;
+            if (helped && executor instanceof ThreadPoolExecutor pool)
+                pool.remove(this);
             boolean interrupted = restoreInterrupt && Thread.currentThread().isInterrupted();
             previousOnThread = CURRENT_WORK.get();
             CURRENT_WORK.set(this);

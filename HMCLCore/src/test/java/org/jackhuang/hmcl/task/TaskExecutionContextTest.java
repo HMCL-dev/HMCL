@@ -19,9 +19,11 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -1947,6 +1949,118 @@ final class TaskExecutionContextTest {
         cancelled.cancel();
         assertThrows(CancellationException.class, cancelled::run);
         assertEquals(Task.State.CANCELLED, cancelled.getState());
+    }
+
+    /// Interrupts set by non-root cleanup or listeners on prepare failure, rejection, or decorators do not leak.
+    @Test
+    void isolatesInterruptsFromPrepareFailureRejectionAndDecorators() throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        Executor rejecting = command -> {
+            throw new RejectedExecutionException("rejected");
+        };
+        try {
+            // 1. Prepare failure with interrupt in onFinished.
+            Task<@Nullable Void> failingPrepare = new Task<>() {
+                /// Fails during preparation.
+                @Override
+                public @Nullable TaskStage getStage() {
+                    throw new IllegalStateException("prepare failed");
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public @Nullable Void execute(TaskExecutionContext context) {
+                    return null;
+                }
+
+                /// Sets interrupt during failure cleanup.
+                @Override
+                protected void onFinished(@Nullable Throwable failure) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            // 2. Rejected submission with interrupt in onFinished.
+            Task<@Nullable Void> rejectedChild = new Task<>() {
+                /// Targets a rejecting executor.
+                @Override
+                protected Executor getExecutor() {
+                    return rejecting;
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public @Nullable Void execute(TaskExecutionContext context) {
+                    return null;
+                }
+
+                /// Sets interrupt during rejection cleanup.
+                @Override
+                protected void onFinished(@Nullable Throwable failure) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            // 3. Decorated child whose source sets interrupt in onFinished.
+            Task<Integer> interruptingSource = new Task<>() {
+                /// {@inheritDoc}
+                @Override
+                public Integer execute(TaskExecutionContext context) {
+                    return 40;
+                }
+
+                /// Sets interrupt after succeeding.
+                @Override
+                protected void onFinished(@Nullable Throwable failure) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            Task<Integer> root = task(worker, context -> {
+                assertThrows(IllegalStateException.class, () -> context.run(failingPrepare));
+                assertFalse(Thread.currentThread().isInterrupted());
+                assertThrows(RejectedExecutionException.class, () -> context.run(rejectedChild));
+                assertFalse(Thread.currentThread().isInterrupted());
+                int decorated = context.run(interruptingSource.withCounter());
+                assertFalse(Thread.currentThread().isInterrupted());
+                return decorated + context.run(Task.completed(2));
+            });
+            assertEquals(42, root.run());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    /// Helped work is removed from a bounded ThreadPoolExecutor queue so subsequent submissions succeed.
+    @Test
+    void helpedWorkVacatesBoundedThreadPoolQueue() {
+        ThreadPoolExecutor bounded = new ThreadPoolExecutor(
+                1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1));
+        try {
+            Task<List<Integer>> root = task(bounded, context -> {
+                List<Integer> batch = context.runAll(List.of(
+                        Task.supplyAsync(bounded, () -> 1),
+                        Task.supplyAsync(bounded, () -> 2)), 1);
+                int a = context.call(bounded, () -> 3);
+                int b = context.call(bounded, () -> 4);
+                return List.of(batch.get(0), batch.get(1), a, b);
+            });
+            assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> assertEquals(List.of(1, 2, 3, 4), root.run()));
+        } finally {
+            bounded.shutdownNow();
+        }
+    }
+
+    /// Deeply nested CompletionException chains unwrap iteratively and publish terminal failure state.
+    @Test
+    void deepCompletionExceptionChainPublishesTerminalFailure() {
+        IOException rootCause = new IOException("root cause");
+        Throwable wrapped = rootCause;
+        for (int i = 0; i < 32_768; i++) {
+            wrapped = new CompletionException("w", wrapped);
+        }
+        Task<@Nullable Void> failed = Task.failed(wrapped);
+        assertSame(rootCause, assertThrows(IOException.class, failed::run));
+        assertEquals(Task.State.FAILED, failed.getState());
+        assertSame(rootCause, assertThrows(IOException.class, failed::run));
     }
 
     /// Creates a task exposing its context to a test body.

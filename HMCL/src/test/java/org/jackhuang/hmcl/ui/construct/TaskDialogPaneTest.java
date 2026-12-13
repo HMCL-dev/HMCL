@@ -216,6 +216,56 @@ final class TaskDialogPaneTest {
         assertFalse(onFxThread(() -> TaskManager.getInstance().getTasks().contains(pane)));
     }
 
+    /// Mutating the caller-visible future does not trigger the internal settlement callback early,
+    /// and re-entering startTask() during DialogCloseEvent after finish does not requeue the pane.
+    @Test
+    void isolatesInternalSettlementCallbackAndRejectsStartTaskAfterFinish() throws Exception {
+        CompletableFuture<Integer> release = new CompletableFuture<>();
+        Task<Integer> task = Task.supplyAsync(Schedulers.io(), release::join);
+        TaskDialogPane primary = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(null);
+            dialog.setTask(task);
+            return dialog;
+        });
+        TaskDialogPane secondary = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(null);
+            dialog.setTask(task);
+            return dialog;
+        });
+        AtomicInteger reentryFailed = new AtomicInteger();
+        CompletableFuture<Boolean> settled = new CompletableFuture<>();
+        onFxThread(() -> {
+            CompletableFuture<Boolean> exposed = primary.startTask((success, rejected) -> {
+                if (rejected != null)
+                    settled.completeExceptionally(rejected);
+                else
+                    settled.complete(success);
+            });
+            assertSame(exposed, primary.startTask());
+            assertTrue(exposed.cancel(false));
+            assertFalse(settled.isDone());
+            secondary.addEventHandler(DialogCloseEvent.CLOSE, event -> {
+                CompletableFuture<Boolean> late = secondary.startTask();
+                if (late.isCompletedExceptionally())
+                    reentryFailed.incrementAndGet();
+            });
+            return true;
+        });
+        try {
+            assertFalse(settled.isDone());
+        } finally {
+            release.complete(7);
+        }
+        assertTrue(settled.get(10, TimeUnit.SECONDS));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (onFxThread(reentryFailed::get) == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(1, onFxThread(reentryFailed::get).intValue());
+        assertFalse(onFxThread(() -> secondary.queuedProperty().get()));
+        assertFalse(onFxThread(() -> TaskManager.getInstance().getTasks().contains(secondary)));
+    }
+
     /// Activates the visible task-list button with the supplied accessibility label.
     private static void pressTaskAction(String label) {
         TaskListPage page = new TaskListPage();

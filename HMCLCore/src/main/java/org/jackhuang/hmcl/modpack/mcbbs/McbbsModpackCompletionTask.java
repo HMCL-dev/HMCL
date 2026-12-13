@@ -259,13 +259,13 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
             context.addStageItems(dependencies.size());
         }
 
-        boolean succeeded = context.tryRunAll(dependencies);
+        context.runAll(dependencies);
 
         // Let this task fail if the curse manifest has not been completed.
         // But continue other downloads.
         if (notFound.get())
             throw new ModpackCompletionException(new FileNotFoundException());
-        if (!allNameKnown.get() || !succeeded)
+        if (!allNameKnown.get())
             throw new ModpackCompletionException();
         return null;
     }

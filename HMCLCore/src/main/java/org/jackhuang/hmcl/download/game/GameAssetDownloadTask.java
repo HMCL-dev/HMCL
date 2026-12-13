@@ -63,8 +63,8 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
     /// Obtains the asset index, verifies existing assets and downloads the missing or invalid files in parallel.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        context.run(new GameAssetIndexDownloadTask(dependencyManager, manifest, forceDownloadingIndex));
         GameRepositoryLayout layout = dependencyManager.getGameRepository().getLayout();
+        context.run(new GameAssetIndexDownloadTask(dependencyManager, manifest, forceDownloadingIndex, layout));
         Path assetIndexFile = layout.getAssetIndexFile(manifest.getAssetIndex().getId());
         List<Task<?>> dependencies = new ArrayList<>();
         AssetIndex index;

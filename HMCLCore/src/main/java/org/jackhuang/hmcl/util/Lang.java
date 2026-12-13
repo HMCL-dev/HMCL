@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.util;
 
 import org.jackhuang.hmcl.util.function.*;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -356,11 +357,13 @@ public final class Lang {
         return result;
     }
 
-    public static Throwable resolveException(Throwable e) {
-        if (e instanceof ExecutionException || e instanceof CompletionException)
-            return resolveException(e.getCause());
-        else
-            return e;
+    /// Unwraps nested [ExecutionException] and [CompletionException] wrappers iteratively.
+    public static @Nullable Throwable resolveException(@Nullable Throwable e) {
+        @Nullable Throwable current = e;
+        while (current instanceof ExecutionException || current instanceof CompletionException) {
+            current = current.getCause();
+        }
+        return current;
     }
 
     public static <R> R handleUncaughtException(Throwable e) {

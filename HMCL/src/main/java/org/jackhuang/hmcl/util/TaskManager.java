@@ -116,7 +116,7 @@ public final class TaskManager {
     /// Submits the task and invokes `onStartRejected` on the JavaFX thread if the start is rejected.
     /// Changes made by callers to the returned future do not trigger the callback.
     public CompletableFuture<Boolean> submit(Task<?> task, @Nullable Task<?> parent, @Nullable Runnable onStartRejected) {
-        return submit(task, parent, onStartRejected, null);
+        return submit(task, parent, onStartRejected == null ? null : ignored -> onStartRejected.run(), null);
     }
 
     /// Submits the task and reports actual startup rejection or execution completion on the JavaFX thread.
@@ -124,7 +124,7 @@ public final class TaskManager {
     public CompletableFuture<Boolean> submit(
             Task<?> task,
             @Nullable Task<?> parent,
-            @Nullable Runnable onStartRejected,
+            @Nullable Consumer<Throwable> onStartRejected,
             @Nullable Consumer<Boolean> onCompleted) {
         FXUtils.checkFxUserThread();
         @Nullable Execution existing = executions.get(task);
@@ -211,12 +211,12 @@ public final class TaskManager {
         }
 
         /// Observes actual startup failures and completions independently of changes to the caller's future.
-        private CompletableFuture<Boolean> observe(@Nullable Runnable onStartRejected, @Nullable Consumer<Boolean> onCompleted) {
+        private CompletableFuture<Boolean> observe(@Nullable Consumer<Throwable> onStartRejected, @Nullable Consumer<Boolean> onCompleted) {
             if (onStartRejected != null || onCompleted != null) {
                 completion.whenComplete((success, failure) -> {
                     if (failure != null) {
                         if (onStartRejected != null)
-                            onStartRejected.run();
+                            onStartRejected.accept(failure);
                     } else if (onCompleted != null) {
                         onCompleted.accept(Boolean.TRUE.equals(success));
                     }

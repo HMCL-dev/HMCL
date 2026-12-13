@@ -28,6 +28,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
@@ -248,7 +249,17 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
     ///
     /// @return a future completed after execution and listener cleanup
     public CompletableFuture<Boolean> startTask() {
-        return startTask(null);
+        return startTask((TaskDialogPane) null);
+    }
+
+    /// Submits this dialog's task and reports actual startup rejection or execution completion on the JavaFX thread.
+    /// Changes made to the returned future do not trigger `onSettled`.
+    ///
+    /// @param onSettled callback receiving `(succeeded, startupFailure)` on the JavaFX thread
+    /// @return a future completed after execution and listener cleanup
+    /// @throws IllegalStateException if this dialog has no task
+    public CompletableFuture<Boolean> startTask(BiConsumer<Boolean, @Nullable Throwable> onSettled) {
+        return startTask(null, Objects.requireNonNull(onSettled, "onSettled"));
     }
 
     /// Submits this task, optionally sharing an executing parent's exclusive slot.
@@ -259,11 +270,37 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
     /// @return a future completed after execution and listener cleanup
     /// @throws IllegalStateException if this dialog has no task
     public CompletableFuture<Boolean> startTask(@Nullable TaskDialogPane parent) {
+        return startTask(parent, null);
+    }
+
+    /// Submits this task and optionally observes the manager's internal completion callback.
+    private CompletableFuture<Boolean> startTask(
+            @Nullable TaskDialogPane parent,
+            @Nullable BiConsumer<Boolean, @Nullable Throwable> onSettled) {
         FXUtils.checkFxUserThread();
-        if (submission != null)
+        if (submission != null) {
+            if (onSettled != null) {
+                if (task != null) {
+                    TaskManager.getInstance().submit(task, null,
+                            failure -> onSettled.accept(false, failure),
+                            success -> onSettled.accept(success, null));
+                } else {
+                    submission.whenComplete((success, failure) ->
+                            onSettled.accept(failure == null && Boolean.TRUE.equals(success), failure));
+                }
+            }
             return submission;
+        }
         if (task == null)
             throw new IllegalStateException("No task is attached");
+        if (finished) {
+            IllegalStateException failure = new IllegalStateException("Task has already finished");
+            CompletableFuture<Boolean> rejected = CompletableFuture.failedFuture(failure);
+            submission = rejected;
+            if (onSettled != null)
+                onSettled.accept(false, failure);
+            return rejected;
+        }
         @Nullable Task<?> parentTask = parent == null
                 ? null
                 : Objects.requireNonNull(parent.task, "parent task");
@@ -273,7 +310,7 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
         lblProgress.setText(i18n("task.queued"));
         TaskManager.getInstance().register(this);
         updateButtons();
-        Runnable reject = () -> {
+        Runnable rejectPane = () -> {
             if (listener == attachment) {
                 boolean close = autoClose && (running || queued.get());
                 setTask(null);
@@ -281,15 +318,22 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
                     closeDialog();
             }
         };
+        Consumer<Throwable> reject = failure -> {
+            rejectPane.run();
+            if (onSettled != null)
+                onSettled.accept(false, failure);
+        };
         Consumer<Boolean> onCompleted = success -> {
             if (listener == attachment)
                 finish(success);
+            if (onSettled != null)
+                onSettled.accept(success, null);
         };
         CompletableFuture<Boolean> submitted;
         try {
             submitted = TaskManager.getInstance().submit(submittedTask, parentTask, reject, onCompleted);
         } catch (IllegalArgumentException failure) {
-            reject.run();
+            rejectPane.run();
             throw failure;
         }
         if (listener == attachment)
