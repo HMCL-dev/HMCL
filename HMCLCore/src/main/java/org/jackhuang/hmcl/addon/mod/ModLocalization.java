@@ -208,13 +208,13 @@ public record ModLocalization(String name, String description) {
                 // An equally ranked value can replace an earlier occurrence of the same key.
                 boolean updatesName = nameIndex >= 0 && nameIndex <= namePriority;
                 boolean updatesDescription = descriptionIndex >= 0 && descriptionIndex <= descriptionPriority;
-                if (!updatesName && !updatesDescription) {
+                if ((!updatesName && !updatesDescription) || jsonReader.peek() != JsonToken.STRING) {
                     jsonReader.skipValue();
                     continue;
                 }
 
-                String value = readNonBlankString(jsonReader);
-                if (value.isEmpty()) {
+                String value = jsonReader.nextString();
+                if (value.isBlank()) {
                     continue;
                 }
                 if (updatesName) {
@@ -231,16 +231,6 @@ public record ModLocalization(String name, String description) {
         }
 
         return new ModLocalization(name, description);
-    }
-
-    /// Reads the next JSON value if it is a non-blank string, or skips it and returns an empty string otherwise.
-    private static String readNonBlankString(JsonReader jsonReader) throws IOException {
-        if (jsonReader.peek() != JsonToken.STRING) {
-            jsonReader.skipValue();
-            return "";
-        }
-        String text = jsonReader.nextString();
-        return text.isBlank() ? "" : text;
     }
 
     private record LanguageEntry(ZipArchiveEntry entry, boolean ownNamespace, String rawLanguage,
