@@ -48,7 +48,7 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     private static final String BASE = "https://www.curseforge.com";
     private static final Semaphore SEMAPHORE = new Semaphore(32);
     private static final int DEFAULT_RETRY_COUNT = 3;
-    private static final int FINGERPRINT_BATCH_SIZE = 50;
+    public static final int FINGERPRINT_BATCH_SIZE = 50;
     private static final long IGNORED_FINGERPRINT = 811513880;
 
     public static final String API_KEY = System.getProperty("hmcl.curseforge.apikey", JarUtils.getAttribute("hmcl.curseforge.apikey", ""));
@@ -259,7 +259,8 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
                 var result = matchFingerprints(batch, cancelled);
                 var matches = result.exactMatches().stream()
                         .map(FingerprintMatch::file)
-                        .collect(Collectors.toMap(CurseAddon.LatestFile::fileFingerprint, CurseAddon.LatestFile::toVersion));
+                        .collect(Collectors.toMap(CurseAddon.LatestFile::fileFingerprint,
+                                CurseAddon.LatestFile::toVersion, (first, second) -> first));
                 for (long hash : batch) {
                     var match = Optional.ofNullable(matches.get(hash));
                     if (match.isPresent() || (result.exactFingerprints() != null && !result.exactFingerprints().contains(hash))) {

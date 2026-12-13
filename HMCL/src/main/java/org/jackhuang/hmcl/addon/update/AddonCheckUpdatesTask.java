@@ -8,42 +8,39 @@ import org.jackhuang.hmcl.addon.mod.LocalModFile;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FileListQuery;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.task.CompletableFutureTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskCompletableFuture;
 import org.jackhuang.hmcl.util.Pair;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.stream.Stream;
 
+import static org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FINGERPRINT_BATCH_SIZE;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
     private final List<Task<Pair<AddonUpdate, @Nullable AddonUpdate>>> dependents;
     private final List<Path> modFiles;
-    private FutureTask<Map<Path, Optional<RemoteAddon.Version>>> curseForgeVersions;
+    private final Map<Path, FingerprintBatch> fingerprintBatches = new HashMap<>();
     private final ConcurrentMap<FileListQuery, FutureTask<List<RemoteAddon.Version>>> curseForgeFileLists = new ConcurrentHashMap<>();
 
     public AddonCheckUpdatesTask(DownloadProvider downloadProvider, String gameVersion, Collection<? extends LocalAddonFile<?>> addons) {
-        modFiles = addons.stream().filter(LocalModFile.class::isInstance).map(LocalAddonFile::getFile).toList();
+        modFiles = addons.stream().filter(LocalModFile.class::isInstance).map(LocalAddonFile::getFile).distinct().toList();
         dependents = addons.stream().map(addon -> {
-            var curseForge = Task.supplyAsync(Schedulers.io(),
-                            () -> checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.CURSEFORGE))
+            var curseForge = (addon instanceof LocalModFile && modFiles.size() > 1
+                    ? fingerprintBatch(addon.getFile()).thenApplyAsync(Schedulers.io(),
+                    versions -> checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.CURSEFORGE, versions))
+                    : Task.supplyAsync(Schedulers.io(),
+                    () -> checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.CURSEFORGE, Map.of())))
                     .setName(addon.getFileName()).setSignificance(TaskSignificance.MAJOR);
             var modrinth = Task.supplyAsync(Schedulers.io(),
-                            () -> checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.MODRINTH))
+                            () -> checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.MODRINTH, Map.of()))
                     .setSignificance(TaskSignificance.MINOR);
             return Task.combine(curseForge, modrinth)
                     .thenApplyAsync(results -> mergeCandidates(results.key(), results.value()))
@@ -63,24 +60,49 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
     public void preExecute() {
         notifyPropertiesChanged();
         curseForgeFileLists.clear();
-        curseForgeVersions = modFiles.size() > 1
-                ? new FutureTask<>(() -> CurseForgeRemoteAddonRepository.getRemoteVersionsByLocalFiles(modFiles, this::isCancelled))
-                : null;
+        fingerprintBatches.clear();
+        if (modFiles.size() > 1) {
+            for (int start = 0; start < modFiles.size(); start += FINGERPRINT_BATCH_SIZE) {
+                var files = modFiles.subList(start, Math.min(start + FINGERPRINT_BATCH_SIZE, modFiles.size()));
+                var batch = new FingerprintBatch(files);
+                files.forEach(file -> fingerprintBatches.put(file, batch));
+            }
+        }
+    }
+
+    private Task<Map<Path, Optional<RemoteAddon.Version>>> fingerprintBatch(Path file) {
+        return new CompletableFutureTask<Map<Path, Optional<RemoteAddon.Version>>>() {
+            @Override
+            public CompletableFuture<Map<Path, Optional<RemoteAddon.Version>>> getFuture(TaskCompletableFuture executor) {
+                return fingerprintBatches.get(file).getFuture(executor);
+            }
+        }.setSignificance(TaskSignificance.MINOR);
+    }
+
+    private final class FingerprintBatch {
+        private final List<Path> files;
+        private CompletableFuture<Map<Path, Optional<RemoteAddon.Version>>> future;
+
+        private FingerprintBatch(List<Path> files) {
+            this.files = files;
+        }
+
+        private synchronized CompletableFuture<Map<Path, Optional<RemoteAddon.Version>>> getFuture(TaskCompletableFuture executor) {
+            if (future == null) {
+                future = executor.one(Task.supplyAsync(Schedulers.io(),
+                                () -> CurseForgeRemoteAddonRepository.getRemoteVersionsByLocalFiles(files, AddonCheckUpdatesTask.this::isCancelled))
+                        .setSignificance(TaskSignificance.MINOR));
+            }
+            return future;
+        }
     }
 
     private Pair<AddonUpdate, AddonUpdate> checkUpdates(
-            DownloadProvider downloadProvider, String gameVersion, LocalAddonFile<?> addon, RemoteAddon.Source source)
-            throws InterruptedException, ExecutionException {
+            DownloadProvider downloadProvider, String gameVersion, LocalAddonFile<?> addon, RemoteAddon.Source source,
+            Map<Path, Optional<RemoteAddon.Version>> currentVersions) {
         if (isCancelled()) throw new CancellationException();
         try {
             if (source == RemoteAddon.Source.CURSEFORGE) {
-                Map<Path, Optional<RemoteAddon.Version>> currentVersions = Map.of();
-                var fingerprints = curseForgeVersions;
-                if (addon instanceof LocalModFile && fingerprints != null) {
-                    fingerprints.run();
-                    currentVersions = fingerprints.get();
-                    if (isCancelled()) throw new CancellationException();
-                }
                 return addon.checkUpdates(downloadProvider, gameVersion, source, currentVersions, this::getCurseForgeFileList);
             }
             return addon.checkUpdates(downloadProvider, gameVersion, source);
