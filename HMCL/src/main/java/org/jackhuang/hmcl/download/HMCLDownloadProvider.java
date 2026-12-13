@@ -149,7 +149,8 @@ public final class HMCLDownloadProvider extends DownloadProvider {
 
                 // https://github.com/mcmod-info-mirror/mcim-rust-api
                 new SimpleRule("https://api.modrinth.com", null, "https://mod.mcimirror.top/modrinth"),
-                new SimpleRule("https://cdn.modrinth.com", null, "https://mod.mcimirror.top"),
+                // Modrinth CDN is too slow in China, so we always use the mirror first.
+                new SimpleRule("https://cdn.modrinth.com", "https://mod.mcimirror.top"),
                 new SimpleRule("https://api.curseforge.com", null, "https://mod.mcimirror.top/curseforge"),
                 new SimpleRule("https://edge.forgecdn.net", null, "https://mod.mcimirror.top")
         );
