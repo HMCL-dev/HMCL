@@ -13,7 +13,6 @@ import javafx.collections.transformation.FilteredList;
 import org.jackhuang.hmcl.auth.Account;
 import org.jackhuang.hmcl.auth.Account.FriendControl;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendResponse;
-import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
 import org.jackhuang.hmcl.auth.AccountID;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftService;
@@ -122,7 +121,7 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
     private void onAddFriend() {
         if (!(getContent() instanceof FriendListPage friendListPage)) return;
         Controllers.prompt(i18n("account.friend.add.prompt"), (name, resultHandler) -> {
-            friendListPage.updateFriend(name, null, FriendUpdateType.ADD, e -> {
+            boolean submitted = friendListPage.addFriend(name, e -> {
                 if (e == null) {
                     resultHandler.resolve();
                     if (getContent() == friendListPage) Controllers.showToast(i18n("account.friend.add.sent", name));
@@ -130,6 +129,7 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
                     resultHandler.reject(addFriendError(e));
                 }
             });
+            if (!submitted) resultHandler.reject(i18n("account.failed.already_friends"));
         }, null, new RequiredValidator(), new UserNameValidator());
     }
 

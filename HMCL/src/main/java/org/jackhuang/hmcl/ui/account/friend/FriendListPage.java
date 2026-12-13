@@ -179,6 +179,14 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
         return updatingFriend.getReadOnlyProperty();
     }
 
+    boolean addFriend(String name, Consumer<Exception> onComplete) {
+        if (currentFriends != null && currentFriends.friends().stream().anyMatch(friend -> name.equalsIgnoreCase(friend.name()))) {
+            return false;
+        }
+        updateFriend(name, null, FriendUpdateType.ADD, onComplete);
+        return true;
+    }
+
     void updateFriend(String name, UUID id, FriendUpdateType updateType,
                       Consumer<Exception> onComplete) {
         if (updatingFriend.get()) return;
