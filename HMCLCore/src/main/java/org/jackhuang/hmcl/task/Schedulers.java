@@ -86,11 +86,8 @@ public final class Schedulers {
 
     /// Dispatches work to the JavaFX application thread.
     public static Executor javafx() {
-        return JAVAFX_EXECUTOR;
+        return Platform::runLater;
     }
-
-    /// The shared executor identity used when a JavaFX callback waits for a task.
-    private static final Executor JAVAFX_EXECUTOR = Platform::runLater;
 
     /// Logs the application shutdown request.
     public static void shutdown() {
