@@ -35,7 +35,7 @@ public class LibraryDownloadTask extends Task<Void> {
         this.dependencyManager = dependencyManager;
         this.originalLibrary = library;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Significance.MODERATE);
 
         if (library.is("net.minecraftforge", "forge"))
             library = library.setClassifier("universal");

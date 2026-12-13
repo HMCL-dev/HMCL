@@ -231,7 +231,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                             : null;
                 }).thenComposeAsync(checkPatchCompletionAsync(instance, manifest, integrityCheck)),
                 new GameAssetDownloadTask(this, manifest, GameAssetDownloadTask.DOWNLOAD_INDEX_IF_NECESSARY, integrityCheck)
-                        .setSignificance(Task.TaskSignificance.MODERATE),
+                        .setSignificance(Task.Significance.MODERATE),
                 new GameLibrariesTask(this, manifest, integrityCheck)
         );
     }

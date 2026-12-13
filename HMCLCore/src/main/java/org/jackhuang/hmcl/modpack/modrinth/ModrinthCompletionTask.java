@@ -104,7 +104,7 @@ public class ModrinthCompletionTask extends Task<Void> {
             }
 
         setStage("hmcl.modpack.download");
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Significance.MODERATE);
     }
 
     @Override

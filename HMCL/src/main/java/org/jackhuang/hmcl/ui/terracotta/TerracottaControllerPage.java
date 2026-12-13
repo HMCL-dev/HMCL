@@ -232,7 +232,7 @@ public class TerracottaControllerPage extends StackPane {
                                     handler.resolve();
                                     UI_STATE.set(s);
                                 }
-                            }).setSignificance(Task.TaskSignificance.MINOR).start();
+                            }).setSignificance(Task.Significance.MINOR).start();
                         } else {
                             handler.resolve();
                         }

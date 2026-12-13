@@ -48,7 +48,7 @@ public final class ForgeInstallTask extends Task<GameInstancePatch> {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
         this.remote = remoteVersion;
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Significance.MODERATE);
     }
 
     @Override
