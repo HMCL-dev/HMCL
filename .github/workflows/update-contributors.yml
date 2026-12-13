@@ -37,6 +37,8 @@ jobs:
           else
             git checkout -b "bot/update-contributors-$(date -u +%Y%m%d%H%M%S)"
           fi
+          # The bot branch may be stale; always run the script from the triggering commit.
+          git checkout "${{ github.sha }}" -- .github/scripts/update-contributors.js
 
       - name: Update contributor count
         id: update
@@ -64,7 +66,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           body="由 update-contributors workflow 自动生成。
-          原始条目：${{ steps.update.outputs.raw }}；去重后：${{ steps.update.outputs.dedup }}；门槛：${{ steps.update.outputs.threshold }}。"
+          贡献者统计：原始 ${{ steps.update.outputs.raw }} 条，去重后 ${{ steps.update.outputs.dedup }} 人；README 按十位取整，更新为 ${{ steps.update.outputs.threshold }}。"
           branch="${{ steps.push.outputs.branch }}"
           number=$(gh pr list --repo "${{ github.repository }}" --state open --json number,headRefName \
             --jq ".[] | select(.headRefName == \"$branch\") | .number" | head -n1)
