@@ -516,7 +516,7 @@ public class DownloadPage extends Control implements DecoratorPage {
             Task.supplyAsync(() -> repo.getVersionPageUrl(version))
                     .whenComplete(Schedulers.javafx(), (result, exception) -> {
                         if (exception == null && StringUtils.isNotBlank(result)) {
-                            FXUtils.openLink(result);
+                            button.setOnAction(__ -> FXUtils.openLink(result));
                             button.setDisable(false);
                         } else {
                             LOG.warning("Failed to load addon version page url", exception);
