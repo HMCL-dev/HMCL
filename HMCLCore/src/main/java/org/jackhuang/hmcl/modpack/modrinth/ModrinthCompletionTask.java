@@ -11,7 +11,6 @@ import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -103,7 +102,7 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
                 LOG.warning("Unable to read Modrinth modpack manifest.json", e);
             }
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns the modpack download stage.

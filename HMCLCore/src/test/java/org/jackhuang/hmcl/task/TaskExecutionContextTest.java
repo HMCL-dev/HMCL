@@ -829,7 +829,7 @@ final class TaskExecutionContextTest {
                 chain = chain.thenApplyAsync(executor, value -> {
                     assertSame(worker, Thread.currentThread());
                     return value + 1;
-                }).setSignificance(TaskSignificance.MINOR);
+                }).setSignificance(Task.Significance.MINOR);
                 if ((i & 1) == 0)
                     chain = chain.withCounter();
             }

@@ -62,7 +62,7 @@ public abstract class Task<T extends @Nullable Object> {
     private @Nullable TaskName name;
 
     /// Controls execution logging and visibility in the task list.
-    private TaskSignificance significance = TaskSignificance.MAJOR;
+    private Task.Significance significance = Task.Significance.MAJOR;
 
     /// Identifies the owning execution until a completed child releases it.
     ///
@@ -118,13 +118,13 @@ public abstract class Task<T extends @Nullable Object> {
     }
 
     /// Returns the logging and display policy for this task.
-    public final TaskSignificance getSignificance() {
+    public final Task.Significance getSignificance() {
         return significance;
     }
 
     /// Sets the logging and display policy and returns this task.
     @Contract("_ -> this")
-    public final Task<T> setSignificance(TaskSignificance significance) {
+    public final Task<T> setSignificance(Task.Significance significance) {
         this.significance = significance;
         return this;
     }
@@ -354,7 +354,7 @@ public abstract class Task<T extends @Nullable Object> {
             public U execute(TaskExecutionContext context) throws Exception {
                 return context.runAfter(Task.this, executor, fn);
             }
-        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns a task that runs `other` after this task succeeds and returns its result.
@@ -369,7 +369,7 @@ public abstract class Task<T extends @Nullable Object> {
                 context.delegateTo(Task.this);
                 return context.delegateTo(other);
             }
-        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Runs the task supplied by `fn` after this task succeeds.
@@ -413,7 +413,7 @@ public abstract class Task<T extends @Nullable Object> {
                 Task<U> next = context.runAfter(Task.this, executor, fn);
                 return context.delegateTo(next);
             }
-        }.setSignificance(TaskSignificance.MODERATE);
+        }.setSignificance(Task.Significance.MODERATE);
     }
 
     /// Runs the selected child after success, or returns `null` if `fn` supplies no child.
@@ -436,7 +436,7 @@ public abstract class Task<T extends @Nullable Object> {
                 @Nullable Task<U> next = context.runAfter(Task.this, executor, fn);
                 return next == null ? null : context.delegateTo(next);
             }
-        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Observes this task's result or failure as in [#whenCompleteAsync(Executor, ExceptionalBiConsumer)].
@@ -479,7 +479,7 @@ public abstract class Task<T extends @Nullable Object> {
                     return value;
                 });
             }
-        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Maps this task's result or failure as in [#handleAsync(Executor, ExceptionalBiFunction)].
@@ -509,7 +509,7 @@ public abstract class Task<T extends @Nullable Object> {
                 }
                 return context.delegateTo(executor, () -> fn.apply(value, null));
             }
-        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Represents the result or any source failure as a [Result], including errors and child cancellation.
@@ -533,7 +533,7 @@ public abstract class Task<T extends @Nullable Object> {
     /// this task during execution are nested inside `stage`.
     public Task<T> withStage(TaskStage stage) {
         Objects.requireNonNull(stage);
-        return new Decorator<>(this, TaskSignificance.MODERATE) {
+        return new Decorator<>(this, Task.Significance.MODERATE) {
             /// Returns the stage enclosing the wrapped task.
             @Override
             public TaskStage getStage() {
@@ -564,7 +564,7 @@ public abstract class Task<T extends @Nullable Object> {
     /// The wrapper takes an immutable snapshot of the hints.
     public Task<T> withStageHints(List<TaskStage.Hint> hints) {
         @Unmodifiable List<TaskStage.Hint> rows = List.copyOf(hints);
-        return new Decorator<>(this, TaskSignificance.MODERATE) {
+        return new Decorator<>(this, Task.Significance.MODERATE) {
             /// Returns the stage rows supplied to the wrapper.
             @Override
             public @Unmodifiable List<TaskStage.Hint> getStageHints() {
@@ -576,7 +576,7 @@ public abstract class Task<T extends @Nullable Object> {
     /// Returns a wrapper that reports one completed item in its inherited stage
     /// after obtaining this task's successful result.
     public Task<T> withCounter() {
-        return new Decorator<>(this, TaskSignificance.MINOR) {
+        return new Decorator<>(this, Task.Significance.MINOR) {
             /// Reports the item after the source publishes its result.
             @Override
             void onSourceSuccess(TaskExecutionContext context) {
@@ -601,7 +601,7 @@ public abstract class Task<T extends @Nullable Object> {
             public V execute(TaskExecutionContext context) {
                 return value;
             }
-        }.setSignificance(TaskSignificance.MINOR);
+        }.setSignificance(Task.Significance.MINOR);
     }
 
     /// Creates a task that throws `failure` when its body runs.
@@ -615,7 +615,7 @@ public abstract class Task<T extends @Nullable Object> {
             public V execute(TaskExecutionContext context) {
                 throw rethrow(failure);
             }
-        }.setSignificance(TaskSignificance.MINOR);
+        }.setSignificance(Task.Significance.MINOR);
     }
 
     /// Creates a task with no executor preference that runs `closure` and returns `null`.
@@ -647,7 +647,7 @@ public abstract class Task<T extends @Nullable Object> {
             public V execute(TaskExecutionContext context) throws Exception {
                 return callable.call();
             }
-        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Creates a task that calls `fn` on its own thread and returns the supplied child's result.
@@ -669,7 +669,7 @@ public abstract class Task<T extends @Nullable Object> {
                 });
                 return context.delegateTo(child);
             }
-        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Calls `fn` on the composed task's thread and returns the supplied child's result.
@@ -682,7 +682,7 @@ public abstract class Task<T extends @Nullable Object> {
                 @Nullable Task<T> next = fn.get();
                 return next == null ? null : context.delegateTo(next);
             }
-        }.setName(getCaller()).setSignificance(TaskSignificance.MODERATE);
+        }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Creates a task that waits for `future` and returns its result. Cancelling the root
@@ -699,7 +699,7 @@ public abstract class Task<T extends @Nullable Object> {
                     throw rethrow(Objects.requireNonNullElse(Lang.resolveException(e), e));
                 }
             }
-        }.setSignificance(TaskSignificance.MINOR);
+        }.setSignificance(Task.Significance.MINOR);
     }
 
     /// Returns a task that runs all supplied children and collects successful results in array order.
@@ -724,7 +724,7 @@ public abstract class Task<T extends @Nullable Object> {
             public List<T> execute(TaskExecutionContext context) throws Exception {
                 return context.runAll(tasks);
             }
-        }.setSignificance(TaskSignificance.MINOR);
+        }.setSignificance(Task.Significance.MINOR);
     }
 
     /// Returns a batch task that admits at most `maxConcurrency` independent branches at a time.
@@ -741,7 +741,7 @@ public abstract class Task<T extends @Nullable Object> {
             public List<T> execute(TaskExecutionContext context) throws Exception {
                 return context.runAll(tasks, maxConcurrency);
             }
-        }.setSignificance(TaskSignificance.MINOR);
+        }.setSignificance(Task.Significance.MINOR);
     }
 
     /// Returns a task that waits for both children and pairs their results in argument order.
@@ -755,7 +755,7 @@ public abstract class Task<T extends @Nullable Object> {
                 context.runAll(List.of(task1, task2));
                 return Pair.pair(task1.resultNow(), task2.resultNow());
             }
-        }.setSignificance(TaskSignificance.MINOR);
+        }.setSignificance(Task.Significance.MINOR);
     }
 
     /// Reserves an unbound task as a root or returns the existing binding.
@@ -866,6 +866,27 @@ public abstract class Task<T extends @Nullable Object> {
         });
     }
 
+    /// Controls execution logging and visibility in the task list.
+    @NotNullByDefault
+    public enum Significance {
+        /// Logged and displayed as a task.
+        MAJOR,
+        /// Logged and hidden from the task list by default.
+        MODERATE,
+        /// Hidden from normal task logging and display.
+        MINOR;
+
+        /// Returns whether the executor should log task execution.
+        public boolean shouldLog() {
+            return this != Task.Significance.MINOR;
+        }
+
+        /// Returns whether the task should be displayed as a separate item.
+        public boolean shouldShow() {
+            return this == Task.Significance.MAJOR;
+        }
+    }
+
     /// Execution state published by the task executor.
     public enum State {
         /// The task has not been submitted.
@@ -893,7 +914,7 @@ public abstract class Task<T extends @Nullable Object> {
         final Task<T> source;
 
         /// Wraps the source with the given logging and display policy.
-        private Decorator(Task<T> source, TaskSignificance significance) {
+        private Decorator(Task<T> source, Task.Significance significance) {
             this.source = source;
             setSignificance(significance);
         }

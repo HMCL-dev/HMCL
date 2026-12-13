@@ -12,7 +12,6 @@ import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskProgress;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
@@ -65,7 +64,7 @@ public final class GameLibrariesTask extends Task<@Nullable Void> {
         this.integrityCheck = integrityCheck;
         this.libraries = libraries;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Checks whether a library is absent or fails the requested checksum and archive integrity checks.

@@ -36,7 +36,6 @@ import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
@@ -374,7 +373,7 @@ public final class MainPage extends StackPane implements DecoratorPage {
                             }
                             return repository.getInstance(instanceId);
                         }
-                    }.setSignificance(TaskSignificance.MODERATE);
+                    }.setSignificance(Task.Significance.MODERATE);
                 })
                 .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                     if (exception == null) {

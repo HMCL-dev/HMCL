@@ -79,7 +79,7 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
         this.configurationFile = instance.getModpackConfigurationFile();
         this.configuration = configuration;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns the modpack download stage.

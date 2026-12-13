@@ -16,7 +16,6 @@ import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
@@ -77,7 +76,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         this.instance = instance;
         this.configurationFile = instance.getModpackConfigurationFile().toAbsolutePath().normalize();
         this.manifest = manifest;
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Serializes updates to the same configuration, including recovery after partial failure.

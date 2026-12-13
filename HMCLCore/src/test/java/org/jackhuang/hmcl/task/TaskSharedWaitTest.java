@@ -29,7 +29,7 @@ final class TaskSharedWaitTest {
     /// The first caller and later observers get the same published result if a display name fails to render.
     @Test
     void traceLoggingPreservesSharedOutcome() throws Exception {
-        Task<Integer> task = Task.completed(42).setSignificance(TaskSignificance.MODERATE);
+        Task<Integer> task = Task.completed(42).setSignificance(Task.Significance.MODERATE);
         task.setName(() -> {
             throw new IllegalStateException("Cannot render task name");
         });

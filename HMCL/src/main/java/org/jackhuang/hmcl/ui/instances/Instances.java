@@ -22,7 +22,6 @@ import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.account.CreateAccountPane;
@@ -285,7 +284,7 @@ public final class Instances {
                 gameInstance.getResolvedManifest(),
                 GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY,
                 true);
-        task.setSignificance(TaskSignificance.MAJOR);
+        task.setSignificance(Task.Significance.MAJOR);
         Controllers.taskDialog(task, i18n("instance.manage.redownload_assets_index"), TaskCancellationAction.NO_CANCEL);
     }
 

@@ -12,7 +12,6 @@ import org.jackhuang.hmcl.task.FileDownloadTask.IntegrityCheck;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.Nullable;
 
@@ -36,7 +35,7 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
         this.dependencyManager = dependencyManager;
         this.originalLibrary = library;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
 
         if (library.is("net.minecraftforge", "forge"))
             library = library.setClassifier("universal");

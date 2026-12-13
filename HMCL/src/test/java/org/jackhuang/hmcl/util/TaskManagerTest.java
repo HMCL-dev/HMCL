@@ -9,7 +9,6 @@ import javafx.scene.control.ListView;
 import javafx.scene.layout.StackPane;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskListener;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.ui.DialogUtils;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
@@ -89,7 +88,7 @@ final class TaskManagerTest {
         AtomicInteger cleanups = new AtomicInteger();
         AtomicInteger cancellations = new AtomicInteger();
         Submission first = submit(Task.runAsync(() -> await(release)), null);
-        Submission second = submit(Task.runAsync(bodies::incrementAndGet).setSignificance(TaskSignificance.MAJOR), new TaskListener() {
+        Submission second = submit(Task.runAsync(bodies::incrementAndGet).setSignificance(Task.Significance.MAJOR), new TaskListener() {
             /// Records cleanup even when the task was cancelled before starting.
             @Override
             public void onExecutionFinished(Task<?> task, boolean success) {

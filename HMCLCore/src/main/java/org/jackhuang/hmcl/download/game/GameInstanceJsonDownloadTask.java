@@ -7,7 +7,6 @@ import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -25,7 +24,7 @@ public final class GameInstanceJsonDownloadTask extends Task<String> {
     public GameInstanceJsonDownloadTask(String gameVersion, DefaultDependencyManager dependencyManager) {
         this.gameVersion = gameVersion;
         this.dependencyManager = Objects.requireNonNull(dependencyManager);
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns the remote manifest JSON for the requested game version.

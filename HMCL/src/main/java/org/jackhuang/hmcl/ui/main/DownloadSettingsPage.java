@@ -18,7 +18,6 @@ import org.jackhuang.hmcl.setting.ProxyType;
 import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jackhuang.hmcl.ui.WeakListenerHolder;
@@ -355,12 +354,12 @@ public class DownloadSettingsPage extends StackPane {
             cleanButton.setGraphic(spinner);
             Task.runAsync(Schedulers.io(), () -> FileUtils.cleanDirectoryQuietly(Path.of(commonDirectory, "cache")))
                     .setName("Clear Cache Directory")
-                    .setSignificance(TaskSignificance.MAJOR)
+                    .setSignificance(Task.Significance.MAJOR)
                     .whenCompleteAsync(Schedulers.javafx(), (ignored, failure) -> {
                         cleanButton.setGraphic(null);
                         cleanButton.setText(txt);
                         cleaningCache = false;
-                    }).setSignificance(TaskSignificance.MINOR)
+                    }).setSignificance(Task.Significance.MINOR)
                     .start();
         }
     }

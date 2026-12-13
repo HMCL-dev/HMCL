@@ -13,7 +13,6 @@ import org.jackhuang.hmcl.game.GameInstancePatch;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -56,7 +55,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
         this.installer = null;
         this.selfVersion = null;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Creates a Cleanroom task backed by an existing local installer.
@@ -79,7 +78,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
         this.remote = null;
         this.installer = installer;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Obtains the installer and returns its Cleanroom patch for the matching vanilla client JAR.

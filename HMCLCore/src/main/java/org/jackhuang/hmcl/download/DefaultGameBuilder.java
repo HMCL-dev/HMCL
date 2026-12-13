@@ -6,7 +6,6 @@ import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -212,7 +211,7 @@ public class DefaultGameBuilder extends GameBuilder {
                         }
                     }
                 }
-            }.setSignificance(TaskSignificance.MODERATE);
+            }.setSignificance(Task.Significance.MODERATE);
             draftTransferred = true;
             return buildTask;
         } catch (RuntimeException | Error failure) {

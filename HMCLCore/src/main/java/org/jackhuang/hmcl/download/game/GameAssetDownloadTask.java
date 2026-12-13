@@ -12,7 +12,6 @@ import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskProgress;
-import org.jackhuang.hmcl.task.TaskSignificance;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -51,7 +50,7 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
         this.manifest = manifest;
         this.forceDownloadingIndex = forceDownloadingIndex;
         this.integrityCheck = integrityCheck;
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns the stage for game asset downloads.
