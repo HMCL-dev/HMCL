@@ -51,7 +51,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
         this.gameVersion = remoteVersion.getGameVersion();
         this.remote = remoteVersion;
 
-        setSignificance(Significance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Creates a Cleanroom task backed by an existing local installer.
@@ -74,7 +74,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
         this.remote = null;
         this.installer = installer;
 
-        setSignificance(Significance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     @Override

@@ -41,7 +41,7 @@ public final class GameDownloadTask extends Task<Path> {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
 
-        setSignificance(Significance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns the cache operation created by [#execute()], if execution has started.

@@ -37,7 +37,7 @@ public class ForgeOldInstallTask extends Task<GameInstancePatch> {
         this.installer = installer;
         this.selfVersion = selfVersion;
 
-        setSignificance(Significance.MAJOR);
+        setSignificance(Task.Significance.MAJOR);
     }
 
     @Override

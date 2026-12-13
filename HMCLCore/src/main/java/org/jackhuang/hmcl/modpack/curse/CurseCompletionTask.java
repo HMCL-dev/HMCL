@@ -107,7 +107,7 @@ public final class CurseCompletionTask extends Task<Void> {
             }
 
         setStage("hmcl.modpack.download");
-        setSignificance(Significance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     @Override

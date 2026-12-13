@@ -36,16 +36,16 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
  */
 public abstract class Task<T> {
 
-    /**
-     * True if not logging when executing this task.
-     */
-    private Significance significance = Significance.MAJOR;
+    /// Controls execution logging and task list visibility.
+    private Task.Significance significance = Task.Significance.MAJOR;
 
-    public final Significance getSignificance() {
+    /// Returns this task's significance, which defaults to [Task.Significance#MAJOR].
+    public final Task.Significance getSignificance() {
         return significance;
     }
 
-    public final Task<T> setSignificance(Significance significance) {
+    /// Sets the significance and returns this task for chaining.
+    public final Task<T> setSignificance(Task.Significance significance) {
         this.significance = significance;
         return this;
     }
@@ -462,7 +462,7 @@ public abstract class Task<T> {
      * @return the new Task
      */
     public <U, E extends Exception> Task<U> thenApplyAsync(Executor executor, ExceptionalFunction<T, U, E> fn) {
-        return thenApplyAsync(getCaller(), executor, fn).setSignificance(Significance.MODERATE);
+        return thenApplyAsync(getCaller(), executor, fn).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns a new Task that, when this task completes
@@ -514,7 +514,7 @@ public abstract class Task<T> {
      * @return the new Task
      */
     public <E extends Exception> Task<Void> thenAcceptAsync(Executor executor, ExceptionalConsumer<T, E> action) {
-        return thenAcceptAsync(getCaller(), executor, action).setSignificance(Significance.MODERATE);
+        return thenAcceptAsync(getCaller(), executor, action).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns a new Task that, when this task completes
@@ -566,7 +566,7 @@ public abstract class Task<T> {
      * @return the new Task
      */
     public <E extends Exception> Task<Void> thenRunAsync(Executor executor, ExceptionalRunnable<E> action) {
-        return thenRunAsync(getCaller(), executor, action).setSignificance(Significance.MODERATE);
+        return thenRunAsync(getCaller(), executor, action).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns a new Task that, when this task completes
@@ -724,7 +724,7 @@ public abstract class Task<T> {
      * @return the new Task
      */
     public <E extends Exception> Task<Void> withRunAsync(Executor executor, ExceptionalRunnable<E> action) {
-        return withRunAsync(getCaller(), executor, action).setSignificance(Significance.MODERATE);
+        return withRunAsync(getCaller(), executor, action).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns a new Task that executes the given action when this task completes,
@@ -788,7 +788,7 @@ public abstract class Task<T> {
     public final Task<Void> whenComplete(Executor executor, FinalizedCallback action) {
         return new Task<Void>() {
             {
-                setSignificance(Significance.MODERATE);
+                setSignificance(Task.Significance.MODERATE);
             }
 
             @Override
@@ -799,7 +799,7 @@ public abstract class Task<T> {
                 action.execute(Task.this.getException());
 
                 if (!isDependentsSucceeded()) {
-                    setSignificance(Significance.MINOR);
+                    setSignificance(Task.Significance.MINOR);
                     if (Task.this.getException() == null)
                         throw new AssertionError("When failed, exception cannot be null");
                     else
@@ -816,7 +816,7 @@ public abstract class Task<T> {
             public boolean isRelyingOnDependents() {
                 return false;
             }
-        }.setExecutor(executor).setName(getCaller()).setSignificance(Significance.MODERATE);
+        }.setExecutor(executor).setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /**
@@ -841,7 +841,7 @@ public abstract class Task<T> {
     public Task<Result<T>> wrapResult() {
         return new Task<Result<T>>() {
             {
-                setSignificance(Significance.MODERATE);
+                setSignificance(Task.Significance.MODERATE);
             }
 
             @Override
@@ -852,7 +852,7 @@ public abstract class Task<T> {
                 if (isDependentsSucceeded()) {
                     setResult(Result.success(Task.this.getResult()));
                 } else {
-                    setSignificance(Significance.MINOR);
+                    setSignificance(Task.Significance.MINOR);
                     setResult(Result.failure(Task.this.getException()));
                 }
             }
@@ -866,7 +866,7 @@ public abstract class Task<T> {
             public boolean isRelyingOnDependents() {
                 return false;
             }
-        }.setExecutor(executor).setName(getCaller()).setSignificance(Significance.MODERATE);
+        }.setExecutor(executor).setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /**
@@ -928,7 +928,7 @@ public abstract class Task<T> {
     /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
     /// The wrapper returns the original result once `done` is true.
     public Task<T> withFakeProgress(@Nullable TaskName name, BooleanSupplier done, double k) {
-        return new FakeProgressTask(done, k).setExecutor(Schedulers.defaultScheduler()).setName(name).setSignificance(Significance.MAJOR);
+        return new FakeProgressTask(done, k).setExecutor(Schedulers.defaultScheduler()).setName(name).setSignificance(Task.Significance.MAJOR);
     }
 
     /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
@@ -960,7 +960,7 @@ public abstract class Task<T> {
 
         public StagesHintTask(List<StagesHint> hints) {
             this.hints = hints;
-            setSignificance(Significance.MODERATE);
+            setSignificance(Task.Significance.MODERATE);
         }
 
         @Override
@@ -997,7 +997,7 @@ public abstract class Task<T> {
     }
 
     public static Task<Void> runAsync(Executor executor, ExceptionalRunnable<?> closure) {
-        return runAsync(getCaller(), executor, closure).setSignificance(Significance.MODERATE);
+        return runAsync(getCaller(), executor, closure).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Creates a named task that runs `closure` on `executor`.
@@ -1011,7 +1011,7 @@ public abstract class Task<T> {
     }
 
     public static <T> Task<T> composeAsync(ExceptionalSupplier<Task<T>, ?> fn) {
-        return composeAsync(getCaller(), fn).setSignificance(Significance.MODERATE);
+        return composeAsync(getCaller(), fn).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Creates a named task that evaluates `fn` and runs the returned child task.
@@ -1043,11 +1043,11 @@ public abstract class Task<T> {
     }
 
     public static <V> Task<V> supplyAsync(Callable<V> callable) {
-        return supplyAsync(getCaller(), callable).setSignificance(Significance.MODERATE);
+        return supplyAsync(getCaller(), callable).setSignificance(Task.Significance.MODERATE);
     }
 
     public static <V> Task<V> supplyAsync(Executor executor, Callable<V> callable) {
-        return supplyAsync(getCaller(), executor, callable).setSignificance(Significance.MODERATE);
+        return supplyAsync(getCaller(), executor, callable).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Creates a named task that supplies the value computed by `callable` on the default scheduler.
@@ -1117,7 +1117,7 @@ public abstract class Task<T> {
     public static <T> Task<List<T>> allOf(Collection<? extends Task<? extends T>> tasks) {
         return new Task<>() {
             {
-                setSignificance(Significance.MINOR);
+                setSignificance(Task.Significance.MINOR);
             }
 
             @Override
@@ -1135,7 +1135,7 @@ public abstract class Task<T> {
     public static <T, U> Task<Pair<T, U>> combine(Task<? extends T> task1, Task<? extends U> task2) {
         return new Task<>() {
             {
-                setSignificance(Significance.MINOR);
+                setSignificance(Task.Significance.MINOR);
             }
 
             @Override
@@ -1190,12 +1190,12 @@ public abstract class Task<T> {
 
         /// Returns whether the executor should log task execution.
         public boolean shouldLog() {
-            return this != MINOR;
+            return this != Task.Significance.MINOR;
         }
 
         /// Returns whether the task should be displayed as a separate item.
         public boolean shouldShow() {
-            return this == MAJOR;
+            return this == Task.Significance.MAJOR;
         }
     }
 
@@ -1297,7 +1297,7 @@ public abstract class Task<T> {
             this.fn = fn;
             this.relyingOnDependents = relyingOnDependents;
 
-            setSignificance(Significance.MODERATE);
+            setSignificance(Task.Significance.MODERATE);
             setName(fn.toString());
         }
 
@@ -1328,7 +1328,7 @@ public abstract class Task<T> {
     private final class StageTask extends Task<T> {
         private StageTask(String stage) {
             this.setStage(stage);
-            setSignificance(Significance.MODERATE);
+            setSignificance(Task.Significance.MODERATE);
         }
 
         @Override
@@ -1383,7 +1383,7 @@ public abstract class Task<T> {
 
         private CountTask(String countStage) {
             this.countStage = countStage;
-            setSignificance(Significance.MINOR);
+            setSignificance(Task.Significance.MINOR);
         }
 
         public String getCountStage() {

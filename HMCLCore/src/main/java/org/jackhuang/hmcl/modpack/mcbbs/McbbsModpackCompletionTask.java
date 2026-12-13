@@ -82,7 +82,7 @@ public class McbbsModpackCompletionTask extends CompletableFutureTask<Void> {
         this.configuration = configuration;
 
         setStage("hmcl.modpack.download");
-        setSignificance(Significance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     @Override
