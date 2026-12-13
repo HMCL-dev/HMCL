@@ -8,13 +8,10 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.control.ListView;
-import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
-import javafx.scene.layout.Region;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.auth.Account;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
-import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceItem;
 import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceStatus;
 import org.jackhuang.hmcl.game.TexturesLoader;
 import org.jackhuang.hmcl.ui.FXUtils;
@@ -25,6 +22,7 @@ import org.jackhuang.hmcl.ui.construct.Tag;
 import org.jackhuang.hmcl.ui.construct.TwoLineListItem;
 import org.jackhuang.hmcl.util.i18n.I18n;
 
+import java.time.Instant;
 import java.util.Locale;
 import java.util.function.Consumer;
 
@@ -48,17 +46,10 @@ public final class FriendListCell extends ItemCell<Row> {
 
         this.account = account;
 
-        BorderPane root = new BorderPane();
-        root.setPadding(new Insets(8, 8, 8, 8));
-
-        HBox center = new HBox();
-        center.setMouseTransparent(true);
-        center.setPrefWidth(Region.USE_PREF_SIZE);
-        center.setSpacing(8);
-        center.setAlignment(Pos.CENTER_LEFT);
-
-        center.getChildren().setAll(avatar, twoLineListItem);
-        root.setCenter(center);
+        twoLineListItem.setPadding(new Insets(8));
+        avatar.setMouseTransparent(true);
+        TwoLineListItem.setMargin(avatar, new Insets(0, 8, 0, 0));
+        twoLineListItem.setLeading(avatar);
 
         copyButton = rowAction(SVG.CONTENT_COPY, i18n("account.copy_uuid"),
                 item -> FXUtils.copyText(item.friend().profileId().toString(), i18n("account.friend.uuid.copied")));
@@ -70,9 +61,8 @@ public final class FriendListCell extends ItemCell<Row> {
         actions.setAlignment(Pos.CENTER_RIGHT);
         actions.setSpacing(4);
 
-        root.setRight(actions);
-
-        setContent(root);
+        twoLineListItem.setTrailing(actions);
+        setContent(twoLineListItem);
     }
 
     @Override
@@ -98,12 +88,12 @@ public final class FriendListCell extends ItemCell<Row> {
         twoLineListItem.getTags().clear();
         switch (item.relationship()) {
             case FRIEND -> {
-                PresenceItem presence = item.presence();
-                PresenceStatus state = presence == null ? null : presence.status();
+                PresenceStatus state = item.status();
+                Instant lastUpdated = item.lastUpdated();
                 String status = state == null ? i18n("account.friend.presence_status.unknown")
                         : i18n("account.friend.presence_status." + state.name().toLowerCase(Locale.ROOT));
-                twoLineListItem.setSubtitle(presence == null || presence.lastUpdated() == null ? status
-                        : status + " · " + i18n("account.friend.presence_status.last_updated", I18n.formatDateTime(presence.lastUpdated())));
+                twoLineListItem.setSubtitle(lastUpdated == null ? status
+                        : status + " · " + i18n("account.friend.presence_status.last_updated", I18n.formatDateTime(lastUpdated)));
                 actions.getChildren().setAll(deleteButton, copyButton);
             }
             case INCOMING -> {

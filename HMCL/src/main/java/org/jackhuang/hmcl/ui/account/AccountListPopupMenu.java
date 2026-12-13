@@ -8,6 +8,8 @@ import javafx.beans.InvalidationListener;
 import javafx.beans.WeakInvalidationListener;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
+import javafx.beans.property.ObjectProperty;
+import javafx.collections.ObservableList;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.layout.StackPane;
@@ -23,12 +25,18 @@ public final class AccountListPopupMenu extends StackPane {
 
     public static void show(Node owner, JFXPopup.PopupVPosition vAlign, JFXPopup.PopupHPosition hAlign,
                             double initOffsetX, double initOffsetY) {
+        show(owner, vAlign, hAlign, initOffsetX, initOffsetY, Accounts.getAccounts(), Accounts.selectedAccountProperty());
+    }
+
+    public static void show(Node owner, JFXPopup.PopupVPosition vAlign, JFXPopup.PopupHPosition hAlign,
+                            double initOffsetX, double initOffsetY, ObservableList<Account> accounts,
+                            ObjectProperty<Account> selection) {
         if (owner.getProperties().get(KEY) instanceof JFXPopup showingPopup && showingPopup.isShowing()) {
             showingPopup.hide();
             return;
         }
 
-        var menu = new AccountListPopupMenu();
+        var menu = new AccountListPopupMenu(accounts, selection);
         JFXPopup popup = new JFXPopup(menu);
         owner.getProperties().put(KEY, popup);
         popup.setOnHidden(event -> owner.getProperties().remove(KEY, popup));
@@ -36,11 +44,16 @@ public final class AccountListPopupMenu extends StackPane {
     }
 
     @SuppressWarnings("FieldCanBeLocal")
-    private final BooleanBinding isEmpty = Bindings.isEmpty(Accounts.getAccounts());
+    private final BooleanBinding isEmpty;
     @SuppressWarnings("FieldCanBeLocal")
     private final InvalidationListener listener;
 
     public AccountListPopupMenu() {
+        this(Accounts.getAccounts(), Accounts.selectedAccountProperty());
+    }
+
+    private AccountListPopupMenu(ObservableList<Account> accounts, ObjectProperty<Account> selection) {
+        isEmpty = Bindings.isEmpty(accounts);
         AdvancedListBox box = new AdvancedListBox();
         box.getStyleClass().add("no-padding");
         box.setPrefWidth(220);
@@ -50,11 +63,11 @@ public final class AccountListPopupMenu extends StackPane {
         listener = o -> {
             box.clear();
 
-            for (Account account : Accounts.getAccounts()) {
+            for (Account account : accounts) {
                 AccountAdvancedListItem item = new AccountAdvancedListItem(account);
-                if (Accounts.getSelectedAccount() == account) item.setActive(true);
+                item.activeProperty().bind(selection.isEqualTo(account));
                 item.setOnAction(e -> {
-                    Accounts.setSelectedAccount(account);
+                    selection.set(account);
                     if (getScene().getWindow() instanceof JFXPopup popup)
                         popup.hide();
                 });
@@ -65,7 +78,7 @@ public final class AccountListPopupMenu extends StackPane {
             Platform.runLater(() -> box.setVvalue(0.0));
         };
         listener.invalidated(null);
-        Accounts.getAccounts().addListener(new WeakInvalidationListener(listener));
+        accounts.addListener(new WeakInvalidationListener(listener));
 
         Label placeholder = new Label(i18n("account.empty"));
         placeholder.setStyle("-fx-padding: 10px; -fx-text-fill: -monet-on-surface-variant; -fx-font-style: italic;");

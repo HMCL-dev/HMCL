@@ -83,6 +83,10 @@ public class AccountListItem extends RadioButton {
     }
 
     public Task<?> refreshAsync() {
+        return refreshAsync(account);
+    }
+
+    public static Task<?> refreshAsync(Account account) {
         return Task.runAsync(() -> {
             account.clearCache();
             try {
@@ -117,10 +121,6 @@ public class AccountListItem extends RadioButton {
         } else {
             return createBooleanBinding(() -> false);
         }
-    }
-
-    public ObservableBooleanValue canAddFriend() {
-        return createBooleanBinding(() -> account instanceof Account.FriendControl);
     }
 
     /**

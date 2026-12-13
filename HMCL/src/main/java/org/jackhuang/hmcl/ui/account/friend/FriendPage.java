@@ -3,42 +3,129 @@
 package org.jackhuang.hmcl.ui.account.friend;
 
 import com.google.gson.JsonParseException;
+import com.jfoenix.controls.JFXPopup;
+import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
-import javafx.scene.layout.BorderPane;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.collections.ListChangeListener;
+import javafx.collections.transformation.FilteredList;
 import org.jackhuang.hmcl.auth.Account;
 import org.jackhuang.hmcl.auth.Account.FriendControl;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendResponse;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
+import org.jackhuang.hmcl.auth.AccountID;
+import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftService;
 import org.jackhuang.hmcl.setting.Accounts;
+import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.ui.Controllers;
-import org.jackhuang.hmcl.ui.construct.RequiredValidator;
-import org.jackhuang.hmcl.ui.construct.UserNameValidator;
+import org.jackhuang.hmcl.ui.FXUtils;
+import org.jackhuang.hmcl.ui.SVG;
+import org.jackhuang.hmcl.ui.account.AccountAdvancedListItem;
+import org.jackhuang.hmcl.ui.account.AccountListPopupMenu;
+import org.jackhuang.hmcl.ui.account.friend.FriendListPage.Category;
+import org.jackhuang.hmcl.ui.construct.*;
+import org.jackhuang.hmcl.ui.decorator.DecoratorAnimatedPage;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
+import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
 
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
-public final class FriendPage extends BorderPane implements DecoratorPage {
-    private final FriendListPage friendListPage;
+public final class FriendPage extends DecoratorAnimatedPage implements DecoratorPage, PageAware {
+    private static final long PREPARATION_TTL = TimeUnit.SECONDS.toNanos(15);
+    private static AccountID preparedAccount;
+    private static CompletableFuture<FriendResponse> preparedFriends;
+    private static long preparationTime;
+    private final FilteredList<Account> accounts = new FilteredList<>(Accounts.getAccounts(), account -> account instanceof FriendControl);
+    private final ObjectProperty<Account> selectedAccount = new SimpleObjectProperty<>();
+    private final ObjectProperty<Category> category = new SimpleObjectProperty<>(Category.ALL);
+    private final ReadOnlyObjectWrapper<State> state = new ReadOnlyObjectWrapper<>(State.fromTitle(i18n("account.friend")));
 
-    private final ReadOnlyObjectWrapper<State> state;
+    public static void prepareSelectedAccount() {
+        if (!(Accounts.getSelectedAccount() instanceof MicrosoftAccount account)) return;
 
-    public FriendPage(Account account, FriendControl control) {
-        state = new ReadOnlyObjectWrapper<>(State.fromTitle(i18n("account.friend") + " - " + account.getProfileName()));
-        friendListPage = new FriendListPage(account, control, this::onAddFriend);
-        setCenter(friendListPage);
+        long now = System.nanoTime();
+        if (account.getAccountID().equals(preparedAccount) && (now - preparationTime < PREPARATION_TTL
+                || preparedFriends != null && !preparedFriends.isDone())) return;
+        preparedAccount = account.getAccountID();
+        preparationTime = now;
+        preparedFriends = CompletableFuture.supplyAsync(Lang.wrap(account::getFriendList), Schedulers.io());
+    }
+
+    public FriendPage() {
+        getSidebar()
+                .addNavigationDrawerItem(Category.ALL.label(), SVG.FORMAT_LIST_BULLETED,
+                        () -> category.set(Category.ALL), item -> item.activeProperty().bind(category.isEqualTo(Category.ALL)))
+                .addNavigationDrawerItem(Category.FRIENDS.label(), SVG.GROUP,
+                        () -> category.set(Category.FRIENDS), item -> item.activeProperty().bind(category.isEqualTo(Category.FRIENDS)))
+                .addNavigationDrawerItem(Category.REQUESTS.label(), SVG.PERSON_ADD,
+                        () -> category.set(Category.REQUESTS), item -> item.activeProperty().bind(category.isEqualTo(Category.REQUESTS)));
+
+        var accountItem = new AccountAdvancedListItem(accounts, selectedAccount);
+        Runnable showAccounts = () -> AccountListPopupMenu.show(accountItem, JFXPopup.PopupVPosition.TOP,
+                JFXPopup.PopupHPosition.LEFT, accountItem.getWidth(), 0, accounts, selectedAccount);
+        accountItem.setOnAction(event -> showAccounts.run());
+        FXUtils.onSecondaryButtonClicked(accountItem, showAccounts);
+        setSidebarBottom(new AdvancedListBox().add(accountItem));
+
+        selectedAccount.addListener((observable, previous, account) -> loadAccount(account));
+        accounts.addListener((ListChangeListener<Account>) change -> {
+            if (!accounts.contains(selectedAccount.get()))
+                selectedAccount.set(defaultAccount());
+        });
+        if (accounts.isEmpty())
+            loadAccount(null);
+        else
+            selectedAccount.set(defaultAccount());
+    }
+
+    private Account defaultAccount() {
+        Account current = Accounts.getSelectedAccount();
+        if (accounts.contains(current)) return current;
+        return accounts.stream().filter(MicrosoftAccount.class::isInstance).findFirst()
+                .orElse(accounts.isEmpty() ? null : accounts.getFirst());
+    }
+
+    private void loadAccount(Account account) {
+        onPageHidden();
+        if (!(account instanceof FriendControl control)) {
+            var empty = new SpinnerPane();
+            empty.setFailedReason(i18n("account.empty"));
+            empty.setOnFailedAction(event -> Controllers.navigate(Controllers.getAccountListPage()));
+            setContent(empty);
+            return;
+        }
+
+        var list = new FriendListPage(account, control, category, this::onAddFriend);
+        setContent(list);
+        CompletableFuture<FriendResponse> prepared = null;
+        if (account.getAccountID().equals(preparedAccount)) {
+            if (preparedFriends != null && (!preparedFriends.isDone() || System.nanoTime() - preparationTime < PREPARATION_TTL))
+                prepared = preparedFriends;
+            preparedFriends = null;
+        }
+        list.refresh(prepared);
+    }
+
+    @Override
+    public void onPageHidden() {
+        if (getContent() instanceof FriendListPage list) list.close();
     }
 
     private void onAddFriend() {
+        if (!(getContent() instanceof FriendListPage friendListPage)) return;
         Controllers.prompt(i18n("account.friend.add.prompt"), (name, resultHandler) -> {
             friendListPage.updateFriend(name, null, FriendUpdateType.ADD, e -> {
                 if (e == null) {
                     resultHandler.resolve();
-                    Controllers.showToast(i18n("account.friend.add.sent", name));
+                    if (getContent() == friendListPage) Controllers.showToast(i18n("account.friend.add.sent", name));
                 } else {
                     resultHandler.reject(addFriendError(e));
                 }

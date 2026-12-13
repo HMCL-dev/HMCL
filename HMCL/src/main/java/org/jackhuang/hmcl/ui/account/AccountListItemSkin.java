@@ -17,7 +17,6 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.auth.Account;
-import org.jackhuang.hmcl.auth.Account.FriendControl;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorAccount;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorServer;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
@@ -29,7 +28,6 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
-import org.jackhuang.hmcl.ui.account.friend.FriendPage;
 import org.jackhuang.hmcl.ui.construct.SpinnerPane;
 import org.jackhuang.hmcl.util.javafx.BindingMapping;
 import org.jetbrains.annotations.Nullable;
@@ -144,28 +142,6 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
         spinnerUpload.setContent(btnUpload);
         spinnerUpload.getStyleClass().add("small-spinner-pane");
         right.getChildren().add(spinnerUpload);
-
-        SpinnerPane spinnerFriend = new SpinnerPane();
-        spinnerFriend.getStyleClass().add("small-spinner-pane");
-        JFXButton btnFriend = FXUtils.newToggleButton4(SVG.GROUP);
-        btnFriend.disableProperty().bind(Bindings.not(skinnable.canAddFriend()));
-        FXUtils.installFastTooltip(btnFriend, i18n("account.friend"));
-        spinnerFriend.setContent(btnFriend);
-        btnFriend.setOnAction(actionEvent -> {
-            Account account = skinnable.getAccount();
-            if (!(account instanceof FriendControl control)) return;
-
-            spinnerFriend.showSpinner();
-            skinnable.refreshAsync().whenComplete(Schedulers.javafx(), exception -> {
-                spinnerFriend.hideSpinner();
-                if (exception == null) {
-                    Controllers.navigate(new FriendPage(account, control));
-                } else {
-                    Controllers.showToast(Accounts.localizeErrorMessage(exception));
-                }
-            }).start();
-        });
-        right.getChildren().add(spinnerFriend);
 
         JFXButton btnCopyUUID = FXUtils.newToggleButton4(SVG.CONTENT_COPY);
         btnCopyUUID.setOnAction(e -> FXUtils.copyText(skinnable.getAccount().getProfileID().toString()));
