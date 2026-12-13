@@ -26,6 +26,7 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.WeakListenerHolder;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
+import org.jackhuang.hmcl.ui.construct.AdvancedListItem;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.TabController;
 import org.jackhuang.hmcl.ui.construct.TabItem;
@@ -53,6 +54,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
@@ -67,7 +69,9 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
     public static final org.jackhuang.hmcl.ui.instances.DownloadPage.DownloadCallback FOR_SHADER =
             (downloadProvider, repository, version, shader, file) -> download(downloadProvider, repository, version, file, "shaderpacks");
 
-    private final ReadOnlyObjectWrapper<DecoratorPage.State> state = new ReadOnlyObjectWrapper<>(DecoratorPage.State.fromTitle(i18n("download"), -1));
+    private final ReadOnlyObjectWrapper<DecoratorPage.State> state;
+    /// The instance to update, or `null` when browsing for a new installation.
+    private final @Nullable GameInstanceID updateInstance;
     /// Manages tab selection and content transitions independently of the sidebar.
     private final TabController tabController;
     /// The tab for choosing a game version to install.
@@ -93,7 +97,10 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
     }
 
     /// Creates download navigation, optionally targeting an existing instance for modpack installation.
-    public DownloadPage(@Nullable GameInstanceID uploadInstance) {
+    public DownloadPage(@Nullable GameInstanceID updateInstance) {
+        this.updateInstance = updateInstance;
+        this.state = new ReadOnlyObjectWrapper<>(DecoratorPage.State.fromTitle(
+                i18n(updateInstance != null ? "modpack.update.search" : "download"), -1));
         this.newGameTab = new TabItem<>(() -> new VersionsPage(
                 versionPageNavigator,
                 i18n("install.installer.choose", i18n("install.installer.game")),
@@ -101,14 +108,26 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                 DownloadProviders.getDownloadProvider(),
                 GameComponentType.GAME, versionPageNavigator::onGameSelected));
         this.modpackTab = newDownloadListTab(() -> {
-            DownloadListPage page = HMCLLocalizedDownloadListPage.ofModPack((downloadProvider, repository, __, modpack, file) -> {
-                Instances.downloadModpackImpl(downloadProvider, repository, uploadInstance, modpack, file);
-            }, false);
+            var callback = new org.jackhuang.hmcl.ui.instances.DownloadPage.DownloadCallback() {
+                @Override
+                public void download(DownloadProvider downloadProvider, HMCLGameRepository repository,
+                                     @Nullable GameInstanceID instanceId, RemoteAddon modpack, RemoteAddon.Version file) {
+                    Instances.downloadModpackImpl(downloadProvider, repository, updateInstance, modpack, file);
+                }
 
-            JFXButton installLocalModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
-            installLocalModpackButton.setOnAction(e -> Instances.importModpack());
+                @Override
+                public @Nullable GameInstanceID updateInstanceId() {
+                    return updateInstance;
+                }
+            };
+            DownloadListPage page = HMCLLocalizedDownloadListPage.ofModPack(callback, false);
 
-            page.getActions().add(installLocalModpackButton);
+            if (updateInstance == null) {
+                JFXButton installLocalModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
+                installLocalModpackButton.setOnAction(e -> Instances.importModpack());
+
+                page.getActions().add(installLocalModpackButton);
+            }
             return page;
         });
         this.modTab = newDownloadListTab(() -> HMCLLocalizedDownloadListPage.ofMod(FOR_MOD, true));
@@ -129,15 +148,18 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
         tabController.selectTab(newGameTab);
 
+        @Nullable Consumer<AdvancedListItem> disableNavigation = updateInstance != null
+                ? item -> item.setActionDisabled(true)
+                : null;
         getSidebar()
                 .startCategory(i18n("download.game").toUpperCase(Locale.ROOT))
-                .addNavigationDrawerTab(tabController, newGameTab, i18n("game"), SVG.STADIA_CONTROLLER, SVG.STADIA_CONTROLLER_FILL)
+                .addNavigationDrawerTab(tabController, newGameTab, i18n("game"), SVG.STADIA_CONTROLLER, SVG.STADIA_CONTROLLER_FILL, disableNavigation)
                 .addNavigationDrawerTab(tabController, modpackTab, i18n("modpack"), SVG.PACKAGE2, SVG.PACKAGE2_FILL)
                 .startCategory(i18n("download.content").toUpperCase(Locale.ROOT))
-                .addNavigationDrawerTab(tabController, modTab, i18n("mods"), SVG.EXTENSION, SVG.EXTENSION_FILL)
-                .addNavigationDrawerTab(tabController, resourcePackTab, i18n("resourcepack"), SVG.TEXTURE)
-                .addNavigationDrawerTab(tabController, shaderTab, i18n("download.shader"), SVG.WB_SUNNY, SVG.WB_SUNNY_FILL)
-                .addNavigationDrawerTab(tabController, worldTab, i18n("world"), SVG.PUBLIC);
+                .addNavigationDrawerTab(tabController, modTab, i18n("mods"), SVG.EXTENSION, SVG.EXTENSION_FILL, disableNavigation)
+                .addNavigationDrawerTab(tabController, resourcePackTab, i18n("resourcepack"), SVG.TEXTURE, disableNavigation)
+                .addNavigationDrawerTab(tabController, shaderTab, i18n("download.shader"), SVG.WB_SUNNY, SVG.WB_SUNNY_FILL, disableNavigation)
+                .addNavigationDrawerTab(tabController, worldTab, i18n("world"), SVG.PUBLIC, disableNavigation);
 
         setContent(transitionPane);
     }

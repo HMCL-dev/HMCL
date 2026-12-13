@@ -544,9 +544,15 @@ public class DownloadPage extends Control implements DecoratorPage {
 
             this.setBody(box);
 
+            boolean updatingModpack = type == RemoteAddon.Type.MODPACK
+                    && selfPage.callback != null
+                    && selfPage.callback.updateInstanceId() != null;
+
             JFXButton downloadButton = null;
             if (selfPage.callback != null) {
-                downloadButton = new JFXButton(type == RemoteAddon.Type.MODPACK ? i18n("install.modpack") : i18n("mods.install"));
+                downloadButton = new JFXButton(updatingModpack
+                        ? i18n("instance.update")
+                        : type == RemoteAddon.Type.MODPACK ? i18n("install.modpack") : i18n("mods.install"));
                 downloadButton.getStyleClass().add("dialog-accept");
                 downloadButton.setOnAction(e -> {
                     if (type == RemoteAddon.Type.MODPACK || !spinnerPane.isLoading() && spinnerPane.getFailedReason() == null) {
@@ -571,6 +577,8 @@ public class DownloadPage extends Control implements DecoratorPage {
 
             if (downloadButton == null) {
                 this.setActions(saveAsButton, cancelButton);
+            } else if (updatingModpack) {
+                this.setActions(downloadButton, cancelButton);
             } else {
                 this.setActions(downloadButton, saveAsButton, cancelButton);
             }
@@ -719,5 +727,9 @@ public class DownloadPage extends Control implements DecoratorPage {
     @FunctionalInterface
     public interface DownloadCallback {
         void download(DownloadProvider downloadProvider, HMCLGameRepository repository, @Nullable GameInstanceID instanceId, RemoteAddon addon, RemoteAddon.Version file);
+
+        default @Nullable GameInstanceID updateInstanceId() {
+            return null;
+        }
     }
 }

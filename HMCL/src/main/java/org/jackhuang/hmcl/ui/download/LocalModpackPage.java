@@ -64,7 +64,10 @@ public final class LocalModpackPage extends ModpackPage {
         String name = controller.getSettings().get(MODPACK_NAME);
         if (name != null) {
             txtModpackName.setText(name);
-            txtModpackName.setDisable(true);
+            txtModpackName.getValidators().setAll(
+                    new RequiredValidator(),
+                    new Validator(i18n("install.new_game.already_exists"), str -> !repository.instanceIdConflicts(str) || str.equals(name)),
+                    new Validator(i18n("install.new_game.malformed"), HMCLGameRepository::isValidInstanceId));
         } else {
             FXUtils.onChangeAndOperate(installAsVersion, installAsVersion -> {
                 if (installAsVersion) {

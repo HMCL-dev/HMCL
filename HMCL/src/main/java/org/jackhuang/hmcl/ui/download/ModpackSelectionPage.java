@@ -44,7 +44,7 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
     public ModpackSelectionPage(WizardController controller) {
         this.controller = controller;
 
-        Label title = new Label(i18n("install.modpack"));
+        Label title = new Label(i18n(isUpdating() ? "instance.update" : "install.modpack"));
         title.setPadding(new Insets(8));
 
         this.getStyleClass().add("jfx-list-view");
@@ -159,8 +159,12 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
     public void cleanup(SettingsMap settings) {
     }
 
+    private boolean isUpdating() {
+        return controller.getSettings().containsKey(MODPACK_NAME);
+    }
+
     @Override
     public String getTitle() {
-        return i18n("modpack.task.install");
+        return i18n(isUpdating() ? "instance.update" : "modpack.task.install");
     }
 }
