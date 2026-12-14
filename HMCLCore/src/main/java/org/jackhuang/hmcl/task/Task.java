@@ -544,26 +544,22 @@ public abstract class Task<T extends @Nullable Object> {
         };
     }
 
-    /// Returns the stage rows this task declares for display, in presentation order.
-    /// A hint can declare a row before any task enters the corresponding stage.
-    ///
-    /// @implSpec The default implementation returns an empty list.
+    /// Returns the progress rows declared by this task in presentation order.
     public @Unmodifiable List<TaskStage.Hint> getStageHints() {
         return List.of();
     }
 
-    /// Returns a wrapper with one hint per stage, in argument order.
+    /// Declares a separate progress row for each supplied stage.
     public Task<T> withStageHints(TaskStage... stages) {
         return withStageHints(Arrays.stream(stages).map(TaskStage.Hint::new).toList());
     }
 
-    /// Returns a wrapper with an immutable snapshot of the supplied hints.
+    /// Declares the supplied progress rows in order.
     public Task<T> withStageHints(TaskStage.Hint... hints) {
         return withStageHints(List.of(hints));
     }
 
-    /// Returns a wrapper that declares the supplied rows in order.
-    /// The wrapper takes an immutable snapshot of the hints.
+    /// Wraps this task with an immutable snapshot of the supplied progress rows.
     public Task<T> withStageHints(List<TaskStage.Hint> hints) {
         @Unmodifiable List<TaskStage.Hint> rows = List.copyOf(hints);
         return new Decorator<>(this, Task.Significance.MODERATE) {
@@ -853,23 +849,6 @@ public abstract class Task<T extends @Nullable Object> {
         throw (E) failure;
     }
 
-    /// Prefix identifying framework frames excluded from generated task names.
-    private static final String PACKAGE_PREFIX = Task.class.getPackageName() + ".";
-
-    /// Captures the first caller outside the task package for use as a task name.
-    private static TaskName getCaller() {
-        return StackWalker.getInstance().walk(stream -> {
-            Iterator<StackWalker.StackFrame> it = stream.iterator();
-            while (it.hasNext()) {
-                StackWalker.StackFrame frame = it.next();
-                if (!frame.getClassName().startsWith(PACKAGE_PREFIX)) {
-                    return new TaskName.CallSite(frame.toStackTraceElement());
-                }
-            }
-            return new TaskName.Simple("Unknown");
-        });
-    }
-
     /// Controls execution logging and visibility in the task list.
     @NotNullByDefault
     public enum Significance {
@@ -910,6 +889,22 @@ public abstract class Task<T extends @Nullable Object> {
         private boolean hasFailure() {
             return this == FAILED || this == CANCELLED;
         }
+    }
+
+    private static final String PACKAGE_PREFIX = Task.class.getPackageName() + ".";
+
+    /// Captures the first caller outside the task package for use as a task name.
+    private static TaskName getCaller() {
+        return StackWalker.getInstance().walk(stream -> {
+            Iterator<StackWalker.StackFrame> it = stream.iterator();
+            while (it.hasNext()) {
+                StackWalker.StackFrame frame = it.next();
+                if (!frame.getClassName().startsWith(PACKAGE_PREFIX)) {
+                    return new TaskName.CallSite(frame.toStackTraceElement());
+                }
+            }
+            return new TaskName.Simple("Unknown");
+        });
     }
 
     /// A stage decorator that shares its source's executor when both run together.

@@ -40,9 +40,6 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
     /// The archive written by this task.
     private final Path modpackFile;
 
-    /// Whether this task opened the destination for writing.
-    private boolean archiveOpened;
-
     /// Creates a server modpack export task.
     ///
     /// @param instance    the registered instance snapshot to export
@@ -63,11 +60,9 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
         try (Zipper zip = new Zipper(modpackFile)) {
-            archiveOpened = true;
             Path runDirectory = instance.getRunDirectory();
             List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
-                context.checkCancellation();
                 if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
                     Path file = runDirectory.resolve(path);
                     if (Files.isRegularFile(file)) {
@@ -78,10 +73,7 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
                 } else {
                     return false;
                 }
-            }, progress -> {
-                context.progress().update(progress);
-                context.checkCancellation();
-            });
+            }, progress -> context.progress().update(progress));
 
             GameVersionNumber version = instance.getVersion();
             if (version == GameVersionNumber.unknown()) {
@@ -104,10 +96,10 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
         return null;
     }
 
-    /// Removes this task's archive on failure, including cancellation after compression.
+    /// Removes the destination archive if export fails.
     @Override
     protected void onFinished(@Nullable Throwable failure) {
-        if (archiveOpened && failure != null) {
+        if (failure != null) {
             try {
                 Files.deleteIfExists(modpackFile);
             } catch (IOException e) {

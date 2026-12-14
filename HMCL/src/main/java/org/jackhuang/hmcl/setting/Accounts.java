@@ -489,7 +489,7 @@ public final class Accounts {
     }
     // ====
 
-    /// Returns a localized description of an account failure, or null if its message is absent.
+    /// Returns a localized account error or the original message, which may be null.
     public static @Nullable String localizeErrorMessage(Throwable exception) {
         if (exception instanceof NoCharacterException) {
             return i18n("account.failed.no_character");

@@ -5,8 +5,8 @@ package org.jackhuang.hmcl.modpack.modrinth;
 import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.*;
@@ -19,7 +19,6 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,15 +26,10 @@ import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-public class ModrinthInstallTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
-    /// Whether this execution has reserved the target instance and started mutating it.
-    private volatile boolean instanceModified;
+public class ModrinthInstallTask extends Task<@Nullable Void> {
 
     private final DefaultDependencyManager dependencyManager;
     private final DefaultGameRepository repository;
-
-    /// Layout used to prepare the archive and configuration destinations.
-    private final DefaultGameRepositoryLayout layout;
     private final Path zipFile;
     private final Modpack modpack;
     private final ModrinthManifest manifest;
@@ -46,6 +40,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
 
     /// Optional remote icon URL supplied by the install source.
     private final @Nullable String iconUrl;
+    private final Path run;
 
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<ModrinthManifest> config;
@@ -59,9 +54,6 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
     /// Scheduled icon download corresponding to [#iconExt], or `null` when absent.
     private @Nullable Task<@Nullable Path> downloadIconTask;
     private final List<Task<?>> dependents = new ArrayList<>(4);
-
-    /// Whether this execution reserved a previously absent instance root.
-    private boolean newInstallationReserved;
 
     /// Creates a task that installs a new Modrinth modpack instance.
     ///
@@ -145,13 +137,9 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
         this.iconUrl = iconUrl;
         this.excludedFiles = excludedFiles == null ? null : Set.copyOf(excludedFiles);
         this.repository = dependencyManager.getGameRepository();
-        if (this.updateTarget != null) {
-            dependencyManager.validateGameInstance(this.updateTarget);
-        }
-        this.layout = repository.getLayout();
-        Path run = layout.getInstanceRoot(instanceId);
+        this.run = repository.getLayout().getInstanceRoot(instanceId);
 
-        Path json = layout.getModpackConfigurationFile(instanceId);
+        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Modrinth modpack. Cannot update this instance.");
 
@@ -169,7 +157,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
 
         List<String> subDirectories = Arrays.asList("/client-overrides", "/overrides");
         dependents.add(new ModpackInstallTask<>(zipFile, run, subDirectories, any -> true, config).withStage(InstallStage.MODPACK));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.getName(), manifest.getVersionId(), json).withStage(InstallStage.MODPACK));
+        dependents.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.getName(), manifest.getVersionId(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage(InstallStage.MODPACK));
 
         @Nullable WebURL iconUri = NetworkUtils.toWebURLOrNull(iconUrl);
         if (iconUri != null) {
@@ -181,16 +169,10 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
                 dependents.add(downloadIconTask = new CacheFileTask(downloadProvider.getDownloadCandidates(iconUrl)));
             }
         }
-    }
 
-    @Override
-    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        try (DefaultGameBuilder builder = this.updateTarget == null
+        try (GameBuilder builder = this.updateTarget == null
                 ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(this.updateTarget);
-             Closeable cleanup = builder::abort) {
-            builder.checkLayout(layout);
-            newInstallationReserved = this.updateTarget == null;
+                : dependencyManager.newGameBuilder(this.updateTarget)) {
             builder.enableIsolation();
             builder.component(GameComponentType.GAME, manifest.getGameVersion());
             for (Map.Entry<String, String> modLoader : manifest.getDependencies().entrySet()) {
@@ -215,18 +197,18 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
                         throw new IllegalStateException("Unsupported mod loader " + modLoader.getKey());
                 }
             }
-            Task<?> buildTask = builder.buildAsync();
-            context.checkCancellation();
-            instanceModified = true;
-            context.runAll(dependents);
-            context.run(buildTask);
+            dependents.add(0, builder.buildAsync());
         }
+    }
 
-        Path root = layout.getInstanceRoot(instanceId);
+    @Override
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        context.runAll(dependents);
+
         if (config != null) {
             // For update, remove mods not listed in new manifest
             for (ModrinthManifest.File oldManifestFile : config.getManifest().getFiles()) {
-                Path oldFile = root.resolve(oldManifestFile.path());
+                Path oldFile = run.resolve(oldManifestFile.path());
                 if (!Files.exists(oldFile)) continue;
                 if (manifest.getFiles().stream().noneMatch(oldManifestFile::equals)) {
                     Files.deleteIfExists(oldFile);
@@ -234,6 +216,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
             }
         }
 
+        Path root = repository.getLayout().getInstanceRoot(instanceId);
         Files.createDirectories(root);
         JsonUtils.writeToJsonFile(root.resolve("modrinth.index.json"), manifest);
 
@@ -257,26 +240,13 @@ public class ModrinthInstallTask extends Task<@Nullable Void> implements Modpack
         return null;
     }
 
-    /// Removes a newly reserved instance if installation fails or is cancelled, preserving recoverable completion failures.
+    /// Removes the newly created instance directory if installation fails, preserving recoverable completion failures.
     @Override
     protected void onFinished(@Nullable Throwable failure) {
-        if (failure == null || !newInstallationReserved || repository.getLayout() != layout
-                || failure instanceof ModpackCompletionException) {
-            return;
-        }
-        boolean interrupted = Thread.interrupted();
-        try {
-            repository.removeInstanceFromDisk(instanceId);
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
+        if (this.updateTarget == null && failure != null) {
+            if (!(failure instanceof ModpackCompletionException)) {
+                repository.removeInstanceFromDisk(instanceId);
             }
         }
-    }
-
-    /// {@inheritDoc}
-    @Override
-    public boolean hasModifiedInstance() {
-        return instanceModified;
     }
 }

@@ -228,7 +228,6 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
                         completeLogin(account);
                     }).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                         if (exception == null) return;
-
                         if (exception instanceof NoSelectedCharacterException) {
                             fireEvent(new DialogCloseEvent());
                         } else {

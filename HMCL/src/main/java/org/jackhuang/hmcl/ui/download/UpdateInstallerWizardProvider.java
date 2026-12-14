@@ -64,7 +64,8 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
             if (value instanceof ComponentRemoteVersion remoteVersion) {
                 hints.add(new TaskStage.Hint(InstallStage.LIBRARIES));
 
-                hints.add(new TaskStage.Hint(new InstallStage.Component(remoteVersion.getComponentType(), remoteVersion.getSelfVersion())));
+                hints.add(new TaskStage.Hint(new InstallStage.Component(
+                        remoteVersion.getComponentType(), remoteVersion.getSelfVersion())));
                 if (remoteVersion.getComponentType() == GameComponentType.GAME) {
                     hints.add(new TaskStage.Hint(InstallStage.ASSETS));
                 }

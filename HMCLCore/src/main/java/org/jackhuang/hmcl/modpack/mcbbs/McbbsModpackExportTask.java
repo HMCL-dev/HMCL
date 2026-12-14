@@ -50,9 +50,6 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
     /// The archive written by this task.
     private final Path modpackFile;
 
-    /// Whether this task opened the destination for writing.
-    private boolean archiveOpened;
-
     /// Creates an MCBBS modpack export task.
     ///
     /// @param instance    the registered instance snapshot to export
@@ -74,12 +71,10 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
         try (var zip = new Zipper(modpackFile)) {
-            archiveOpened = true;
             Path runDirectory = instance.getRunDirectory();
 
             List<Path> paths = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
-                context.checkCancellation();
                 if (Modpack.acceptFile(path, blackList, info.getWhitelist())) {
                     Path file = runDirectory.resolve(path);
                     if (Files.isRegularFile(file)) {
@@ -89,15 +84,11 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
                 } else {
                     return false;
                 }
-            }, progress -> {
-                taskProgress.update(0.5 * progress);
-                context.checkCancellation();
-            });
+            }, progress -> taskProgress.update(0.5 * progress));
 
             List<McbbsModpackManifest.File> files = new ArrayList<>();
             long current = 0;
             for (Path file : paths) {
-                context.checkCancellation();
                 String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
                 files.add(new McbbsModpackManifest.AddonFile(true, relativePath, DigestUtils.digestToString("SHA-1", file)));
                 taskProgress.update(0.5 + 0.5 * ++current / paths.size());
@@ -149,10 +140,10 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
         return null;
     }
 
-    /// Removes this task's archive on failure, including cancellation after compression.
+    /// Removes the destination archive if export fails.
     @Override
     protected void onFinished(@Nullable Throwable failure) {
-        if (archiveOpened && failure != null) {
+        if (failure != null) {
             try {
                 Files.deleteIfExists(modpackFile);
             } catch (IOException e) {

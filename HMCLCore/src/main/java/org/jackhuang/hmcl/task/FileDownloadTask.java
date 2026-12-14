@@ -13,10 +13,13 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.*;
 
@@ -155,6 +158,8 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
     @Override
     protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
+        Path temp = Files.createTempFile(null, null);
+
         @Nullable String algorithm;
         @Nullable String checksum;
         if (integrityCheck != null) {
@@ -170,9 +175,30 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
         @Nullable MessageDigest digest = algorithm != null ? DigestUtils.getDigest(algorithm) : null;
 
-        return new FileContext<>(digest) {
+        FileChannel fileOutput = FileChannel.open(temp,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.CREATE);
+        return new Context<>() {
+            private boolean moved;
+
             @Override
-            @Nullable Void commit(Path temp) throws IOException {
+            public void write(byte[] buffer, int offset, int len) throws IOException {
+                if (digest != null) {
+                    digest.update(buffer, offset, len);
+                }
+
+                ByteBuffer byteBuffer = ByteBuffer.wrap(buffer, offset, len);
+                while (byteBuffer.hasRemaining()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    fileOutput.write(byteBuffer);
+                }
+            }
+
+            @Override
+            public @Nullable Void finish() throws IOException {
+                fileOutput.close();
+
                 for (IntegrityCheckHandler handler : integrityCheckHandlers) {
                     handler.checkIntegrity(temp, file);
                 }
@@ -188,6 +214,7 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
                 try {
                     Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+                    moved = true;
                 } catch (Exception e) {
                     throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
                 }
@@ -204,6 +231,28 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                     repository.cacheRemoteFile(response, file);
                 }
                 return null;
+            }
+
+            @Override
+            public void close() throws IOException {
+                try {
+                    fileOutput.close();
+                } catch (IOException e) {
+                    LOG.warning("Failed to close file: " + temp, e);
+                    throw e;
+                } finally {
+                    if (!moved) {
+                        deleteTempFile();
+                    }
+                }
+            }
+
+            private void deleteTempFile() {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException e) {
+                    LOG.warning("Failed to delete file: " + temp, e);
+                }
             }
         };
     }

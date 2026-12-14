@@ -26,16 +26,15 @@ public final class DiscoFetchJavaListTask extends Task<EnumMap<JavaPackageType, 
 
     /// Supplies candidate URLs for the package query.
     private final DownloadProvider downloadProvider;
-    /// Distribution whose packages are requested.
     private final DiscoJavaDistribution distribution;
     /// Platform for which packages must be available.
     private final NativePlatform platform;
 
     /// Creates a package query for the selected distribution and platform.
     public DiscoFetchJavaListTask(DownloadProvider downloadProvider, DiscoJavaDistribution distribution, NativePlatform platform) {
-        this.downloadProvider = Objects.requireNonNull(downloadProvider);
-        this.distribution = Objects.requireNonNull(distribution);
-        this.platform = Objects.requireNonNull(platform);
+        this.downloadProvider = downloadProvider;
+        this.distribution = distribution;
+        this.platform = platform;
     }
 
     /// Runs the package query and catalog processing on the I/O scheduler.
@@ -82,4 +81,5 @@ public final class DiscoFetchJavaListTask extends Task<EnumMap<JavaPackageType, 
 
         return result;
     }
+
 }

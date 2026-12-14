@@ -110,13 +110,7 @@ public final class TaskManager {
     ///         [IllegalStateException] if the task was already started when its turn arrived.
     /// @throws IllegalArgumentException if `parent` is not executing in the active group
     public CompletableFuture<Boolean> submit(Task<?> task, @Nullable Task<?> parent) {
-        return submit(task, parent, null);
-    }
-
-    /// Submits the task and invokes `onStartRejected` on the JavaFX thread if the start is rejected.
-    /// Changes made by callers to the returned future do not trigger the callback.
-    public CompletableFuture<Boolean> submit(Task<?> task, @Nullable Task<?> parent, @Nullable Runnable onStartRejected) {
-        return submit(task, parent, onStartRejected == null ? null : ignored -> onStartRejected.run(), null);
+        return submit(task, parent, null, null);
     }
 
     /// Submits the task and reports actual startup rejection or execution completion on the JavaFX thread.

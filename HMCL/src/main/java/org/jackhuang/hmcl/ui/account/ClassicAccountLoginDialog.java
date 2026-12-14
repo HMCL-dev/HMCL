@@ -94,7 +94,6 @@ public class ClassicAccountLoginDialog extends StackPane {
                     progressBar.setVisible(false);
                 }).whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
                     if (e == null) return;
-
                     LOG.info("Failed to login with password: " + oldAccount, e);
                     if (e instanceof NoSelectedCharacterException) {
                         fireEvent(new DialogCloseEvent());

@@ -182,7 +182,6 @@ public final class WorldListPage extends ListPaneBase<World> {
                                     refresh();
                                 }).whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
                                     if (e == null) return;
-
                                     if (e instanceof FileAlreadyExistsException)
                                         handler.reject(i18n("world.add.failed", i18n("world.add.already_exists")));
                                     else if (e instanceof IOException && e.getCause() instanceof InvalidPathException)
@@ -192,10 +191,9 @@ public final class WorldListPage extends ListPaneBase<World> {
                                 }).start();
                     }, world.getWorldName(), new Validator(i18n("install.new_game.malformed"), FileUtils::isNameValid));
                 }).whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
-                    if (e != null) {
-                        LOG.warning("Unable to parse world file " + zipFile, e);
-                        Controllers.dialog(i18n("world.add.invalid"));
-                    }
+                    if (e == null) return;
+                    LOG.warning("Unable to parse world file " + zipFile, e);
+                    Controllers.dialog(i18n("world.add.invalid"));
                 }).start();
     }
 

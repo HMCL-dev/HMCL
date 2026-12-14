@@ -67,6 +67,12 @@ public final class GameLibrariesTask extends Task<@Nullable Void> {
         setSignificance(Task.Significance.MODERATE);
     }
 
+    /// Returns the stage shared by this task and its counted items.
+    @Override
+    public TaskStage getStage() {
+        return InstallStage.LIBRARIES;
+    }
+
     /// Checks whether a library is absent or fails the requested checksum and archive integrity checks.
     public static boolean shouldDownloadLibrary(GameRepository gameRepository, GameInstanceManifest manifest, Library library, boolean integrityCheck) {
         Path file = gameRepository.getLayout().getLibraryFile(manifest.id(), library);
@@ -107,12 +113,6 @@ public final class GameLibrariesTask extends Task<@Nullable Void> {
             LOG.warning("Unable to calc hash value of file " + file, e);
             return true;
         }
-    }
-
-    /// Returns the stage for game library downloads.
-    @Override
-    public TaskStage getStage() {
-        return InstallStage.LIBRARIES;
     }
 
     /// Checks applicable libraries and downloads missing or invalid files in parallel.

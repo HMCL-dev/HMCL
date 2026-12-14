@@ -42,8 +42,8 @@ import java.util.jar.Attributes;
 import java.util.jar.JarFile;
 import java.util.zip.ZipException;
 
-import static org.jackhuang.hmcl.util.gson.JsonUtils.fromNonNullJson;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
+import static org.jackhuang.hmcl.util.gson.JsonUtils.fromNonNullJson;
 
 public class ForgeNewInstallTask extends Task<GameInstancePatch> {
 
@@ -167,6 +167,7 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
                         } catch (Exception ignored) {
                         }
                     }
+
 
                     Files.delete(artifact);
                     throw new ChecksumMismatchException("SHA-1", entry.getValue(), code);

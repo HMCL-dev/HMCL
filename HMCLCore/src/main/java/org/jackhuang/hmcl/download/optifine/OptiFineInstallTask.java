@@ -22,7 +22,6 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.FieldVisitor;
 import org.objectweb.asm.Opcodes;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
@@ -96,118 +95,116 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
     @Override
     public GameInstancePatch execute(TaskExecutionContext context) throws Exception {
         Path installerFile = Files.createTempFile("optifine-installer", ".jar");
-        try (Closeable cleanup = () -> Files.deleteIfExists(installerFile)) {
-            if (installer == null) {
-                DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
-                var task = new FileDownloadTask(
-                        downloadProvider.getDownloadCandidates(remote),
-                        installerFile, null);
-                task.setCacheRepository(dependencyManager.getCacheRepository());
-                task.setCaching(true);
-                context.run(task);
+        if (installer == null) {
+            DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
+            var task = new FileDownloadTask(
+                    downloadProvider.getDownloadCandidates(remote),
+                    installerFile, null);
+            task.setCacheRepository(dependencyManager.getCacheRepository());
+            task.setCaching(true);
+            context.run(task);
+        } else {
+            FileUtils.copyFile(installer, installerFile);
+        }
+
+        if (!Files.isRegularFile(minecraftJar)) {
+            throw new IOException("Minecraft client JAR not found: " + minecraftJar);
+        }
+        String originalMainClass = manifest.mainClass();
+        if (!GameComponentAnalyzer.FORGE_OPTIFINE_MAIN.contains(originalMainClass))
+            throw new UnsupportedInstallationException(UnsupportedInstallationException.UNSUPPORTED_LAUNCH_WRAPPER);
+
+        List<Library> libraries = new ArrayList<>(4);
+        libraries.add(optiFineLibrary);
+
+        Path optiFineInstallerLibraryPath = gameRepository.getLayout().getLibraryFile(manifest.id(), optiFineInstallerLibrary);
+        FileUtils.copyFile(installerFile, optiFineInstallerLibraryPath);
+
+        try (FileSystem fs2 = CompressingUtils.createWritableZipFileSystem(optiFineInstallerLibraryPath)) {
+            Files.deleteIfExists(fs2.getPath("/META-INF/mods.toml"));
+        }
+
+        // Install launch wrapper modified by OptiFine
+        boolean hasLaunchWrapper = false;
+        try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installerFile)) {
+            Path optiFineLibraryPath = gameRepository.getLayout().getLibraryFile(manifest.id(), optiFineLibrary);
+            if (Files.exists(fs.getPath("optifine/Patcher.class"))) {
+                String[] command = {
+                        JavaRuntime.getDefault().getBinary().toString(),
+                        "-cp",
+                        installerFile.toString(),
+                        "optifine.Patcher",
+                        minecraftJar.toAbsolutePath().normalize().toString(),
+                        installerFile.toString(),
+                        optiFineLibraryPath.toString()
+                };
+                int exitCode = SystemUtils.callExternalProcess(command);
+                if (exitCode != 0)
+                    throw new IOException("OptiFine patcher failed, command: " + new CommandBuilder().addAll(Arrays.asList(command)));
             } else {
-                FileUtils.copyFile(installer, installerFile);
+                FileUtils.copyFile(installerFile, optiFineLibraryPath);
             }
 
-            if (!Files.isRegularFile(minecraftJar)) {
-                throw new IOException("Minecraft client JAR not found: " + minecraftJar);
-            }
-            String originalMainClass = manifest.mainClass();
-            if (!GameComponentAnalyzer.FORGE_OPTIFINE_MAIN.contains(originalMainClass))
-                throw new UnsupportedInstallationException(UnsupportedInstallationException.UNSUPPORTED_LAUNCH_WRAPPER);
-
-            List<Library> libraries = new ArrayList<>(4);
-            libraries.add(optiFineLibrary);
-
-            Path optiFineInstallerLibraryPath = gameRepository.getLayout().getLibraryFile(manifest.id(), optiFineInstallerLibrary);
-            FileUtils.copyFile(installerFile, optiFineInstallerLibraryPath);
-
-            try (FileSystem fs2 = CompressingUtils.createWritableZipFileSystem(optiFineInstallerLibraryPath)) {
+            try (FileSystem fs2 = CompressingUtils.createWritableZipFileSystem(optiFineLibraryPath)) {
                 Files.deleteIfExists(fs2.getPath("/META-INF/mods.toml"));
             }
 
-            // Install launch wrapper modified by OptiFine
-            boolean hasLaunchWrapper = false;
-            try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installerFile)) {
-                Path optiFineLibraryPath = gameRepository.getLayout().getLibraryFile(manifest.id(), optiFineLibrary);
-                if (Files.exists(fs.getPath("optifine/Patcher.class"))) {
-                    String[] command = {
-                            JavaRuntime.getDefault().getBinary().toString(),
-                            "-cp",
-                            installerFile.toString(),
-                            "optifine.Patcher",
-                            minecraftJar.toAbsolutePath().normalize().toString(),
-                            installerFile.toString(),
-                            optiFineLibraryPath.toString()
-                    };
-                    int exitCode = SystemUtils.callExternalProcess(command);
-                    if (exitCode != 0)
-                        throw new IOException("OptiFine patcher failed, command: " + new CommandBuilder().addAll(Arrays.asList(command)));
-                } else {
-                    FileUtils.copyFile(installerFile, optiFineLibraryPath);
-                }
+            Path launchWrapper2 = fs.getPath("launchwrapper-2.0.jar");
+            if (Files.exists(launchWrapper2)) {
+                Library launchWrapper = new Library(new Artifact("optifine", "launchwrapper", "2.0"));
+                Path launchWrapperFile = gameRepository.getLayout().getLibraryFile(manifest.id(), launchWrapper);
+                Files.createDirectories(launchWrapperFile.toAbsolutePath().getParent());
+                FileUtils.copyFile(launchWrapper2, launchWrapperFile);
+                hasLaunchWrapper = true;
+                libraries.add(launchWrapper);
+            }
 
-                try (FileSystem fs2 = CompressingUtils.createWritableZipFileSystem(optiFineLibraryPath)) {
-                    Files.deleteIfExists(fs2.getPath("/META-INF/mods.toml"));
-                }
+            Path launchWrapperVersionText = fs.getPath("launchwrapper-of.txt");
+            if (Files.exists(launchWrapperVersionText)) {
+                String launchWrapperVersion = Files.readString(launchWrapperVersionText).trim();
+                Path launchWrapperJar = fs.getPath("launchwrapper-of-" + launchWrapperVersion + ".jar");
 
-                Path launchWrapper2 = fs.getPath("launchwrapper-2.0.jar");
-                if (Files.exists(launchWrapper2)) {
-                    Library launchWrapper = new Library(new Artifact("optifine", "launchwrapper", "2.0"));
+                Library launchWrapper = new Library(new Artifact("optifine", "launchwrapper-of", launchWrapperVersion));
+
+                if (Files.exists(launchWrapperJar)) {
                     Path launchWrapperFile = gameRepository.getLayout().getLibraryFile(manifest.id(), launchWrapper);
                     Files.createDirectories(launchWrapperFile.toAbsolutePath().getParent());
-                    FileUtils.copyFile(launchWrapper2, launchWrapperFile);
+                    FileUtils.copyFile(launchWrapperJar, launchWrapperFile);
+
                     hasLaunchWrapper = true;
                     libraries.add(launchWrapper);
                 }
+            }
 
-                Path launchWrapperVersionText = fs.getPath("launchwrapper-of.txt");
-                if (Files.exists(launchWrapperVersionText)) {
-                    String launchWrapperVersion = Files.readString(launchWrapperVersionText).trim();
-                    Path launchWrapperJar = fs.getPath("launchwrapper-of-" + launchWrapperVersion + ".jar");
+            Path buildofText = fs.getPath("buildof.txt");
+            if (Files.exists(buildofText)) {
+                String buildof = Files.readString(buildofText).trim();
+                VersionNumber buildofVer = VersionNumber.asVersion(buildof);
 
-                    Library launchWrapper = new Library(new Artifact("optifine", "launchwrapper-of", launchWrapperVersion));
-
-                    if (Files.exists(launchWrapperJar)) {
-                        Path launchWrapperFile = gameRepository.getLayout().getLibraryFile(manifest.id(), launchWrapper);
-                        Files.createDirectories(launchWrapperFile.toAbsolutePath().getParent());
-                        FileUtils.copyFile(launchWrapperJar, launchWrapperFile);
-
-                        hasLaunchWrapper = true;
-                        libraries.add(launchWrapper);
-                    }
-                }
-
-                Path buildofText = fs.getPath("buildof.txt");
-                if (Files.exists(buildofText)) {
-                    String buildof = Files.readString(buildofText).trim();
-                    VersionNumber buildofVer = VersionNumber.asVersion(buildof);
-
-                    if (GameComponentAnalyzer.BOOTSTRAP_LAUNCHER_MAIN.equals(originalMainClass)) {
-                        // OptiFine H1 Pre2+ is compatible with Forge 1.17
-                        if (buildofVer.compareTo("20210924-190833") < 0) {
-                            throw new UnsupportedInstallationException(UnsupportedInstallationException.FORGE_1_17_OPTIFINE_H1_PRE2);
-                        }
+                if (GameComponentAnalyzer.BOOTSTRAP_LAUNCHER_MAIN.equals(originalMainClass)) {
+                    // OptiFine H1 Pre2+ is compatible with Forge 1.17
+                    if (buildofVer.compareTo("20210924-190833") < 0) {
+                        throw new UnsupportedInstallationException(UnsupportedInstallationException.FORGE_1_17_OPTIFINE_H1_PRE2);
                     }
                 }
             }
-
-            if (!hasLaunchWrapper) {
-                libraries.add(new Library(new Artifact("net.minecraft", "launchwrapper", "1.12")));
-            }
-
-            GameInstancePatch patch = new GameInstancePatch(
-                    GameComponentType.OPTIFINE.getPatchId(),
-                    remote.getSelfVersion(),
-                    10000,
-                    new Arguments().addGameArguments("--tweakClass", "optifine.OptiFineTweaker"),
-                    GameComponentAnalyzer.LAUNCH_WRAPPER_MAIN,
-                    libraries
-            );
-
-            context.tryRun(new org.jackhuang.hmcl.download.game.GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
-            return patch;
         }
+
+        if (!hasLaunchWrapper) {
+            libraries.add(new Library(new Artifact("net.minecraft", "launchwrapper", "1.12")));
+        }
+
+        GameInstancePatch patch = new GameInstancePatch(
+                GameComponentType.OPTIFINE.getPatchId(),
+                remote.getSelfVersion(),
+                10000,
+                new Arguments().addGameArguments("--tweakClass", "optifine.OptiFineTweaker"),
+                GameComponentAnalyzer.LAUNCH_WRAPPER_MAIN,
+                libraries
+        );
+
+        context.tryRun(new org.jackhuang.hmcl.download.game.GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
+        return patch;
     }
 
     /// Creates a task that installs OptiFine from a local installer JAR.

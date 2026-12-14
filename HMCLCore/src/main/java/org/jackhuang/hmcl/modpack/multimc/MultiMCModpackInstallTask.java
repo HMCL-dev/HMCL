@@ -14,7 +14,6 @@ import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
-import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
@@ -48,9 +47,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// @implNote To guarantee all features of MultiMC Modpack Scheme is super hard.
 /// As f\*\*\* MMC never provides a detailed API docs, most codes below is guessed from its source code.
 /// **FUNCTIONS OF GAMES MIGHT NOT BE COMPLETELY THE SAME WITH MMC.**
-public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.ResolvedInstance> implements ModpackUpdateTask.TrackedUpdate {
-    /// Whether this execution has reserved the target instance and started mutating it.
-    private volatile boolean instanceModified;
+public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.ResolvedInstance> {
 
     private final Path zipFile;
     private final Modpack modpack;
@@ -62,9 +59,6 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
 
     private final DefaultGameRepository repository;
     private final DefaultDependencyManager dependencyManager;
-
-    /// Layout captured when this installation or update task was created.
-    private final DefaultGameRepositoryLayout layout;
 
     private final Map<Library, Path> remoteJarMods = new IdentityHashMap<>();
 
@@ -137,9 +131,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             dependencyManager.validateGameInstance(this.updateTarget);
         }
 
-        this.layout = repository.getLayout();
-
-        Path json = layout.getModpackConfigurationFile(instanceId);
+        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a MultiMC modpack. Cannot update this instance.");
 
@@ -204,21 +196,13 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             DefaultGameRepositoryDraft openedDraft = repository.openDraft();
             draft = openedDraft;
             try {
-                if (openedDraft.getBaseSnapshot().getLayout() != layout) {
-                    throw new IllegalStateException("Game directory has changed: " + instanceId);
-                }
                 // Construction fixes the mode; the captured snapshot only verifies that it is still valid.
-                @Nullable DefaultGameInstance currentInstance = openedDraft.getBaseSnapshot().findInstance(instanceId);
-                if (this.updateTarget == null && currentInstance != null) {
+                boolean targetExists = openedDraft.getBaseSnapshot().hasInstance(instanceId);
+                if (this.updateTarget == null && targetExists) {
                     throw new IllegalStateException("Game instance already exists: " + instanceId);
                 }
-                if (this.updateTarget != null) {
-                    if (currentInstance == null) {
-                        throw new IllegalStateException("Game instance no longer exists: " + instanceId);
-                    }
-                    if (currentInstance != this.updateTarget) {
-                        throw new IllegalStateException("Game instance has changed: " + instanceId);
-                    }
+                if (this.updateTarget != null && !targetExists) {
+                    throw new IllegalStateException("Game instance no longer exists: " + instanceId);
                 }
 
                 openedDraft.put(new GameInstanceManifest(instanceId));
@@ -292,8 +276,6 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             }
 
             // Stage #2: Resolve all Json-Patch
-            context.checkCancellation();
-            instanceModified = true;
             context.runAll(dependents);
 
             // Stage #3: Build Json-Patch artifact.
@@ -378,7 +360,6 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
                 try (FileSystem mc = CompressingUtils.writable(getPrimaryJarFile()).build()) {
                     Path root = null;
                     for (Library file : files) {
-                        context.checkCancellation();
                         Path path;
                         if (file.isLocal()) {
                             if (modpackFs == null) modpackFs = openModpack();
@@ -399,7 +380,6 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
                 }
             }
 
-            context.checkCancellation();
             requireDraft().commit();
             return artifact;
         } finally {
@@ -408,19 +388,11 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         }
     }
 
-    /// Removes a newly reserved instance if installation fails or is cancelled.
+    /// Removes the newly created instance directory if installation fails.
     @Override
     protected void onFinished(@Nullable Throwable failure) {
-        if (failure == null || !newInstallationReserved || repository.getLayout() != layout) {
-            return;
-        }
-        boolean interrupted = Thread.interrupted();
-        try {
+        if (failure != null && newInstallationReserved) {
             repository.removeInstanceFromDisk(instanceId);
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
         }
     }
 
@@ -476,12 +448,6 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             }
         }
         remoteJarMods.clear();
-    }
-
-    /// {@inheritDoc}
-    @Override
-    public boolean hasModifiedInstance() {
-        return instanceModified;
     }
 
     private static boolean testPath(Path root) {

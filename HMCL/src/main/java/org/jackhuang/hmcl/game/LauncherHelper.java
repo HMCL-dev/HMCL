@@ -331,7 +331,8 @@ public final class LauncherHelper {
                 ).withStage(LaunchStage.LAUNCH))
                 .withStageHints(
                         new TaskStage.Hint(LaunchStage.JAVA),
-                        new TaskStage.Hint(LaunchStage.DEPENDENCIES, List.of(InstallStage.ASSETS, InstallStage.LIBRARIES, InstallStage.MODPACK_DOWNLOAD)),
+                        new TaskStage.Hint(LaunchStage.DEPENDENCIES,
+                                List.of(InstallStage.ASSETS, InstallStage.LIBRARIES, InstallStage.MODPACK_DOWNLOAD)),
                         new TaskStage.Hint(LaunchStage.LOGIN),
                         new TaskStage.Hint(LaunchStage.LAUNCH));
         launchingStepsPane.setTask(task, false);

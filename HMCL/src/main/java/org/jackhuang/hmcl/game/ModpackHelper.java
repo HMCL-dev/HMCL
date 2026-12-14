@@ -148,10 +148,9 @@ public final class ModpackHelper {
         }
     }
 
-    /// Installs a remote server modpack and enables isolation for the new instance.
     public static Task<?> getInstallTask(HMCLGameRepository repository, ServerModpackManifest manifest, GameInstanceID instanceId, Modpack modpack) {
         return new ServerModpackRemoteInstallTask(repository.getDependency(), manifest, instanceId)
-                .whenCompleteAsync(Schedulers.io(), (ignored, failure) -> finishInstall(repository, instanceId, failure))
+                .whenCompleteAsync((ignored, failure) -> finishInstall(repository, instanceId, failure))
                 .withStage(InstallStage.MODPACK)
                 .withStageHints(MODPACK_STAGE_HINTS);
     }
@@ -209,8 +208,7 @@ public final class ModpackHelper {
             @Nullable String iconUrl,
             @Nullable Set<String> excludedFiles) {
         Task<?> installTask = modpack.getInstallTask(repository.getDependency(), zipFile, instanceId, iconUrl, excludedFiles)
-                .whenCompleteAsync(Schedulers.io(), (ignored, failure) -> finishInstall(repository, instanceId, failure));
-
+                .whenCompleteAsync((ignored, failure) -> finishInstall(repository, instanceId, failure));
         if (modpack.getManifest() instanceof MultiMCInstanceConfiguration)
             return installTask
                     .thenCompose(createMultiMCPostInstallTask(repository, (MultiMCInstanceConfiguration) modpack.getManifest(), instanceId))

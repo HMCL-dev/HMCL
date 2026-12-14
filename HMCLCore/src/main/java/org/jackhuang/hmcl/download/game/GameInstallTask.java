@@ -12,7 +12,6 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 
 import java.util.List;
-import java.util.Objects;
 
 /// Downloads the base game component and returns its manifest patch without publishing it.
 ///
@@ -28,8 +27,8 @@ public class GameInstallTask extends Task<GameInstancePatch> {
     /// Working instance manifest that will receive the game patch.
     private final GameInstanceManifest manifest;
 
-    /// Version id used to look up the manifest and identify the game patch.
-    private final String gameVersion;
+    /// Selected remote game version.
+    private final GameRemoteVersion remote;
 
     /// Creates a base-game installation task.
     ///
@@ -37,20 +36,20 @@ public class GameInstallTask extends Task<GameInstancePatch> {
     /// @param manifest          the working instance manifest
     /// @param remoteVersion     the selected remote game version
     public GameInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, GameRemoteVersion remoteVersion) {
-        this.dependencyManager = Objects.requireNonNull(dependencyManager);
+        this.dependencyManager = dependencyManager;
         this.manifest = manifest;
-        this.gameVersion = remoteVersion.getGameVersion().toString();
+        this.remote = remoteVersion;
     }
 
     /// Downloads the base manifest and attempts to install the client, assets and libraries in parallel.
     /// Returns the patch even if one of those file downloads fails.
     @Override
     public GameInstancePatch execute(TaskExecutionContext context) throws Exception {
-        String json = context.run(new GameInstanceJsonDownloadTask(gameVersion, dependencyManager));
+        String json = context.run(new GameInstanceJsonDownloadTask(remote.getGameVersion().toString(), dependencyManager));
         GameInstancePatch patch = GameInstancePatch.fromManifest(
                 JsonUtils.fromNonNullJson(json, GameInstanceManifest.class),
                 GameComponentType.GAME.getPatchId(),
-                gameVersion,
+                remote.getGameVersion().toString(),
                 GameInstancePatch.PRIORITY_MC).withJar(null);
 
         GameInstanceManifest newManifest = new GameInstanceManifest(this.manifest.id()).addPatch(patch).reconstructByPatches();
@@ -60,4 +59,5 @@ public class GameInstallTask extends Task<GameInstancePatch> {
                 new GameLibrariesTask(dependencyManager, newManifest, true)));
         return patch;
     }
+
 }

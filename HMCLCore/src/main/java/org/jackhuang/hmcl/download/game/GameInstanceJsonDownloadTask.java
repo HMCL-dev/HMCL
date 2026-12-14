@@ -10,7 +10,6 @@ import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.util.Objects;
 
 /**
  *
@@ -20,10 +19,9 @@ public final class GameInstanceJsonDownloadTask extends Task<String> {
     private final String gameVersion;
     private final DefaultDependencyManager dependencyManager;
 
-    /// Creates a lookup for the requested version's remote manifest.
     public GameInstanceJsonDownloadTask(String gameVersion, DefaultDependencyManager dependencyManager) {
         this.gameVersion = gameVersion;
-        this.dependencyManager = Objects.requireNonNull(dependencyManager);
+        this.dependencyManager = dependencyManager;
         setSignificance(Task.Significance.MODERATE);
     }
 

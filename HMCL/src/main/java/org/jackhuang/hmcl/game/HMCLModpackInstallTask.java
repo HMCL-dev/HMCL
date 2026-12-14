@@ -4,13 +4,12 @@ package org.jackhuang.hmcl.game;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.DefaultGameBuilder;
+import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
-import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -18,7 +17,6 @@ import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,9 +26,7 @@ import java.util.regex.Matcher;
 
 /// Installs or updates an HMCL modpack by rebuilding its recognized game components.
 @NotNullByDefault
-public final class HMCLModpackInstallTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
-    /// Whether this execution has reserved the target instance and started mutating it.
-    private volatile boolean instanceModified;
+public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
     private final Path zipFile;
     private final GameInstanceID instanceId;
 
@@ -38,13 +34,9 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> implement
     private final @Nullable DefaultGameInstance updateTarget;
 
     private final HMCLGameRepository repository;
-    /// Layout used to prepare the archive and configuration destinations.
-    private final DefaultGameRepositoryLayout layout;
     private final DefaultDependencyManager dependency;
     private final Modpack modpack;
     private final List<Task<?>> dependents = new ArrayList<>(4);
-    /// Whether this execution reserved a previously absent instance root.
-    private boolean newInstallationReserved;
 
     /// Creates a task that installs a new HMCL modpack instance.
     ///
@@ -101,9 +93,8 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> implement
             dependency.validateGameInstance(this.updateTarget);
         }
 
-        this.layout = repository.getLayout();
-        Path run = layout.getInstanceRoot(this.instanceId);
-        Path json = layout.getModpackConfigurationFile(this.instanceId);
+        Path run = repository.getLayout().getInstanceRoot(this.instanceId);
+        Path json = repository.getLayout().getModpackConfigurationFile(this.instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a HMCL modpack. Cannot update this instance.");
 
@@ -119,7 +110,7 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> implement
         }
 
         dependents.add(new ModpackInstallTask<>(zipFile, run, List.of("/minecraft"), it -> !"pack.json".equals(it), config));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, List.of("/minecraft"), modpack, HMCLModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK));
+        dependents.add(new MinecraftInstanceTask<>(zipFile, List.of("/minecraft"), modpack, HMCLModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), repository.getLayout().getModpackConfigurationFile(this.instanceId)).withStage(InstallStage.MODPACK));
     }
 
     /// Reads the legacy pack manifest and schedules one builder for all recognized components.
@@ -128,18 +119,18 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> implement
     /// patch-structured manifest instead of attempting to mutate the legacy flattened manifest.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        context.runAll(dependents);
+
         String json = CompressingUtils.readTextZipEntry(zipFile, "minecraft/pack.json");
         GameInstanceManifest originalManifest = JsonUtils.fromNonNullJson(json, GameInstanceManifest.class)
                 .withId(instanceId)
                 .withJar(null);
         GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(originalManifest, null);
 
-        try (DefaultGameBuilder builder = updateTarget == null
+        Task<?> buildTask;
+        try (GameBuilder builder = updateTarget == null
                 ? dependency.newGameBuilder(instanceId)
-                : dependency.newGameBuilder(updateTarget);
-             Closeable cleanup = builder::abort) {
-            builder.checkLayout(layout);
-            newInstallationReserved = this.updateTarget == null;
+                : dependency.newGameBuilder(updateTarget)) {
             builder.enableIsolation();
 
             String gameVersion = modpack.getGameVersion();
@@ -160,35 +151,18 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> implement
                     builder.component(mark.componentType(), componentVersion);
                 }
             }
-            Task<?> buildTask = builder.buildAsync();
-            context.checkCancellation();
-            instanceModified = true;
-            context.runAll(dependents);
-            context.run(buildTask);
+            buildTask = builder.buildAsync();
         }
+        context.run(buildTask);
         return null;
     }
 
-    /// Removes a newly reserved instance if installation fails or is cancelled.
+    /// Removes the newly created instance directory if installation fails.
     @Override
     protected void onFinished(@Nullable Throwable failure) {
-        if (failure == null || !newInstallationReserved || repository.getLayout() != layout) {
-            return;
-        }
-        boolean interrupted = Thread.interrupted();
-        try {
+        if (this.updateTarget == null && failure != null) {
             repository.removeInstanceFromDisk(this.instanceId);
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
         }
-    }
-
-    /// {@inheritDoc}
-    @Override
-    public boolean hasModifiedInstance() {
-        return instanceModified;
     }
 
 }

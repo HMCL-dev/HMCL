@@ -25,35 +25,36 @@ import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Downloads the assets listed by a game manifest's asset index.
-///
-/// @author huangyuhui
+/**
+ *
+ * @author huangyuhui
+ */
 public final class GameAssetDownloadTask extends Task<@Nullable Void> {
 
-    /// Supplies the asset layout, download sources and cache.
     private final AbstractDependencyManager dependencyManager;
-    /// Identifies the asset index to install.
     private final GameInstanceManifest manifest;
-    /// Whether to download the index even when a valid local copy exists.
+    private final AssetIndexInfo assetIndexInfo;
+    private final Path assetIndexFile;
     private final boolean forceDownloadingIndex;
-    /// Whether to verify existing asset files against their recorded hashes.
     private final boolean integrityCheck;
 
-    /// Creates a task that installs the asset index and its referenced assets.
+    /// Constructor.
     ///
-    /// @param dependencyManager the dependency manager for the target repository
-    /// @param manifest the game manifest that declares the asset index
-    /// @param forceDownloadingIndex whether to download the index even if the local copy is valid
-    /// @param integrityCheck whether to verify the hashes of existing asset files
+    /// @param dependencyManager the dependency manager that can provides [GameRepository]
+    /// @param manifest the game version
     public GameAssetDownloadTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest, boolean forceDownloadingIndex, boolean integrityCheck) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
+        this.assetIndexInfo = this.manifest.getAssetIndex();
+        GameRepository gameRepository = dependencyManager.getGameRepository();
+        String assetId = assetIndexInfo.getId();
+        this.assetIndexFile = gameRepository.getLayout().getAssetIndexFile(assetId);
         this.forceDownloadingIndex = forceDownloadingIndex;
         this.integrityCheck = integrityCheck;
         setSignificance(Task.Significance.MODERATE);
     }
 
-    /// Returns the stage for game asset downloads.
+    /// Returns the stage shared by this task and its counted items.
     @Override
     public TaskStage getStage() {
         return InstallStage.ASSETS;
@@ -62,9 +63,7 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
     /// Obtains the asset index, verifies existing assets and downloads the missing or invalid files in parallel.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        GameRepositoryLayout layout = dependencyManager.getGameRepository().getLayout();
-        context.run(new GameAssetIndexDownloadTask(dependencyManager, manifest, forceDownloadingIndex, layout));
-        Path assetIndexFile = layout.getAssetIndexFile(manifest.getAssetIndex().getId());
+        context.run(new GameAssetIndexDownloadTask(dependencyManager, this.manifest, forceDownloadingIndex));
         List<Task<?>> dependencies = new ArrayList<>();
         AssetIndex index;
         try {
@@ -79,7 +78,8 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
             if (context.isCancelled())
                 throw new InterruptedException();
 
-            Path file = layout.getAssetObject(assetObject);
+            GameRepository gameRepository = dependencyManager.getGameRepository();
+            Path file = gameRepository.getLayout().getAssetObject(assetObject);
             boolean download = !Files.isRegularFile(file);
             try {
                 if (!download && integrityCheck && !assetObject.validateChecksum(file, true))
@@ -110,8 +110,6 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
         return null;
     }
 
-    /// Downloads the index even when the local copy is valid.
     public static final boolean DOWNLOAD_INDEX_FORCIBLY = true;
-    /// Reuses a valid local index.
     public static final boolean DOWNLOAD_INDEX_IF_NECESSARY = false;
 }

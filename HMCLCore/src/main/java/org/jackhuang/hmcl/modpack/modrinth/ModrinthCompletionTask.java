@@ -105,7 +105,7 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
         setSignificance(Task.Significance.MODERATE);
     }
 
-    /// Returns the modpack download stage.
+    /// Returns the stage shared by this task and its counted items.
     @Override
     public TaskStage getStage() {
         return InstallStage.MODPACK_DOWNLOAD;

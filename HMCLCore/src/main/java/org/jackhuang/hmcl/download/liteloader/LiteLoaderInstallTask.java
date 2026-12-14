@@ -37,16 +37,16 @@ public final class LiteLoaderInstallTask extends Task<GameInstancePatch> {
                 new LibrariesDownloadInfo(new LibraryDownloadInfo(null, remote.getUrls().get(0)))
         );
 
-        // Disable the official logging configuration because some mods produce malformed XML.
         GameInstancePatch patch = new GameInstancePatch(GameComponentType.LITELOADER.getPatchId(),
                 remote.getSelfVersion(),
                 60000,
                 new Arguments().addGameArguments("--tweakClass", "com.mumfrey.liteloader.launch.LiteLoaderTweaker"),
                 GameComponentAnalyzer.LAUNCH_WRAPPER_MAIN,
                 Lang.merge(remote.getLibraries(), Collections.singleton(library)))
-                .withLogging(Collections.emptyMap());
+                .withLogging(Collections.emptyMap()); // Mods may log in malformed format, causing XML parser to crash. So we suppress using official log4j configuration
 
         context.run(new GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
         return patch;
     }
+
 }

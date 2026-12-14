@@ -38,6 +38,7 @@ import org.jackhuang.hmcl.ui.construct.JFXHyperlink;
 import org.jackhuang.hmcl.ui.construct.SpinnerPane;
 import org.jackhuang.hmcl.ui.wizard.SinglePageWizardProvider;
 import org.jackhuang.hmcl.util.Lang;
+import org.jackhuang.hmcl.util.Result;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -47,7 +48,6 @@ import org.jackhuang.hmcl.util.platform.NativePlatform;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -57,6 +57,7 @@ import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
+import static org.jackhuang.hmcl.util.Lang.resolveException;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -146,7 +147,6 @@ public final class JavaDownloadDialog extends StackPane {
                 setActions(warningLabel, acceptPane, cancelButton);
         }
 
-        /// Closes the dialog and downloads the selected Java versions, reporting failures together.
         @Override
         protected void onAccept() {
             fireEvent(new DialogCloseEvent());
@@ -161,15 +161,13 @@ public final class JavaDownloadDialog extends StackPane {
             if (selectedVersions.isEmpty())
                 return;
 
-            Task<?> task = Task.allOf(selectedVersions.stream()
-                            .map(javaVersion -> JavaManager.getDownloadJavaTask(downloadProvider, platform, javaVersion)
-                                    .handle((runtime, failure) -> failure))
-                            .toList())
+            Task<?> task = Task.allOf(selectedVersions.stream().map(javaVersion -> JavaManager.getDownloadJavaTask(downloadProvider, platform, javaVersion).wrapResult()).toList())
                     .whenCompleteAsync(Schedulers.javafx(), (results, exception) -> {
                         @Nullable Throwable exceptionToDisplay;
                         if (exception == null) {
-                            @Unmodifiable List<Throwable> exceptions = results.stream()
-                                    .filter(Objects::nonNull)
+                            List<Throwable> exceptions = results.stream()
+                                    .filter(Result::isFailure)
+                                    .map(Result::getException)
                                     .map(Lang::resolveException)
                                     .filter(it -> !(it instanceof CancellationException))
                                     .toList();
@@ -417,9 +415,12 @@ public final class JavaDownloadDialog extends StackPane {
                             String defaultName = distribution.getApiParameter() + "-" + javaVersion + "-" + packageType.name().toLowerCase(Locale.ROOT);
                             Controllers.getDecorator().startWizard(new SinglePageWizardProvider(controller ->
                                     new JavaInstallPage(controller::onFinish, info, version, updateInfo, defaultName, result)));
-                        } else if (!(exception instanceof CancellationException)) {
+                        } else {
                             LOG.warning("Failed to download java", exception);
-                            Controllers.dialog(I18n.localizeErrorMessage(exception), i18n("install.failed"));
+                            Throwable resolvedException = resolveException(exception);
+                            if (!(resolvedException instanceof CancellationException)) {
+                                Controllers.dialog(I18n.localizeErrorMessage(resolvedException), i18n("install.failed"));
+                            }
                         }
                     })), i18n("java.download"), TaskCancellationAction.NORMAL);
 

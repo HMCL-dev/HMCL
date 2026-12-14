@@ -14,7 +14,11 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -132,14 +136,54 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             throw new IOException("Remote response metadata is unavailable");
         }
 
-        return new FileContext<>(null) {
+        return new Context<>() {
+            private final Path temp = Files.createTempFile("hmcl-download-", null);
+            private final FileChannel fileOutput = FileChannel.open(temp,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING,
+                    StandardOpenOption.CREATE);
+
             @Override
-            @Nullable Path commit(Path temp) throws IOException {
-                if (expectedSha1 != null) {
-                    ChecksumMismatchException.verifyChecksum(temp, CacheRepository.SHA1, expectedSha1);
-                    return repository.cacheFile(temp, CacheRepository.SHA1, expectedSha1);
+            public void write(byte[] buffer, int offset, int len) throws IOException {
+                ByteBuffer byteBuffer = ByteBuffer.wrap(buffer, offset, len);
+                while (byteBuffer.hasRemaining()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    fileOutput.write(byteBuffer);
                 }
-                return repository.cacheRemoteFile(Objects.requireNonNull(response), temp);
+            }
+
+            @Override
+            public @Nullable Path finish() throws IOException {
+                fileOutput.close();
+                if (expectedSha1 != null) {
+                    ChecksumMismatchException.verifyChecksum(
+                            temp, CacheRepository.SHA1, expectedSha1);
+                    return repository.cacheFile(
+                            temp, CacheRepository.SHA1, expectedSha1);
+                } else {
+                    return repository.cacheRemoteFile(
+                            Objects.requireNonNull(response), temp);
+                }
+            }
+
+            @Override
+            public void close() throws IOException {
+                try {
+                    fileOutput.close();
+                } catch (IOException e) {
+                    LOG.warning("Failed to close file: " + temp, e);
+                    throw e;
+                } finally {
+                    deleteTempFile();
+                }
+            }
+
+            private void deleteTempFile() {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException e) {
+                    LOG.warning("Failed to delete file: " + temp, e);
+                }
             }
         };
     }

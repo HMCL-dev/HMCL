@@ -4,25 +4,23 @@ package org.jackhuang.hmcl.modpack.server;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.DefaultGameBuilder;
+import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
-import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 
 /// Installs or updates a remote server modpack using the mode selected at construction.
-public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> implements ModpackUpdateTask.TrackedUpdate {
-    /// Whether this execution has reserved the target instance and started mutating it.
-    private volatile boolean instanceModified;
+public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
 
     private final GameInstanceID instanceId;
 
@@ -31,13 +29,8 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> impleme
 
     private final DefaultDependencyManager dependency;
     private final DefaultGameRepository repository;
-
-    /// Layout captured when this installation or update task was created.
-    private final DefaultGameRepositoryLayout layout;
+    private final List<Task<?>> dependents = new ArrayList<>(1);
     private final ServerModpackManifest manifest;
-
-    /// Whether this execution reserved a previously absent instance root.
-    private boolean newInstallationReserved;
 
     /// Creates a task that installs a new remote server modpack instance.
     ///
@@ -87,13 +80,9 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> impleme
         this.updateTarget = updateTarget;
         this.dependency = dependencyManager;
         this.repository = dependencyManager.getGameRepository();
-        if (this.updateTarget != null) {
-            dependencyManager.validateGameInstance(this.updateTarget);
-        }
         this.manifest = manifest;
-        this.layout = repository.getLayout();
 
-        Path json = layout.getModpackConfigurationFile(instanceId);
+        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
 
@@ -106,58 +95,35 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> impleme
             }
         } catch (JsonParseException | IOException ignore) {
         }
-    }
 
-    @Override
-    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        try (DefaultGameBuilder builder = this.updateTarget == null
-                ? dependency.newGameBuilder(instanceId)
-                : dependency.newGameBuilder(this.updateTarget);
-             Closeable cleanup = builder::abort) {
-            builder.checkLayout(layout);
-            newInstallationReserved = this.updateTarget == null;
+        try (GameBuilder builder = this.updateTarget == null
+                ? dependencyManager.newGameBuilder(instanceId)
+                : dependencyManager.newGameBuilder(this.updateTarget)) {
             builder.enableIsolation();
             for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
                 @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
                 if (componentType != null)
                     builder.component(componentType, addon.getVersion());
             }
-            Task<?> buildTask = builder.buildAsync();
-            context.checkCancellation();
-            instanceModified = true;
-            context.run(buildTask);
+            dependents.add(builder.buildAsync());
         }
-        DefaultGameInstance installed = repository.getInstance(instanceId);
-        if (installed.getLayout() != layout) {
-            throw new IllegalStateException("Game directory has changed: " + instanceId);
-        }
+    }
+
+    @Override
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        context.runAll(dependents);
         context.run(new ServerModpackCompletionTask(
                 dependency,
-                installed,
+                repository.getInstance(instanceId),
                 new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList())));
         return null;
     }
 
-    /// Removes a newly reserved instance if installation fails or is cancelled.
+    /// Removes the newly created instance directory if installation fails.
     @Override
     protected void onFinished(@Nullable Throwable failure) {
-        if (failure == null || !newInstallationReserved || repository.getLayout() != layout) {
-            return;
-        }
-        boolean interrupted = Thread.interrupted();
-        try {
+        if (this.updateTarget == null && failure != null)
             repository.removeInstanceFromDisk(instanceId);
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
-    }
-
-    /// {@inheritDoc}
-    @Override
-    public boolean hasModifiedInstance() {
-        return instanceModified;
     }
 
     public static final String MODPACK_TYPE = "Server";

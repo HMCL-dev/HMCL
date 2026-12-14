@@ -173,7 +173,6 @@ public final class Instances {
         FXUtils.openFolder(gameInstance.getRunDirectory());
     }
 
-    /// Installs an instance from a local game manifest. Asset and library downloads are optional.
     public static void installFromJson(HMCLGameRepository repository, Path file) {
         GameInstanceManifest manifest;
         try {
@@ -211,7 +210,7 @@ public final class Instances {
                                         new GameAssetDownloadTask(dependencyManager, newManifest,
                                                 GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY, true),
                                         new GameLibrariesTask(dependencyManager, newManifest, true)
-                                ).handle((@Nullable var ignored, @Nullable var failure) -> {
+                                ).handle((ignored, failure) -> {
                                     if (failure != null && (failure instanceof CancellationException || !(failure instanceof Exception)))
                                         Lang.rethrow(failure);
                                     return null;
@@ -227,7 +226,7 @@ public final class Instances {
                                 draft.putPrimaryJar(instanceId, gameDownloadTask.resultNow());
                                 draft.commit();
                             })
-                            .whenComplete((ignored, exception) -> {
+                            .whenCompleteAsync((ignored, exception) -> {
                                 GameRepositoryDraft draft = activeDraft.getAndSet(null);
                                 if (draft != null && draft.isOpen()) {
                                     draft.abort();

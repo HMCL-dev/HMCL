@@ -26,7 +26,6 @@ import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.platform.ManagedProcess;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
-import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -142,9 +141,8 @@ public final class TerracottaManager {
         return !FileUtils.getName(file).equalsIgnoreCase(TerracottaMetadata.PACKAGE_NAME);
     }
 
-    /// Starts a download and returns its preparation state, or `null` if preparation cannot begin.
     @FXThread
-    public static TerracottaState.@Nullable Preparing download() {
+    public static TerracottaState.Preparing download() {
         FXUtils.checkFxUserThread();
 
         TerracottaState state = STATE_V.get();
@@ -154,43 +152,34 @@ public final class TerracottaManager {
         }
 
         TerracottaState.Preparing preparing = new TerracottaState.Preparing(true);
-        if (!compareAndSet(state, preparing)) {
-            return null;
-        }
 
-        try {
-            Task.composeAsync(() -> getProvider().download(preparing))
-                    .thenComposeOptionalAsync(pkg -> {
-                        if (!preparing.requestInstallFence()) {
-                            return null;
+        Task.composeAsync(() -> getProvider().download(preparing))
+                .thenComposeOptionalAsync(pkg -> {
+                    if (!preparing.requestInstallFence()) {
+                        return null;
+                    }
+
+                    return getProvider().install(pkg).thenRunAsync(() -> {
+                        TerracottaState.Launching launching = new TerracottaState.Launching();
+                        if (compareAndSet(preparing, launching)) {
+                            launch(launching, true);
                         }
+                    });
+                }).whenCompleteAsync((ignored, exception) -> {
+                    if (exception == null || exception instanceof CancellationException) {
+                        // no-op
+                    } else if (exception instanceof DownloadException) {
+                        compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.NETWORK));
+                    } else {
+                        compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
+                    }
+                }).addTaskListener(preparing.downloadListener()).start();
 
-                        return getProvider().install(pkg).thenRunAsync(() -> {
-                            TerracottaState.Launching launching = new TerracottaState.Launching();
-                            if (compareAndSet(preparing, launching)) {
-                                launch(launching, true);
-                            }
-                        });
-                    }).whenComplete((ignored, exception) -> {
-                        if (exception == null || exception instanceof CancellationException)
-                            return;
-                        if (exception instanceof DownloadException) {
-                            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.NETWORK));
-                        } else {
-                            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
-                        }
-                    }).addTaskListener(preparing.downloadListener()).start();
-        } catch (Throwable failure) {
-            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
-            throw failure;
-        }
-
-        return preparing;
+        return compareAndSet(state, preparing) ? preparing : null;
     }
 
-    /// Installs a local bundle and returns the preparation state if this starts a new preparation.
     @FXThread
-    public static TerracottaState.@Nullable Preparing install(Path bundle) {
+    public static TerracottaState.Preparing install(Path bundle) {
         FXUtils.checkFxUserThread();
         if (isInvalidBundle(bundle)) {
             return null;
@@ -202,31 +191,23 @@ public final class TerracottaManager {
             preparing = previousPreparing;
         } else if (state instanceof TerracottaState.Uninitialized || state instanceof TerracottaState.Fatal && ((TerracottaState.Fatal) state).isRecoverable()) {
             preparing = new TerracottaState.Preparing(false);
-            if (!compareAndSet(state, preparing)) {
-                return null;
-            }
         } else {
             return null;
         }
 
-        try {
-            Task.composeAsync(() -> getProvider().install(bundle))
-                    .thenRunAsync(() -> {
-                        TerracottaState.Launching launching = new TerracottaState.Launching();
-                        if (compareAndSet(preparing, launching)) {
-                            launch(launching, true);
-                        }
-                    })
-                    .whenComplete((ignored, exception) -> {
-                        if (exception != null)
-                            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
-                    }).start();
-        } catch (Throwable failure) {
-            compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
-            throw failure;
-        }
+        Task.composeAsync(() -> getProvider().install(bundle))
+                .thenRunAsync(() -> {
+                    TerracottaState.Launching launching = new TerracottaState.Launching();
+                    if (compareAndSet(preparing, launching)) {
+                        launch(launching, true);
+                    }
+                })
+                .whenCompleteAsync((ignored, exception) -> {
+                    if (exception != null)
+                        compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
+                }).start();
 
-        return state != preparing ? preparing : null;
+        return state != preparing && compareAndSet(state, preparing) ? preparing : null;
     }
 
     @FXThread

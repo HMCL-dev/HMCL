@@ -44,9 +44,9 @@ public final class GameVerificationFixTask extends Task<@Nullable Void> {
         setSignificance(Task.Significance.MODERATE);
     }
 
-    /// Removes obsolete Mojang signatures from pre-1.6 Forge client JARs.
+    /// Removes legacy Mojang signature entries when this is a pre-1.6 Forge installation.
     ///
-    /// @throws IOException if the client JAR cannot be opened or modified
+    /// @throws IOException if the client jar cannot be opened or modified
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws IOException {
         Path jar = instance.getInstanceJarFile();

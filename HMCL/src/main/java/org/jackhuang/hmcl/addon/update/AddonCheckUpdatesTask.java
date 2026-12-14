@@ -23,7 +23,7 @@ import java.util.concurrent.CancellationException;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
-    /// The stage shared by add-on update checks and their progress dialogs.
+    /// Checking for addon updates.
     public static final TaskStage STAGE = new TaskStage.Simple("update.checking");
 
     /// Provider used for remote version queries.
@@ -41,7 +41,7 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
         setSignificance(Task.Significance.MODERATE);
     }
 
-    /// Returns the stage for addon update checks.
+    /// Returns the stage shared by this task and its counted items.
     @Override
     public TaskStage getStage() {
         return STAGE;

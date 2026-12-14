@@ -84,18 +84,6 @@ public class DefaultGameBuilder extends GameBuilder {
         return dependencyManager;
     }
 
-    /// Rejects paths prepared for a layout other than the one reserved by this builder.
-    public void checkLayout(GameRepositoryLayout layout) {
-        if (draft.getBaseSnapshot().getLayout() != layout) {
-            throw new IllegalStateException("Game directory has changed: " + instanceId);
-        }
-    }
-
-    /// Returns whether the draft committed, even if the build task was subsequently cancelled.
-    public boolean isCommitted() {
-        return draft.isCommitted();
-    }
-
     /// {@inheritDoc}
     @Override
     @Contract("-> this")
@@ -125,11 +113,10 @@ public class DefaultGameBuilder extends GameBuilder {
             var hints = new ArrayList<TaskStage.Hint>();
 
             components.forEach((componentType, version) -> {
-                hints.add(new TaskStage.Hint(new InstallStage.Component(
-                        componentType,
-                        version instanceof ComponentRemoteVersion remoteVersion
-                                ? remoteVersion.getSelfVersion()
-                                : (String) version)));
+                String componentVersion = version instanceof ComponentRemoteVersion remoteVersion
+                        ? remoteVersion.getSelfVersion()
+                        : (String) version;
+                hints.add(new TaskStage.Hint(new InstallStage.Component(componentType, componentVersion)));
 
                 if (componentType == GameComponentType.GAME) {
                     hints.add(new TaskStage.Hint(InstallStage.LIBRARIES));

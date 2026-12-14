@@ -68,7 +68,7 @@ public final class TaskListPane extends StackPane {
         getChildren().setAll(listView);
     }
 
-    /// Returns the display row for a stage, appending it when first observed.
+    /// Appends a row the first time a stage is declared or started.
     @FXThread
     private StageNode stageNode(TaskStage stage) {
         return stageNodes.computeIfAbsent(stage, key -> {
@@ -79,7 +79,7 @@ public final class TaskListPane extends StackPane {
         });
     }
 
-    /// Appends new rows in declaration order. Each stage keeps its first row.
+    /// Applies hints in order without reassigning stages already grouped by a parent.
     @FXThread
     private void declareStages(@Unmodifiable List<TaskStage.Hint> hints) {
         for (TaskStage.Hint hint : hints) {
@@ -372,7 +372,7 @@ public final class TaskListPane extends StackPane {
         }
     }
 
-    private static sealed abstract class Node {
+    private static abstract class Node {
 
     }
 
@@ -399,7 +399,7 @@ public final class TaskListPane extends StackPane {
         private int count = 0;
         private int total = 0;
 
-        /// Creates a row labeled with its localized stage name and component version when supplied.
+        /// Labels a progress row with the localized stage title.
         private StageNode(TaskStage stage) {
             message = I18n.translateTaskStage(stage);
             title.set(message);

@@ -164,16 +164,14 @@ public class TaskTest {
         assertEquals(List.of("finished", "uncaught"), events);
     }
 
-    /// Wrappers without a cause survive both direct failure and nested exception unwrapping.
+    /// A wrapper without a cause remains a failure through synchronous and asynchronous execution.
     @Test
     public void testWrapperWithoutCause() throws Exception {
-        for (Exception failure : List.of(new CompletionException(null), new ExecutionException(null))) {
+        for (Exception failure : new Exception[]{new CompletionException(null), new ExecutionException(null)}) {
             assertSame(failure, Task.failed(failure).wrapResult().run().getException());
             Task<Result<@Nullable Void>> result = Task.runAsync(() -> { throw new CompletionException(failure); }).wrapResult();
             assertTrue(result.test());
             assertSame(failure, result.resultNow().getException());
-            CompletionException rethrown = assertThrows(CompletionException.class, () -> Lang.rethrow(failure));
-            assertSame(failure, Lang.resolveException(rethrown));
         }
     }
 

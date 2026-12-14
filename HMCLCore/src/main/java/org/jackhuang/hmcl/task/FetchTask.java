@@ -15,13 +15,9 @@ import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URLConnection;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.DigestOutputStream;
-import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
@@ -482,7 +478,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         if (connection != null && !responseBodyConsumed)
                             closeHttpConnection(connection);
                     }
-                } catch (InterruptedException | CancellationException e) {
+                } catch (InterruptedException e) {
                     throw e;
                 } catch (FileNotFoundException ex) {
                     LOG.warning("Failed to download " + url + ", not found" + (redirects == null ? "" : ", redirects: " + redirects), ex);
@@ -543,7 +539,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             ContentEncoding.fromConnection(conn));
                     return context.finish();
                 }
-            } catch (InterruptedException | CancellationException e) {
+            } catch (InterruptedException e) {
                 throw e;
             } catch (FileNotFoundException ex) {
                 LOG.warning("Failed to download " + url + ", not found", ex);
@@ -657,59 +653,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         /// Releases temporary resources, including after a failed or abandoned attempt.
         @Override
         public void close() throws IOException {
-        }
-    }
-
-    /// Stages one download in a temporary file until it is ready to verify or install.
-    abstract static class FileContext<R extends @Nullable Object> extends Context<R> {
-        /// File owned by the context until it is moved or deleted.
-        private final Path temp;
-
-        /// Stream writing the response and optionally computing its digest.
-        private final OutputStream output;
-
-        /// Creates a temporary file and opens it for writing.
-        FileContext(@Nullable MessageDigest digest) throws IOException {
-            temp = Files.createTempFile("hmcl-download-", null);
-            try {
-                OutputStream stream = Files.newOutputStream(temp);
-                output = digest == null ? stream : new DigestOutputStream(stream, digest);
-            } catch (IOException e) {
-                deleteTempFile();
-                throw e;
-            }
-        }
-
-        @Override
-        public final void write(byte[] buffer, int offset, int len) throws IOException {
-            output.write(buffer, offset, len);
-        }
-
-        @Override
-        public final R finish() throws IOException {
-            output.close();
-            return commit(temp);
-        }
-
-        /// Verifies or installs the closed temporary file and returns the download result.
-        abstract R commit(Path temp) throws IOException;
-
-        @Override
-        public final void close() throws IOException {
-            try {
-                output.close();
-            } finally {
-                deleteTempFile();
-            }
-        }
-
-        /// Removes any remaining temporary file after a successful or abandoned attempt.
-        private void deleteTempFile() {
-            try {
-                Files.deleteIfExists(temp);
-            } catch (IOException e) {
-                LOG.warning("Failed to delete temporary file " + temp, e);
-            }
         }
     }
 
