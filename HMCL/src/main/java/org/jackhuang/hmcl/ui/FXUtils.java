@@ -1294,6 +1294,12 @@ public final class FXUtils {
                 IMAGE_EXTENSIONS.stream().map(ext -> "*." + ext).toArray(String[]::new));
     }
 
+    public static Screen getScreenForBounds(Bounds bounds) {
+        var screens = Screen.getScreensForRectangle(bounds.getMinX(), bounds.getMinY(),
+                bounds.getWidth(), bounds.getHeight());
+        return screens.isEmpty() ? Screen.getPrimary() : screens.get(0);
+    }
+
     /**
      * Intelligently determines the popup position to prevent the menu from exceeding screen boundaries,
      * window boundaries, and clipping containers like ScrollPane.
@@ -1309,15 +1315,7 @@ public final class FXUtils {
             return JFXPopup.PopupVPosition.TOP; // Fallback
         }
 
-        Rectangle2D boundsRect = new Rectangle2D(
-                screenBounds.getMinX(), screenBounds.getMinY(),
-                screenBounds.getWidth(), screenBounds.getHeight()
-        );
-
-        // Find the screen that contains this component (supports multi-monitor)
-        List<Screen> screens = Screen.getScreensForRectangle(boundsRect);
-        Screen currentScreen = screens.isEmpty() ? Screen.getPrimary() : screens.get(0);
-        Rectangle2D visualBounds = currentScreen.getVisualBounds();
+        Rectangle2D visualBounds = getScreenForBounds(screenBounds).getVisualBounds();
 
         // 1. Initial bounds based on the physical Screen limits
         double clipMinY = visualBounds.getMinY();
