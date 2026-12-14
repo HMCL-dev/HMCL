@@ -155,6 +155,46 @@ public class TaskTest {
         assertSame(error, uncaught.get());
     }
 
+    /// Failure notifications cannot replace the task error or prevent later listeners from running.
+    @Test
+    public void testThrowingFailureListeners() {
+        AssertionError error = new AssertionError("task");
+        IllegalStateException doneFailure = new IllegalStateException("onDone");
+        IllegalStateException listenerFailure = new IllegalStateException("onFailed");
+        Task<?> task = Task.runAsync(() -> { throw error; });
+        task.onDone().register(event -> { throw doneFailure; });
+        TaskExecutor executor = task.executor(new TaskListener() {
+            /// Fails independently of the done event.
+            @Override
+            public void onFailed(Task<?> failedTask, Throwable failure) {
+                throw listenerFailure;
+            }
+        });
+        AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
+        executor.addTaskListener(new TaskListener() {
+            /// Rethrows the original error to exercise the self-suppression guard.
+            @Override
+            public void onFailed(Task<?> failedTask, Throwable failure) {
+                observed.set(failure);
+                throw error;
+            }
+        });
+
+        AtomicReference<@Nullable Throwable> uncaught = new AtomicReference<>();
+        Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        try {
+            Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
+            assertFalse(executor.test());
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+        assertEquals(Task.TaskState.FAILED, task.getState());
+        assertSame(error, observed.get());
+        assertSame(error, executor.getException().getCause());
+        assertSame(error, uncaught.get());
+        assertArrayEquals(new Throwable[]{doneFailure, listenerFailure}, error.getSuppressed());
+    }
+
     /// Recovering an error clears the executor failure and bypasses the global handler.
     @Test
     public void testRecoveredError() {
@@ -335,6 +375,70 @@ public class TaskTest {
 
         assertTrue(result, "Task does not succeed");
         assertTrue(flag.get(), "ThenAccept has not been executed");
+    }
+
+    /// A failed cleanup remains visible on the cancellation reported by the enclosing installation.
+    @Test
+    public void testCancelledTaskWithFailedCleanup() {
+        CancellationException cancellation = new CancellationException();
+        IOException cleanupFailure = new IOException("abort");
+        TaskExecutor executor = Task.failed(cancellation)
+                .whenCompleteAsync((value, failure) -> { throw cleanupFailure; })
+                .withStagesHints("install")
+                .executor();
+        assertFalse(executor.test());
+        assertSame(cancellation, executor.getException());
+        assertArrayEquals(new Throwable[]{cleanupFailure}, cancellation.getSuppressed());
+    }
+
+    /// A running task that detects cancellation reports the same cancellation to every observer.
+    @Test
+    public void testInterruptionDuringCancellation() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        InterruptedException interrupted = new InterruptedException("Asset check interrupted");
+        Task<@Nullable Void> source = new Task<>() {
+            /// Checks for cancellation after the test releases the running task.
+            @Override
+            public void execute() throws InterruptedException {
+                started.countDown();
+                resume.await();
+                if (isCancelled())
+                    throw interrupted;
+            }
+        };
+        AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
+        AtomicReference<@Nullable Throwable> reported = new AtomicReference<>();
+        CompletableFuture<Boolean> stopped = new CompletableFuture<>();
+        Task<?> root = source.whenCompleteAsync((value, failure) -> observed.set(failure));
+        TaskExecutor executor = root.executor(new TaskListener() {
+            /// Records the source failure before the completion callback runs.
+            @Override
+            public void onFailed(Task<?> task, Throwable failure) {
+                if (task == source)
+                    reported.set(failure);
+            }
+
+            /// Publishes the final outcome to the test thread.
+            @Override
+            public void onStop(boolean success, TaskExecutor executor) {
+                stopped.complete(success);
+            }
+        });
+        try {
+            executor.start();
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            executor.cancel();
+        } finally {
+            resume.countDown();
+        }
+        assertFalse(stopped.get(10, TimeUnit.SECONDS));
+        CancellationException cancellation = assertInstanceOf(CancellationException.class, source.getException());
+        assertSame(cancellation, reported.get());
+        assertSame(cancellation, observed.get());
+        assertSame(cancellation, executor.getException());
+        assertSame(cancellation, root.getException());
+        assertSame(interrupted, cancellation.getCause());
     }
 
     /// Verifies that cancellation lets a running task finish but prevents its continuation from running.

@@ -36,10 +36,12 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     exception = failure == null ? null : asException(failure);
                     boolean success = failure == null;
                     try {
-                        if (failure instanceof Exception e) {
+                        if (failure instanceof CancellationException cancellation) {
+                            if (cancellation.getSuppressed().length > 0)
+                                LOG.warning("Additional failures occurred during task cancellation", cancellation);
+                        } else if (failure instanceof Exception e) {
                             LOG.warning("An exception occurred in task execution", e);
                             if (e instanceof RuntimeException &&
-                                    !(e instanceof CancellationException) &&
                                     !(e instanceof JsonParseException) &&
                                     !(e instanceof RejectedExecutionException) &&
                                     uncaughtExceptionHandler != null) {
@@ -253,14 +255,20 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                 });
     }
 
-    /// Reports failures for both task types without replacing the failure seen by continuations.
+    /// Propagates interruption as cancellation to listeners, continuations and the executor.
     private <T> CompletableFuture<T> executeTask(@Nullable Task<?> parentTask, Task<T> task) {
         CompletableFuture<T> future = task instanceof CompletableFutureTask<T> futureTask
                 ? executeCompletableFutureTask(parentTask, futureTask)
                 : executeNormalTask(parentTask, task);
-        return future.whenComplete((result, failure) -> {
-            if (failure != null)
-                handleFailure(task, resolveException(failure));
+        return future.exceptionally(throwable -> {
+            Throwable failure = resolveException(throwable);
+            if (failure instanceof InterruptedException interrupted) {
+                CancellationException cancellation = new CancellationException(interrupted.getMessage());
+                cancellation.initCause(interrupted);
+                failure = cancellation;
+            }
+            handleFailure(task, failure);
+            throw new CompletionException(failure);
         });
     }
 
@@ -271,28 +279,33 @@ public final class AsyncTaskExecutor extends TaskExecutor {
 
     /// Records a failed task and notifies listeners before its parent resumes.
     private void handleFailure(Task<?> task, Throwable failure) {
-        boolean cancelled = failure instanceof InterruptedException || failure instanceof CancellationException;
-        boolean futureTask = task instanceof CompletableFutureTask<?>;
-        // Normal tasks report interruption as cancellation. Future tasks leave cancellation unstored.
-        Throwable reported = !futureTask && failure instanceof InterruptedException
-                ? new CancellationException(failure.getMessage()) : failure;
-        if (futureTask && cancelled) {
-            task.setException(null);
-        } else {
-            Exception stored = asException(reported);
-            task.setException(stored);
-            exception = stored;
-        }
+        Exception stored = asException(failure);
+        task.setException(stored);
+        exception = stored;
 
         if (task.getSignificance().shouldLog() && failure instanceof Exception) {
-            if (cancelled)
+            if (failure instanceof CancellationException)
                 LOG.trace("Task aborted: " + task.displayName());
             else
                 LOG.trace("Task failed: " + task.displayName(), failure);
         }
-        task.fireDoneEvent(this, true);
-        taskListeners.forEach(it -> it.onFailed(task, reported));
-        task.setState(Task.TaskState.FAILED);
+        try {
+            notifyFailureListener(failure, () -> task.fireDoneEvent(this, true));
+            for (TaskListener listener : taskListeners)
+                notifyFailureListener(failure, () -> listener.onFailed(task, failure));
+        } finally {
+            task.setState(Task.TaskState.FAILED);
+        }
+    }
+
+    /// Keeps listener failures secondary to the task failure and allows notifications to continue.
+    private static void notifyFailureListener(Throwable failure, Runnable notification) {
+        try {
+            notification.run();
+        } catch (Throwable listenerFailure) {
+            if (listenerFailure != failure)
+                failure.addSuppressed(listenerFailure);
+        }
     }
 
     private void checkCancellation() {

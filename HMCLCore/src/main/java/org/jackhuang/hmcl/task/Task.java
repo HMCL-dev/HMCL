@@ -134,11 +134,8 @@ public abstract class Task<T> {
     // last exception
     private Exception exception;
 
-    /**
-     * When task has been cancelled, task.exception will be null.
-     *
-     * @return the exception thrown during execution, possibly from dependents or dependencies.
-     */
+    /// Returns the recorded failure, or null if none was recorded.
+    /// Asynchronous cancellation is recorded as a [java.util.concurrent.CancellationException].
     @Nullable
     public final Exception getException() {
         return exception;
