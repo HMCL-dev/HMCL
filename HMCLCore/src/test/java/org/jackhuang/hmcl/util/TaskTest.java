@@ -6,6 +6,7 @@ import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.task.TaskListener;
+import org.jackhuang.hmcl.task.TaskName;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,59 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class TaskTest {
+    /// Structured and literal names can be assigned and cleared through either overload.
+    @Test
+    public void testCustomTaskName() {
+        Task<?> task = Task.completed(42);
+        String className = task.getClass().getName();
+        assertNull(task.getName());
+        String unnamedDescription = task.toString();
+        assertFalse(unnamedDescription.isBlank());
+
+        TaskName name = () -> "custom";
+        task.setName(name);
+        assertSame(name, task.getName());
+        assertEquals(className + "[custom]", task.toString());
+
+        task.setName((TaskName) null);
+        assertNull(task.getName());
+        assertEquals(unnamedDescription, task.toString());
+
+        assertSame(task, task.setName("literal"));
+        assertEquals(new TaskName.Simple("literal"), task.getName());
+        assertEquals(className + "[literal]", task.toString());
+
+        task.setName((String) null);
+        assertNull(task.getName());
+        assertEquals(unnamedDescription, task.toString());
+    }
+
+    /// A factory captures its caller before the task name is read.
+    @Test
+    public void testCallSiteTaskName() {
+        Task<?> task = createTaskWithCallSiteName();
+        TaskName.CallSite name = assertInstanceOf(TaskName.CallSite.class, task.getName());
+        StackTraceElement frame = name.frame();
+        assertEquals(TaskTest.class.getName(), frame.getClassName());
+        assertEquals("createTaskWithCallSiteName", frame.getMethodName());
+        assertEquals(TaskTest.class.getName() + ".createTaskWithCallSiteName(TaskTest.java:" + frame.getLineNumber() + ")", name.text());
+    }
+
+    /// Verifies call-site formatting when a stack frame lacks a source file name and rejects null arguments.
+    @Test
+    public void testTaskNameRecordValidationAndFormatting() {
+        assertThrows(NullPointerException.class, () -> new TaskName.Simple(null));
+        assertThrows(NullPointerException.class, () -> new TaskName.CallSite(null));
+
+        StackTraceElement withoutFile = new StackTraceElement("org.example.Demo", "run", null, -1);
+        assertEquals("org.example.Demo.run", new TaskName.CallSite(withoutFile).text());
+    }
+
+    /// Creates a task whose factory call can be distinguished from the code reading its name.
+    private static Task<Integer> createTaskWithCallSiteName() {
+        return Task.supplyAsync(() -> 42);
+    }
+
     /**
      * TaskExecutor will not catch error and will be thrown to global handler.
      */
@@ -142,38 +196,40 @@ public class TaskTest {
         assertTrue(flag.get(), "ThenAccept has not been executed");
     }
 
+    /// Verifies that cancellation lets a running task finish but prevents its continuation from running.
     @Test
-    public void testCancellation() throws InterruptedException {
-        AtomicBoolean flag = new AtomicBoolean(false);
-        CountDownLatch latch = new CountDownLatch(1);
+    public void testCancellation() throws InterruptedException, ExecutionException, TimeoutException {
+        AtomicBoolean taskCompleted = new AtomicBoolean();
+        AtomicBoolean continuationExecuted = new AtomicBoolean();
+        CountDownLatch taskStarted = new CountDownLatch(1);
+        CountDownLatch releaseTask = new CountDownLatch(1);
+        CompletableFuture<Boolean> stopped = new CompletableFuture<>();
         Task<?> task = Task.runAsync(() -> {
-            latch.countDown();
-            Thread.sleep(200);
-            // default executor cannot interrupt task.
-            flag.getAndSet(true);
-        }).thenRunAsync(() -> {
-            System.out.println("No way!");
-            Thread.sleep(200);
-            fail("Cannot reach here");
-        });
-        TaskExecutor executor = task.executor();
-        Lang.thread(() -> {
-            try {
-                latch.await();
-                System.out.println("Main thread start waiting");
-                Thread.sleep(100);
-                System.out.println("Cancel");
-                executor.cancel();
-            } catch (InterruptedException e) {
-                fail(e);
+            taskStarted.countDown();
+            releaseTask.await();
+            taskCompleted.set(true);
+        }).thenRunAsync(() -> continuationExecuted.set(true));
+        TaskExecutor executor = task.executor(new TaskListener() {
+            /// Publishes the execution result to the waiting test thread.
+            @Override
+            public void onStop(boolean success, TaskExecutor taskExecutor) {
+                stopped.complete(success);
             }
         });
-        assertFalse(executor.test(), "Task should fail because we have cancelled it");
-        Thread.sleep(3000);
+        try {
+            executor.start();
+            assertTrue(taskStarted.await(30, TimeUnit.SECONDS), "Task should start before cancellation");
+            executor.cancel();
+        } finally {
+            // Keep the task running until cancellation is requested, and release it even if setup fails.
+            releaseTask.countDown();
+        }
 
-        assertInstanceOf(CancellationException.class, executor.getException(), "CancellationException should not be recorded.");
-        assertInstanceOf(CancellationException.class, task.getException(), "CancellationException should not be recorded.");
-        assertTrue(flag.get(), "Thread.sleep cannot be interrupted");
+        assertFalse(stopped.get(30, TimeUnit.SECONDS), "Task should fail because we have cancelled it");
+        assertInstanceOf(CancellationException.class, executor.getException(), "CancellationException should be recorded");
+        assertInstanceOf(CancellationException.class, task.getException(), "CancellationException should be recorded");
+        assertTrue(taskCompleted.get(), "Cancellation should not interrupt the running task");
+        assertFalse(continuationExecuted.get(), "Continuation should not run after cancellation");
     }
 
     @Test

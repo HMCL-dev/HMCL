@@ -61,7 +61,7 @@ public final class GameLibrariesTask extends Task<Void> {
         this.libraries = libraries;
 
         setStage("hmcl.install.libraries");
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     @Override

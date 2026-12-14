@@ -41,10 +41,26 @@ import java.util.UUID;
 @NotNullByDefault
 public final class JsonUtils {
 
+    /// Excludes fields marked with [JsonIgnore] from reflective JSON reads and writes.
+    private static final ExclusionStrategy JSON_IGNORE_STRATEGY = new ExclusionStrategy() {
+        /// Returns whether the field is marked with [JsonIgnore].
+        @Override
+        public boolean shouldSkipField(FieldAttributes field) {
+            return field.getAnnotation(JsonIgnore.class) != null;
+        }
+
+        /// Returns `false` for every class.
+        @Override
+        public boolean shouldSkipClass(Class<?> clazz) {
+            return false;
+        }
+    };
+
     /// The default shared [Gson] instance.
     ///
     /// Configured with:
     /// - Pretty printing enabled.
+    /// - Fields marked with [JsonIgnore] excluded from reflective reads and writes.
     /// - Complex map key serialization enabled.
     /// - Type adapters for [java.time.Instant], [java.util.UUID], and [java.nio.file.Path].
     /// - [ValidationTypeAdapterFactory], [LowerCaseEnumTypeAdapter#FACTORY], and
@@ -55,10 +71,12 @@ public final class JsonUtils {
     /// type adapters for [java.time.Instant], [java.util.UUID], and [java.nio.file.Path].
     ///
     /// Configured with:
+    /// - Fields marked with [JsonIgnore] excluded from reflective reads and writes.
     /// - [JsonTypeAdapterFactory]
     /// - [ValidationTypeAdapterFactory]
     /// - [LowerCaseEnumTypeAdapter#FACTORY]
     public static final Gson UGLY_GSON = new GsonBuilder()
+            .setExclusionStrategies(JSON_IGNORE_STRATEGY)
             .registerTypeAdapterFactory(JsonTypeAdapterFactory.INSTANCE)
             .registerTypeAdapterFactory(ValidationTypeAdapterFactory.INSTANCE)
             .registerTypeAdapterFactory(LowerCaseEnumTypeAdapter.FACTORY)
@@ -633,6 +651,7 @@ public final class JsonUtils {
     /// The builder has the following configuration applied:
     /// - Complex map key serialization enabled.
     /// - Pretty printing enabled.
+    /// - Fields marked with [JsonIgnore] excluded from reflective reads and writes.
     /// - [InstantTypeAdapter] registered for [java.time.Instant].
     /// - [UUIDTypeAdapter] registered for [java.util.UUID].
     /// - [PathTypeAdapter] registered for [java.nio.file.Path].
@@ -647,6 +666,7 @@ public final class JsonUtils {
         return new GsonBuilder()
                 .enableComplexMapKeySerialization()
                 .setPrettyPrinting()
+                .setExclusionStrategies(JSON_IGNORE_STRATEGY)
                 .registerTypeAdapter(Instant.class, InstantTypeAdapter.INSTANCE)
                 .registerTypeAdapter(UUID.class, UUIDTypeAdapter.INSTANCE)
                 .registerTypeAdapter(Path.class, PathTypeAdapter.INSTANCE)

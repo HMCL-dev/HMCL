@@ -52,7 +52,7 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
         public ProcessorTask(@NotNull Processor processor, @NotNull Map<String, String> vars) {
             this.processor = processor;
             this.vars = vars;
-            setSignificance(TaskSignificance.MODERATE);
+            setSignificance(Task.Significance.MODERATE);
         }
 
         @Override
@@ -209,7 +209,7 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
         this.installer = installer;
         this.selfVersion = selfVersion;
 
-        setSignificance(TaskSignificance.MAJOR);
+        setSignificance(Task.Significance.MAJOR);
     }
 
     private static String replaceTokens(Map<String, String> tokens, String value) {

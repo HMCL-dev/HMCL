@@ -10,6 +10,7 @@ import javafx.beans.property.ReadOnlyObjectPropertyBase;
 import javafx.scene.image.Image;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackProvider;
@@ -330,7 +331,8 @@ public class HMCLGameInstance extends DefaultGameInstance {
 
     /// Replaces this instance's custom icon file.
     ///
-    /// Existing supported icon files are removed before `iconFile` is copied.
+    /// Existing supported icon files are removed before `iconFile` is copied,
+    /// except when an existing icon refers to the source file.
     ///
     /// @param iconFile the source icon file
     /// @throws IOException              if the icon cannot be copied
@@ -341,7 +343,7 @@ public class HMCLGameInstance extends DefaultGameInstance {
             throw new IllegalArgumentException("Unsupported icon file: " + extension);
         }
 
-        clearIconFiles();
+        clearIconFiles(iconFile);
         FileUtils.copyFile(iconFile, getInstanceRoot().resolve("icon." + extension));
         invalidateIconImage();
     }
@@ -350,14 +352,18 @@ public class HMCLGameInstance extends DefaultGameInstance {
     ///
     /// Individual deletion failures are logged and do not stop later files from being attempted.
     public void deleteIconFile() {
-        clearIconFiles();
+        clearIconFiles(null);
         invalidateIconImage();
     }
 
-    private void clearIconFiles() {
+    private void clearIconFiles(@Nullable Path excluded) {
+        boolean excludedExists = excluded != null && Files.exists(excluded);
         for (String extension : FXUtils.IMAGE_EXTENSIONS) {
             Path file = getInstanceRoot().resolve("icon." + extension);
             try {
+                if (excludedExists && Files.exists(file) && Files.isSameFile(file, excluded))
+                    continue;
+
                 Files.deleteIfExists(file);
             } catch (IOException e) {
                 LOG.warning("Failed to delete instance icon file: " + file, e);
@@ -441,7 +447,7 @@ public class HMCLGameInstance extends DefaultGameInstance {
             @Nullable Path iconFile = getIconFile();
             if (iconFile != null) {
                 try {
-                    return FXUtils.loadImage(iconFile, 64, 64, true, true);
+                    return ImageLoaders.DEFAULT.load(iconFile, 64, 64, true, true);
                 } catch (Exception e) {
                     LOG.warning("Failed to load instance icon for " + getId(), e);
                 }

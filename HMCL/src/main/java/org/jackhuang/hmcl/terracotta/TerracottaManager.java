@@ -25,6 +25,7 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.HttpRequest;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.platform.ManagedProcess;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
 
 import java.io.IOException;
@@ -54,7 +55,7 @@ public final class TerracottaManager {
         Schedulers.io().execute(() -> {
             try {
                 if (TerracottaMetadata.PROVIDER == null)
-                    throw new IOException("Unsupported platform: " + org.jackhuang.hmcl.util.platform.Platform.CURRENT_PLATFORM);
+                    throw new IOException("Unsupported platform: " + SystemInfo.CURRENT_PLATFORM);
 
                 switch (TerracottaMetadata.PROVIDER.status()) {
                     case NOT_EXIST -> setState(new TerracottaState.Uninitialized(false));
@@ -274,7 +275,7 @@ public final class TerracottaManager {
     public static Task<String> exportLogs() {
         if (STATE_V.get() instanceof TerracottaState.PortSpecific portSpecific) {
             return new GetTask(WebURL.parse(String.format("http://127.0.0.1:%d/log?fetch=true", portSpecific.port)))
-                    .setSignificance(Task.TaskSignificance.MINOR);
+                    .setSignificance(Task.Significance.MINOR);
         }
         return Task.completed(null);
     }
@@ -283,7 +284,7 @@ public final class TerracottaManager {
         TerracottaState state = STATE_V.get();
         if (state instanceof TerracottaState.PortSpecific portSpecific) {
             new GetTask(WebURL.parse(String.format("http://127.0.0.1:%d/state/ide", portSpecific.port)))
-                    .setSignificance(Task.TaskSignificance.MINOR)
+                    .setSignificance(Task.Significance.MINOR)
                     .start();
             return new TerracottaState.Waiting(-1, -1, null);
         }
@@ -307,7 +308,7 @@ public final class TerracottaManager {
                         }
                         return new GetTask(NetworkUtils.withQuery(
                                 "http://127.0.0.1:%d/state/scanning".formatted(portSpecific.port), query
-                        )).setSignificance(Task.TaskSignificance.MINOR);
+                        )).setSignificance(Task.Significance.MINOR);
                     }).start();
 
             return new TerracottaState.HostScanning(-1, -1, null);
@@ -327,9 +328,9 @@ public final class TerracottaManager {
                             query.add(pair("public_nodes", node.toString()));
                         }
                         return new GetTask(NetworkUtils.withQuery("http://127.0.0.1:%d/state/guesting".formatted(portSpecific.port), query))
-                                .setSignificance(Task.TaskSignificance.MINOR)
+                                .setSignificance(Task.Significance.MINOR)
                                 .thenSupplyAsync(() -> new TerracottaState.GuestConnecting(-1, -1, null))
-                                .setSignificance(Task.TaskSignificance.MINOR);
+                                .setSignificance(Task.Significance.MINOR);
                     });
         } else {
             return null;
