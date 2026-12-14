@@ -120,7 +120,8 @@ public final class TexturesLoader {
 
         synchronized (TEXTURE_IMAGES) {
             TEXTURE_IMAGES.put(url, new SoftReference<>(img));
-            if (TEXTURE_IMAGES.size() > TEXTURE_IMAGE_LIMIT) TEXTURE_IMAGES.pollFirstEntry();
+            if (TEXTURE_IMAGES.size() > TEXTURE_IMAGE_LIMIT)
+                TEXTURE_IMAGES.remove(TEXTURE_IMAGES.keySet().iterator().next());
         }
         return loadedTexture(texture, img);
     }

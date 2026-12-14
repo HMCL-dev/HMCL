@@ -87,7 +87,7 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
         Account current = Accounts.getSelectedAccount();
         if (accounts.contains(current)) return current;
         return accounts.stream().filter(MicrosoftAccount.class::isInstance).findFirst()
-                .orElse(accounts.isEmpty() ? null : accounts.getFirst());
+                .orElse(accounts.isEmpty() ? null : accounts.get(0));
     }
 
     private void loadAccount(Account account) {
