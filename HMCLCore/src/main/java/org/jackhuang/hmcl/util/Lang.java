@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.util;
 
 import org.jackhuang.hmcl.util.function.*;
+import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
@@ -256,16 +257,15 @@ public final class Lang {
         return t;
     }
 
-    public static void rethrow(Throwable e) {
-        if (e == null)
+    /// Rethrows the resolved failure, wrapping non-runtime failures in a [CompletionException].
+    /// A null failure is ignored.
+    public static void rethrow(@Nullable Throwable e) {
+        @Nullable Throwable failure = resolveException(e);
+        if (failure == null)
             return;
-        if (e instanceof ExecutionException || e instanceof CompletionException) { // including UncheckedException and UncheckedThrowable
-            rethrow(e.getCause());
-        } else if (e instanceof RuntimeException) {
-            throw (RuntimeException) e;
-        } else {
-            throw new CompletionException(e);
-        }
+        if (failure instanceof RuntimeException runtime)
+            throw runtime;
+        throw new CompletionException(failure);
     }
 
     public static Runnable wrap(ExceptionalRunnable<?> runnable) {
@@ -357,13 +357,16 @@ public final class Lang {
         return result;
     }
 
-    /// Unwraps nested [ExecutionException] and [CompletionException] wrappers iteratively.
+    /// Unwraps execution and completion exceptions, retaining a wrapper that has no cause.
+    @Contract("null -> null; !null -> !null")
     public static @Nullable Throwable resolveException(@Nullable Throwable e) {
-        @Nullable Throwable current = e;
-        while (current instanceof ExecutionException || current instanceof CompletionException) {
-            current = current.getCause();
+        while (e instanceof ExecutionException || e instanceof CompletionException) {
+            @Nullable Throwable cause = e.getCause();
+            if (cause == null)
+                break;
+            e = cause;
         }
-        return current;
+        return e;
     }
 
     public static <R> R handleUncaughtException(Throwable e) {

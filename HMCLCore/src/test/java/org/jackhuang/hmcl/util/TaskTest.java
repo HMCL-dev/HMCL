@@ -15,6 +15,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -162,6 +164,44 @@ public class TaskTest {
         assertEquals(List.of("finished", "uncaught"), events);
     }
 
+    /// Wrappers without a cause survive both direct failure and nested exception unwrapping.
+    @Test
+    public void testWrapperWithoutCause() throws Exception {
+        for (Exception failure : List.of(new CompletionException(null), new ExecutionException(null))) {
+            assertSame(failure, Task.failed(failure).wrapResult().run().getException());
+            Task<Result<@Nullable Void>> result = Task.runAsync(() -> { throw new CompletionException(failure); }).wrapResult();
+            assertTrue(result.test());
+            assertSame(failure, result.resultNow().getException());
+            CompletionException rethrown = assertThrows(CompletionException.class, () -> Lang.rethrow(failure));
+            assertSame(failure, Lang.resolveException(rethrown));
+        }
+    }
+
+    /// Adapting a cancelled future preserves the original cancellation and its suppressed failures.
+    @Test
+    public void testFutureCancellation() {
+        CancellationException cancellation = new CancellationException();
+        cancellation.addSuppressed(new IOException("cleanup"));
+        Task<?> task = Task.fromCompletableFuture(CompletableFuture.failedFuture(cancellation));
+        assertSame(cancellation, assertThrows(CancellationException.class, task::run));
+        assertTrue(task.isCancelled());
+    }
+
+    /// Success-only continuations run in order and skip a failed predecessor.
+    @Test
+    public void testDirectContinuations() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        int result = Task.completed(1)
+                .thenCompose(value -> Task.completed(value + 1))
+                .thenAccept(calls::set)
+                .thenRun(calls::incrementAndGet)
+                .thenSupply(calls::get)
+                .run();
+        assertEquals(3, result);
+        assertFalse(Task.failed(new IOException()).thenRun(calls::incrementAndGet).test());
+        assertEquals(3, calls.get());
+    }
+
     /// Completion observers preserve the source value for downstream continuations, including null.
     @Test
     public void testWhenCompletePreservesResult() throws Exception {
@@ -211,6 +251,42 @@ public class TaskTest {
             throw callback;
         });
         assertSame(callback, assertThrows(IOException.class, successfulSource::run));
+    }
+
+    /// Cancellation at predecessor completion skips the success callback but still runs the observer.
+    @Test
+    public void testCancellationAfterPredecessorFinishes() {
+        Task<Integer> source = Task.completed(1);
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
+        Task<?> root = source.thenSupplyAsync(calls::incrementAndGet)
+                .whenCompleteAsync((value, failure) -> observed.set(failure));
+        root.addTaskListener(new TaskListener() {
+            /// Cancels after the source publishes its value and before its continuation resumes.
+            @Override
+            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                if (task == source)
+                    root.cancel();
+            }
+        });
+        assertFalse(root.test());
+        assertEquals(1, source.resultNow());
+        assertEquals(0, calls.get());
+        assertInstanceOf(CancellationException.class, observed.get());
+        assertSame(observed.get(), root.exceptionNow());
+    }
+
+    /// A failing completion observer leaves its failure attached to the original cancellation.
+    @Test
+    public void testCancelledTaskWithFailedCleanup() {
+        CancellationException cancellation = new CancellationException();
+        IOException cleanupFailure = new IOException("abort");
+        Task<?> root = Task.failed(cancellation)
+                .whenCompleteAsync((value, failure) -> { throw cleanupFailure; })
+                .withStageHints(new TaskStage("install"));
+        assertFalse(root.test());
+        assertSame(cancellation, root.exceptionNow());
+        assertArrayEquals(new Throwable[]{cleanupFailure}, cancellation.getSuppressed());
     }
 
     /// A handler can transform a success, return null, or recover from a child failure.
@@ -274,11 +350,22 @@ public class TaskTest {
         assertTrue(root.isCancelled());
     }
 
-    /// Wrapping a failed task preserves the original throwable.
+    /// Wrapping a failed task preserves the original throwable without reporting an uncaught failure.
     @Test
-    public void testWrapResultPreservesFailure() throws Exception {
-        for (Throwable source : List.of(new IOException(), new AssertionError(), new CancellationException(), new Throwable())) {
-            assertSame(source, Task.failed(source).wrapResult().run().getException());
+    public void testWrapResultPreservesFailure() {
+        AtomicReference<@Nullable Throwable> uncaught = new AtomicReference<>();
+        Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        try {
+            Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
+            for (Throwable source : List.of(new IOException(), new AssertionError(), new CancellationException(), new Throwable())) {
+                Task<Result<Object>> recovered = Task.failed(source).wrapResult();
+                assertTrue(recovered.test());
+                assertSame(source, recovered.resultNow().getException());
+                assertNull(recovered.exceptionNowOrNull());
+                assertNull(uncaught.get());
+            }
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
         }
     }
 }

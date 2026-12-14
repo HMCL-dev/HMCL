@@ -410,10 +410,13 @@ final class TaskExecution {
         } finally {
             notifyExecutionFinished(root);
         }
-        if (uncaught instanceof Exception e) {
+        if (uncaught instanceof CancellationException cancellation) {
+            if (cancellation.getSuppressed().length > 0)
+                LOG.warning("Additional failures occurred during task cancellation", cancellation);
+        } else if (uncaught instanceof Exception e) {
             LOG.warning("An exception occurred in task execution", e);
             Thread.@Nullable UncaughtExceptionHandler handler = uncaughtExceptionHandler;
-            if (handler != null && e instanceof RuntimeException && !(e instanceof CancellationException)
+            if (handler != null && e instanceof RuntimeException
                     && !(e instanceof JsonParseException) && !(e instanceof RejectedExecutionException)) {
                 handler.uncaughtException(Thread.currentThread(), e);
             }
@@ -915,7 +918,7 @@ final class TaskExecution {
 
         /// Normalizes a thrown failure, isolating child interruption before cleanup runs.
         private static Throwable normalizeFailure(Binding binding, Throwable failure) {
-            Throwable cause = Objects.requireNonNullElse(Lang.resolveException(failure), failure);
+            Throwable cause = Lang.resolveException(failure);
             if (!binding.dispatch.isRoot())
                 Thread.interrupted();
             if (cause instanceof InterruptedException)

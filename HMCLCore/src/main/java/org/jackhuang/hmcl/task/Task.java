@@ -343,6 +343,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Calls `fn` on the selected executor after success.
     public final <U extends @Nullable Object> Task<U> thenSupplyAsync(@Nullable Executor executor, Callable<U> fn) {
+        Objects.requireNonNull(fn);
         return mapSuccess(executor, ignored -> fn.call());
     }
 
@@ -384,6 +385,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Runs the supplied child after success. The executor controls where `fn` runs.
     public final <U extends @Nullable Object> Task<U> thenComposeAsync(@Nullable Executor executor, ExceptionalSupplier<Task<U>, ?> fn) {
+        Objects.requireNonNull(fn);
         return composeAfterSuccess(executor, ignored -> fn.get()).setName(getCaller());
     }
 
@@ -687,16 +689,18 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Creates a task that waits for `future` and returns its result. Cancelling the root
     /// does not cancel the future or interrupt a running wait. Future cancellation propagates
-    /// as a [CancellationException].
+    /// the original [CancellationException].
     public static <T extends @Nullable Object> Task<T> fromCompletableFuture(CompletableFuture<T> future) {
+        Objects.requireNonNull(future);
         return new Task<T>() {
             /// {@inheritDoc}
             @Override
             public T execute(TaskExecutionContext context) throws Exception {
                 try {
-                    return future.get();
+                    // Relay cancellation as a failure so get() preserves the original exception as its cause.
+                    return future.copy().get();
                 } catch (ExecutionException e) {
-                    throw rethrow(Objects.requireNonNullElse(Lang.resolveException(e), e));
+                    throw rethrow(Lang.resolveException(e));
                 }
             }
         }.setSignificance(Task.Significance.MINOR);

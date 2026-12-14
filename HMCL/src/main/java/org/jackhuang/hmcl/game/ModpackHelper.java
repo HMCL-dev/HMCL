@@ -23,8 +23,6 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.PortablePath;
-import org.jackhuang.hmcl.util.function.ExceptionalConsumer;
-import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.i18n.LocalizedText;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
@@ -144,31 +142,22 @@ public final class ModpackHelper {
         }
     }
 
+    /// Installs a remote server modpack and enables isolation for the new instance.
     public static Task<?> getInstallTask(HMCLGameRepository repository, ServerModpackManifest manifest, GameInstanceID instanceId, Modpack modpack) {
-        ExceptionalRunnable<?> success = () -> {
-            repository.refresh();
-            repository.getInstance(instanceId).enableIsolation();
-        };
-
-        ExceptionalConsumer<Throwable, ?> failure = ex -> {
-            if (ex instanceof ModpackCompletionException && !(ex.getCause() instanceof FileNotFoundException)) {
-                success.run();
-                // This is tolerable and we will not delete the game
-            }
-        };
-
         return new ServerModpackRemoteInstallTask(repository.getDependency(), manifest, instanceId)
-                .whenCompleteAsync(Schedulers.io(), (ignored, ex) -> {
-                    if (ex == null) {
-                        success.run();
-                    } else {
-                        failure.accept(ex);
-                    }
-                })
+                .whenCompleteAsync(Schedulers.io(), (ignored, failure) -> finishInstall(repository, instanceId, failure))
                 .withStage(InstallStages.MODPACK)
                 .withStageHints(
                         new TaskStage.Hint(InstallStages.MODPACK),
                         new TaskStage.Hint(InstallStages.MODPACK_DOWNLOAD, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES)));
+    }
+
+    /// Enables isolation after successful installation or a recoverable completion failure.
+    private static void finishInstall(HMCLGameRepository repository, GameInstanceID instanceId, @Nullable Throwable failure) throws IOException {
+        if (failure == null || (failure instanceof ModpackCompletionException && !(failure.getCause() instanceof FileNotFoundException))) {
+            repository.refresh();
+            repository.getInstance(instanceId).enableIsolation();
+        }
     }
 
     public static boolean isExternalGameNameConflicts(String name) {
@@ -215,26 +204,8 @@ public final class ModpackHelper {
             Modpack modpack,
             @Nullable String iconUrl,
             @Nullable Set<String> excludedFiles) {
-        ExceptionalRunnable<?> success = () -> {
-            repository.refresh();
-            repository.getInstance(instanceId).enableIsolation();
-        };
-
-        ExceptionalConsumer<Throwable, ?> failure = ex -> {
-            if (ex instanceof ModpackCompletionException && !(ex.getCause() instanceof FileNotFoundException)) {
-                success.run();
-                // This is tolerable and we will not delete the game
-            }
-        };
-
         Task<?> installTask = modpack.getInstallTask(repository.getDependency(), zipFile, instanceId, iconUrl, excludedFiles)
-                .whenCompleteAsync(Schedulers.io(), (ignored, ex) -> {
-                    if (ex == null) {
-                        success.run();
-                    } else {
-                        failure.accept(ex);
-                    }
-                });
+                .whenCompleteAsync(Schedulers.io(), (ignored, failure) -> finishInstall(repository, instanceId, failure));
 
         if (modpack.getManifest() instanceof MultiMCInstanceConfiguration)
             return installTask
