@@ -118,24 +118,26 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                 });
     }
 
+    /// Resolves the stage and connects progress notifications before publishing readiness.
+    private void prepareTask(@Nullable Task<?> parentTask, Task<?> task) {
+        checkCancellation();
+
+        task.setCancelled(this::isCancelled);
+        task.setState(Task.TaskState.READY);
+        task.inheritStage(parentTask);
+        task.setNotifyPropertiesChanged(() -> taskListeners.forEach(it -> it.onPropertiesUpdate(task)));
+
+        if (task.getSignificance().shouldLog())
+            LOG.trace("Executing task: " + task.displayName());
+
+        taskListeners.forEach(it -> it.onReady(task));
+    }
+
     /// Tracks a future-backed task and its nested executions.
     private <T> CompletableFuture<T> executeCompletableFutureTask(@Nullable Task<?> parentTask, CompletableFutureTask<T> task) {
         return CompletableFuture.completedFuture(null)
                 .thenComposeAsync(unused -> {
-                    checkCancellation();
-
-                    task.setCancelled(this::isCancelled);
-                    task.setState(Task.TaskState.READY);
-                    if (task.getStage() != null) {
-                        task.setInheritedStage(task.getStage());
-                    } else if (parentTask != null) {
-                        task.setInheritedStage(parentTask.getInheritedStage());
-                    }
-
-                    if (task.getSignificance().shouldLog())
-                        LOG.trace("Executing task: " + task.displayName());
-
-                    taskListeners.forEach(it -> it.onReady(task));
+                    prepareTask(parentTask, task);
 
                     return task.getFuture(new TaskCompletableFuture() {
                         @Override
@@ -161,21 +163,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
     private <T> CompletableFuture<T> executeNormalTask(@Nullable Task<?> parentTask, Task<T> task) {
         return CompletableFuture.completedFuture(null)
                 .thenComposeAsync(unused -> {
-                    checkCancellation();
-
-                    task.setCancelled(this::isCancelled);
-                    task.setState(Task.TaskState.READY);
-                    if (task.getStage() != null) {
-                        task.setInheritedStage(task.getStage());
-                    } else if (parentTask != null) {
-                        task.setInheritedStage(parentTask.getInheritedStage());
-                    }
-                    task.setNotifyPropertiesChanged(() -> taskListeners.forEach(it -> it.onPropertiesUpdate(task)));
-
-                    if (task.getSignificance().shouldLog())
-                        LOG.trace("Executing task: " + task.displayName());
-
-                    taskListeners.forEach(it -> it.onReady(task));
+                    prepareTask(parentTask, task);
 
                     if (task.doPreExecute()) {
                         return CompletableFuture.runAsync(wrap(task::preExecute), task.getExecutor());

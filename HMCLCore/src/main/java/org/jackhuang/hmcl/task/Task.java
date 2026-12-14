@@ -19,6 +19,7 @@ import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -70,34 +71,23 @@ public abstract class Task<T> {
         return cancelled != null && cancelled.getAsBoolean();
     }
 
-    // stage
-    private String stage = null;
+    /// The effective stage assigned by the executor, or null outside a stage.
+    private @Nullable TaskStage inheritedStage;
 
-    /**
-     * Stage of task implies the goal of this task, for grouping tasks.
-     * Stage will inherit from the parent task.
-     */
-    public String getStage() {
-        return stage;
+    /// Returns the stage declared by this task, or null to inherit its parent's stage.
+    public @Nullable TaskStage getStage() {
+        return null;
     }
 
-    /**
-     * You must initialize stage in constructor.
-     *
-     * @param stage the stage
-     */
-    protected final void setStage(String stage) {
-        this.stage = stage;
-    }
-
-    private String inheritedStage = null;
-
-    public String getInheritedStage() {
+    /// Returns the nearest stage declared by this task or its ancestors during execution.
+    public @Nullable TaskStage getInheritedStage() {
         return inheritedStage;
     }
 
-    void setInheritedStage(String inheritedStage) {
-        this.inheritedStage = inheritedStage;
+    /// Resolves the effective stage before listeners are notified.
+    final void inheritStage(@Nullable Task<?> parent) {
+        @Nullable TaskStage declared = getStage();
+        inheritedStage = declared != null || parent == null ? declared : parent.getInheritedStage();
     }
 
     // properties
@@ -765,8 +755,16 @@ public abstract class Task<T> {
         return handle((value, failure) -> failure == null ? Result.success(value) : Result.failure(failure));
     }
 
-    public Task<T> withStage(String stage) {
-        return new StageTask(stage);
+    /// Wraps this task in a stage inherited by children without their own stage.
+    public Task<T> withStage(TaskStage stage) {
+        Objects.requireNonNull(stage);
+        return new StageTask() {
+            /// {@inheritDoc}
+            @Override
+            public TaskStage getStage() {
+                return stage;
+            }
+        };
     }
 
     /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
@@ -781,49 +779,36 @@ public abstract class Task<T> {
         return withFakeProgress(name != null ? new TaskName.Simple(name) : null, done, k);
     }
 
-    public record StagesHint(String stage, List<String> aliases) {
-        public StagesHint(String stage) {
-            this(stage, List.of());
-        }
+    /// Returns the progress rows declared by this task in presentation order.
+    public @Unmodifiable List<TaskStage.Hint> getStageHints() {
+        return List.of();
     }
 
-    public Task<T> withStagesHints(String... hints) {
-        return withStagesHints(Arrays.stream(hints).map(StagesHint::new).toList());
+    /// Declares a separate progress row for each supplied stage.
+    public Task<T> withStageHints(TaskStage... stages) {
+        return withStageHints(Arrays.stream(stages).map(TaskStage.Hint::new).toList());
     }
 
-    public Task<T> withStagesHints(StagesHint... hints) {
-        return new StagesHintTask(List.of(hints));
+    /// Declares the supplied progress rows in order.
+    public Task<T> withStageHints(TaskStage.Hint... hints) {
+        return withStageHints(List.of(hints));
     }
 
-    public Task<T> withStagesHints(List<StagesHint> hints) {
-        return new StagesHintTask(hints);
+    /// Wraps this task with an immutable snapshot of the supplied progress rows.
+    public Task<T> withStageHints(List<TaskStage.Hint> hints) {
+        @Unmodifiable List<TaskStage.Hint> rows = List.copyOf(hints);
+        return new StageTask() {
+            /// {@inheritDoc}
+            @Override
+            public @Unmodifiable List<TaskStage.Hint> getStageHints() {
+                return rows;
+            }
+        };
     }
 
-    public class StagesHintTask extends Task<T> {
-        private final List<StagesHint> hints;
-
-        public StagesHintTask(List<StagesHint> hints) {
-            this.hints = hints;
-            setSignificance(Task.Significance.MODERATE);
-        }
-
-        @Override
-        public Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
-        }
-
-        @Override
-        public void execute() {
-            setResult(Task.this.getResult());
-        }
-
-        public List<StagesHint> getHints() {
-            return hints;
-        }
-    }
-
-    public Task<T> withCounter(String countStage) {
-        return new CountTask(countStage);
+    /// Reports one completed item on success. Outside a stage the item has no display row.
+    public Task<T> withCounter() {
+        return new CountTask();
     }
 
     public static Task<Void> runAsync(ExceptionalRunnable<?> closure) {
@@ -1147,17 +1132,20 @@ public abstract class Task<T> {
         }
     }
 
-    private final class StageTask extends Task<T> {
-        private StageTask(String stage) {
-            this.setStage(stage);
-            setSignificance(Task.Significance.MODERATE);
+    /// Forwards a result while declaring a stage or its display hints.
+    private abstract class StageTask extends Task<T> {
+        /// Keeps the wrapper out of the individual task list.
+        private StageTask() {
+            setSignificance(Significance.MODERATE);
         }
 
+        /// {@inheritDoc}
         @Override
-        public Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
+        public @Unmodifiable Collection<Task<?>> getDependents() {
+            return List.of(Task.this);
         }
 
+        /// {@inheritDoc}
         @Override
         public void execute() {
             setResult(Task.this.getResult());
@@ -1200,35 +1188,34 @@ public abstract class Task<T> {
         }
     }
 
+    /// Reports a successful item to the inherited stage through a property update.
     public final class CountTask extends Task<T> {
-        private final String countStage;
-
-        private CountTask(String countStage) {
-            this.countStage = countStage;
-            setSignificance(Task.Significance.MINOR);
+        /// Creates a counter for the wrapped task.
+        private CountTask() {
+            setSignificance(Significance.MINOR);
         }
 
-        public String getCountStage() {
-            return countStage;
-        }
-
+        /// {@inheritDoc}
         @Override
-        public Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
+        public @Unmodifiable Collection<Task<?>> getDependents() {
+            return List.of(Task.this);
         }
 
+        /// {@inheritDoc}
         @Override
-        public void execute() throws Exception {
+        public void execute() {
             setResult(Task.this.getResult());
         }
 
+        /// Requests a progress notification after the wrapped task succeeds.
         @Override
         public boolean doPostExecute() {
             return true;
         }
 
+        /// Notifies listeners that one item has completed.
         @Override
-        public void postExecute() throws Exception {
+        public void postExecute() {
             notifyPropertiesChanged();
         }
     }

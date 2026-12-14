@@ -18,19 +18,23 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ProgressIndicator;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
+import org.jackhuang.hmcl.download.InstallStages;
 import org.jackhuang.hmcl.download.game.GameInstallTask;
+import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.task.TaskListener;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.util.FXThread;
 import org.jackhuang.hmcl.util.i18n.I18n;
-import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.lang.ref.WeakReference;
-import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
@@ -41,10 +45,12 @@ public final class TaskListPane extends StackPane {
     private static final Insets DEFAULT_PROGRESS_NODE_PADDING = new Insets(0, 0, 4, 0);
     private static final Insets STAGED_PROGRESS_NODE_PADDING = new Insets(0, 0, 4, 26);
 
-    private TaskExecutor executor;
     private final JFXListView<Node> listView = new JFXListView<>();
     private final Map<Task<?>, ProgressListNode> nodes = new HashMap<>();
-    private final Map<String, StageNode> stageNodes = new HashMap<>();
+
+    /// Maps each stage to the first row assigned to it in this execution.
+    private final Map<TaskStage, StageNode> stageNodes = new HashMap<>();
+
     private final ObjectProperty<Insets> progressNodePadding = new SimpleObjectProperty<>(Insets.EMPTY);
     private final DoubleProperty cellWidth = new SimpleDoubleProperty();
 
@@ -60,89 +66,83 @@ public final class TaskListPane extends StackPane {
         getChildren().setAll(listView);
     }
 
+    /// Appends a row the first time a stage is declared or started.
     @FXThread
-    private void addStagesHints(@NotNull Collection<Task.StagesHint> hints) {
-        for (Task.StagesHint hint : hints) {
-            StageNode node = stageNodes.get(hint.stage());
+    private StageNode stageNode(TaskStage stage) {
+        return stageNodes.computeIfAbsent(stage, key -> {
+            StageNode node = new StageNode(key);
+            listView.getItems().add(node);
+            progressNodePadding.set(STAGED_PROGRESS_NODE_PADDING);
+            return node;
+        });
+    }
 
-            if (node == null) {
-                node = new StageNode(hint.stage());
-                stageNodes.put(hint.stage(), node);
-                listView.getItems().add(node);
-            }
-            for (String stage : hint.aliases()) {
-                stageNodes.put(stage, node);
-            }
+    /// Applies hints in order without reassigning stages already grouped by a parent.
+    @FXThread
+    private void declareStages(@Unmodifiable List<TaskStage.Hint> hints) {
+        for (TaskStage.Hint hint : hints) {
+            StageNode node = stageNode(hint.stage());
+            for (TaskStage groupedStage : hint.groupedStages())
+                stageNodes.putIfAbsent(groupedStage, node);
         }
     }
 
-    @FXThread
-    private void updateProgressNodePadding() {
-        progressNodePadding.set(stageNodes.isEmpty() ? DEFAULT_PROGRESS_NODE_PADDING : STAGED_PROGRESS_NODE_PADDING);
-    }
-
+    /// Displays stages, tasks and counters reported by the supplied executor.
     public void setExecutor(TaskExecutor executor) {
-        this.executor = executor;
         executor.addTaskListener(new TaskListener() {
+            /// {@inheritDoc}
             @Override
             public void onStart() {
                 Platform.runLater(() -> {
                     stageNodes.clear();
+                    nodes.clear();
                     listView.getItems().clear();
-                    addStagesHints(executor.getHints());
-                    updateProgressNodePadding();
+                    progressNodePadding.set(DEFAULT_PROGRESS_NODE_PADDING);
                 });
             }
 
+            /// {@inheritDoc}
             @Override
             public void onReady(Task<?> task) {
-                if (task instanceof Task.StagesHintTask) {
+                @Unmodifiable List<TaskStage.Hint> hints = task.getStageHints();
+                @Nullable TaskStage stage = task.getStage();
+                if (!hints.isEmpty() || stage != null) {
                     Platform.runLater(() -> {
-                        addStagesHints(((Task<?>.StagesHintTask) task).getHints());
-                        updateProgressNodePadding();
-                    });
-                }
-
-                if (task.getStage() != null) {
-                    Platform.runLater(() -> {
-                        StageNode node = stageNodes.get(task.getStage());
-                        if (node != null)
-                            node.begin();
+                        declareStages(hints);
+                        if (stage != null)
+                            stageNode(stage).begin();
                     });
                 }
             }
 
+            /// {@inheritDoc}
             @Override
             public void onRunning(Task<?> task) {
                 if (!task.getSignificance().shouldShow())
                     return;
 
-                if (task instanceof GameInstallTask
-                        && task.getInheritedStage() != null
-                        && task.getInheritedStage().startsWith("hmcl.install.game")) {
+                @Nullable TaskStage stage = task.getInheritedStage();
+                if (task instanceof GameInstallTask && stage != null && InstallStages.componentType(stage) == GameComponentType.GAME)
                     return;
-                }
 
                 String title = I18n.translateTaskName(task);
-
                 Platform.runLater(() -> {
                     ProgressListNode node = new ProgressListNode(task, title);
                     nodes.put(task, node);
-                    StageNode stageNode = stageNodes.get(task.getInheritedStage());
-                    listView.getItems().add(listView.getItems().indexOf(stageNode) + 1, node);
+                    int index = stage == null ? 0 : listView.getItems().indexOf(stageNode(stage)) + 1;
+                    listView.getItems().add(index, node);
                 });
             }
 
+            /// {@inheritDoc}
             @Override
             public void onFinished(Task<?> task) {
                 Platform.runLater(() -> {
-                    if (task.getStage() != null) {
-                        StageNode stageNode = stageNodes.get(task.getStage());
-                        if (stageNode != null)
-                            stageNode.succeed();
-                    }
+                    @Nullable StageNode stageNode = stageNodes.get(task.getStage());
+                    if (stageNode != null)
+                        stageNode.succeed();
 
-                    ProgressListNode node = nodes.remove(task);
+                    @Nullable ProgressListNode node = nodes.remove(task);
                     if (node != null) {
                         node.unbind();
                         listView.getItems().remove(node);
@@ -150,39 +150,33 @@ public final class TaskListPane extends StackPane {
                 });
             }
 
+            /// {@inheritDoc}
             @Override
             public void onFailed(Task<?> task, Throwable throwable) {
-                if (task.getStage() != null) {
-                    Platform.runLater(() -> {
-                        StageNode stageNode = stageNodes.get(task.getStage());
-                        if (stageNode != null)
-                            stageNode.fail();
-                    });
-                }
-                ProgressListNode node = nodes.remove(task);
-                if (node != null)
-                    Platform.runLater(() -> node.setThrowable(throwable));
+                Platform.runLater(() -> {
+                    @Nullable StageNode stageNode = stageNodes.get(task.getStage());
+                    if (stageNode != null)
+                        stageNode.fail();
+
+                    @Nullable ProgressListNode node = nodes.remove(task);
+                    if (node != null)
+                        node.setThrowable(throwable);
+                });
             }
 
+            /// {@inheritDoc}
             @Override
             public void onPropertiesUpdate(Task<?> task) {
-                if (task instanceof Task.CountTask) {
-                    runInFX(() -> {
-                        StageNode stageNode = stageNodes.get(((Task<?>.CountTask) task).getCountStage());
-                        if (stageNode != null)
-                            stageNode.count();
-                    });
-
-                    return;
-                }
-
-                if (task.getStage() != null) {
-                    int total = tryCast(task.getProperties().get("total"), Integer.class).orElse(0);
-                    runInFX(() -> {
-                        StageNode stageNode = stageNodes.get(task.getStage());
-                        if (stageNode != null)
-                            stageNode.addTotal(total);
-                    });
+                if (task instanceof Task<?>.CountTask) {
+                    @Nullable TaskStage stage = task.getInheritedStage();
+                    if (stage != null)
+                        runInFX(() -> stageNode(stage).count());
+                } else {
+                    @Nullable TaskStage stage = task.getStage();
+                    if (stage != null) {
+                        int total = tryCast(task.getProperties().get("total"), Integer.class).orElse(0);
+                        runInFX(() -> stageNode(stage).addTotal(total));
+                    }
                 }
             }
         });
@@ -336,43 +330,24 @@ public final class TaskListPane extends StackPane {
         private int count = 0;
         private int total = 0;
 
-        private StageNode(String stage) {
-            String stageKey;
-            String stageValue;
-
-            int idx = stage.indexOf(':');
-            if (idx >= 0) {
-                stageKey = stage.substring(0, idx);
-                stageValue = stage.substring(idx + 1);
+        /// Labels a progress row with the localized stage and optional component version.
+        private StageNode(TaskStage stage) {
+            @Nullable GameComponentType component = InstallStages.componentType(stage);
+            if (component != null) {
+                String name = i18n("install.installer." + component.getPatchId());
+                @Nullable String version = stage.qualifier();
+                message = i18n("install.installer.install", version == null ? name : name + " " + version);
+            } else if (stage.equals(InstallStages.MODPACK)) {
+                message = i18n("install.modpack");
+            } else if (stage.equals(InstallStages.MODPACK_DOWNLOAD)) {
+                message = i18n("launch.state.modpack");
+            } else if (stage.equals(InstallStages.ASSETS)) {
+                message = i18n("assets.download");
+            } else if (stage.equals(InstallStages.LIBRARIES)) {
+                message = i18n("libraries.download");
             } else {
-                stageKey = stage;
-                stageValue = null;
+                message = i18n(stage.key());
             }
-
-            // CHECKSTYLE:OFF
-            // @formatter:off
-            message = switch (stageKey) {
-                case "hmcl.modpack" ->                  i18n("install.modpack");
-                case "hmcl.modpack.download" ->         i18n("launch.state.modpack");
-                case "hmcl.install.assets" ->           i18n("assets.download");
-                case "hmcl.install.libraries" ->        i18n("libraries.download");
-                case "hmcl.install.game" ->             i18n("install.installer.install", i18n("install.installer.game") + " " + stageValue);
-                case "hmcl.install.forge" ->            i18n("install.installer.install", i18n("install.installer.forge") + " " + stageValue);
-                case "hmcl.install.cleanroom" ->        i18n("install.installer.install", i18n("install.installer.cleanroom") + " " + stageValue);
-                case "hmcl.install.neoforge" ->         i18n("install.installer.install", i18n("install.installer.neoforge") + " " + stageValue);
-                case "hmcl.install.liteloader" ->       i18n("install.installer.install", i18n("install.installer.liteloader") + " " + stageValue);
-                case "hmcl.install.optifine" ->         i18n("install.installer.install", i18n("install.installer.optifine") + " " + stageValue);
-                case "hmcl.install.fabric" ->           i18n("install.installer.install", i18n("install.installer.fabric") + " " + stageValue);
-                case "hmcl.install.fabric-api" ->       i18n("install.installer.install", i18n("install.installer.fabric-api") + " " + stageValue);
-                case "hmcl.install.legacyfabric" ->     i18n("install.installer.install", i18n("install.installer.legacyfabric") + " " + stageValue);
-                case "hmcl.install.legacyfabric-api" -> i18n("install.installer.install", i18n("install.installer.legacyfabric-api") + " " + stageValue);
-                case "hmcl.install.quilt" ->            i18n("install.installer.install", i18n("install.installer.quilt") + " " + stageValue);
-                case "hmcl.install.quilt-api" ->        i18n("install.installer.install", i18n("install.installer.quilt-api") + " " + stageValue);
-                default -> i18n(stageKey);
-            };
-            // @formatter:on
-            // CHECKSTYLE:ON
-
             title.set(message);
         }
 
@@ -383,10 +358,11 @@ public final class TaskListPane extends StackPane {
             }
         }
 
+        /// Completes a row once all its tasks succeed, retaining any earlier failure.
         public void succeed() {
             runningTasksCount = Math.max(0, runningTasksCount - 1);
 
-            if (runningTasksCount == 0) {
+            if (runningTasksCount == 0 && status.get() != Status.FAILED) {
                 status.set(Status.SUCCESS);
             }
         }
