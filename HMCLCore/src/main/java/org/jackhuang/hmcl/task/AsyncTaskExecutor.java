@@ -35,26 +35,24 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     // A handler may have recovered a child failure.
                     exception = failure == null ? null : asException(failure);
                     boolean success = failure == null;
-                    for (TaskListener listener : taskListeners)
-                        failure = notifyListener(failure, () -> listener.onStop(success, this));
-
-                    if (failure == null)
-                        return true;
-                    if (success || !(failure instanceof Exception e)) {
-                        // A listener failure after success does not change the task result.
-                        reportUncaughtFailure(failure);
-                    } else if (e instanceof CancellationException) {
-                        if (e.getSuppressed().length > 0)
-                            LOG.warning("Additional failures occurred during task cancellation", e);
-                    } else {
-                        LOG.warning("An exception occurred in task execution", e);
-                        if (e instanceof RuntimeException &&
-                                !(e instanceof JsonParseException) &&
-                                !(e instanceof RejectedExecutionException) &&
-                                uncaughtExceptionHandler != null) {
-                            uncaughtExceptionHandler.uncaughtException(Thread.currentThread(), e);
+                    try {
+                        if (failure instanceof CancellationException cancellation) {
+                            if (cancellation.getSuppressed().length > 0)
+                                LOG.warning("Additional failures occurred during task cancellation", cancellation);
+                        } else if (failure instanceof Exception e) {
+                            LOG.warning("An exception occurred in task execution", e);
+                            if (e instanceof RuntimeException &&
+                                    !(e instanceof JsonParseException) &&
+                                    !(e instanceof RejectedExecutionException) &&
+                                    uncaughtExceptionHandler != null) {
+                                uncaughtExceptionHandler.uncaughtException(Thread.currentThread(), e);
+                            }
                         }
+                    } finally {
+                        taskListeners.forEach(it -> it.onStop(success, this));
                     }
+                    if (failure != null && !(failure instanceof Exception))
+                        throw new CompletionException(failure);
                     return success;
                 })
                 .exceptionally(e -> {
@@ -268,32 +266,14 @@ public final class AsyncTaskExecutor extends TaskExecutor {
         return failure instanceof Exception e ? e : new Exception(failure);
     }
 
-    /// Reports listener failures separately from the completed task's result.
+    /// Records a completed task and notifies listeners before its parent resumes.
     private void handleSuccess(Task<?> task) {
         if (task.getSignificance().shouldLog())
             LOG.trace("Task finished: " + task.displayName());
 
-        @Nullable Throwable failure;
-        try {
-            failure = notifyListener(null, () -> task.fireDoneEvent(this, false));
-            for (TaskListener listener : taskListeners)
-                failure = notifyListener(failure, () -> listener.onFinished(task));
-        } finally {
-            task.setState(Task.TaskState.SUCCEEDED);
-        }
-        if (failure != null)
-            reportUncaughtFailure(failure);
-    }
-
-    /// Keeps failures in the uncaught exception handler from changing a completed task's outcome.
-    private static void reportUncaughtFailure(Throwable failure) {
-        try {
-            Lang.handleUncaughtException(failure);
-        } catch (Throwable handlerFailure) {
-            if (handlerFailure != failure)
-                failure.addSuppressed(handlerFailure);
-            LOG.warning("Uncaught exception handler failed", failure);
-        }
+        task.fireDoneEvent(this, false);
+        taskListeners.forEach(it -> it.onFinished(task));
+        task.setState(Task.TaskState.SUCCEEDED);
     }
 
     /// Records a failed task and notifies listeners before its parent resumes.
@@ -308,26 +288,9 @@ public final class AsyncTaskExecutor extends TaskExecutor {
             else
                 LOG.trace("Task failed: " + task.displayName(), failure);
         }
-        try {
-            notifyListener(failure, () -> task.fireDoneEvent(this, true));
-            for (TaskListener listener : taskListeners)
-                notifyListener(failure, () -> listener.onFailed(task, failure));
-        } finally {
-            task.setState(Task.TaskState.FAILED);
-        }
-    }
-
-    /// Returns the first failure and attaches subsequent listener failures to it.
-    private static @Nullable Throwable notifyListener(@Nullable Throwable failure, Runnable notification) {
-        try {
-            notification.run();
-        } catch (Throwable listenerFailure) {
-            if (failure == null)
-                return listenerFailure;
-            if (listenerFailure != failure)
-                failure.addSuppressed(listenerFailure);
-        }
-        return failure;
+        task.fireDoneEvent(this, true);
+        taskListeners.forEach(it -> it.onFailed(task, failure));
+        task.setState(Task.TaskState.FAILED);
     }
 
     private void checkCancellation() {

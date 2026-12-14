@@ -367,8 +367,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
     }
 
     /// {@inheritDoc}
-    ///
-    /// @throws CleanupException if removing files for new instances fails
     @Override
     public void abort() throws IOException {
         if (state == GameRepositoryDraft.State.ABORTED) {
@@ -389,8 +387,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
             state = GameRepositoryDraft.State.ABORTED;
         } catch (Exception e) {
             state = GameRepositoryDraft.State.FAILED;
-            if (e instanceof IOException io)
-                throw new CleanupException(io);
             throw e;
         } finally {
             repository.releaseDraft(this);

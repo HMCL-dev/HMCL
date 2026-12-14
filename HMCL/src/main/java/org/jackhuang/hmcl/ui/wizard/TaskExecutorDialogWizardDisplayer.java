@@ -3,7 +3,6 @@
 package org.jackhuang.hmcl.ui.wizard;
 
 import javafx.beans.property.StringProperty;
-import org.jackhuang.hmcl.game.GameRepositoryDraft;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.task.TaskListener;
@@ -25,19 +24,6 @@ public abstract class TaskExecutorDialogWizardDisplayer extends AbstractWizardDi
 
     public TaskExecutorDialogWizardDisplayer(Queue<Object> cancelQueue) {
         super(cancelQueue);
-    }
-
-    /// Finds a draft cleanup failure even if the cancelled task already attempted the cleanup.
-    static @Nullable GameRepositoryDraft.CleanupException findCleanupFailure(Exception failure) {
-        if (failure instanceof GameRepositoryDraft.CleanupException cleanupFailure)
-            return cleanupFailure;
-        if (failure instanceof CancellationException) {
-            for (Throwable suppressed : failure.getSuppressed()) {
-                if (suppressed instanceof GameRepositoryDraft.CleanupException cleanupFailure)
-                    return cleanupFailure;
-            }
-        }
-        return null;
     }
 
     /// Displays a task and releases its optional resources after execution stops.
@@ -90,13 +76,6 @@ public abstract class TaskExecutorDialogWizardDisplayer extends AbstractWizardDi
                         } else {
                             if (completedFailure == null) {
                                 onEnd();
-                                return;
-                            }
-
-                            @Nullable GameRepositoryDraft.CleanupException cleanupFailure = findCleanupFailure(completedFailure);
-                            if (cleanupFailure != null) {
-                                Controllers.dialog(i18n("instance.manage.remove.failed") + "\n" + StringUtils.getStackTrace(cleanupFailure),
-                                        i18n("message.error"), MessageType.ERROR, TaskExecutorDialogWizardDisplayer.this::onEnd);
                                 return;
                             }
 
