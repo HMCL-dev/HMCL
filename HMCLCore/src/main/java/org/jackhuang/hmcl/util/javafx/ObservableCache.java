@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.javafx;
 
+import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
+import javafx.beans.binding.ObjectBinding;
+import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.util.function.ExceptionalFunction;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -12,13 +18,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
-
-import org.jackhuang.hmcl.task.Schedulers;
-import org.jackhuang.hmcl.util.function.ExceptionalFunction;
-
-import javafx.application.Platform;
-import javafx.beans.binding.Bindings;
-import javafx.beans.binding.ObjectBinding;
 
 /**
  * @author yushijinhun
@@ -142,7 +141,7 @@ public final class ObservableCache<K, V, E extends Exception> {
     public V get(K key) {
         lock.lock();
         try {
-           V cached = cache.get(key);
+            V cached = cache.get(key);
             if (cached != null && !invalidated.containsKey(key)) {
                 return cached;
             }
