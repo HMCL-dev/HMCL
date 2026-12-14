@@ -92,22 +92,19 @@ public class TaskTest {
         assertSame(error, uncaught.get());
     }
 
-    /// Verifies that OOM completes the task lifecycle and still reaches the global handler.
+    /// Unhandled errors complete both kinds of tasks and reach the global handler.
     @Test
-    public void testOutOfMemoryErrorLifecycle() {
-        OutOfMemoryError normalTaskError = new OutOfMemoryError("normal task");
-        assertOutOfMemoryErrorLifecycle(Task.runAsync(() -> {
-            throw normalTaskError;
-        }), normalTaskError);
-
-        OutOfMemoryError futureTaskError = new OutOfMemoryError("completable future task");
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        future.completeExceptionally(futureTaskError);
-        assertOutOfMemoryErrorLifecycle(Task.fromCompletableFuture(future), futureTaskError);
+    public void testUnhandledFailureLifecycle() {
+        for (Error error : new Error[]{new OutOfMemoryError(), new AssertionError()}) {
+            assertFailureLifecycle(Task.runAsync(() -> { throw error; }), error);
+            assertFailureLifecycle(Task.failed(error), error);
+        }
+        Throwable failure = new Throwable();
+        assertFailureLifecycle(Task.failed(failure), failure);
     }
 
-    /// Checks the lifecycle events and recorded exceptions for one OOM task.
-    private void assertOutOfMemoryErrorLifecycle(Task<?> task, OutOfMemoryError error) {
+    /// Checks notifications and exception storage for a failure outside the Exception hierarchy.
+    private void assertFailureLifecycle(Task<?> task, Throwable error) {
         AtomicInteger doneCount = new AtomicInteger();
         AtomicReference<@Nullable Boolean> doneFailed = new AtomicReference<>();
         AtomicInteger failedCount = new AtomicInteger();
@@ -121,12 +118,14 @@ public class TaskTest {
             doneFailed.set(event.isFailed());
         });
         TaskExecutor executor = task.executor(new TaskListener() {
+            /// Records the original failure delivered to the listener.
             @Override
             public void onFailed(Task<?> failedTask, Throwable throwable) {
                 failedCount.incrementAndGet();
                 failedThrowable.set(throwable);
             }
 
+            /// Counts stop notifications and records the final outcome.
             @Override
             public void onStop(boolean success, TaskExecutor taskExecutor) {
                 stopCount.incrementAndGet();
@@ -134,7 +133,7 @@ public class TaskTest {
             }
         });
 
-        @Nullable Thread.UncaughtExceptionHandler previousHandler = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.@Nullable UncaughtExceptionHandler previousHandler = Thread.getDefaultUncaughtExceptionHandler();
         try {
             Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> uncaught.set(throwable));
             assertFalse(executor.test());
@@ -154,6 +153,36 @@ public class TaskTest {
         assertNotNull(executor.getException());
         assertSame(error, executor.getException().getCause());
         assertSame(error, uncaught.get());
+    }
+
+    /// Recovering an error clears the executor failure and bypasses the global handler.
+    @Test
+    public void testRecoveredError() {
+        Error error = new OutOfMemoryError();
+        AtomicReference<@Nullable Throwable> uncaught = new AtomicReference<>();
+        Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Task<Result<Object>> recovered = Task.failed(error).wrapResult();
+        TaskExecutor executor = recovered.executor();
+        try {
+            Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
+            assertTrue(executor.test());
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+        assertSame(error, recovered.getResult().getException());
+        assertNull(executor.getException());
+        assertNull(uncaught.get());
+    }
+
+    /// A wrapper without a cause remains a failure through synchronous and asynchronous execution.
+    @Test
+    public void testWrapperWithoutCause() throws Exception {
+        for (Exception failure : new Exception[]{new CompletionException(null), new ExecutionException(null)}) {
+            assertSame(failure, Task.failed(failure).wrapResult().run().getException());
+            Task<Result<Void>> result = Task.runAsync(() -> { throw new CompletionException(failure); }).wrapResult();
+            assertTrue(result.test());
+            assertSame(failure, result.getResult().getException());
+        }
     }
 
     /// Observers preserve the source value, including a successful null result.
