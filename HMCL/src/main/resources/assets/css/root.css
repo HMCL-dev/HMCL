@@ -2026,6 +2026,11 @@
     -fx-text-fill: -monet-on-surface-variant;
 }
 
+.line-component:unavailable .title-label,
+.line-component:unavailable .subtitle-label {
+    -fx-opacity: 0.4;
+}
+
 .line-component.no-padding .line-component-container {
     -fx-padding: 0;
 }
