@@ -110,15 +110,14 @@ public class DefaultGameBuilder extends GameBuilder {
             var hints = new ArrayList<TaskStage.Hint>();
 
             components.forEach((componentType, version) -> {
-                hints.add(new TaskStage.Hint(InstallStages.component(
-                        componentType,
-                        version instanceof ComponentRemoteVersion remoteVersion
-                                ? remoteVersion.getSelfVersion()
-                                : (String) version)));
+                String componentVersion = version instanceof ComponentRemoteVersion remoteVersion
+                        ? remoteVersion.getSelfVersion()
+                        : (String) version;
+                hints.add(new TaskStage.Hint(new InstallStage.Component(componentType, componentVersion)));
 
                 if (componentType == GameComponentType.GAME) {
-                    hints.add(new TaskStage.Hint(InstallStages.LIBRARIES));
-                    hints.add(new TaskStage.Hint(InstallStages.ASSETS));
+                    hints.add(new TaskStage.Hint(InstallStage.LIBRARIES));
+                    hints.add(new TaskStage.Hint(InstallStage.ASSETS));
                 }
             });
 
@@ -154,7 +153,7 @@ public class DefaultGameBuilder extends GameBuilder {
             Task<?> buildTask = libraryTask.thenComposeAsync(manifest -> {
                         GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
                         return new GameDownloadTask(dependencyManager, resolved)
-                                .withStage(InstallStages.component(GameComponentType.GAME, gameVersion))
+                                .withStage(new InstallStage.Component(GameComponentType.GAME, gameVersion))
                                 .thenApplyAsync(minecraftJar -> {
                                     draft.put(resolved.withPatches(manifest.patches()));
                                     draft.putPrimaryJar(instanceId, minecraftJar);

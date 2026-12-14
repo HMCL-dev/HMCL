@@ -303,7 +303,7 @@ public class TaskTest {
     public void testCompletionStageInheritance() {
         Task<Integer> source = Task.supplyAsync(() -> 1);
         Task<Integer> observed = source.whenComplete((value, failure) -> assertNull(failure));
-        TaskStage stage = new TaskStage("install");
+        TaskStage stage = new TaskStage.Simple("install");
         assertTrue(observed.withStage(stage).test());
         assertEquals(stage, source.getInheritedStage());
         assertEquals(stage, observed.getInheritedStage());
@@ -348,7 +348,7 @@ public class TaskTest {
         IOException cleanupFailure = new IOException("abort");
         TaskExecutor executor = Task.failed(cancellation)
                 .whenCompleteAsync((value, failure) -> { throw cleanupFailure; })
-                .withStageHints(new TaskStage("install"))
+                .withStageHints(new TaskStage.Simple("install"))
                 .executor();
         assertFalse(executor.test());
         assertSame(cancellation, executor.getException());

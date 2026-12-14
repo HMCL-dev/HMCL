@@ -334,7 +334,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                                         : updated;
                             });
                 })
-                .withStage(InstallStages.component(
+                .withStage(new InstallStage.Component(
                         componentVersion.getComponentType(),
                         componentVersion.getSelfVersion()));
     }
@@ -360,7 +360,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                         Optional.ofNullable(versions.getRemoteVersion(componentVersion))
                                 .orElseThrow(() -> new IOException(
                                         "Remote component " + componentType + " has no version " + componentVersion))))
-                .withStage(InstallStages.component(componentType, componentVersion));
+                .withStage(new InstallStage.Component(componentType, componentVersion));
     }
 
     /// Installs a component using a working manifest that may be ahead of the instance's stored state.
@@ -415,7 +415,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                         Optional.ofNullable(versions.getRemoteVersion(componentVersion))
                                 .orElseThrow(() -> new IOException(
                                         "Remote component " + componentType + " has no version " + componentVersion))))
-                .withStage(InstallStages.component(componentType, componentVersion));
+                .withStage(new InstallStage.Component(componentType, componentVersion));
     }
 
     /// Installs a component from a local installer jar into a registered instance.

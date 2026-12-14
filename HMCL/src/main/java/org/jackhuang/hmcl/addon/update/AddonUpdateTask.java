@@ -23,7 +23,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class AddonUpdateTask extends Task<Void> {
     /// Installing selected addon updates.
-    private static final TaskStage STAGE = new TaskStage("addon.check_update.confirm");
+    private static final TaskStage STAGE = new TaskStage.Simple("addon.check_update.confirm");
 
     private final Collection<Task<?>> dependents = new ArrayList<>();
     private final List<LocalAddonFile<?>> failedAddons = new ArrayList<>();

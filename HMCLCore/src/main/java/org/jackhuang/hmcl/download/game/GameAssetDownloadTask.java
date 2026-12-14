@@ -5,7 +5,7 @@ package org.jackhuang.hmcl.download.game;
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
 import org.jackhuang.hmcl.download.DownloadCandidates;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
@@ -55,7 +55,7 @@ public final class GameAssetDownloadTask extends Task<Void> {
     /// Returns the stage shared by this task and its counted items.
     @Override
     public TaskStage getStage() {
-        return InstallStages.ASSETS;
+        return InstallStage.ASSETS;
     }
 
     @Override

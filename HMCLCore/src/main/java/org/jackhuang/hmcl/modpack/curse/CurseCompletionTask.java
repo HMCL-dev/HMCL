@@ -8,7 +8,7 @@ import org.jackhuang.hmcl.addon.mod.ModManager;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.task.FileDownloadTask;
@@ -114,7 +114,7 @@ public final class CurseCompletionTask extends Task<Void> {
     /// Returns the stage shared by this task and its counted items.
     @Override
     public TaskStage getStage() {
-        return InstallStages.MODPACK_DOWNLOAD;
+        return InstallStage.MODPACK_DOWNLOAD;
     }
 
     @Override

@@ -18,7 +18,7 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ProgressIndicator;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.download.game.GameInstallTask;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.Task;
@@ -39,7 +39,6 @@ import java.util.Map;
 
 import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.Lang.tryCast;
-import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public final class TaskListPane extends StackPane {
     private static final Insets DEFAULT_PROGRESS_NODE_PADDING = new Insets(0, 0, 4, 0);
@@ -122,7 +121,8 @@ public final class TaskListPane extends StackPane {
                     return;
 
                 @Nullable TaskStage stage = task.getInheritedStage();
-                if (task instanceof GameInstallTask && stage != null && InstallStages.componentType(stage) == GameComponentType.GAME)
+                if (task instanceof GameInstallTask && stage instanceof InstallStage.Component component
+                        && component.type() == GameComponentType.GAME)
                     return;
 
                 String title = I18n.translateTaskName(task);
@@ -330,24 +330,9 @@ public final class TaskListPane extends StackPane {
         private int count = 0;
         private int total = 0;
 
-        /// Labels a progress row with the localized stage and optional component version.
+        /// Labels a progress row with the localized stage title.
         private StageNode(TaskStage stage) {
-            @Nullable GameComponentType component = InstallStages.componentType(stage);
-            if (component != null) {
-                String name = i18n("install.installer." + component.getPatchId());
-                @Nullable String version = stage.qualifier();
-                message = i18n("install.installer.install", version == null ? name : name + " " + version);
-            } else if (stage.equals(InstallStages.MODPACK)) {
-                message = i18n("install.modpack");
-            } else if (stage.equals(InstallStages.MODPACK_DOWNLOAD)) {
-                message = i18n("launch.state.modpack");
-            } else if (stage.equals(InstallStages.ASSETS)) {
-                message = i18n("assets.download");
-            } else if (stage.equals(InstallStages.LIBRARIES)) {
-                message = i18n("libraries.download");
-            } else {
-                message = i18n(stage.key());
-            }
+            message = I18n.translateTaskStage(stage);
             title.set(message);
         }
 

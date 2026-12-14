@@ -21,7 +21,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
     /// Checking for addon updates.
-    public static final TaskStage STAGE = new TaskStage("update.checking");
+    public static final TaskStage STAGE = new TaskStage.Simple("update.checking");
 
     private final List<Task<Pair<AddonUpdate, @Nullable AddonUpdate>>> dependents;
 

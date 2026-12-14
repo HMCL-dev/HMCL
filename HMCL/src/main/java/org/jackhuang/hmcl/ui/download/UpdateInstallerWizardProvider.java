@@ -62,12 +62,12 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
         var hints = new ArrayList<TaskStage.Hint>();
         for (Object value : settings.asStringMap().values()) {
             if (value instanceof ComponentRemoteVersion remoteVersion) {
-                hints.add(new TaskStage.Hint(InstallStages.LIBRARIES));
+                hints.add(new TaskStage.Hint(InstallStage.LIBRARIES));
 
-                hints.add(new TaskStage.Hint(InstallStages.component(
+                hints.add(new TaskStage.Hint(new InstallStage.Component(
                         remoteVersion.getComponentType(), remoteVersion.getSelfVersion())));
                 if (remoteVersion.getComponentType() == GameComponentType.GAME) {
-                    hints.add(new TaskStage.Hint(InstallStages.ASSETS));
+                    hints.add(new TaskStage.Hint(InstallStage.ASSETS));
                 }
             }
         }

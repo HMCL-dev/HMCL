@@ -6,7 +6,7 @@ import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.GameBuilder;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.game.GameComponentType;
@@ -95,7 +95,7 @@ public class ServerModpackCompletionTask extends Task<Void> {
     /// Returns the stage shared by this task and its counted items.
     @Override
     public TaskStage getStage() {
-        return InstallStages.MODPACK_DOWNLOAD;
+        return InstallStage.MODPACK_DOWNLOAD;
     }
 
     @Override

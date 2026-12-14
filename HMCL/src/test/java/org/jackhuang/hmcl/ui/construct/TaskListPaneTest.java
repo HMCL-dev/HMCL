@@ -6,7 +6,7 @@ import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutor;
@@ -29,15 +29,17 @@ import static org.junit.jupiter.api.Assertions.*;
 @NotNullByDefault
 @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
 final class TaskListPaneTest {
-    /// Child hints reuse the parent's download row, while an unannounced component gets its own row.
+    /// Grouped downloads and independently constructed component stages reuse their declared rows.
     @Test
-    void groupsDownloadsAndDisplaysQualifiedComponents() throws Exception {
-        TaskStage component = InstallStages.component(GameComponentType.FORGE, "build:1");
+    void groupsDownloadsAndMatchesComponentHints() throws Exception {
         TaskExecutor executor = Task.completed(1)
-                .withStage(InstallStages.ASSETS)
-                .withStageHints(InstallStages.ASSETS)
-                .withStage(component)
-                .withStageHints(new TaskStage.Hint(InstallStages.MODPACK_DOWNLOAD, List.of(InstallStages.ASSETS)))
+                .withStage(InstallStage.ASSETS)
+                .withStageHints(InstallStage.ASSETS)
+                .withStage(new InstallStage.Component(GameComponentType.FORGE, "build:1"))
+                .withStage(new InstallStage.Component(GameComponentType.FORGE, "build:2"))
+                .withStageHints(
+                        new TaskStage.Hint(InstallStage.MODPACK_DOWNLOAD, List.of(InstallStage.ASSETS)),
+                        new TaskStage.Hint(new InstallStage.Component(GameComponentType.FORGE, "build:1")))
                 .executor();
         TaskListPane pane = onFxThread(() -> {
             TaskListPane view = new TaskListPane();
@@ -51,7 +53,7 @@ final class TaskListPaneTest {
             pane.applyCss();
             pane.layout();
             ListView<?> list = (ListView<?>) pane.getChildren().get(0);
-            assertEquals(2, list.getItems().size());
+            assertEquals(3, list.getItems().size());
             @Unmodifiable List<@Nullable String> titles = pane.lookupAll(".label").stream()
                     .filter(Label.class::isInstance)
                     .map(Label.class::cast)
@@ -59,6 +61,7 @@ final class TaskListPaneTest {
                     .toList();
             assertTrue(titles.contains(i18n("launch.state.modpack")), titles::toString);
             assertTrue(titles.contains(i18n("install.installer.install", i18n("install.installer.forge") + " build:1")), titles::toString);
+            assertTrue(titles.contains(i18n("install.installer.install", i18n("install.installer.forge") + " build:2")), titles::toString);
             return true;
         });
     }
