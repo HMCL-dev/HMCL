@@ -451,44 +451,9 @@ public abstract class Task<T> {
         return thenApplyAsync(Schedulers.defaultScheduler(), fn);
     }
 
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed using the supplied Executor, with this
-     * task's result as the argument to the supplied function.
-     *
-     * @param executor the executor to use for asynchronous execution
-     * @param fn       the function to use to compute the value of the returned Task
-     * @param <U>      the function's return type
-     * @return the new Task
-     */
-    public <U, E extends Exception> Task<U> thenApplyAsync(Executor executor, ExceptionalFunction<T, U, E> fn) {
-        return thenApplyAsync(getCaller(), executor, fn).setSignificance(Task.Significance.MODERATE);
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the supplied Executor, with this
-    /// task's result as the argument to the supplied function.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param executor the executor to use for asynchronous execution
-    /// @param fn       the function to use to compute the value of the returned Task
-    /// @param <U>      the function's return type
-    /// @return the new Task
-    public <U, E extends Exception> Task<U> thenApplyAsync(@Nullable TaskName name, Executor executor, ExceptionalFunction<T, U, E> fn) {
-        return new UniApply<>(fn).setExecutor(executor).setName(name);
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the supplied Executor, with this
-    /// task's result as the argument to the supplied function.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param executor the executor to use for asynchronous execution
-    /// @param fn       the function to use to compute the value of the returned Task
-    /// @param <U>      the function's return type
-    /// @return the new Task
-    public <U, E extends Exception> Task<U> thenApplyAsync(@Nullable String name, Executor executor, ExceptionalFunction<T, U, E> fn) {
-        return thenApplyAsync(name != null ? new TaskName.Simple(name) : null, executor, fn);
+    /// Maps this task's successful result using the supplied executor.
+    public <U extends @Nullable Object, E extends Exception> Task<U> thenApplyAsync(Executor executor, ExceptionalFunction<T, U, E> fn) {
+        return new UniApply<>(fn).setExecutor(executor).setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Consumes a successful result without scheduling the action separately.
@@ -509,44 +474,12 @@ public abstract class Task<T> {
         return thenAcceptAsync(Schedulers.defaultScheduler(), action);
     }
 
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, is executed using the supplied Executor, with this
-     * task's result as the argument to the supplied action.
-     *
-     * @param action   the action to perform before completing the returned Task
-     * @param executor the executor to use for asynchronous execution
-     * @return the new Task
-     */
-    public <E extends Exception> Task<Void> thenAcceptAsync(Executor executor, ExceptionalConsumer<T, E> action) {
-        return thenAcceptAsync(getCaller(), executor, action).setSignificance(Task.Significance.MODERATE);
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the supplied Executor, with this
-    /// task's result as the argument to the supplied action.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> thenAcceptAsync(@Nullable TaskName name, Executor executor, ExceptionalConsumer<T, E> action) {
-        return thenApplyAsync(name, executor, result -> {
+    /// Consumes this task's successful result using the supplied executor.
+    public <E extends Exception> Task<@Nullable Void> thenAcceptAsync(Executor executor, ExceptionalConsumer<T, E> action) {
+        return thenApplyAsync(executor, result -> {
             action.accept(result);
             return null;
         });
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, is executed using the supplied Executor, with this
-    /// task's result as the argument to the supplied action.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> thenAcceptAsync(@Nullable String name, Executor executor, ExceptionalConsumer<T, E> action) {
-        return thenAcceptAsync(name != null ? new TaskName.Simple(name) : null, executor, action);
     }
 
     /// Runs the action on success without scheduling it separately.
@@ -566,44 +499,12 @@ public abstract class Task<T> {
         return thenRunAsync(Schedulers.defaultScheduler(), action);
     }
 
-    /**
-     * Returns a new Task that, when this task completes
-     * normally, executes the given action using the supplied Executor.
-     *
-     * @param action   the action to perform before completing the
-     *                 returned Task
-     * @param executor the executor to use for asynchronous execution
-     * @return the new Task
-     */
-    public <E extends Exception> Task<Void> thenRunAsync(Executor executor, ExceptionalRunnable<E> action) {
-        return thenRunAsync(getCaller(), executor, action).setSignificance(Task.Significance.MODERATE);
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, executes the given action using the supplied Executor.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the
-    ///                 returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> thenRunAsync(@Nullable TaskName name, Executor executor, ExceptionalRunnable<E> action) {
-        return thenApplyAsync(name, executor, ignore -> {
+    /// Runs the action using the supplied executor after this task succeeds.
+    public <E extends Exception> Task<@Nullable Void> thenRunAsync(Executor executor, ExceptionalRunnable<E> action) {
+        return thenApplyAsync(executor, ignored -> {
             action.run();
             return null;
         });
-    }
-
-    /// Returns a new Task that, when this task completes
-    /// normally, executes the given action using the supplied Executor.
-    ///
-    /// @param name     the name of this new Task for displaying
-    /// @param action   the action to perform before completing the
-    ///                 returned Task
-    /// @param executor the executor to use for asynchronous execution
-    /// @return the new Task
-    public <E extends Exception> Task<Void> thenRunAsync(@Nullable String name, Executor executor, ExceptionalRunnable<E> action) {
-        return thenRunAsync(name != null ? new TaskName.Simple(name) : null, executor, action);
     }
 
     /// Computes a replacement result on success without scheduling the supplier separately.
@@ -620,17 +521,6 @@ public abstract class Task<T> {
     public final <U extends @Nullable Object> Task<U> thenSupplyAsync(Executor executor, Callable<U> fn) {
         Objects.requireNonNull(fn);
         return thenApplyAsync(executor, ignored -> fn.call());
-    }
-
-    /// Computes a named replacement result on the default scheduler after success.
-    public final <U extends @Nullable Object> Task<U> thenSupplyAsync(@Nullable TaskName name, Callable<U> fn) {
-        Objects.requireNonNull(fn);
-        return thenApplyAsync(name, Schedulers.defaultScheduler(), ignored -> fn.call());
-    }
-
-    /// Computes a named replacement result on the default scheduler after success.
-    public final <U extends @Nullable Object> Task<U> thenSupplyAsync(@Nullable String name, Callable<U> fn) {
-        return thenSupplyAsync(name != null ? new TaskName.Simple(name) : null, fn);
     }
 
     /// Runs the supplied task after this task succeeds, retaining its own executor.
@@ -773,12 +663,6 @@ public abstract class Task<T> {
         return new FakeProgressTask(done, k).setExecutor(Schedulers.defaultScheduler()).setName(name).setSignificance(Task.Significance.MAJOR);
     }
 
-    /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
-    /// The wrapper returns the original result once `done` is true.
-    public Task<T> withFakeProgress(@Nullable String name, BooleanSupplier done, double k) {
-        return withFakeProgress(name != null ? new TaskName.Simple(name) : null, done, k);
-    }
-
     /// Returns the progress rows declared by this task in presentation order.
     public @Unmodifiable List<TaskStage.Hint> getStageHints() {
         return List.of();
@@ -811,43 +695,24 @@ public abstract class Task<T> {
         return new CountTask();
     }
 
-    public static Task<Void> runAsync(ExceptionalRunnable<?> closure) {
+    /// Creates a task that runs the action on the default scheduler and returns `null`.
+    public static Task<@Nullable Void> runAsync(ExceptionalRunnable<?> closure) {
         return runAsync(Schedulers.defaultScheduler(), closure);
     }
 
-    /// Creates a named task that runs `closure` on the default scheduler.
-    public static Task<Void> runAsync(@Nullable TaskName name, ExceptionalRunnable<?> closure) {
-        return runAsync(name, Schedulers.defaultScheduler(), closure);
+    /// Creates a task that runs the action on the supplied executor and returns `null`.
+    public static Task<@Nullable Void> runAsync(Executor executor, ExceptionalRunnable<?> closure) {
+        return supplyAsync(executor, closure.toCallable());
     }
 
-    /// Creates a named task that runs `closure` on the default scheduler.
-    public static Task<Void> runAsync(@Nullable String name, ExceptionalRunnable<?> closure) {
-        return runAsync(name != null ? new TaskName.Simple(name) : null, closure);
-    }
-
-    public static Task<Void> runAsync(Executor executor, ExceptionalRunnable<?> closure) {
-        return runAsync(getCaller(), executor, closure).setSignificance(Task.Significance.MODERATE);
-    }
-
-    /// Creates a named task that runs `closure` on `executor`.
-    public static Task<Void> runAsync(@Nullable TaskName name, Executor executor, ExceptionalRunnable<?> closure) {
-        return new SimpleTask<>(closure.toCallable()).setExecutor(executor).setName(name);
-    }
-
-    /// Creates a named task that runs `closure` on `executor`.
-    public static Task<Void> runAsync(@Nullable String name, Executor executor, ExceptionalRunnable<?> closure) {
-        return runAsync(name != null ? new TaskName.Simple(name) : null, executor, closure);
-    }
-
-    public static <T> Task<T> composeAsync(ExceptionalSupplier<Task<T>, ?> fn) {
-        return composeAsync(getCaller(), fn).setSignificance(Task.Significance.MODERATE);
-    }
-
-    /// Creates a named task that evaluates `fn` and runs the returned child task.
-    public static <T> Task<T> composeAsync(@Nullable TaskName name, ExceptionalSupplier<Task<T>, ?> fn) {
+    /// Evaluates the supplier on the default scheduler and forwards the child task's result.
+    /// If the supplier returns `null`, the task completes with a null result.
+    public static <T extends @Nullable Object> Task<T> composeAsync(ExceptionalSupplier<@Nullable Task<T>, ?> fn) {
         return new Task<T>() {
-            Task<T> then;
+            /// The selected child, or `null` if the supplier selected no task.
+            private @Nullable Task<T> then;
 
+            /// Selects the child and arranges to forward its result.
             @Override
             public void execute() throws Exception {
                 then = fn.get();
@@ -855,48 +720,27 @@ public abstract class Task<T> {
                     then.storeTo(this::setResult);
             }
 
+            /// Returns the child to run, or an empty collection if none was selected.
             @Override
-            public Collection<Task<?>> getDependencies() {
+            public @Unmodifiable Collection<Task<?>> getDependencies() {
                 return then == null ? Collections.emptySet() : Collections.singleton(then);
             }
-        }.setName(name);
+        }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
-    /// Creates a named task that evaluates `fn` and runs the returned child task.
-    public static <T> Task<T> composeAsync(@Nullable String name, ExceptionalSupplier<Task<T>, ?> fn) {
-        return composeAsync(name != null ? new TaskName.Simple(name) : null, fn);
-    }
-
-    public static <T> Task<T> composeAsync(Executor executor, ExceptionalSupplier<Task<T>, ?> fn) {
+    /// Like [#composeAsync(ExceptionalSupplier)], but evaluates the supplier on the supplied executor.
+    public static <T extends @Nullable Object> Task<T> composeAsync(Executor executor, ExceptionalSupplier<@Nullable Task<T>, ?> fn) {
         return composeAsync(fn).setExecutor(executor);
     }
 
-    public static <V> Task<V> supplyAsync(Callable<V> callable) {
-        return supplyAsync(getCaller(), callable).setSignificance(Task.Significance.MODERATE);
+    /// Creates a task that computes its result on the default scheduler.
+    public static <V extends @Nullable Object> Task<V> supplyAsync(Callable<V> callable) {
+        return supplyAsync(Schedulers.defaultScheduler(), callable);
     }
 
-    public static <V> Task<V> supplyAsync(Executor executor, Callable<V> callable) {
-        return supplyAsync(getCaller(), executor, callable).setSignificance(Task.Significance.MODERATE);
-    }
-
-    /// Creates a named task that supplies the value computed by `callable` on the default scheduler.
-    public static <V> Task<V> supplyAsync(@Nullable TaskName name, Callable<V> callable) {
-        return supplyAsync(name, Schedulers.defaultScheduler(), callable);
-    }
-
-    /// Creates a named task that supplies the value computed by `callable` on the default scheduler.
-    public static <V> Task<V> supplyAsync(@Nullable String name, Callable<V> callable) {
-        return supplyAsync(name != null ? new TaskName.Simple(name) : null, callable);
-    }
-
-    /// Creates a named task that supplies the value computed by `callable` on `executor`.
-    public static <V> Task<V> supplyAsync(@Nullable TaskName name, Executor executor, Callable<V> callable) {
-        return new SimpleTask<>(callable).setExecutor(executor).setName(name);
-    }
-
-    /// Creates a named task that supplies the value computed by `callable` on `executor`.
-    public static <V> Task<V> supplyAsync(@Nullable String name, Executor executor, Callable<V> callable) {
-        return supplyAsync(name != null ? new TaskName.Simple(name) : null, executor, callable);
+    /// Creates a task that computes its result on the supplied executor.
+    public static <V extends @Nullable Object> Task<V> supplyAsync(Executor executor, Callable<V> callable) {
+        return new SimpleTask<>(callable).setExecutor(executor).setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns a task that succeeds with the supplied value.
