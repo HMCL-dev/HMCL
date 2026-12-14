@@ -6,6 +6,7 @@ import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.addon.mod.ModManager;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
@@ -81,8 +82,13 @@ public class McbbsModpackCompletionTask extends CompletableFutureTask<Void> {
         this.configurationFile = instance.getModpackConfigurationFile();
         this.configuration = configuration;
 
-        setStage("hmcl.modpack.download");
         setSignificance(Task.Significance.MODERATE);
+    }
+
+    /// Returns the stage shared by this task and its counted items.
+    @Override
+    public TaskStage getStage() {
+        return InstallStage.MODPACK_DOWNLOAD;
     }
 
     @Override
@@ -254,7 +260,7 @@ public class McbbsModpackCompletionTask extends CompletableFutureTask<Void> {
                                         var task = new FileDownloadTask(curseFile.getUrl(), modManager.getSimpleModPath(curseFile.getFileName()));
                                         task.setCacheRepository(dependency.getCacheRepository());
                                         task.setCaching(true);
-                                        dependencies.add(task.withCounter("hmcl.modpack.download"));
+                                        dependencies.add(task.withCounter());
                                     }
                                 }
                             }

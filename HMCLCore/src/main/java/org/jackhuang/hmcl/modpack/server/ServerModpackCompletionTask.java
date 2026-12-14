@@ -6,6 +6,7 @@ import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.GameBuilder;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.game.GameComponentType;
@@ -13,6 +14,7 @@ import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -87,8 +89,13 @@ public class ServerModpackCompletionTask extends Task<Void> {
             this.manifest = manifest;
         }
 
-        setStage("hmcl.modpack.download");
         setSignificance(Task.Significance.MODERATE);
+    }
+
+    /// Returns the stage shared by this task and its counted items.
+    @Override
+    public TaskStage getStage() {
+        return InstallStage.MODPACK_DOWNLOAD;
     }
 
     @Override
@@ -189,7 +196,7 @@ public class ServerModpackCompletionTask extends Task<Void> {
                         remoteManifest.getFileApi() + "/overrides/" + file.getPath(),
                         actualPath,
                         new FileDownloadTask.IntegrityCheck(getHashAlgorithm(file.getHash()), file.getHash()))
-                        .withCounter("hmcl.modpack.download"));
+                        .withCounter());
             }
         }
 

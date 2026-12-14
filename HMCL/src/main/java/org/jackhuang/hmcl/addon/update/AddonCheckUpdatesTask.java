@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.Pair;
 import org.jetbrains.annotations.Nullable;
 
@@ -19,6 +20,9 @@ import java.util.Objects;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
+    /// Checking for addon updates.
+    public static final TaskStage STAGE = new TaskStage.Simple("update.checking");
+
     private final List<Task<Pair<AddonUpdate, @Nullable AddonUpdate>>> dependents;
 
     public AddonCheckUpdatesTask(DownloadProvider downloadProvider, String gameVersion, Collection<? extends LocalAddonFile<?>> addons) {
@@ -49,11 +53,15 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
 
                     if (candidate == null) return null; // If there's no candidate for all channels, then no candidate for release channel
                     return Pair.pair(candidate, candidateRelease);
-                }).setName(addon.getFileName()).setSignificance(Task.Significance.MAJOR).withCounter("update.checking")
+                }).setName(addon.getFileName()).setSignificance(Task.Significance.MAJOR).withCounter()
         ).toList();
-
-        setStage("update.checking");
         getProperties().put("total", dependents.size());
+    }
+
+    /// Returns the stage shared by this task and its counted items.
+    @Override
+    public TaskStage getStage() {
+        return STAGE;
     }
 
     @Override

@@ -5,9 +5,11 @@ package org.jackhuang.hmcl.download.game;
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
 import org.jackhuang.hmcl.download.DownloadCandidates;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 
@@ -47,8 +49,13 @@ public final class GameAssetDownloadTask extends Task<Void> {
         this.assetIndexFile = gameRepository.getLayout().getAssetIndexFile(assetId);
         this.integrityCheck = integrityCheck;
 
-        setStage("hmcl.install.assets");
         dependents.add(new GameAssetIndexDownloadTask(dependencyManager, this.manifest, forceDownloadingIndex));
+    }
+
+    /// Returns the stage shared by this task and its counted items.
+    @Override
+    public TaskStage getStage() {
+        return InstallStage.ASSETS;
     }
 
     @Override
@@ -92,7 +99,7 @@ public final class GameAssetDownloadTask extends Task<Void> {
                         .resolve("assets").resolve("objects").resolve(assetObject.getLocation()));
                 task.setCacheRepository(dependencyManager.getCacheRepository());
                 task.setCaching(true);
-                dependencies.add(task.withCounter("hmcl.install.assets"));
+                dependencies.add(task.withCounter());
             } else {
                 dependencyManager.getCacheRepository().tryCacheFile(file, CacheRepository.SHA1, assetObject.hash());
             }

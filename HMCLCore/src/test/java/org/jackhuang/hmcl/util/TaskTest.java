@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.task.TaskName;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -302,9 +303,10 @@ public class TaskTest {
     public void testCompletionStageInheritance() {
         Task<Integer> source = Task.supplyAsync(() -> 1);
         Task<Integer> observed = source.whenComplete((value, failure) -> assertNull(failure));
-        assertTrue(observed.withStage("install").test());
-        assertEquals("install", source.getInheritedStage());
-        assertEquals("install", observed.getInheritedStage());
+        TaskStage stage = new TaskStage.Simple("install");
+        assertTrue(observed.withStage(stage).test());
+        assertEquals(stage, source.getInheritedStage());
+        assertEquals(stage, observed.getInheritedStage());
         assertNull(observed.getStage());
     }
 
@@ -346,7 +348,7 @@ public class TaskTest {
         IOException cleanupFailure = new IOException("abort");
         TaskExecutor executor = Task.failed(cancellation)
                 .whenCompleteAsync((value, failure) -> { throw cleanupFailure; })
-                .withStagesHints("install")
+                .withStageHints(new TaskStage.Simple("install"))
                 .executor();
         assertFalse(executor.test());
         assertSame(cancellation, executor.getException());
