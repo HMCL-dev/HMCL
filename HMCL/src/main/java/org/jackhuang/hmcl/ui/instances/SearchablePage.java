@@ -3,11 +3,15 @@
 package org.jackhuang.hmcl.ui.instances;
 
 import javafx.scene.Node;
+import javafx.scene.control.ListView;
+import javafx.scene.control.MultipleSelectionModel;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyEvent;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.List;
 
 /// Represents a page that provides search functionality with an expandable search bar.
 public interface SearchablePage {
@@ -23,6 +27,24 @@ public interface SearchablePage {
 
     /// Closes the search bar, stops pending search timers, and restores the previous toolbar.
     void closeSearch();
+
+    /// Saves the current {@link ListView} selection, runs {@code restoreFilter}, then selects the same items again.
+    /// Clearing a {@code FilteredList} predicate otherwise replaces the backing list and drops the selection.
+    static <T> void restoreSelectionAfterFilterReset(ListView<T> listView, Runnable restoreFilter) {
+        MultipleSelectionModel<T> selectionModel = listView.getSelectionModel();
+        List<T> selected = List.copyOf(selectionModel.getSelectedItems());
+        restoreFilter.run();
+        if (selected.isEmpty()) {
+            return;
+        }
+        selectionModel.clearSelection();
+        for (T item : selected) {
+            int index = listView.getItems().indexOf(item);
+            if (index >= 0) {
+                selectionModel.select(index);
+            }
+        }
+    }
 
     /// Forwards Ctrl/Cmd+F to {@code node} when it is an enabled searchable page.
     static boolean tryOpenSearch(@Nullable Node node, KeyEvent e) {

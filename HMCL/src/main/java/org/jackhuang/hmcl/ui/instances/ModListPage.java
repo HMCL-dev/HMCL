@@ -506,7 +506,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         searchPause.stop();
         isSearching.set(false);
         searchField.clear();
-        filteredItems.setPredicate(null);
+        SearchablePage.restoreSelectionAfterFilterReset(getListView(), () -> filteredItems.setPredicate(null));
 
         changeToolbar(getListView().getSelectionModel().getSelectedItem() == null ? toolbarNormal : toolbarSelecting);
     }

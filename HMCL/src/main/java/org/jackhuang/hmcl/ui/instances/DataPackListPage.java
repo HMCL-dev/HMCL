@@ -319,7 +319,7 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
         searchPause.stop();
         isSearching.set(false);
         searchField.clear();
-        filteredItems.setPredicate(null);
+        SearchablePage.restoreSelectionAfterFilterReset(getListView(), () -> filteredItems.setPredicate(null));
 
         changeToolbar(getListView().getSelectionModel().getSelectedItem() == null ? normalToolbar : selectingToolbar);
     }
