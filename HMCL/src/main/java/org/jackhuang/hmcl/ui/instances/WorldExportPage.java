@@ -58,6 +58,7 @@ public class WorldExportPage extends WizardSinglePage {
         return i18n("world.export.wizard", world.getFileName());
     }
 
+    /// Creates the export task for the selected destination and world name.
     @Override
     protected Object finish() {
         return Task.runAsync(() -> world.export(Paths.get(path.get()), worldName.get()))

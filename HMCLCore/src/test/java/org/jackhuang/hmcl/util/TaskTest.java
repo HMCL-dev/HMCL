@@ -17,8 +17,11 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -60,6 +63,31 @@ public class TaskTest {
         assertEquals(TaskTest.class.getName(), frame.getClassName());
         assertEquals("createTaskWithCallSiteName", frame.getMethodName());
         assertEquals(TaskTest.class.getName() + ".createTaskWithCallSiteName(TaskTest.java:" + frame.getLineNumber() + ")", name.text());
+    }
+
+    /// Naming a factory task or continuation leaves its executor and visibility unchanged.
+    @Test
+    public void testTaskNameOverrides() {
+        AtomicBoolean dispatched = new AtomicBoolean();
+        Executor executor = command -> {
+            dispatched.set(true);
+            command.run();
+        };
+        for (Task<?> task : List.of(
+                Task.supplyAsync(executor, () -> 1),
+                Task.runAsync(executor, () -> {}),
+                Task.composeAsync(executor, () -> Task.completed(1)),
+                Task.completed(1).thenApplyAsync(executor, value -> value + 1),
+                Task.completed(1).thenAcceptAsync(executor, value -> {}),
+                Task.completed(1).thenRunAsync(executor, () -> {}),
+                Task.completed(1).thenSupplyAsync(executor, () -> 2))) {
+            assertInstanceOf(TaskName.CallSite.class, task.getName());
+            task.setName("custom");
+            assertEquals(new TaskName.Simple("custom"), task.getName());
+            assertEquals(Task.Significance.MODERATE, task.getSignificance());
+            assertTrue(task.test());
+            assertTrue(dispatched.getAndSet(false));
+        }
     }
 
     /// Verifies call-site formatting when a stack frame lacks a source file name and rejects null arguments.
@@ -254,24 +282,33 @@ public class TaskTest {
     /// Cancellation at predecessor completion skips the success callback but still runs the observer.
     @Test
     public void testCancellationAfterPredecessorFinishes() {
-        Task<Integer> source = Task.completed(1);
         AtomicInteger calls = new AtomicInteger();
-        AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
-        Task<?> root = source.thenSupplyAsync(calls::incrementAndGet)
-                .whenCompleteAsync((value, failure) -> observed.set(failure));
-        root.addTaskListener(new TaskListener() {
-            /// Cancels after the source publishes its value and before its continuation resumes.
-            @Override
-            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
-                if (task == source)
-                    root.cancel();
-            }
-        });
-        assertFalse(root.test());
-        assertEquals(1, source.resultNow());
-        assertEquals(0, calls.get());
-        assertInstanceOf(CancellationException.class, observed.get());
-        assertSame(observed.get(), root.exceptionNow());
+        for (var continuation : List.<Function<Task<Integer>, Task<?>>>of(
+                source -> source.thenSupplyAsync(calls::incrementAndGet),
+                source -> source.thenSupplyAsync(calls::incrementAndGet)
+                        .setName("supplier").setSignificance(Task.Significance.MAJOR),
+                source -> source.thenApply(value -> calls.incrementAndGet()),
+                source -> source.thenAccept(value -> calls.incrementAndGet()),
+                source -> source.thenRunAsync(calls::incrementAndGet),
+                source -> source.thenComposeAsync(value -> Task.completed(calls.incrementAndGet())))) {
+            Task<Integer> source = Task.completed(1);
+            AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
+            Task<?> root = continuation.apply(source)
+                    .whenCompleteAsync((value, failure) -> observed.set(failure));
+            root.addTaskListener(new TaskListener() {
+                /// Cancels after the source publishes its value and before its continuation resumes.
+                @Override
+                public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                    if (task == source)
+                        root.cancel();
+                }
+            });
+            assertFalse(root.test());
+            assertEquals(1, source.resultNow());
+            assertEquals(0, calls.get());
+            assertInstanceOf(CancellationException.class, observed.get());
+            assertSame(observed.get(), root.exceptionNow());
+        }
     }
 
     /// A failing completion observer leaves its failure attached to the original cancellation.

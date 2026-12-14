@@ -340,6 +340,7 @@ public class DownloadSettingsPage extends StackPane {
     @FXThread
     private boolean cleaningCache = false;
 
+    /// Clears the common cache asynchronously and restores the button when the task finishes.
     private void clearCacheDirectory(JFXButton cleanButton) {
         if (cleaningCache) return;
         String commonDirectory = settings().getResolvedCommonDirectory();

@@ -203,9 +203,11 @@ public final class JavaManager {
         }).start();
     }
 
+    /// Creates a task that checks the runtime and registers it if user settings are writable.
     public static Task<JavaRuntime> getAddJavaTask(Path binary) {
         return Task.supplyAsync(() -> JavaManager.getJava(binary))
                 .setName("Get Java")
+                .setSignificance(Task.Significance.MAJOR)
                 .thenApplyAsync(Schedulers.javafx(), javaRuntime -> {
                     if (!JavaManager.isCompatible(javaRuntime.getPlatform())) {
                         throw new UnsupportedPlatformException("Incompatible platform: " + javaRuntime.getPlatform());
