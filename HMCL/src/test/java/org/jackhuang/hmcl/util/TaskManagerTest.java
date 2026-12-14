@@ -13,6 +13,7 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 
+import java.io.IOException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -212,15 +213,32 @@ final class TaskManagerTest {
         assertEquals(1, nextBodies.get());
     }
 
-    /// Continues the queue after an execution fails.
+    /// Releases the queue even if a failed execution's first stop listener throws.
     @Test
     void failureReleasesSlot() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        IllegalStateException stopFailure = new IllegalStateException("onStop");
+        IOException failure = new IOException("Expected failure");
         Submission failed = submit(Task.runAsync(() -> {
-            throw new java.io.IOException("Expected failure");
-        }), null);
+            await(release);
+            throw failure;
+        }), new TaskListener() {
+            /// Throws before the dialog and task manager receive their stop notifications.
+            @Override
+            public void onStop(boolean success, TaskExecutor executor) {
+                throw stopFailure;
+            }
+        });
         AtomicInteger bodies = new AtomicInteger();
-        Submission next = submit(Task.runAsync(bodies::incrementAndGet), null);
+        Submission next;
+        try {
+            next = submit(Task.runAsync(bodies::incrementAndGet), null);
+            assertTrue(onFxThread(() -> next.pane().queuedProperty().get()));
+        } finally {
+            release.countDown();
+        }
         assertFalse(failed.completion().get(10, TimeUnit.SECONDS));
+        assertArrayEquals(new Throwable[]{stopFailure}, failure.getSuppressed());
         assertTrue(next.completion().get(10, TimeUnit.SECONDS));
         assertEquals(1, bodies.get());
     }

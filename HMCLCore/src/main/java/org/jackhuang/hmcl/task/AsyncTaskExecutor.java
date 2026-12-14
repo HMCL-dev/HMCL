@@ -35,24 +35,26 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     // A handler may have recovered a child failure.
                     exception = failure == null ? null : asException(failure);
                     boolean success = failure == null;
-                    try {
-                        if (failure instanceof CancellationException cancellation) {
-                            if (cancellation.getSuppressed().length > 0)
-                                LOG.warning("Additional failures occurred during task cancellation", cancellation);
-                        } else if (failure instanceof Exception e) {
-                            LOG.warning("An exception occurred in task execution", e);
-                            if (e instanceof RuntimeException &&
-                                    !(e instanceof JsonParseException) &&
-                                    !(e instanceof RejectedExecutionException) &&
-                                    uncaughtExceptionHandler != null) {
-                                uncaughtExceptionHandler.uncaughtException(Thread.currentThread(), e);
-                            }
+                    for (TaskListener listener : taskListeners)
+                        failure = notifyListener(failure, () -> listener.onStop(success, this));
+
+                    if (failure == null)
+                        return true;
+                    if (success || !(failure instanceof Exception e)) {
+                        // A listener failure after success does not change the task result.
+                        Lang.handleUncaughtException(failure);
+                    } else if (e instanceof CancellationException) {
+                        if (e.getSuppressed().length > 0)
+                            LOG.warning("Additional failures occurred during task cancellation", e);
+                    } else {
+                        LOG.warning("An exception occurred in task execution", e);
+                        if (e instanceof RuntimeException &&
+                                !(e instanceof JsonParseException) &&
+                                !(e instanceof RejectedExecutionException) &&
+                                uncaughtExceptionHandler != null) {
+                            uncaughtExceptionHandler.uncaughtException(Thread.currentThread(), e);
                         }
-                    } finally {
-                        taskListeners.forEach(it -> it.onStop(success, this));
                     }
-                    if (failure != null && !(failure instanceof Exception))
-                        throw new CompletionException(failure);
                     return success;
                 })
                 .exceptionally(e -> {
@@ -290,22 +292,25 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                 LOG.trace("Task failed: " + task.displayName(), failure);
         }
         try {
-            notifyFailureListener(failure, () -> task.fireDoneEvent(this, true));
+            notifyListener(failure, () -> task.fireDoneEvent(this, true));
             for (TaskListener listener : taskListeners)
-                notifyFailureListener(failure, () -> listener.onFailed(task, failure));
+                notifyListener(failure, () -> listener.onFailed(task, failure));
         } finally {
             task.setState(Task.TaskState.FAILED);
         }
     }
 
-    /// Keeps listener failures secondary to the task failure and allows notifications to continue.
-    private static void notifyFailureListener(Throwable failure, Runnable notification) {
+    /// Returns the first failure and attaches subsequent listener failures to it.
+    private static @Nullable Throwable notifyListener(@Nullable Throwable failure, Runnable notification) {
         try {
             notification.run();
         } catch (Throwable listenerFailure) {
+            if (failure == null)
+                return listenerFailure;
             if (listenerFailure != failure)
                 failure.addSuppressed(listenerFailure);
         }
+        return failure;
     }
 
     private void checkCancellation() {

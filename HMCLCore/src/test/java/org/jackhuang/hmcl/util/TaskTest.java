@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -161,6 +162,7 @@ public class TaskTest {
         AssertionError error = new AssertionError("task");
         IllegalStateException doneFailure = new IllegalStateException("onDone");
         IllegalStateException listenerFailure = new IllegalStateException("onFailed");
+        IllegalStateException stopFailure = new IllegalStateException("onStop");
         Task<?> task = Task.runAsync(() -> { throw error; });
         task.onDone().register(event -> { throw doneFailure; });
         TaskExecutor executor = task.executor(new TaskListener() {
@@ -169,14 +171,27 @@ public class TaskTest {
             public void onFailed(Task<?> failedTask, Throwable failure) {
                 throw listenerFailure;
             }
+
+            /// Fails before the remaining stop listeners run.
+            @Override
+            public void onStop(boolean success, TaskExecutor executor) {
+                throw stopFailure;
+            }
         });
         AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
+        AtomicReference<@Nullable Boolean> stopped = new AtomicReference<>();
         executor.addTaskListener(new TaskListener() {
             /// Rethrows the original error to exercise the self-suppression guard.
             @Override
             public void onFailed(Task<?> failedTask, Throwable failure) {
                 observed.set(failure);
                 throw error;
+            }
+
+            /// Records the original outcome after an earlier listener threw.
+            @Override
+            public void onStop(boolean success, TaskExecutor executor) {
+                stopped.set(success);
             }
         });
 
@@ -192,7 +207,40 @@ public class TaskTest {
         assertSame(error, observed.get());
         assertSame(error, executor.getException().getCause());
         assertSame(error, uncaught.get());
-        assertArrayEquals(new Throwable[]{doneFailure, listenerFailure}, error.getSuppressed());
+        assertEquals(Boolean.FALSE, stopped.get());
+        assertArrayEquals(new Throwable[]{doneFailure, listenerFailure, stopFailure}, error.getSuppressed());
+    }
+
+    /// Stop listeners observe a successful result even when their own failures need reporting.
+    @Test
+    public void testThrowingStopListenersAfterSuccess() {
+        TaskExecutor executor = Task.completed(1).executor();
+        IllegalStateException first = new IllegalStateException("first");
+        IllegalStateException second = new IllegalStateException("second");
+        AtomicInteger successes = new AtomicInteger();
+        for (IllegalStateException failure : List.of(first, second)) {
+            executor.addTaskListener(new TaskListener() {
+                /// Records the result before throwing a distinct listener failure.
+                @Override
+                public void onStop(boolean success, TaskExecutor executor) {
+                    if (success)
+                        successes.incrementAndGet();
+                    throw failure;
+                }
+            });
+        }
+        AtomicReference<@Nullable Throwable> uncaught = new AtomicReference<>();
+        Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        try {
+            Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
+            assertTrue(executor.test());
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+        assertNull(executor.getException());
+        assertEquals(2, successes.get());
+        assertSame(first, uncaught.get());
+        assertArrayEquals(new Throwable[]{second}, first.getSuppressed());
     }
 
     /// Recovering an error clears the executor failure and bypasses the global handler.
