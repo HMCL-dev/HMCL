@@ -423,7 +423,7 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
                         .toArray(Task<?>[]::new));
 
         dependencies.add(
-                processorsTask.thenComposeAsync(
+                processorsTask.thenCompose(
                         dependencyManager.checkComponentCompletionAsync(forgeVersion, true)));
 
         setResult(GameInstancePatch.fromManifest(

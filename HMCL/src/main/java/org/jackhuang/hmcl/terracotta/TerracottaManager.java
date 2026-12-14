@@ -166,8 +166,8 @@ public final class TerracottaManager {
                             launch(launching, true);
                         }
                     });
-                }).whenComplete(exception -> {
-                    if (exception instanceof CancellationException) {
+                }).whenCompleteAsync((ignored, exception) -> {
+                    if (exception == null || exception instanceof CancellationException) {
                         // no-op
                     } else if (exception instanceof DownloadException) {
                         compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.NETWORK));
@@ -203,8 +203,9 @@ public final class TerracottaManager {
                         launch(launching, true);
                     }
                 })
-                .whenComplete(exception -> {
-                    compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
+                .whenCompleteAsync((ignored, exception) -> {
+                    if (exception != null)
+                        compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
                 }).start();
 
         return state != preparing && compareAndSet(state, preparing) ? preparing : null;
@@ -258,7 +259,7 @@ public final class TerracottaManager {
                     }
                 }
             }
-        }).whenComplete(Schedulers.javafx(), (port, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (port, exception) -> {
             TerracottaState next;
             if (exception == null) {
                 next = new TerracottaState.Unknown(port);

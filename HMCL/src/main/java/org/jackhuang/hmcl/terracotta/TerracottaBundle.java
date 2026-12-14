@@ -127,7 +127,7 @@ public final class TerracottaBundle {
                     }
                 }
             }
-        }).whenComplete(exception -> {
+        }).whenCompleteAsync((ignored, exception) -> {
             if (exception != null) {
                 FileUtils.deleteDirectory(root);
             }

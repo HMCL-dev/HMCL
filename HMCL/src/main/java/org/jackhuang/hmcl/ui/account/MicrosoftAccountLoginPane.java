@@ -34,6 +34,7 @@ import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.upgrade.IntegrityChecker;
 import org.jackhuang.hmcl.util.QrCodeUtils;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -153,7 +154,7 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
             rootContainer.getChildren().add(new JFXSpinner());
 
             browserTaskExecutor = Task.supplyAsync(() -> Accounts.FACTORY_MICROSOFT.create(null, null, null, null, OAuth.GrantFlow.AUTHORIZATION_CODE))
-                    .whenComplete(Schedulers.javafx(), this::onLoginCompleted)
+                    .whenCompleteAsync(Schedulers.javafx(), this::onLoginCompleted)
                     .executor(true);
         } else if (currentStep instanceof Step.StartDeviceCodeLogin) {
             loginButtonSpinner.setLoading(true);
@@ -162,7 +163,7 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
             rootContainer.getChildren().add(new JFXSpinner());
 
             deviceTaskExecutor = Task.supplyAsync(() -> Accounts.FACTORY_MICROSOFT.create(null, null, null, null, OAuth.GrantFlow.DEVICE))
-                    .whenComplete(Schedulers.javafx(), this::onLoginCompleted)
+                    .whenCompleteAsync(Schedulers.javafx(), this::onLoginCompleted)
                     .executor(true);
         } else if (currentStep instanceof Step.WaitForOpenBrowser wait) {
             btnLogin.setOnAction(e -> {
@@ -282,8 +283,10 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
         fireEvent(new DialogCloseEvent());
     }
 
-    private void onLoginCompleted(MicrosoftAccount account, Exception exception) {
+    /// Completes a successful login or reports a non-cancellation failure.
+    private void onLoginCompleted(@Nullable MicrosoftAccount account, @Nullable Throwable exception) {
         if (exception == null) {
+            Objects.requireNonNull(account);
             boolean storageReadOnly = accountToRelogin != null
                     ? Accounts.isAccountFilesReadOnly(accountToRelogin)
                     : Accounts.isAccountFilesReadOnly(account);

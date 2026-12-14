@@ -24,10 +24,8 @@ public abstract class TaskExecutor {
         taskListeners.add(taskListener);
     }
 
-    /**
-     * Reason why the task execution failed.
-     * If cancelled, null is returned.
-     */
+    /// Returns the final failure after execution stops, or null on success.
+    /// Cancellation is reported as a [java.util.concurrent.CancellationException].
     @Nullable
     public Exception getException() {
         return exception;

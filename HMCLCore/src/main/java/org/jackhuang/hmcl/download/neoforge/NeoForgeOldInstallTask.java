@@ -407,7 +407,7 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
                         .toArray(Task<?>[]::new));
 
         dependencies.add(
-                processorsTask.thenComposeAsync(
+                processorsTask.thenCompose(
                         dependencyManager.checkComponentCompletionAsync(neoForgeVersion, true)));
 
         setResult(GameInstancePatch.fromManifest(
