@@ -61,6 +61,31 @@ public class TaskTest {
         assertEquals(TaskTest.class.getName() + ".createTaskWithCallSiteName(TaskTest.java:" + frame.getLineNumber() + ")", name.text());
     }
 
+    /// Naming a factory task or continuation leaves its executor and visibility unchanged.
+    @Test
+    public void testTaskNameOverrides() {
+        AtomicBoolean dispatched = new AtomicBoolean();
+        Executor executor = command -> {
+            dispatched.set(true);
+            command.run();
+        };
+        for (Task<?> task : List.of(
+                Task.supplyAsync(executor, () -> 1),
+                Task.runAsync(executor, () -> {}),
+                Task.composeAsync(executor, () -> Task.completed(1)),
+                Task.completed(1).thenApplyAsync(executor, value -> value + 1),
+                Task.completed(1).thenAcceptAsync(executor, value -> {}),
+                Task.completed(1).thenRunAsync(executor, () -> {}),
+                Task.completed(1).thenSupplyAsync(executor, () -> 2))) {
+            assertInstanceOf(TaskName.CallSite.class, task.getName());
+            task.setName("custom");
+            assertEquals(new TaskName.Simple("custom"), task.getName());
+            assertEquals(Task.Significance.MODERATE, task.getSignificance());
+            assertTrue(task.test());
+            assertTrue(dispatched.getAndSet(false));
+        }
+    }
+
     /// Verifies call-site formatting when a stack frame lacks a source file name and rejects null arguments.
     @Test
     public void testTaskNameRecordValidationAndFormatting() {
@@ -361,7 +386,8 @@ public class TaskTest {
         AtomicInteger calls = new AtomicInteger();
         for (var continuation : List.<Function<Task<Integer>, Task<?>>>of(
                 source -> source.thenSupplyAsync(calls::incrementAndGet),
-                source -> source.thenSupplyAsync("supplier", calls::incrementAndGet),
+                source -> source.thenSupplyAsync(calls::incrementAndGet)
+                        .setName("supplier").setSignificance(Task.Significance.MAJOR),
                 source -> source.thenApply(value -> calls.incrementAndGet()),
                 source -> source.thenAccept(value -> calls.incrementAndGet()),
                 source -> source.thenRunAsync(calls::incrementAndGet),
