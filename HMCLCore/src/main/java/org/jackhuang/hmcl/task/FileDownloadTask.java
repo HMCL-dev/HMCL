@@ -144,10 +144,25 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
     /// {@inheritDoc}
     @Override
+    protected void verifyRemoteCache(Path cachedFile) throws IOException {
+        if (integrityCheck != null && !integrityCheck.checksum().isEmpty())
+            ChecksumMismatchException.verifyChecksum(cachedFile, integrityCheck.algorithm(), integrityCheck.checksum());
+    }
+
+    /// {@inheritDoc}
+    @Override
     protected @Nullable Void useCachedResult(Path cache) throws IOException {
+        checkIntegrity(cache);
         FileUtils.copyFile(cache, file);
         LOG.trace("Copied cached file " + cache + " to " + file);
         return null;
+    }
+
+    /// Runs the registered checks before the source file can replace the destination.
+    private void checkIntegrity(Path source) throws IOException {
+        for (IntegrityCheckHandler handler : integrityCheckHandlers) {
+            handler.checkIntegrity(source, file);
+        }
     }
 
     /// {@inheritDoc}
@@ -196,9 +211,7 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
             public @Nullable Void finish() throws IOException {
                 fileOutput.close();
 
-                for (IntegrityCheckHandler handler : integrityCheckHandlers) {
-                    handler.checkIntegrity(temp, file);
-                }
+                checkIntegrity(temp);
 
                 if (checksum != null && !checksum.isEmpty()) {
                     String actualChecksum = HexFormat.of().formatHex(digest.digest());

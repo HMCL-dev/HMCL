@@ -59,6 +59,21 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Reads or installs a cached response and returns the task result.
     protected abstract T useCachedResult(Path cachedFile) throws IOException;
 
+    /// Checks a file selected by HTTP metadata against the task's integrity requirements
+    /// before [#useCachedResult(Path)] can publish it. The default accepts any file.
+    ///
+    /// @throws IOException if the cached file must be rejected in favor of a download
+    protected void verifyRemoteCache(Path cachedFile) throws IOException {
+    }
+
+    /// Validates and consumes a cache entry selected by a URL, ETag, or BMCLAPI hash.
+    private T useRemoteCachedResult(WebURL url, Path cache) throws IOException {
+        verifyRemoteCache(cache);
+        T result = useCachedResult(cache);
+        LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
+        return result;
+    }
+
     /// Returns a cached file usable before the first request, or null on a cache miss.
     protected @Nullable Path findCachedFile() {
         return null;
@@ -302,13 +317,14 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Downloads an HTTP candidate, following HTTP(S) redirects and retrying recoverable failures.
     private T downloadHttp(WebURL url, int retry, Duration connectTimeout,
                            Duration readTimeout, boolean checkETag) throws DownloadException, InterruptedException {
+        boolean useETag = checkETag;
         if (checkETag) {
             // Handle cache
             try {
                 Path cache = repository.getCachedRemoteFile(url, true);
-                T result = useCachedResult(cache);
-                LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
-                return result;
+                // Once a fresh entry is rejected, a 304 cannot make its contents usable.
+                useETag = false;
+                return useRemoteCachedResult(url, cache);
             } catch (IOException ignored) {
             }
         }
@@ -318,8 +334,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
         @Nullable ArrayList<Exception> exceptions = null;
 
-        // If loading the cache fails, the cache should not be loaded again.
-        boolean useCachedResult = true;
         try {
             for (int attempts = 0, attemptsLimit = retry + 1; attempts < attemptsLimit; attempts++) {
                 if (isCancelled()) {
@@ -342,7 +356,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     headers.put("accept-encoding", "gzip");
 
                     boolean resumeRequested = resumeContext != null && resumeContext.hasPartialContent();
-                    if (useCachedResult && checkETag && !resumeRequested)
+                    if (useETag && !resumeRequested)
                         headers.putAll(repository.injectConnection(url));
                     if (resumeRequested) {
                         headers.put("range", "bytes=" + resumeContext.countUncompressed + "-");
@@ -361,11 +375,14 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                             bmclapiHash = responseInfo.headers().firstValue("x-bmclapi-hash").orElse(null);
                             if (DigestUtils.isSha1Digest(bmclapiHash)) {
-                                Optional<Path> cache = repository.checkExistentFile(null, "SHA-1", bmclapiHash);
+                                Optional<Path> cache = repository.checkExistentFile(null, CacheRepository.SHA1, bmclapiHash);
                                 if (cache.isPresent()) {
-                                    T result = useCachedResult(cache.get());
-                                    LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
-                                    return result;
+                                    try {
+                                        return useRemoteCachedResult(url, cache.get());
+                                    } catch (IOException e) {
+                                        // The current response may still contain the requested file or a redirect.
+                                        LOG.warning("Unable to use BMCLAPI cache for " + NetworkUtils.dropQuery(url), e);
+                                    }
                                 }
                             }
 
@@ -410,19 +427,17 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             continue;
                         }
 
-                        if (useCachedResult && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                        if (useETag && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
                             // Handle cache
                             try {
                                 Path cache = repository.getCachedRemoteFile(responseInfo.url(), false);
-                                T result = useCachedResult(cache);
-                                LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
-                                return result;
+                                return useRemoteCachedResult(url, cache);
                             } catch (CacheRepository.CacheExpiredException e) {
                                 LOG.info("Cache expired for " + NetworkUtils.dropQuery(url));
                             } catch (IOException e) {
                                 LOG.warning("Unable to use cached file, redownload " + NetworkUtils.dropQuery(url), e);
                                 repository.removeRemoteEntry(currentURI);
-                                useCachedResult = false;
+                                useETag = false;
                                 // Now we must reconnect the server since 304 may result in empty content,
                                 // if we want to redownload the file, we must reconnect the server without etag settings.
                                 attemptsLimit++;

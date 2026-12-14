@@ -121,6 +121,13 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
 
     /// {@inheritDoc}
     @Override
+    protected void verifyRemoteCache(Path cachedFile) throws IOException {
+        if (expectedSha1 != null)
+            ChecksumMismatchException.verifyChecksum(cachedFile, CacheRepository.SHA1, expectedSha1);
+    }
+
+    /// {@inheritDoc}
+    @Override
     protected Path useCachedResult(Path cache) {
         return cache;
     }

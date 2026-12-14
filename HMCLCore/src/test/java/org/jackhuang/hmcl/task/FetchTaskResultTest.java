@@ -8,12 +8,15 @@ import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -78,6 +81,122 @@ class FetchTaskResultTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    /// A server-supplied SHA-1 must not override the caller's checksum, even for a cache hit.
+    @Test
+    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
+    void bmclapiCacheRespectsExpectedChecksum(@TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        Path stale = Files.writeString(directory.resolve("stale"), "old");
+        String staleSha1 = DigestUtils.digestToString(CacheRepository.SHA1, stale);
+        repository.cacheFile(stale, CacheRepository.SHA1, staleSha1);
+        byte[] body = "new".getBytes(StandardCharsets.UTF_8);
+        String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, body);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().set("X-BMCLAPI-Hash", staleSha1);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/artifact");
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            Path destination = directory.resolve("destination");
+            // The response body differs from the cache. Only the cached copy matches this SHA-256.
+            var matching = new FileDownloadTask.IntegrityCheck("SHA-256", DigestUtils.digestToString("SHA-256", stale));
+            runWithCache(new FileDownloadTask(candidates, destination, matching), repository);
+            assertEquals("old", Files.readString(destination));
+
+            var download = new FileDownloadTask(candidates, destination, new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, sha1));
+            download.setCaching(true);
+            runWithCache(download, repository);
+            assertArrayEquals(body, Files.readAllBytes(destination));
+
+            Files.writeString(destination, "previous");
+            var mismatch = new FileDownloadTask(candidates, destination, new FileDownloadTask.IntegrityCheck("SHA-256", "0".repeat(64)));
+            DownloadException failure = assertThrows(DownloadException.class, () -> runWithCache(mismatch, repository));
+            assertInstanceOf(ChecksumMismatchException.class, failure.getCause());
+            assertEquals("previous", Files.readString(destination));
+
+            // Use a separate repository so the preceding download cannot satisfy the initial lookup.
+            CacheRepository other = new CacheRepository();
+            other.changeDirectory(directory.resolve("other"));
+            other.cacheFile(stale, CacheRepository.SHA1, staleSha1);
+            Path cached = Objects.requireNonNull(runWithCache(new CacheFileTask(candidates, sha1), other));
+            assertArrayEquals(body, Files.readAllBytes(cached));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Rejects mismatched URL cache entries both before the request and after a 304 response.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
+    void remoteCacheRespectsExpectedChecksum(boolean fresh, @TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        AtomicInteger requests = new AtomicInteger();
+        byte[] body = "new".getBytes(StandardCharsets.UTF_8);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                if (exchange.getRequestHeaders().containsKey("If-None-Match")) {
+                    exchange.sendResponseHeaders(304, -1);
+                    return;
+                }
+                byte[] bytes = request == 1 ? "old".getBytes(StandardCharsets.UTF_8) : body;
+                exchange.getResponseHeaders().set("ETag", request == 1 ? "\"old\"" : "\"new\"");
+                if (fresh)
+                    exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/artifact");
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            var check = new FileDownloadTask.IntegrityCheck("SHA-256", DigestUtils.digestToString("SHA-256", body));
+            Path destination = directory.resolve("destination");
+            runWithCache(new FileDownloadTask(candidates, destination, check), repository);
+            assertArrayEquals(body, Files.readAllBytes(destination));
+            assertEquals(fresh ? 2 : 3, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Registered checks can reject a checksum-matched entry before it replaces the destination.
+    @Test
+    void rejectedLocalCachePreservesDestination(@TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        Path source = Files.writeString(directory.resolve("source"), "invalid");
+        String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, source);
+        Path cached = repository.cacheFile(source, CacheRepository.SHA1, sha1);
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        // An unusable candidate prevents a fallback download from replacing the destination.
+        var task = new FileDownloadTask(DownloadCandidates.of("invalid URL"), destination,
+                new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, sha1));
+        task.setCaching(true);
+        List<Path> checked = new ArrayList<>();
+        task.addIntegrityCheckHandler((file, target) -> {
+            checked.add(file);
+            assertEquals(destination, target);
+            throw new IOException("Rejected cached contents");
+        });
+
+        assertThrows(DownloadException.class, () -> runWithCache(task, repository));
+        assertEquals(List.of(cached), checked);
+        assertEquals("previous", Files.readString(destination));
     }
 
     /// A decoded result must remain unpublished if caching fails during completion.
