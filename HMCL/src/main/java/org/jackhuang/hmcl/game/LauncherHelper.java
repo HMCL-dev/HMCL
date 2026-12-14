@@ -10,7 +10,7 @@ import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorDownloadException;
 import org.jackhuang.hmcl.auth.offline.OfflineAccount;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.download.game.*;
 import org.jackhuang.hmcl.java.JavaManager;
 import org.jackhuang.hmcl.java.JavaRuntime;
@@ -66,10 +66,6 @@ import static org.jackhuang.hmcl.util.platform.SystemInfo.SYSTEM_PLATFORM;
 public final class LauncherHelper {
 
     private static final String LWJGL_3_4_1_TIP = "lwjgl3.4.1-ffm";
-    private static final TaskStage JAVA_STAGE = new TaskStage("launch.state.java");
-    private static final TaskStage DEPENDENCIES_STAGE = new TaskStage("launch.state.dependencies");
-    private static final TaskStage LOGIN_STAGE = new TaskStage("launch.state.logging_in");
-    private static final TaskStage LAUNCH_STAGE = new TaskStage("launch.state.waiting_launching");
 
     private final HMCLGameInstance gameInstance;
     private Account account;
@@ -176,7 +172,7 @@ public final class LauncherHelper {
 
                     context.launchManifest = NativePatcher.patchNative(gameInstance, context.launchManifest, java, setting, javaArguments);
                     if (setting.getInheritable(GameSettings::notCheckGameProperty))
-                        return Task.allOf().withStage(DEPENDENCIES_STAGE);
+                        return Task.allOf().withStage(LaunchStage.DEPENDENCIES);
                     return Task.allOf(
                             dependencyManager.checkGameCompletionAsync(gameInstance, context.launchManifest, integrityCheck),
                             Task.composeOptionalAsync(() -> {
@@ -219,7 +215,7 @@ public final class LauncherHelper {
                                     return null;
                                 }
                             })
-                    ).withStage(DEPENDENCIES_STAGE);
+                    ).withStage(LaunchStage.DEPENDENCIES);
                 })
                 .thenComposeAsync(() -> new GameVerificationFixTask(gameInstance, gameInstance.getVersion(), context.launchManifest))
                 .thenComposeAsync(() -> {
@@ -244,7 +240,7 @@ public final class LauncherHelper {
                         return Task.fromCompletableFuture(future);
                     }
                 })
-                .thenComposeAsync(() -> logIn(account).withStage(LOGIN_STAGE))
+                .thenComposeAsync(() -> logIn(account).withStage(LaunchStage.LOGIN))
                 .thenComposeAsync(authInfo -> Task.supplyAsync(() -> {
                     LaunchOptions.Builder launchOptionsBuilder = gameInstance.getLaunchOptions(
                             context.javaRuntime,
@@ -332,12 +328,12 @@ public final class LauncherHelper {
                 }).withFakeProgress(
                         new TaskName.Simple(i18n("message.doing")),
                         () -> launchingLatch.getCount() == 0, 6.95
-                ).withStage(LAUNCH_STAGE))
+                ).withStage(LaunchStage.LAUNCH))
                 .withStageHints(
-                        new TaskStage.Hint(JAVA_STAGE),
-                        new TaskStage.Hint(DEPENDENCIES_STAGE, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES, InstallStages.MODPACK_DOWNLOAD)),
-                        new TaskStage.Hint(LOGIN_STAGE),
-                        new TaskStage.Hint(LAUNCH_STAGE));
+                        new TaskStage.Hint(LaunchStage.JAVA),
+                        new TaskStage.Hint(LaunchStage.DEPENDENCIES, List.of(InstallStage.ASSETS, InstallStage.LIBRARIES, InstallStage.MODPACK_DOWNLOAD)),
+                        new TaskStage.Hint(LaunchStage.LOGIN),
+                        new TaskStage.Hint(LaunchStage.LAUNCH));
         launchingStepsPane.setTask(task, false);
         task.addTaskListener(new TaskListener() {
 
@@ -737,7 +733,7 @@ public final class LauncherHelper {
             });
         }
 
-        return task.withStage(JAVA_STAGE);
+        return task.withStage(LaunchStage.JAVA);
     }
 
     /// Prompts for and downloads Java as a required child of this launch operation.

@@ -292,7 +292,7 @@ final class TaskSharedWaitTest {
         ExecutorService worker = Executors.newSingleThreadExecutor();
         try {
             Task<Integer> source = Task.completed(42);
-            Task<Integer> decorated = source.withCounter().withStage(new TaskStage("download"));
+            Task<Integer> decorated = source.withCounter().withStage(new TaskStage.Simple("download"));
             AtomicBoolean rejected = new AtomicBoolean();
             decorated.addTaskListener(new TaskListener() {
                 /// Tries to observe the reserved source on another worker before the decorator starts it.
@@ -454,7 +454,7 @@ final class TaskSharedWaitTest {
         AtomicInteger declaredResult = new AtomicInteger();
         AtomicInteger stageResult = new AtomicInteger();
         try {
-            TaskStage stage = new TaskStage("prepare.stage");
+            TaskStage stage = new TaskStage.Simple("prepare.stage");
             Task<Integer> root = Task.completed(9).withStage(stage).withStageHints(stage);
             root.addTaskListener(new TaskListener() {
                 /// Waits for the shared waiter on single, then runs nested work from onStagesDeclared.
@@ -540,7 +540,7 @@ final class TaskSharedWaitTest {
                                 /// Declares a stage to exercise stage and completion listeners.
                                 @Override
                                 public TaskStage getStage() {
-                                    return new TaskStage("nested.outer.ctx");
+                                    return new TaskStage.Simple("nested.outer.ctx");
                                 }
 
                                 /// Runs inline on executorB.
@@ -638,7 +638,7 @@ final class TaskSharedWaitTest {
                                 /// Declares a stage so onStageFinished also runs on the helping worker.
                                 @Override
                                 public TaskStage getStage() {
-                                    return new TaskStage("helped.finish");
+                                    return new TaskStage.Simple("helped.finish");
                                 }
 
                                 /// Targets executorB so outer helps run this submission while awaiting it.
@@ -874,7 +874,7 @@ final class TaskSharedWaitTest {
             CountDownLatch sourceFinished = new CountDownLatch(1);
             CountDownLatch decoratorObserver = new CountDownLatch(1);
             AtomicInteger sourceFinishedResult = new AtomicInteger();
-            TaskStage sourceStage = new TaskStage("decorated.source");
+            TaskStage sourceStage = new TaskStage.Simple("decorated.source");
             Task<Integer> source = new Task<>() {
                 /// Declares a stage so cancellation happens after source preparation and before submit().
                 @Override

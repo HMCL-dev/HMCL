@@ -283,7 +283,7 @@ public class TaskTest {
         IOException cleanupFailure = new IOException("abort");
         Task<?> root = Task.failed(cancellation)
                 .whenCompleteAsync((value, failure) -> { throw cleanupFailure; })
-                .withStageHints(new TaskStage("install"));
+                .withStageHints(new TaskStage.Simple("install"));
         assertFalse(root.test());
         assertSame(cancellation, root.exceptionNow());
         assertArrayEquals(new Throwable[]{cleanupFailure}, cancellation.getSuppressed());

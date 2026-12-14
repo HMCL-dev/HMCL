@@ -5,7 +5,7 @@ package org.jackhuang.hmcl.download.game;
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
@@ -112,7 +112,7 @@ public final class GameLibrariesTask extends Task<@Nullable Void> {
     /// Returns the stage for game library downloads.
     @Override
     public TaskStage getStage() {
-        return InstallStages.LIBRARIES;
+        return InstallStage.LIBRARIES;
     }
 
     /// Checks applicable libraries and downloads missing or invalid files in parallel.

@@ -24,7 +24,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
     /// The stage shared by add-on update checks and their progress dialogs.
-    public static final TaskStage STAGE = new TaskStage("update.checking");
+    public static final TaskStage STAGE = new TaskStage.Simple("update.checking");
 
     /// Provider used for remote version queries.
     private final DownloadProvider downloadProvider;

@@ -125,15 +125,15 @@ public class DefaultGameBuilder extends GameBuilder {
             var hints = new ArrayList<TaskStage.Hint>();
 
             components.forEach((componentType, version) -> {
-                hints.add(new TaskStage.Hint(InstallStages.component(
+                hints.add(new TaskStage.Hint(new InstallStage.Component(
                         componentType,
                         version instanceof ComponentRemoteVersion remoteVersion
                                 ? remoteVersion.getSelfVersion()
                                 : (String) version)));
 
                 if (componentType == GameComponentType.GAME) {
-                    hints.add(new TaskStage.Hint(InstallStages.LIBRARIES));
-                    hints.add(new TaskStage.Hint(InstallStages.ASSETS));
+                    hints.add(new TaskStage.Hint(InstallStage.LIBRARIES));
+                    hints.add(new TaskStage.Hint(InstallStage.ASSETS));
                 }
             });
 
@@ -182,7 +182,7 @@ public class DefaultGameBuilder extends GameBuilder {
                         GameInstanceManifest manifest = context.run(componentsTask);
                         GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
                         Path minecraftJar = context.run(new GameDownloadTask(dependencyManager, resolved)
-                                .withStage(InstallStages.component(GameComponentType.GAME, gameVersion)));
+                                .withStage(new InstallStage.Component(GameComponentType.GAME, gameVersion)));
                         draft.put(resolved.withPatches(manifest.patches()));
                         draft.putPrimaryJar(instanceId, minecraftJar);
                         context.checkCancellation();

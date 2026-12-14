@@ -5,7 +5,7 @@ package org.jackhuang.hmcl.game;
 import com.google.gson.JsonParseException;
 import kala.compress.archivers.zip.ZipArchiveReader;
 import org.jackhuang.hmcl.Metadata;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.modpack.*;
 import org.jackhuang.hmcl.modpack.curse.CurseModpackProvider;
 import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackManifest;
@@ -30,6 +30,7 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.tree.ArchiveFileTree;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -48,6 +49,11 @@ import static org.jackhuang.hmcl.util.Pair.pair;
 /// Utilities for reading, installing, and applying modpack-specific game settings.
 @NotNullByDefault
 public final class ModpackHelper {
+    /// Groups game files with the rest of the modpack downloads.
+    private static final @Unmodifiable List<TaskStage.Hint> MODPACK_STAGE_HINTS = List.of(
+            new TaskStage.Hint(InstallStage.MODPACK),
+            new TaskStage.Hint(InstallStage.MODPACK_DOWNLOAD, List.of(InstallStage.ASSETS, InstallStage.LIBRARIES)));
+
     private ModpackHelper() {
     }
 
@@ -146,10 +152,8 @@ public final class ModpackHelper {
     public static Task<?> getInstallTask(HMCLGameRepository repository, ServerModpackManifest manifest, GameInstanceID instanceId, Modpack modpack) {
         return new ServerModpackRemoteInstallTask(repository.getDependency(), manifest, instanceId)
                 .whenCompleteAsync(Schedulers.io(), (ignored, failure) -> finishInstall(repository, instanceId, failure))
-                .withStage(InstallStages.MODPACK)
-                .withStageHints(
-                        new TaskStage.Hint(InstallStages.MODPACK),
-                        new TaskStage.Hint(InstallStages.MODPACK_DOWNLOAD, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES)));
+                .withStage(InstallStage.MODPACK)
+                .withStageHints(MODPACK_STAGE_HINTS);
     }
 
     /// Enables isolation after successful installation or a recoverable completion failure.
@@ -179,8 +183,8 @@ public final class ModpackHelper {
                     GameDirectoryManager.addLocalGameDirectory(newGameDirectory);
                     GameDirectoryManager.setSelectedGameDirectory(newGameDirectory);
                 })
-                .withStage(InstallStages.MODPACK)
-                .withStageHints(InstallStages.MODPACK);
+                .withStage(InstallStage.MODPACK)
+                .withStageHints(InstallStage.MODPACK);
     }
 
     public static Task<?> getInstallTask(HMCLGameRepository repository, Path zipFile, GameInstanceID instanceId, Modpack modpack, @Nullable String iconUrl) {
@@ -210,23 +214,17 @@ public final class ModpackHelper {
         if (modpack.getManifest() instanceof MultiMCInstanceConfiguration)
             return installTask
                     .thenCompose(createMultiMCPostInstallTask(repository, (MultiMCInstanceConfiguration) modpack.getManifest(), instanceId))
-                    .withStage(InstallStages.MODPACK)
-                    .withStageHints(
-                            new TaskStage.Hint(InstallStages.MODPACK),
-                            new TaskStage.Hint(InstallStages.MODPACK_DOWNLOAD, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES)));
+                    .withStage(InstallStage.MODPACK)
+                    .withStageHints(MODPACK_STAGE_HINTS);
         else if (modpack.getManifest() instanceof McbbsModpackManifest)
             return installTask
                     .thenCompose(createMcbbsPostInstallTask(repository, (McbbsModpackManifest) modpack.getManifest(), instanceId))
-                    .withStage(InstallStages.MODPACK)
-                    .withStageHints(
-                            new TaskStage.Hint(InstallStages.MODPACK),
-                            new TaskStage.Hint(InstallStages.MODPACK_DOWNLOAD, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES)));
+                    .withStage(InstallStage.MODPACK)
+                    .withStageHints(MODPACK_STAGE_HINTS);
         else
             return installTask
-                    .withStage(InstallStages.MODPACK)
-                    .withStageHints(
-                            new TaskStage.Hint(InstallStages.MODPACK),
-                            new TaskStage.Hint(InstallStages.MODPACK_DOWNLOAD, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES)));
+                    .withStage(InstallStage.MODPACK)
+                    .withStageHints(MODPACK_STAGE_HINTS);
     }
 
     /// Updates a server modpack with backup, repository refresh, and modpack stage hints.
@@ -238,10 +236,8 @@ public final class ModpackHelper {
                         instance,
                         new ServerModpackRemoteInstallTask(repository.getDependency(), manifest, instance))
                         .thenCompose(repository.refreshAsync())
-                        .withStage(InstallStages.MODPACK)
-                        .withStageHints(
-                                new TaskStage.Hint(InstallStages.MODPACK),
-                                new TaskStage.Hint(InstallStages.MODPACK_DOWNLOAD, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES)));
+                        .withStage(InstallStage.MODPACK)
+                        .withStageHints(MODPACK_STAGE_HINTS);
             }
             default:
                 throw new UnsupportedModpackException();
@@ -277,17 +273,13 @@ public final class ModpackHelper {
             return provider.createUpdateTask(repository.getDependency(), repository.getInstance(instanceId), zipFile, modpack, excludedFiles)
                     .thenComposeAsync(() -> createMultiMCPostUpdateTask(repository, (MultiMCInstanceConfiguration) modpack.getManifest(), instanceId))
                     .thenCompose(repository.refreshAsync())
-                    .withStage(InstallStages.MODPACK)
-                    .withStageHints(
-                            new TaskStage.Hint(InstallStages.MODPACK),
-                            new TaskStage.Hint(InstallStages.MODPACK_DOWNLOAD, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES)));
+                    .withStage(InstallStage.MODPACK)
+                    .withStageHints(MODPACK_STAGE_HINTS);
         else
             return provider.createUpdateTask(repository.getDependency(), repository.getInstance(instanceId), zipFile, modpack, excludedFiles)
                     .thenCompose(repository.refreshAsync())
-                    .withStage(InstallStages.MODPACK)
-                    .withStageHints(
-                            new TaskStage.Hint(InstallStages.MODPACK),
-                            new TaskStage.Hint(InstallStages.MODPACK_DOWNLOAD, List.of(InstallStages.ASSETS, InstallStages.LIBRARIES)));
+                    .withStage(InstallStage.MODPACK)
+                    .withStageHints(MODPACK_STAGE_HINTS);
     }
 
     public static void toGameSettings(MultiMCInstanceConfiguration c, GameSettings.Instance setting) {

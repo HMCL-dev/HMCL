@@ -18,6 +18,7 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ProgressIndicator;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.download.game.GameInstallTask;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.Task;
@@ -37,8 +38,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
-
-import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 /// Displays running tasks, retained failures, and the stages reported by a root task.
 public final class TaskListPane extends StackPane {
@@ -90,16 +89,11 @@ public final class TaskListPane extends StackPane {
         }
     }
 
-    /// Returns the game component whose installation this stage represents.
-    private static @Nullable GameComponentType installComponent(TaskStage stage) {
-        String prefix = "hmcl.install.";
-        return stage.key().startsWith(prefix) ? GameComponentType.fromPatchId(stage.key().substring(prefix.length())) : null;
-    }
-
     /// Returns whether the task should appear as a separate progress row.
     private static boolean shouldShowTaskRow(Task<?> task, TaskStage.@Nullable Scope scope) {
         return task.getSignificance().shouldShow()
-                && !(task instanceof GameInstallTask && scope != null && installComponent(scope.stage()) == GameComponentType.GAME);
+                && !(task instanceof GameInstallTask && scope != null
+                && scope.stage() instanceof InstallStage.Component component && component.type() == GameComponentType.GAME);
     }
 
     /// Displays a task below its stage or at the top of the list when it has no stage.
@@ -407,21 +401,7 @@ public final class TaskListPane extends StackPane {
 
         /// Creates a row labeled with its localized stage name and component version when supplied.
         private StageNode(TaskStage stage) {
-            @Nullable GameComponentType component = installComponent(stage);
-            if (component != null) {
-                String name = i18n("install.installer." + component.getPatchId());
-                @Nullable String version = stage.qualifier();
-                message = i18n("install.installer.install", version == null ? name : name + " " + version);
-            } else {
-                message = switch (stage.key()) {
-                    case "hmcl.modpack" -> i18n("install.modpack");
-                    case "hmcl.modpack.download" -> i18n("launch.state.modpack");
-                    case "hmcl.install.assets" -> i18n("assets.download");
-                    case "hmcl.install.libraries" -> i18n("libraries.download");
-                    default -> i18n(stage.key());
-                };
-            }
-
+            message = I18n.translateTaskStage(stage);
             title.set(message);
         }
 

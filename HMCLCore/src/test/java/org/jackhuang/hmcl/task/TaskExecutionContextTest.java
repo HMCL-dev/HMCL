@@ -1012,7 +1012,7 @@ final class TaskExecutionContextTest {
         try {
             CountDownLatch entered = new CountDownLatch(3);
             List<Task<Integer>> children = new ArrayList<>();
-            TaskStage stage = new TaskStage("download");
+            TaskStage stage = new TaskStage.Simple("download");
             for (int i = 0; i < 3; i++) {
                 children.add(task(downloads, context -> {
                     entered.countDown();
@@ -1039,7 +1039,7 @@ final class TaskExecutionContextTest {
             submitted.complete(command);
         }, () -> fail("Download should not start"));
         Task<Integer> counted = source.withCounter();
-        Task<Integer> root = counted.withStage(new TaskStage("download"));
+        Task<Integer> root = counted.withStage(new TaskStage.Simple("download"));
         AtomicInteger completedItems = new AtomicInteger();
         root.addTaskListener(new TaskListener() {
             /// Records items reported before the stage closes.
@@ -1329,7 +1329,7 @@ final class TaskExecutionContextTest {
         winner.start();
         try {
             assertTrue(running.await(10, TimeUnit.SECONDS));
-            Task<Integer> contender = source.withStage(new TaskStage("download"));
+            Task<Integer> contender = source.withStage(new TaskStage.Simple("download"));
             assertThrows(IllegalStateException.class, contender::run);
         } finally {
             release.countDown();
@@ -1480,7 +1480,7 @@ final class TaskExecutionContextTest {
     /// workers inherit it, even when an enclosing task uses the same identifier.
     @Test
     void stagesBelongToTasksAcrossWorkerPools() {
-        TaskStage download = new TaskStage("download");
+        TaskStage download = new TaskStage.Simple("download");
         Task<Integer> leaf = Task.supplyAsync(Schedulers.io(), () -> 1);
         Task<Integer> nested = task(null, download, context -> {
             context.addStageItems(2);
@@ -1535,11 +1535,11 @@ final class TaskExecutionContextTest {
     void recoversFromFailedStages() {
         IOException exception = new IOException("Download failed");
         RejectedExecutionException rejection = new RejectedExecutionException("Worker unavailable");
-        Task<?> failed = Task.failed(exception).withStage(new TaskStage("checked"));
+        Task<?> failed = Task.failed(exception).withStage(new TaskStage.Simple("checked"));
         Task<?> rejected = task(command -> {
             throw rejection;
-        }, new TaskStage("rejected"), context -> fail("Unexpected execution"));
-        Task<Integer> root = task(null, new TaskStage("outer"), context -> {
+        }, new TaskStage.Simple("rejected"), context -> fail("Unexpected execution"));
+        Task<Integer> root = task(null, new TaskStage.Simple("outer"), context -> {
             assertSame(exception, assertThrows(IOException.class, () -> context.run(failed)));
             assertSame(rejection, assertThrows(RejectedExecutionException.class, () -> context.run(rejected)));
             return 42;
@@ -1559,7 +1559,7 @@ final class TaskExecutionContextTest {
     @Test
     void closesStageOfPreCancelledRoot() {
         StageEvents events = new StageEvents();
-        Task<?> root = task(null, new TaskStage("cancelled"), context -> fail("Unexpected execution"));
+        Task<?> root = task(null, new TaskStage.Simple("cancelled"), context -> fail("Unexpected execution"));
         root.addTaskListener(events);
         root.cancel();
         CancellationException failure = assertThrows(CancellationException.class, root::run);
@@ -1576,7 +1576,7 @@ final class TaskExecutionContextTest {
     void executesDecoratorBodyInSuppliedContext() throws Exception {
         Task<Integer> source = Task.completed(42);
         Task<Integer> counted = source.withCounter();
-        Task<Integer> root = task(null, new TaskStage("download"),
+        Task<Integer> root = task(null, new TaskStage.Simple("download"),
                 context -> counted.execute(new DefaultBatchContext(context)));
         AtomicInteger completedItems = new AtomicInteger();
         root.addTaskListener(new TaskListener() {
@@ -1597,7 +1597,7 @@ final class TaskExecutionContextTest {
     @Test
     void decoratesCompletedSourceAfterExecutorShutdown() throws Exception {
         ExecutorService original = Executors.newSingleThreadExecutor();
-        Task<Integer> source = task(original, new TaskStage("original"), context -> 42);
+        Task<Integer> source = task(original, new TaskStage.Simple("original"), context -> 42);
         try {
             assertEquals(42, source.run());
         } finally {
@@ -1605,7 +1605,7 @@ final class TaskExecutionContextTest {
         }
 
         Task<Integer> counted = source.withCounter();
-        Task<Integer> staged = counted.withStage(new TaskStage("current"));
+        Task<Integer> staged = counted.withStage(new TaskStage.Simple("current"));
         Task<Integer> parent = task(Runnable::run, context -> context.run(staged));
         List<StageProgress> progress = new ArrayList<>();
         StageEvents events = new StageEvents() {
@@ -1636,9 +1636,9 @@ final class TaskExecutionContextTest {
     /// Hints declared during execution follow root hints and precede the staged task they describe.
     @Test
     void announcesNestedHintsWhenDispatched() {
-        TaskStage.Hint check = new TaskStage.Hint(new TaskStage("check"));
-        TaskStage.Hint install = new TaskStage.Hint(new TaskStage("install"), List.of(new TaskStage("download")));
-        TaskStage.Hint runtime = new TaskStage.Hint(new TaskStage("runtime"));
+        TaskStage.Hint check = new TaskStage.Hint(new TaskStage.Simple("check"));
+        TaskStage.Hint install = new TaskStage.Hint(new TaskStage.Simple("install"), List.of(new TaskStage.Simple("download")));
+        TaskStage.Hint runtime = new TaskStage.Hint(new TaskStage.Simple("runtime"));
         Task<Integer> root = task(context ->
                 context.run(Task.completed(42).withStage(runtime.stage()).withStageHints(runtime)))
                 .withStageHints(check, install);
@@ -1764,7 +1764,7 @@ final class TaskExecutionContextTest {
             Task<@Nullable Void> decorated = Task.runAsync(worker, () -> {
                 Thread.currentThread().interrupt();
                 throw new InterruptedException("Interrupted source");
-            }).withStage(new TaskStage("decorated"));
+            }).withStage(new TaskStage.Simple("decorated"));
             boolean retained = Task.supplyAsync(worker, () -> {
                 assertFalse(decorated.test());
                 assertTrue(decorated.isCancelled());
@@ -1817,7 +1817,7 @@ final class TaskExecutionContextTest {
     void preExecutionCancellationPropagatesCleanupFailureOnFirstRun(boolean decorated) {
         ExecutorService worker = Executors.newSingleThreadExecutor();
         try {
-            TaskStage sourceStage = new TaskStage("pre.cancel.source");
+            TaskStage sourceStage = new TaskStage.Simple("pre.cancel.source");
             IOException cleanupFailure = new IOException("cleanup failed");
             Task<@Nullable Void> base = new Task<>() {
                 /// Targets a distinct executor so submission reaches Context.submit().
@@ -1845,7 +1845,7 @@ final class TaskExecutionContextTest {
                     throw cleanupFailure;
                 }
             };
-            Task<@Nullable Void> root = decorated ? base.withStage(new TaskStage("pre.cancel.outer")) : base;
+            Task<@Nullable Void> root = decorated ? base.withStage(new TaskStage.Simple("pre.cancel.outer")) : base;
             if (decorated) {
                 root.addTaskListener(new TaskListener() {
                     /// Cancels once the inner source has been prepared so Context.submit() rejects the prepared decorator.

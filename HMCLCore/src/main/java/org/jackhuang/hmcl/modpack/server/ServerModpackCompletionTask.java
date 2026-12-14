@@ -6,7 +6,7 @@ import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.game.GameComponentType;
@@ -99,7 +99,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
     /// Returns the modpack download stage.
     @Override
     public TaskStage getStage() {
-        return InstallStages.MODPACK_DOWNLOAD;
+        return InstallStage.MODPACK_DOWNLOAD;
     }
 
     private Map<String, String> toMap(Collection<ServerModpackManifest.Addon> addons) {

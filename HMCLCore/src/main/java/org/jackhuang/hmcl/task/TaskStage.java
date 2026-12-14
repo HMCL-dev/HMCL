@@ -9,21 +9,19 @@ import org.jetbrains.annotations.Unmodifiable;
 import java.util.List;
 import java.util.Objects;
 
-/// A stage value identified by its key and optional qualifier.
-/// Each task declaring the stage opens a distinct [Scope].
+/// Identifies a stage of work shared by tasks and progress hints.
 ///
-/// @param key the kind of work, such as `hmcl.install.forge`
-/// @param qualifier a value such as a component version, or `null` for an unqualified stage
+/// Independently created stages for the same work must compare equal and have
+/// stable hash codes so that tasks reuse the progress rows declared by their hints.
 @NotNullByDefault
-public record TaskStage(String key, @Nullable String qualifier) {
-    /// Creates a stage with the supplied key and qualifier.
-    public TaskStage {
-        Objects.requireNonNull(key);
-    }
-
-    /// Creates an unqualified stage.
-    public TaskStage(String key) {
-        this(key, null);
+public interface TaskStage {
+    /// A stage identified by the localization key of its title.
+    @NotNullByDefault
+    record Simple(String key) implements TaskStage {
+        /// Creates a stage with the supplied key.
+        public Simple {
+            Objects.requireNonNull(key);
+        }
     }
 
     /// Declares one row in the stage progress display. Each stage keeps its first
@@ -32,7 +30,8 @@ public record TaskStage(String key, @Nullable String qualifier) {
     ///
     /// @param stage the stage used to find or create the row
     /// @param groupedStages additional stages to display in the same row
-    public record Hint(TaskStage stage, @Unmodifiable List<TaskStage> groupedStages) {
+    @NotNullByDefault
+    record Hint(TaskStage stage, @Unmodifiable List<TaskStage> groupedStages) {
         /// Creates a hint with an immutable snapshot of the grouped stages.
         public Hint {
             Objects.requireNonNull(stage);
@@ -46,7 +45,8 @@ public record TaskStage(String key, @Nullable String qualifier) {
     }
 
     /// A stage scope opened by one task. Children inherit it until they declare a stage of their own.
-    public static final class Scope {
+    @NotNullByDefault
+    final class Scope {
         /// The stage declared by the task.
         private final TaskStage stage;
 

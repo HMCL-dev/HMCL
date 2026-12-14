@@ -5,7 +5,7 @@ package org.jackhuang.hmcl.modpack.modrinth;
 import org.jackhuang.hmcl.addon.mod.ModManager;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.task.FileDownloadTask;
@@ -108,7 +108,7 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
     /// Returns the modpack download stage.
     @Override
     public TaskStage getStage() {
-        return InstallStages.MODPACK_DOWNLOAD;
+        return InstallStage.MODPACK_DOWNLOAD;
     }
 
     @Override

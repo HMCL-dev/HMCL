@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class AddonUpdateTask extends Task<@Nullable Void> {
-    private static final TaskStage STAGE = new TaskStage("addon.check_update.confirm");
+    private static final TaskStage STAGE = new TaskStage.Simple("addon.check_update.confirm");
 
     private final List<Task<?>> dependents = new ArrayList<>();
     private final List<LocalAddonFile<?>> failedAddons = new ArrayList<>();

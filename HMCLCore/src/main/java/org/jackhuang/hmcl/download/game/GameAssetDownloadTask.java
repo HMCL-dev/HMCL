@@ -5,7 +5,7 @@ package org.jackhuang.hmcl.download.game;
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
 import org.jackhuang.hmcl.download.DownloadCandidates;
-import org.jackhuang.hmcl.download.InstallStages;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
@@ -56,7 +56,7 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
     /// Returns the stage for game asset downloads.
     @Override
     public TaskStage getStage() {
-        return InstallStages.ASSETS;
+        return InstallStage.ASSETS;
     }
 
     /// Obtains the asset index, verifies existing assets and downloads the missing or invalid files in parallel.
