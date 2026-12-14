@@ -17,6 +17,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -502,6 +503,38 @@ public class TaskTest {
         assertFalse(executor.test());
         assertSame(cancellation, executor.getException());
         assertArrayEquals(new Throwable[]{cleanupFailure}, cancellation.getSuppressed());
+    }
+
+    /// Cancellation during predecessor notification skips success callbacks but still runs cleanup.
+    @Test
+    public void testCancellationAfterPredecessorFinishes() {
+        AtomicInteger calls = new AtomicInteger();
+        for (var continuation : List.<Function<Task<Integer>, Task<?>>>of(
+                source -> source.thenSupplyAsync(calls::incrementAndGet),
+                source -> source.thenSupplyAsync("supplier", calls::incrementAndGet),
+                source -> source.thenApply(value -> calls.incrementAndGet()),
+                source -> source.thenAccept(value -> calls.incrementAndGet()),
+                source -> source.thenRunAsync(calls::incrementAndGet),
+                source -> source.thenComposeAsync(value -> Task.completed(calls.incrementAndGet())))) {
+            Task<Integer> source = Task.completed(1);
+            Task<?> next = continuation.apply(source);
+            AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
+            TaskExecutor executor = next.whenCompleteAsync((value, failure) -> observed.set(failure)).executor();
+            executor.addTaskListener(new TaskListener() {
+                /// Cancels after the source succeeds and before its continuation can start.
+                @Override
+                public void onFinished(Task<?> task) {
+                    if (task == source)
+                        executor.cancel();
+                }
+            });
+
+            assertFalse(executor.test());
+            assertEquals(0, calls.get());
+            assertEquals(Task.TaskState.SUCCEEDED, source.getState());
+            assertInstanceOf(CancellationException.class, observed.get());
+            assertSame(observed.get(), executor.getException());
+        }
     }
 
     /// A running task that detects cancellation reports the same cancellation to every observer.

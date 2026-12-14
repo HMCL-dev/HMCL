@@ -24,6 +24,15 @@ import java.nio.file.Path;
 @NotNullByDefault
 public interface GameRepositoryDraft extends AutoCloseable {
 
+    /// Indicates that a draft could not remove files reserved for a new instance.
+    @NotNullByDefault
+    final class CleanupException extends IOException {
+        /// Preserves the filesystem failure, including any failures from other instance roots.
+        public CleanupException(IOException cause) {
+            super("Failed to remove draft-created instance files", cause);
+        }
+    }
+
     /// Describes a draft's lifecycle state.
     @NotNullByDefault
     enum State {

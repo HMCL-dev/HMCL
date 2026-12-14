@@ -200,6 +200,9 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     }
 
                     return CompletableFuture.runAsync(wrap(() -> {
+                        // Cancellation may arrive while waiting for predecessors or the executor.
+                        if (isDependentsSucceeded)
+                            checkCancellation();
                         task.setState(Task.TaskState.RUNNING);
                         taskListeners.forEach(it -> it.onRunning(task));
                         task.execute();

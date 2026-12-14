@@ -34,6 +34,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -305,6 +306,27 @@ public final class DefaultGameRepositoryDraftTest {
 
         assertFalse(repository.hasInstance(id));
         assertFalse(Files.exists(root));
+    }
+
+    /// A failed abort identifies the cleanup failure and releases the draft even if retried.
+    @Test
+    public void testAbortCleanupFailure(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceID id = new GameInstanceID("instance");
+        DefaultGameRepositoryDraft draft = repository.openDraft();
+        draft.put(new GameInstanceManifest(id));
+
+        // A regular file at the reserved root makes directory cleanup fail on every platform.
+        Path root = repository.getLayout().getInstanceRoot(id);
+        Files.createDirectories(root.getParent());
+        Files.writeString(root, "occupied");
+        var failure = assertThrows(GameRepositoryDraft.CleanupException.class, draft::abort);
+        assertInstanceOf(IOException.class, failure.getCause());
+        assertEquals(GameRepositoryDraft.State.FAILED, draft.getState());
+        draft.abort();
+        try (DefaultGameRepositoryDraft next = repository.openDraft()) {
+            assertTrue(next.isOpen());
+        }
     }
 
     /// Restores modified manifests and releases exclusivity when publication fails after replacement.
