@@ -212,20 +212,93 @@ class FetchTaskResultTest {
             }
         };
         repository.changeDirectory(directory);
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> {
-            try (exchange) {
-                exchange.sendResponseHeaders(200, 1);
-                exchange.getResponseBody().write('x');
-            }
-        });
-        server.start();
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startFileServer(requests);
         try {
             WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             var task = new GetTask(DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null)));
             DownloadException exception = assertThrows(DownloadException.class, () -> runWithCache(task, repository));
             assertSame(failure, exception.getCause());
             assertNull(task.getResult());
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Creates a file download that can run without starting JavaFX.
+    private static FileDownloadTask fileDownload(DownloadCandidates candidates, Path destination) {
+        return new FileDownloadTask(candidates, destination) {
+            /// Suppresses delivery of progress to the JavaFX application thread.
+            @Override
+            protected void updateProgressImmediately(double progress) {
+            }
+        };
+    }
+
+    /// Starts a server returning a cacheable one-byte file and counting each request.
+    private static HttpServer startFileServer(AtomicInteger requests) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                exchange.getResponseHeaders().set("ETag", "\"revision\"");
+                exchange.sendResponseHeaders(200, 1);
+                exchange.getResponseBody().write('x');
+            }
+        });
+        server.start();
+        return server;
+    }
+
+    /// A cache write failure after publication must not trigger another download.
+    @Test
+    void remoteCacheFailureKeepsPublishedFile(@TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        // Block creation of the cache directory without affecting the destination.
+        Files.createFile(repository.getCacheDirectory());
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startFileServer(requests);
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var candidate = new DownloadCandidate(url, null, 1, null, null);
+            runWithCache(fileDownload(DownloadCandidates.of(candidate), destination), repository);
+            assertEquals("x", Files.readString(destination));
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Cancellation during completion aborts retries and fallback for both HTTP and file URLs.
+    @Test
+    void cancellationDuringFinishStopsRetries(@TempDir Path directory) throws IOException {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        Path source = Files.writeString(directory.resolve("source"), "x");
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startFileServer(requests);
+        try {
+            WebURL http = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            WebURL local = WebURL.parse(source.toUri().toString());
+            for (WebURL url : List.of(local, http)) {
+                var candidate = new DownloadCandidate(url, null, 1, null, null);
+                var task = fileDownload(DownloadCandidates.of(candidate, DownloadCandidate.of(local)), destination);
+                List<Path> temporaryFiles = new ArrayList<>();
+                task.addIntegrityCheckHandler((temporary, target) -> {
+                    temporaryFiles.add(temporary);
+                    throw new CancellationException();
+                });
+
+                assertThrows(CancellationException.class, () -> runWithCache(task, repository));
+                assertEquals(1, temporaryFiles.size());
+                assertFalse(Files.exists(temporaryFiles.get(0)));
+                assertEquals("previous", Files.readString(destination));
+            }
+            assertEquals(1, requests.get());
         } finally {
             server.stop(0);
         }
@@ -237,12 +310,7 @@ class FetchTaskResultTest {
         Path source = Files.writeString(directory.resolve("source"), "invalid");
         Path destination = Files.writeString(directory.resolve("destination"), "previous");
         DownloadCandidate candidate = new DownloadCandidate(WebURL.parse(source.toUri().toString()), null, 0, null, null);
-        var task = new FileDownloadTask(DownloadCandidates.of(candidate), destination) {
-            /// Keeps this file-only test independent of the JavaFX toolkit.
-            @Override
-            protected void updateProgressImmediately(double progress) {
-            }
-        };
+        var task = fileDownload(DownloadCandidates.of(candidate), destination);
         List<Path> temporaryFiles = new ArrayList<>();
         task.addIntegrityCheckHandler((temporary, target) -> {
             temporaryFiles.add(temporary);
@@ -259,9 +327,10 @@ class FetchTaskResultTest {
         assertFalse(Files.exists(temporaryFiles.get(0)));
     }
 
-    /// Cancelling during a transfer preserves the destination and skips the remaining attempts.
-    @Test
-    void cancellationDuringTransferStopsRetries(@TempDir Path directory) throws IOException {
+    /// Direct execution propagates interruption, while the executor reports cancellation.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancellationDuringTransferStopsRetries(boolean direct, @TempDir Path directory) throws IOException {
         Path source = Files.writeString(directory.resolve("source"), "new contents");
         Path destination = Files.writeString(directory.resolve("destination"), "previous");
         var candidate = new DownloadCandidate(WebURL.parse(source.toUri().toString()), null, 2, null, null);
@@ -284,8 +353,13 @@ class FetchTaskResultTest {
             }
         };
 
-        assertFalse(download.execution.test());
-        assertInstanceOf(CancellationException.class, download.execution.getException());
+        if (direct) {
+            download.setCancelled(download.execution::isCancelled);
+            assertThrows(InterruptedException.class, download::run);
+        } else {
+            assertFalse(download.execution.test());
+            assertInstanceOf(CancellationException.class, download.execution.getException());
+        }
         assertEquals(1, attempts.get());
         assertEquals("previous", Files.readString(destination));
     }

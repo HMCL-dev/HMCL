@@ -18,6 +18,7 @@ import java.net.URLConnection;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -98,6 +99,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// @throws DownloadException if all candidates fail
     /// @throws InterruptedException if interrupted while waiting for a permit or retry,
     ///         or if cancellation is detected during the download
+    /// @throws CancellationException if a download hook or response sink signals cancellation,
+    ///         in which case no further attempts are made
     @Override
     public void execute() throws Exception {
         setResult(fetch());
@@ -498,7 +501,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         if (connection != null && !responseBodyConsumed)
                             closeHttpConnection(connection);
                     }
-                } catch (InterruptedException e) {
+                } catch (InterruptedException | CancellationException e) {
                     throw e;
                 } catch (FileNotFoundException ex) {
                     LOG.warning("Failed to download " + url + ", not found" + (redirects == null ? "" : ", redirects: " + redirects), ex);
@@ -559,7 +562,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             ContentEncoding.fromConnection(conn));
                     return context.finish();
                 }
-            } catch (InterruptedException e) {
+            } catch (InterruptedException | CancellationException e) {
                 throw e;
             } catch (FileNotFoundException ex) {
                 LOG.warning("Failed to download " + url + ", not found", ex);

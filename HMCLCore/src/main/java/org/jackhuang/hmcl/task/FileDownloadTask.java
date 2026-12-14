@@ -26,7 +26,9 @@ import java.util.*;
 import static java.util.Objects.requireNonNull;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// A task that can download a file online.
+/// Downloads a file to the destination after applying the configured integrity checks.
+/// Once the file has been installed, I/O failures while caching it are logged
+/// and do not cause the download to be retried or reported as failed.
 ///
 /// @author huangyuhui
 public class FileDownloadTask extends FetchTask<@Nullable Void> {
@@ -238,7 +240,11 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                 }
 
                 if (checkETag) {
-                    repository.cacheRemoteFile(requireNonNull(response), file);
+                    try {
+                        repository.cacheRemoteFile(requireNonNull(response), file);
+                    } catch (IOException e) {
+                        LOG.warning("Failed to cache remote file", e);
+                    }
                 }
                 return null;
             }
