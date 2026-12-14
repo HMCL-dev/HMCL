@@ -42,7 +42,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                         return true;
                     if (success || !(failure instanceof Exception e)) {
                         // A listener failure after success does not change the task result.
-                        Lang.handleUncaughtException(failure);
+                        reportUncaughtFailure(failure);
                     } else if (e instanceof CancellationException) {
                         if (e.getSuppressed().length > 0)
                             LOG.warning("Additional failures occurred during task cancellation", e);
@@ -154,16 +154,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                 .thenApplyAsync(result -> {
                     checkCancellation();
 
-                    if (task.getSignificance().shouldLog()) {
-                        LOG.trace("Task finished: " + task.displayName());
-                    }
-
                     task.setResult(result);
-                    task.fireDoneEvent(this, false);
-                    taskListeners.forEach(it -> it.onFinished(task));
-
-                    task.setState(Task.TaskState.SUCCEEDED);
-
                     return result;
                 });
     }
@@ -243,26 +234,21 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     }
 
                     checkCancellation();
-
-                    if (task.getSignificance().shouldLog()) {
-                        LOG.trace("Task finished: " + task.displayName());
-                    }
-
-                    task.fireDoneEvent(this, false);
-                    taskListeners.forEach(it -> it.onFinished(task));
-
-                    task.setState(Task.TaskState.SUCCEEDED);
-
                     return task.getResult();
                 });
     }
 
-    /// Propagates interruption as cancellation to listeners, continuations and the executor.
+    /// Delivers one completion notification per task, treating interruption as cancellation.
     private <T> CompletableFuture<T> executeTask(@Nullable Task<?> parentTask, Task<T> task) {
         CompletableFuture<T> future = task instanceof CompletableFutureTask<T> futureTask
                 ? executeCompletableFutureTask(parentTask, futureTask)
                 : executeNormalTask(parentTask, task);
-        return future.exceptionally(throwable -> {
+        return future.handle((result, throwable) -> {
+            if (throwable == null) {
+                handleSuccess(task);
+                return result;
+            }
+
             Throwable failure = resolveException(throwable);
             if (failure instanceof InterruptedException interrupted) {
                 CancellationException cancellation = new CancellationException(interrupted.getMessage());
@@ -277,6 +263,34 @@ public final class AsyncTaskExecutor extends TaskExecutor {
     /// Retains the original cause when storing a failure in the exception-based task API.
     private static Exception asException(Throwable failure) {
         return failure instanceof Exception e ? e : new Exception(failure);
+    }
+
+    /// Reports listener failures separately from the completed task's result.
+    private void handleSuccess(Task<?> task) {
+        if (task.getSignificance().shouldLog())
+            LOG.trace("Task finished: " + task.displayName());
+
+        @Nullable Throwable failure;
+        try {
+            failure = notifyListener(null, () -> task.fireDoneEvent(this, false));
+            for (TaskListener listener : taskListeners)
+                failure = notifyListener(failure, () -> listener.onFinished(task));
+        } finally {
+            task.setState(Task.TaskState.SUCCEEDED);
+        }
+        if (failure != null)
+            reportUncaughtFailure(failure);
+    }
+
+    /// Keeps failures in the uncaught exception handler from changing a completed task's outcome.
+    private static void reportUncaughtFailure(Throwable failure) {
+        try {
+            Lang.handleUncaughtException(failure);
+        } catch (Throwable handlerFailure) {
+            if (handlerFailure != failure)
+                failure.addSuppressed(handlerFailure);
+            LOG.warning("Uncaught exception handler failed", failure);
+        }
     }
 
     /// Records a failed task and notifies listeners before its parent resumes.

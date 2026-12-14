@@ -156,6 +156,71 @@ public class TaskTest {
         assertSame(error, uncaught.get());
     }
 
+    /// Successful tasks deliver a single completion event even if a listener throws.
+    @Test
+    public void testThrowingSuccessListeners() {
+        for (boolean failOnDone : List.of(false, true)) {
+            assertSuccessfulCompletion(Task.supplyAsync(() -> 42), failOnDone);
+            assertSuccessfulCompletion(Task.completed(42), failOnDone);
+        }
+    }
+
+    /// Checks that notification failures cannot trigger cleanup or block subsequent listeners.
+    private void assertSuccessfulCompletion(Task<Integer> task, boolean failOnDone) {
+        AssertionError error = new AssertionError(failOnDone ? "onDone" : "onFinished");
+        AtomicInteger completions = new AtomicInteger();
+        AtomicInteger cleanups = new AtomicInteger();
+        AtomicInteger finished = new AtomicInteger();
+        AtomicInteger failed = new AtomicInteger();
+        task.onDone().register(event -> {
+            completions.incrementAndGet();
+            if (event.isFailed())
+                cleanups.incrementAndGet();
+            if (failOnDone)
+                throw error;
+        });
+        TaskExecutor executor = task.executor(new TaskListener() {
+            /// Simulates a broken progress listener.
+            @Override
+            public void onFinished(Task<?> completed) {
+                if (!failOnDone)
+                    throw error;
+            }
+        });
+        executor.addTaskListener(new TaskListener() {
+            /// Counts success notifications after the throwing listener.
+            @Override
+            public void onFinished(Task<?> completed) {
+                finished.incrementAndGet();
+            }
+
+            /// Detects an erroneous transition to failure.
+            @Override
+            public void onFailed(Task<?> failedTask, Throwable failure) {
+                failed.incrementAndGet();
+            }
+        });
+        AtomicReference<@Nullable Throwable> uncaught = new AtomicReference<>();
+        Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        boolean success;
+        try {
+            Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
+            success = executor.test();
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+        assertEquals(1, completions.get());
+        assertEquals(0, cleanups.get());
+        assertEquals(1, finished.get());
+        assertEquals(0, failed.get());
+        assertTrue(success);
+        assertEquals(Task.TaskState.SUCCEEDED, task.getState());
+        assertEquals(42, task.getResult());
+        assertNull(task.getException());
+        assertNull(executor.getException());
+        assertSame(error, uncaught.get());
+    }
+
     /// Failure notifications cannot replace the task error or prevent later listeners from running.
     @Test
     public void testThrowingFailureListeners() {
