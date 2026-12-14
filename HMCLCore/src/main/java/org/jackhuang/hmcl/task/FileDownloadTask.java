@@ -29,7 +29,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// A task that can download a file online.
 ///
 /// @author huangyuhui
-public class FileDownloadTask extends FetchTask<Void> {
+public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
     public record IntegrityCheck(String algorithm, String checksum) {
         public IntegrityCheck(String algorithm, String checksum) {
@@ -52,7 +52,8 @@ public class FileDownloadTask extends FetchTask<Void> {
     /// Optional expected checksum for downloaded and cached content.
     private final @Nullable IntegrityCheck integrityCheck;
     private boolean caching;
-    private Path candidate;
+    /// Optional local file to check when the cache lacks a matching entry.
+    private @Nullable Path candidate;
     private final ArrayList<IntegrityCheckHandler> integrityCheckHandlers = new ArrayList<>();
 
     /// Creates a download task for an absolute URL string.
@@ -122,24 +123,18 @@ public class FileDownloadTask extends FetchTask<Void> {
         integrityCheckHandlers.add(Objects.requireNonNull(handler));
     }
 
+    /// Looks for a verified local copy when checksum-based caching is enabled.
     @Override
-    protected EnumCheckETag shouldCheckETag() {
-        // Check cache
-        if (integrityCheck != null && caching) {
-            Optional<Path> cache = repository.checkExistentFile(candidate, integrityCheck.algorithm(), integrityCheck.checksum());
-            if (cache.isPresent()) {
-                try {
-                    FileUtils.copyFile(cache.get(), file);
-                    LOG.trace("Successfully verified file " + file + " from " + candidates.getPrimaryCandidate().url());
-                    return EnumCheckETag.CACHED;
-                } catch (IOException e) {
-                    LOG.warning("Failed to copy cache files", e);
-                }
-            }
-            return EnumCheckETag.NOT_CHECK_E_TAG;
-        } else {
-            return EnumCheckETag.CHECK_E_TAG;
-        }
+    protected @Nullable Path findCachedFile() {
+        if (integrityCheck == null || !caching)
+            return null;
+        return repository.checkExistentFile(candidate, integrityCheck.algorithm(), integrityCheck.checksum()).orElse(null);
+    }
+
+    /// {@inheritDoc}
+    @Override
+    protected boolean shouldCheckETag() {
+        return integrityCheck == null || !caching;
     }
 
     @Override
@@ -147,17 +142,19 @@ public class FileDownloadTask extends FetchTask<Void> {
         LOG.trace("Downloading " + url + " to " + file);
     }
 
+    /// {@inheritDoc}
     @Override
-    protected void useCachedResult(Path cache) throws IOException {
+    protected @Nullable Void useCachedResult(Path cache) throws IOException {
         FileUtils.copyFile(cache, file);
+        LOG.trace("Copied cached file " + cache + " to " + file);
+        return null;
     }
 
+    /// {@inheritDoc}
     @Override
-    protected Context getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-        Path temp = Files.createTempFile(null, null);
-
-        String algorithm;
-        String checksum;
+    protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
+        @Nullable String algorithm;
+        @Nullable String checksum;
         if (integrityCheck != null) {
             algorithm = integrityCheck.algorithm();
             checksum = integrityCheck.checksum();
@@ -169,23 +166,18 @@ public class FileDownloadTask extends FetchTask<Void> {
             checksum = null;
         }
 
-        MessageDigest digest = algorithm != null ? DigestUtils.getDigest(algorithm) : null;
+        @Nullable MessageDigest digest = algorithm != null ? DigestUtils.getDigest(algorithm) : null;
 
+        Path temp = Files.createTempFile(null, null);
         FileChannel fileOutput = FileChannel.open(temp,
                 StandardOpenOption.WRITE,
                 StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.CREATE);
-        return new Context() {
-            @Override
-            public void reset() throws IOException {
-                if (digest != null) {
-                    digest.reset();
-                }
+        return new Context<>() {
+            /// Whether the temporary file has been moved to the destination.
+            private boolean moved;
 
-                fileOutput.truncate(0L);
-                fileOutput.position(0L);
-            }
-
+            /// {@inheritDoc}
             @Override
             public void write(byte[] buffer, int offset, int len) throws IOException {
                 if (digest != null) {
@@ -199,54 +191,53 @@ public class FileDownloadTask extends FetchTask<Void> {
                 }
             }
 
+            /// {@inheritDoc}
+            @Override
+            public @Nullable Void finish() throws IOException {
+                fileOutput.close();
+
+                for (IntegrityCheckHandler handler : integrityCheckHandlers) {
+                    handler.checkIntegrity(temp, file);
+                }
+
+                if (checksum != null && !checksum.isEmpty()) {
+                    String actualChecksum = HexFormat.of().formatHex(digest.digest());
+                    if (!checksum.equalsIgnoreCase(actualChecksum)) {
+                        throw new ChecksumMismatchException(algorithm, checksum, actualChecksum);
+                    }
+                }
+
+                Files.createDirectories(file.toAbsolutePath().getParent());
+
+                try {
+                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+                    moved = true;
+                } catch (Exception e) {
+                    throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
+                }
+
+                if (caching && algorithm != null) {
+                    try {
+                        repository.cacheFile(file, algorithm, checksum);
+                    } catch (IOException e) {
+                        LOG.warning("Failed to cache file", e);
+                    }
+                }
+
+                if (checkETag) {
+                    repository.cacheRemoteFile(requireNonNull(response), file);
+                }
+                return null;
+            }
+
+            /// {@inheritDoc}
             @Override
             public void close() throws IOException {
                 try {
                     fileOutput.close();
                 } catch (IOException e) {
                     LOG.warning("Failed to close file: " + temp, e);
-                    deleteTempFile();
                     throw e;
-                }
-
-                if (!isSuccess()) {
-                    deleteTempFile();
-                    return;
-                }
-
-                boolean moved = false;
-                try {
-                    for (IntegrityCheckHandler handler : integrityCheckHandlers) {
-                        handler.checkIntegrity(temp, file);
-                    }
-
-                    if (checksum != null && !checksum.isEmpty()) {
-                        String actualChecksum = HexFormat.of().formatHex(digest.digest());
-                        if (!checksum.equalsIgnoreCase(actualChecksum)) {
-                            throw new ChecksumMismatchException(algorithm, checksum, actualChecksum);
-                        }
-                    }
-
-                    Files.createDirectories(file.toAbsolutePath().getParent());
-
-                    try {
-                        Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-                        moved = true;
-                    } catch (Exception e) {
-                        throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
-                    }
-
-                    if (caching && algorithm != null) {
-                        try {
-                            repository.cacheFile(file, algorithm, checksum);
-                        } catch (IOException e) {
-                            LOG.warning("Failed to cache file", e);
-                        }
-                    }
-
-                    if (checkETag) {
-                        repository.cacheRemoteFile(response, file);
-                    }
                 } finally {
                     if (!moved) {
                         deleteTempFile();
@@ -254,6 +245,7 @@ public class FileDownloadTask extends FetchTask<Void> {
                 }
             }
 
+            /// Removes an unpublished file, logging any cleanup failure.
             private void deleteTempFile() {
                 try {
                     Files.deleteIfExists(temp);
