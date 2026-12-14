@@ -352,11 +352,11 @@ public class DownloadSettingsPage extends StackPane {
             spinner.setRadius(8);
             cleanButton.setGraphic(spinner);
             Task.runAsync("Clear Cache Directory", Schedulers.io(), () -> FileUtils.cleanDirectoryQuietly(Path.of(commonDirectory, "cache")))
-                    .whenComplete(Schedulers.javafx(), ignored -> {
+                    .whenCompleteAsync(Schedulers.javafx(), (ignored, failure) -> {
                         cleanButton.setGraphic(null);
                         cleanButton.setText(txt);
                         cleaningCache = false;
-                    }).setSignificance(Task.TaskSignificance.MINOR)
+                    }).setSignificance(Task.Significance.MINOR)
                     .start();
         }
     }

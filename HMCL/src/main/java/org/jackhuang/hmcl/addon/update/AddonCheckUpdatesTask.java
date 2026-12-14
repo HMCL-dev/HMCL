@@ -38,13 +38,13 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
                     versions -> checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.CURSEFORGE, versions))
                     : Task.supplyAsync(Schedulers.io(),
                     () -> checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.CURSEFORGE, Map.of())))
-                    .setName(addon.getFileName()).setSignificance(TaskSignificance.MAJOR);
+                    .setName(addon.getFileName()).setSignificance(Task.Significance.MAJOR);
             var modrinth = Task.supplyAsync(Schedulers.io(),
                             () -> checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.MODRINTH, Map.of()))
-                    .setSignificance(TaskSignificance.MINOR);
+                    .setSignificance(Task.Significance.MINOR);
             return Task.combine(curseForge, modrinth)
                     .thenApplyAsync(results -> mergeCandidates(results.key(), results.value()))
-                    .setSignificance(TaskSignificance.MINOR).withCounter("update.checking");
+                    .setSignificance(Task.Significance.MINOR).withCounter("update.checking");
         }).toList();
 
         setStage("update.checking");
@@ -76,7 +76,7 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
             public CompletableFuture<Map<Path, Optional<RemoteAddon.Version>>> getFuture(TaskCompletableFuture executor) {
                 return fingerprintBatches.get(file).getFuture(executor);
             }
-        }.setSignificance(TaskSignificance.MINOR);
+        }.setSignificance(Task.Significance.MINOR);
     }
 
     private final class FingerprintBatch {
@@ -91,7 +91,7 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
             if (future == null) {
                 future = executor.one(Task.supplyAsync(Schedulers.io(),
                                 () -> CurseForgeRemoteAddonRepository.getRemoteVersionsByLocalFiles(files, AddonCheckUpdatesTask.this::isCancelled))
-                        .setSignificance(TaskSignificance.MINOR));
+                        .setSignificance(Task.Significance.MINOR));
             }
             return future;
         }

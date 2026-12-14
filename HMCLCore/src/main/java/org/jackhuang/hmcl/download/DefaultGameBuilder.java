@@ -163,7 +163,7 @@ public class DefaultGameBuilder extends GameBuilder {
                                     return instance;
                                 });
                     })
-                    .whenComplete(exception -> {
+                    .whenCompleteAsync((ignored, exception) -> {
                         if (draft.isOpen()) {
                             draft.abort();
                         }

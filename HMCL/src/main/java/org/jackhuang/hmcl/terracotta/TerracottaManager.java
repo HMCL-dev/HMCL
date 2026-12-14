@@ -166,8 +166,8 @@ public final class TerracottaManager {
                             launch(launching, true);
                         }
                     });
-                }).whenComplete(exception -> {
-                    if (exception instanceof CancellationException) {
+                }).whenCompleteAsync((ignored, exception) -> {
+                    if (exception == null || exception instanceof CancellationException) {
                         // no-op
                     } else if (exception instanceof DownloadException) {
                         compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.NETWORK));
@@ -203,8 +203,9 @@ public final class TerracottaManager {
                         launch(launching, true);
                     }
                 })
-                .whenComplete(exception -> {
-                    compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
+                .whenCompleteAsync((ignored, exception) -> {
+                    if (exception != null)
+                        compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
                 }).start();
 
         return state != preparing && compareAndSet(state, preparing) ? preparing : null;
@@ -258,7 +259,7 @@ public final class TerracottaManager {
                     }
                 }
             }
-        }).whenComplete(Schedulers.javafx(), (port, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (port, exception) -> {
             TerracottaState next;
             if (exception == null) {
                 next = new TerracottaState.Unknown(port);
@@ -275,7 +276,7 @@ public final class TerracottaManager {
     public static Task<String> exportLogs() {
         if (STATE_V.get() instanceof TerracottaState.PortSpecific portSpecific) {
             return new GetTask(WebURL.parse(String.format("http://127.0.0.1:%d/log?fetch=true", portSpecific.port)))
-                    .setSignificance(Task.TaskSignificance.MINOR);
+                    .setSignificance(Task.Significance.MINOR);
         }
         return Task.completed(null);
     }
@@ -284,7 +285,7 @@ public final class TerracottaManager {
         TerracottaState state = STATE_V.get();
         if (state instanceof TerracottaState.PortSpecific portSpecific) {
             new GetTask(WebURL.parse(String.format("http://127.0.0.1:%d/state/ide", portSpecific.port)))
-                    .setSignificance(Task.TaskSignificance.MINOR)
+                    .setSignificance(Task.Significance.MINOR)
                     .start();
             return new TerracottaState.Waiting(-1, -1, null);
         }
@@ -308,7 +309,7 @@ public final class TerracottaManager {
                         }
                         return new GetTask(NetworkUtils.withQuery(
                                 "http://127.0.0.1:%d/state/scanning".formatted(portSpecific.port), query
-                        )).setSignificance(Task.TaskSignificance.MINOR);
+                        )).setSignificance(Task.Significance.MINOR);
                     }).start();
 
             return new TerracottaState.HostScanning(-1, -1, null);
@@ -328,9 +329,9 @@ public final class TerracottaManager {
                             query.add(pair("public_nodes", node.toString()));
                         }
                         return new GetTask(NetworkUtils.withQuery("http://127.0.0.1:%d/state/guesting".formatted(portSpecific.port), query))
-                                .setSignificance(Task.TaskSignificance.MINOR)
+                                .setSignificance(Task.Significance.MINOR)
                                 .thenSupplyAsync(() -> new TerracottaState.GuestConnecting(-1, -1, null))
-                                .setSignificance(Task.TaskSignificance.MINOR);
+                                .setSignificance(Task.Significance.MINOR);
                     });
         } else {
             return null;
