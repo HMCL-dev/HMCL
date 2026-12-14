@@ -5,10 +5,12 @@ package org.jackhuang.hmcl.modpack.modrinth;
 import org.jackhuang.hmcl.addon.mod.ModManager;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -103,8 +105,13 @@ public class ModrinthCompletionTask extends Task<Void> {
                 LOG.warning("Unable to read Modrinth modpack manifest.json", e);
             }
 
-        setStage("hmcl.modpack.download");
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
+    }
+
+    /// Returns the stage shared by this task and its counted items.
+    @Override
+    public TaskStage getStage() {
+        return InstallStage.MODPACK_DOWNLOAD;
     }
 
     @Override
@@ -154,7 +161,7 @@ public class ModrinthCompletionTask extends Task<Void> {
                     filePath);
             task.setCacheRepository(dependency.getCacheRepository());
             task.setCaching(true);
-            dependencies.add(task.withCounter("hmcl.modpack.download"));
+            dependencies.add(task.withCounter());
         }
 
         if (!dependencies.isEmpty()) {

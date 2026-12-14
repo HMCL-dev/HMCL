@@ -918,30 +918,30 @@ public final class FXUtils {
 
     public static Task<Image> getRemoteImageTask(String url, int requestedWidth, int requestedHeight, boolean preserveRatio, boolean smooth) {
         return new CacheFileTask(url)
-                .setSignificance(Task.TaskSignificance.MINOR)
+                .setSignificance(Task.Significance.MINOR)
                 .thenApplyAsync(file -> ImageLoaders.DEFAULT.load(file, requestedWidth, requestedHeight, preserveRatio, smooth))
-                .setSignificance(Task.TaskSignificance.MINOR);
+                .setSignificance(Task.Significance.MINOR);
     }
 
     /// Creates a task that caches an image from HTTP(S) candidates and loads it with the requested sizing options.
     public static Task<Image> getRemoteImageTask(DownloadCandidates candidates, int requestedWidth, int requestedHeight, boolean preserveRatio, boolean smooth) {
         return new CacheFileTask(candidates)
-                .setSignificance(Task.TaskSignificance.MINOR)
+                .setSignificance(Task.Significance.MINOR)
                 .thenApplyAsync(file -> ImageLoaders.DEFAULT.load(file, requestedWidth, requestedHeight, preserveRatio, smooth))
-                .setSignificance(Task.TaskSignificance.MINOR);
+                .setSignificance(Task.Significance.MINOR);
     }
 
     public static ObservableValue<Image> newRemoteImage(String url, int requestedWidth, int requestedHeight, boolean preserveRatio, boolean smooth) {
         var image = new SimpleObjectProperty<Image>();
         getRemoteImageTask(url, requestedWidth, requestedHeight, preserveRatio, smooth)
-                .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                     if (exception == null) {
                         image.set(result);
                     } else {
                         LOG.warning("An exception encountered while loading remote image: " + url, exception);
                     }
                 })
-                .setSignificance(Task.TaskSignificance.MINOR)
+                .setSignificance(Task.Significance.MINOR)
                 .start();
         return image;
     }

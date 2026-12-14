@@ -81,7 +81,7 @@ public class DownloadPage extends Control implements DecoratorPage {
         Task.supplyAsync(() -> {
             Stream<RemoteAddon.Version> versions = addon.data().loadVersions(repository, page.getDownloadProvider());
             return sortVersions(versions);
-        }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (exception == null) {
                 this.versions = result;
 
@@ -496,6 +496,9 @@ public class DownloadPage extends Control implements DecoratorPage {
     private static final class AddonVersion extends JFXDialogLayout {
         /// Creates version details with dependency downloads and a non-navigating summary.
         public AddonVersion(RemoteAddon mod, RemoteAddon.Version version, DownloadPage selfPage) {
+            prefWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
+            prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.7));
+
             RemoteAddon.Type type = selfPage.type;
 
             String title = switch (type) {
@@ -597,7 +600,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                     }
 
                     queue.add(Task.supplyAsync(Schedulers.io(), () -> dependency.load(selfPage.page.getDownloadProvider()))
-                            .setSignificance(Task.TaskSignificance.MINOR)
+                            .setSignificance(Task.Significance.MINOR)
                             .thenAcceptAsync(Schedulers.javafx(), dep -> {
                                 if (dep == RemoteAddon.BROKEN) {
                                     hasBroken.set(true);
@@ -608,7 +611,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                                 dependencyAddonItem.getProperties().put("DependencyAddonItem.width", listener);
                                 dependencies.get(dependency.getType()).value().add(dependencyAddonItem);
                             })
-                            .setSignificance(Task.TaskSignificance.MINOR));
+                            .setSignificance(Task.Significance.MINOR));
                 }
 
                 return Task.allOf(queue).thenSupplyAsync(() -> {
@@ -630,7 +633,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                         );
                     }
                 });
-            }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+            }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                 if (exception == null) {
                     dependenciesList.getContent().setAll(result.toList());
                     spinnerPane.setFailedReason(null);
@@ -644,7 +647,7 @@ public class DownloadPage extends Control implements DecoratorPage {
 
         private void loadVersionPageUrl(RemoteAddon.Version version, RemoteAddonRepository repo, JFXHyperlink button) {
             Task.supplyAsync(() -> repo.getVersionPageUrl(version))
-                    .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                    .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                         if (exception == null && StringUtils.isNotBlank(result)) {
                             button.setExternalLink(result);
                             button.setDisable(false);
@@ -699,7 +702,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                 if ("238222".equals(version.projectId())) // https://github.com/HMCL-dev/HMCL/pull/4828#issuecomment-3791068569 FUCK YOU JEI, FUCK YOU CURSEFORGE
                     return raw;
                 return StringUtils.convertToHtml(raw);
-            }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+            }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                 if (exception == null) {
                     String changelog = StringUtils.isNotBlank(result) ? result : i18n("addon.changelog.empty");
                     scrollPane.setContent(FXUtils.renderAddonChangelog(changelog, repo.getBaseUrl()));

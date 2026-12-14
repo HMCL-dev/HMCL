@@ -96,7 +96,7 @@ public final class Instances {
         pane.setTitle(i18n("modpack.download.title", file.file().filename()));
         TaskExecutor executor = new FileDownloadTask(downloadURLs, modpack)
                 .setName(file.name())
-                .whenComplete(Schedulers.javafx(), (@Nullable Exception e) -> {
+                .whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
                     if (e == null) {
                         ModpackInstallWizardProvider installWizardProvider;
                         if (instanceId != null)
@@ -132,7 +132,7 @@ public final class Instances {
         deleteButton.getStyleClass().add("dialog-error");
         deleteButton.setOnAction(e -> {
             Task.supplyAsync(Schedulers.io(), () -> repository.removeInstanceFromDisk(instanceId))
-                    .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                    .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                         if (exception != null || !Boolean.TRUE.equals(result)) {
                             Controllers.dialog(i18n("instance.manage.remove.failed"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
                         }
@@ -217,9 +217,7 @@ public final class Instances {
                                                     GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY,
                                                     true),
                                             new GameLibrariesTask(dependencyManager, newManifest, true))
-                                            .withRunAsync(() -> {
-                                                // ignore failure
-                                            })))
+                                            .handle((ignored, failure) -> null)))
                             .thenAcceptAsync(ignored -> {
                                 GameRepositoryDraft draft = activeDraft.get();
                                 if (draft == null) {
@@ -229,13 +227,13 @@ public final class Instances {
                                 draft.putPrimaryJar(instanceId, gameDownloadTask.getResult());
                                 draft.commit();
                             })
-                            .whenComplete(exception -> {
+                            .whenCompleteAsync((ignored, exception) -> {
                                 GameRepositoryDraft draft = activeDraft.getAndSet(null);
                                 if (draft != null && draft.isOpen()) {
                                     draft.abort();
                                 }
                             })
-                            .whenComplete(Schedulers.javafx(), (exception) -> {
+                            .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                                 if (exception == null) {
                                     repository.setSelectedInstance(repository.getInstance(instanceId));
                                 } else {
@@ -255,8 +253,8 @@ public final class Instances {
                     GameInstanceID newInstanceId = new GameInstanceID(newInstanceName);
                     boolean copySaves = ((PromptDialogPane.Builder.BooleanQuestion) res.get(2)).getValue();
                     Task.runAsync(() -> repository.duplicateInstance(instanceId, newInstanceId, copySaves))
-                            .thenComposeAsync(repository.refreshAsync())
-                            .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                            .thenCompose(repository.refreshAsync())
+                            .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                                 if (exception == null) {
                                     handler.resolve();
                                 } else {
