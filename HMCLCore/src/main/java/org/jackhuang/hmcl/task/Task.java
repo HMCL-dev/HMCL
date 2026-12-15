@@ -2,10 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
-import javafx.application.Platform;
-import javafx.beans.property.DoubleProperty;
-import javafx.beans.property.ReadOnlyDoubleProperty;
-import javafx.beans.property.SimpleDoubleProperty;
 import org.jackhuang.hmcl.event.EventManager;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.Pair;
@@ -22,8 +18,6 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.VarHandle;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -91,24 +85,27 @@ public abstract class Task<T> {
         inheritedStage = declared != null || parent == null ? declared : parent.getInheritedStage();
     }
 
-    // properties
-    Map<String, Object> properties;
-
-    public Map<String, Object> getProperties() {
-        if (properties == null) properties = new HashMap<>();
-        return properties;
+    /// Adds items to the total of the nearest declared stage. Zero and unstaged reports have no effect.
+    ///
+    /// @throws IllegalArgumentException if `count` is negative
+    protected final void addStageItems(int count) {
+        if (count < 0)
+            throw new IllegalArgumentException("Negative stage item count: " + count);
+        if (count > 0)
+            reportStageProgress(0, count);
     }
 
-    private Runnable notifyPropertiesChanged;
-
-    void setNotifyPropertiesChanged(Runnable runnable) {
-        this.notifyPropertiesChanged = runnable;
+    /// Credits one completed item to the nearest declared stage. Has no effect outside a stage.
+    protected final void completeStageItem() {
+        reportStageProgress(1, 0);
     }
 
-    protected void notifyPropertiesChanged() {
-        if (notifyPropertiesChanged != null) {
-            notifyPropertiesChanged.run();
-        }
+    /// Sends both increments to the executor on the reporting thread.
+    private void reportStageProgress(int completedDelta, int totalDelta) {
+        @Nullable TaskListener listener = progressListener;
+        @Nullable TaskStage stage = getInheritedStage();
+        if (listener != null && stage != null)
+            listener.onStageProgress(stage, completedDelta, totalDelta);
     }
 
     // state
@@ -334,55 +331,34 @@ public abstract class Task<T> {
             onDone.fireEvent(new TaskEvent(source, this, failed));
     }
 
-    private final DoubleProperty progress = new SimpleDoubleProperty(this, "progress", -1);
+    /// Receives progress reports while this task is attached to an executor.
+    private volatile @Nullable TaskListener progressListener;
 
-    public ReadOnlyDoubleProperty progressProperty() {
-        return progress;
+    /// Connects the executor's progress callbacks, or disconnects them on completion.
+    final void setProgressListener(@Nullable TaskListener listener) {
+        progressListener = listener;
     }
 
-    private long lastUpdateProgressTime = 0L;
-
-    protected void updateProgress(long count, long total) {
-        if (count < 0 || total < 0)
-            throw new IllegalArgumentException("Invalid count or total: count=" + count + ", total=" + total);
-
-        updateProgress(count < total ? (double) count / total : 1.0);
+    /// Returns a reporter that workers may use while executing this task.
+    protected final TaskProgress progress() {
+        return this::updateProgress;
     }
 
-    protected void updateProgress(double progress) {
-        if (progress < 0 || progress > 1.0 || Double.isNaN(progress))
-            throw new IllegalArgumentException("Invalid progress: " + progress);
-
-        long now = System.currentTimeMillis();
-        if (progress == 1.0 || now - lastUpdateProgressTime >= 1000L) {
-            updateProgressImmediately(progress);
-            lastUpdateProgressTime = now;
-        }
+    /// Reports completed units as in [TaskProgress#update(long, long)].
+    protected final void updateProgress(long count, long total) {
+        progress().update(count, total);
     }
 
-    //region Helpers for updateProgressImmediately
+    /// Reports the fraction synchronously on the calling thread, including repeated values and retries.
+    ///
+    /// @throws IllegalArgumentException if the fraction is outside [0, 1] or is NaN
+    protected final void updateProgress(double fraction) {
+        if (!(fraction >= 0 && fraction <= 1))
+            throw new IllegalArgumentException("Invalid progress: " + fraction);
 
-    @SuppressWarnings("FieldMayBeFinal")
-    private volatile double pendingProgress = -1.0;
-
-    /// @see Task#pendingProgress
-    private static final VarHandle PENDING_PROGRESS_HANDLE;
-
-    static {
-        try {
-            PENDING_PROGRESS_HANDLE = MethodHandles.lookup()
-                    .findVarHandle(Task.class, "pendingProgress", double.class);
-        } catch (NoSuchFieldException | IllegalAccessException e) {
-            throw new ExceptionInInitializerError(e);
-        }
-    }
-    //endregion updateProgressImmediately
-
-    protected void updateProgressImmediately(double progress) {
-        // assert progress >= 0 && progress <= 1.0;
-        if ((double) PENDING_PROGRESS_HANDLE.getAndSet(this, progress) == -1.0) {
-            Platform.runLater(() -> this.progress.set((double) PENDING_PROGRESS_HANDLE.getAndSet(this, -1.0)));
-        }
+        @Nullable TaskListener listener = progressListener;
+        if (listener != null)
+            listener.onTaskProgress(this, fraction);
     }
 
     /// Runs this task and its subtasks synchronously on the caller, ignoring their configured executors.
@@ -391,19 +367,13 @@ public abstract class Task<T> {
             LOG.trace("Executing task: " + displayName());
 
         for (Task<?> task : getDependents())
-            doSubTask(task);
+            task.run();
         execute();
         for (Task<?> task : getDependencies())
-            doSubTask(task);
+            task.run();
         fireDoneEvent(this, false);
 
         return getResult();
-    }
-
-    private void doSubTask(Task<?> task) throws Exception {
-        progress.bind(task.progress);
-        task.run();
-        progress.unbind();
     }
 
     public final TaskExecutor executor() {
@@ -679,6 +649,8 @@ public abstract class Task<T> {
 
     /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
     /// The wrapper returns the original result once `done` is true.
+    ///
+    /// @param k the positive time scale in seconds, with larger values producing slower progress
     public Task<T> withFakeProgress(@Nullable TaskName name, BooleanSupplier done, double k) {
         return new FakeProgressTask(done, k).setExecutor(Schedulers.defaultScheduler()).setName(name).setSignificance(Task.Significance.MAJOR);
     }
@@ -712,7 +684,14 @@ public abstract class Task<T> {
 
     /// Reports one completed item on success. Outside a stage the item has no display row.
     public Task<T> withCounter() {
-        return new CountTask();
+        return new StageTask() {
+            /// Forwards the successful result and credits the wrapper's stage.
+            @Override
+            public void execute() {
+                super.execute();
+                completeStageItem();
+            }
+        }.setSignificance(Significance.MINOR);
     }
 
     /// Creates a task that runs the action on the default scheduler and returns `null`.
@@ -1016,7 +995,7 @@ public abstract class Task<T> {
         }
     }
 
-    /// Forwards a result while declaring a stage or its display hints.
+    /// Forwards a result while declaring a stage, supplying display hints or counting an item.
     private abstract class StageTask extends Task<T> {
         /// Keeps the wrapper out of the individual task list.
         private StageTask() {
@@ -1036,32 +1015,42 @@ public abstract class Task<T> {
         }
     }
 
+    /// Reports estimated progress until the completion condition is met.
     private final class FakeProgressTask extends Task<T> {
+        /// Upper bound on estimates while waiting.
         private static final double MAX_VALUE = 0.98D;
 
+        /// Signals when the wrapped result can be returned.
         private final BooleanSupplier done;
 
-        private final double k;
+        /// Seconds required to reach half of the upper bound.
+        private final double halfTime;
 
+        /// Creates a wrapper with the given completion condition and time scale.
         private FakeProgressTask(BooleanSupplier done, double k) {
             this.done = done;
-            this.k = k;
+            this.halfTime = k / MAX_VALUE;
         }
 
+        /// Runs the original task before waiting for completion.
         @Override
-        public Collection<Task<?>> getDependents() {
+        public @Unmodifiable Collection<Task<?>> getDependents() {
             return Collections.singleton(Task.this);
         }
 
+        /// Reports completion and forwards the original result once the wait ends.
+        ///
+        /// @throws InterruptedException if interrupted while sleeping between estimates
         @Override
         public void execute() throws InterruptedException {
             if (!done.getAsBoolean()) {
                 updateProgress(0.0D);
 
-                final long start = System.currentTimeMillis();
-                final double k2 = k / MAX_VALUE;
+                final long start = System.nanoTime();
                 while (!done.getAsBoolean()) {
-                    updateProgressImmediately(-k / ((System.currentTimeMillis() - start) / 1000D + k2) + MAX_VALUE);
+                    double seconds = (System.nanoTime() - start) / 1_000_000_000D;
+                    // Avoid subtracting nearly equal values when the wait has just begun.
+                    updateProgress(MAX_VALUE * (seconds / (seconds + halfTime)));
 
                     Thread.sleep(1000);
                 }
@@ -1069,38 +1058,6 @@ public abstract class Task<T> {
 
             updateProgress(1.0D);
             setResult(Task.this.getResult());
-        }
-    }
-
-    /// Reports a successful item to the inherited stage through a property update.
-    public final class CountTask extends Task<T> {
-        /// Creates a counter for the wrapped task.
-        private CountTask() {
-            setSignificance(Significance.MINOR);
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public @Unmodifiable Collection<Task<?>> getDependents() {
-            return List.of(Task.this);
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public void execute() {
-            setResult(Task.this.getResult());
-        }
-
-        /// Requests a progress notification after the wrapped task succeeds.
-        @Override
-        public boolean doPostExecute() {
-            return true;
-        }
-
-        /// Notifies listeners that one item has completed.
-        @Override
-        public void postExecute() {
-            notifyPropertiesChanged();
         }
     }
 }

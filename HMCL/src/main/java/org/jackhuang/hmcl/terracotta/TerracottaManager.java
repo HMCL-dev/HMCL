@@ -4,7 +4,6 @@ package org.jackhuang.hmcl.terracotta;
 
 import com.google.gson.JsonObject;
 import javafx.application.Platform;
-import javafx.beans.property.ReadOnlyDoubleWrapper;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import org.glavo.url.WebURL;
@@ -27,6 +26,7 @@ import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.platform.ManagedProcess;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -142,8 +142,11 @@ public final class TerracottaManager {
         return !FileUtils.getName(file).equalsIgnoreCase(TerracottaMetadata.PACKAGE_NAME);
     }
 
+    /// Starts a bundle download if preparation can begin.
+    ///
+    /// @return the new preparation state, or `null` if the download was not started
     @FXThread
-    public static TerracottaState.Preparing download() {
+    public static TerracottaState.@Nullable Preparing download() {
         FXUtils.checkFxUserThread();
 
         TerracottaState state = STATE_V.get();
@@ -152,7 +155,10 @@ public final class TerracottaManager {
             return null;
         }
 
-        TerracottaState.Preparing preparing = new TerracottaState.Preparing(new ReadOnlyDoubleWrapper(-1), true);
+        TerracottaState.Preparing preparing = new TerracottaState.Preparing(true);
+        // Completion callbacks can run before start() returns and must see the new state.
+        if (!compareAndSet(state, preparing))
+            return null;
 
         Task.composeAsync(() -> getProvider().download(preparing))
                 .thenComposeOptionalAsync(pkg -> {
@@ -174,13 +180,17 @@ public final class TerracottaManager {
                     } else {
                         compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
                     }
-                }).start();
+                }).executor(preparing.downloadListener()).start();
 
-        return compareAndSet(state, preparing) ? preparing : null;
+        return preparing;
     }
 
+    /// Starts installation from a local bundle, taking over a pending download if possible.
+    ///
+    /// @return the newly published preparation state, or `null` if an existing state was
+    ///         reused or installation was not started
     @FXThread
-    public static TerracottaState.Preparing install(Path bundle) {
+    public static TerracottaState.@Nullable Preparing install(Path bundle) {
         FXUtils.checkFxUserThread();
         if (isInvalidBundle(bundle)) {
             return null;
@@ -191,7 +201,9 @@ public final class TerracottaManager {
         if (state instanceof TerracottaState.Preparing previousPreparing && previousPreparing.requestInstallFence()) {
             preparing = previousPreparing;
         } else if (state instanceof TerracottaState.Uninitialized || state instanceof TerracottaState.Fatal && ((TerracottaState.Fatal) state).isRecoverable()) {
-            preparing = new TerracottaState.Preparing(new ReadOnlyDoubleWrapper(-1), false);
+            preparing = new TerracottaState.Preparing(false);
+            if (!compareAndSet(state, preparing))
+                return null;
         } else {
             return null;
         }
@@ -208,7 +220,7 @@ public final class TerracottaManager {
                         compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
                 }).start();
 
-        return state != preparing && compareAndSet(state, preparing) ? preparing : null;
+        return state != preparing ? preparing : null;
     }
 
     @FXThread

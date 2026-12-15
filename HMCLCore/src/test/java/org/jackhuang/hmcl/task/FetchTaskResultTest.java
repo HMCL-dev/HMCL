@@ -13,7 +13,6 @@ import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -42,7 +41,6 @@ class FetchTaskResultTest {
 
     /// Checks HTTP decoding, verified file publication, and reuse of both cache representations.
     @Test
-    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
     void streamedAndCachedResults(@TempDir Path directory) throws Exception {
         CacheRepository repository = new CacheRepository();
         repository.changeDirectory(directory);
@@ -85,7 +83,6 @@ class FetchTaskResultTest {
 
     /// A server-supplied SHA-1 must not override the caller's checksum, even for a cache hit.
     @Test
-    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
     void bmclapiCacheRespectsExpectedChecksum(@TempDir Path directory) throws Exception {
         CacheRepository repository = new CacheRepository();
         repository.changeDirectory(directory);
@@ -137,7 +134,6 @@ class FetchTaskResultTest {
     /// Rejects mismatched URL cache entries both before the request and after a 304 response.
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
     void remoteCacheRespectsExpectedChecksum(boolean fresh, @TempDir Path directory) throws Exception {
         CacheRepository repository = new CacheRepository();
         repository.changeDirectory(directory);
@@ -201,7 +197,6 @@ class FetchTaskResultTest {
 
     /// A decoded result must remain unpublished if caching fails during completion.
     @Test
-    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
     void failedFinishDoesNotPublishResult(@TempDir Path directory) throws IOException {
         IOException failure = new IOException("Cannot cache response");
         CacheRepository repository = new CacheRepository() {
@@ -224,16 +219,6 @@ class FetchTaskResultTest {
         } finally {
             server.stop(0);
         }
-    }
-
-    /// Creates a file download that can run without starting JavaFX.
-    private static FileDownloadTask fileDownload(DownloadCandidates candidates, Path destination) {
-        return new FileDownloadTask(candidates, destination) {
-            /// Suppresses delivery of progress to the JavaFX application thread.
-            @Override
-            protected void updateProgressImmediately(double progress) {
-            }
-        };
     }
 
     /// Starts a server returning a cacheable one-byte file and counting each request.
@@ -264,7 +249,7 @@ class FetchTaskResultTest {
         try {
             WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             var candidate = new DownloadCandidate(url, null, 1, null, null);
-            runWithCache(fileDownload(DownloadCandidates.of(candidate), destination), repository);
+            runWithCache(new FileDownloadTask(DownloadCandidates.of(candidate), destination), repository);
             assertEquals("x", Files.readString(destination));
             assertEquals(1, requests.get());
         } finally {
@@ -286,7 +271,7 @@ class FetchTaskResultTest {
             WebURL local = WebURL.parse(source.toUri().toString());
             for (WebURL url : List.of(local, http)) {
                 var candidate = new DownloadCandidate(url, null, 1, null, null);
-                var task = fileDownload(DownloadCandidates.of(candidate, DownloadCandidate.of(local)), destination);
+                var task = new FileDownloadTask(DownloadCandidates.of(candidate, DownloadCandidate.of(local)), destination);
                 List<Path> temporaryFiles = new ArrayList<>();
                 task.addIntegrityCheckHandler((temporary, target) -> {
                     temporaryFiles.add(temporary);
@@ -310,7 +295,7 @@ class FetchTaskResultTest {
         Path source = Files.writeString(directory.resolve("source"), "invalid");
         Path destination = Files.writeString(directory.resolve("destination"), "previous");
         DownloadCandidate candidate = new DownloadCandidate(WebURL.parse(source.toUri().toString()), null, 0, null, null);
-        var task = fileDownload(DownloadCandidates.of(candidate), destination);
+        var task = new FileDownloadTask(DownloadCandidates.of(candidate), destination);
         List<Path> temporaryFiles = new ArrayList<>();
         task.addIntegrityCheckHandler((temporary, target) -> {
             temporaryFiles.add(temporary);
@@ -336,29 +321,30 @@ class FetchTaskResultTest {
         var candidate = new DownloadCandidate(WebURL.parse(source.toUri().toString()), null, 2, null, null);
         AtomicInteger attempts = new AtomicInteger();
         var download = new FileDownloadTask(DownloadCandidates.of(candidate), destination) {
-            /// Controls cancellation from the worker reporting progress.
-            private final TaskExecutor execution = executor();
-
             /// Counts each attempt independently of progress delivery.
             @Override
             protected void beforeDownload(WebURL url) {
                 attempts.incrementAndGet();
             }
-
+        };
+        TaskExecutor execution = download.executor();
+        TaskListener listener = new TaskListener() {
             /// Requests cancellation after bytes have reached the temporary file.
             @Override
-            protected void updateProgressImmediately(double progress) {
-                if (progress > 0)
+            public void onTaskProgress(Task<?> task, double fraction) {
+                if (task == download && fraction > 0)
                     execution.cancel();
             }
         };
 
         if (direct) {
-            download.setCancelled(download.execution::isCancelled);
+            download.setCancelled(execution::isCancelled);
+            download.setProgressListener(listener);
             assertThrows(InterruptedException.class, download::run);
         } else {
-            assertFalse(download.execution.test());
-            assertInstanceOf(CancellationException.class, download.execution.getException());
+            execution.addTaskListener(listener);
+            assertFalse(execution.test());
+            assertInstanceOf(CancellationException.class, execution.getException());
         }
         assertEquals(1, attempts.get());
         assertEquals("previous", Files.readString(destination));
