@@ -12,7 +12,7 @@ import javafx.collections.ObservableList;
 import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.ui.construct.TaskExecutorDialogPane;
+import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.UnmodifiableView;
@@ -46,7 +46,7 @@ public final class TaskManager {
     private static final TaskManager INSTANCE = new TaskManager();
 
     /// Queued and active dialogs and completed dialogs awaiting user action.
-    private final ObservableList<TaskExecutorDialogPane> tasks =
+    private final ObservableList<TaskDialogPane> tasks =
             FXCollections.observableArrayList(pane -> new Observable[]{pane.runningInBackgroundProperty(), pane.pendingActionProperty(), pane.queuedProperty()});
 
     /// Independent executions waiting in submission order.
@@ -59,7 +59,7 @@ public final class TaskManager {
     private @Nullable Group activeGroup;
 
     /// A live view that prevents callers from modifying the task list.
-    private final @UnmodifiableView ObservableList<TaskExecutorDialogPane> tasksView =
+    private final @UnmodifiableView ObservableList<TaskDialogPane> tasksView =
             FXCollections.unmodifiableObservableList(tasks);
 
     /// The aggregate status, with background execution taking priority over waiting tasks.
@@ -69,7 +69,7 @@ public final class TaskManager {
     private TaskManager() {
         status.bind(Bindings.createObjectBinding(() -> {
             boolean pending = false;
-            for (TaskExecutorDialogPane pane : tasks) {
+            for (TaskDialogPane pane : tasks) {
                 if (pane.pendingActionProperty().get() != null || pane.queuedProperty().get())
                     pending = true;
                 else if (pane.runningInBackgroundProperty().get())
@@ -85,7 +85,7 @@ public final class TaskManager {
     }
 
     /// Returns an unmodifiable, observable view of queued tasks, active dialogs, and pending completion actions.
-    public @UnmodifiableView ObservableList<TaskExecutorDialogPane> getTasks() {
+    public @UnmodifiableView ObservableList<TaskDialogPane> getTasks() {
         FXUtils.checkFxUserThread();
         return tasksView;
     }
@@ -190,14 +190,14 @@ public final class TaskManager {
     }
 
     /// Registers a dialog; registering an existing entry has no effect.
-    public void register(TaskExecutorDialogPane pane) {
+    public void register(TaskDialogPane pane) {
         FXUtils.checkFxUserThread();
         if (!tasks.contains(pane))
             tasks.add(pane);
     }
 
     /// Removes a dialog; removing an absent entry has no effect.
-    public void unregister(TaskExecutorDialogPane pane) {
+    public void unregister(TaskDialogPane pane) {
         FXUtils.checkFxUserThread();
         tasks.remove(pane);
     }
