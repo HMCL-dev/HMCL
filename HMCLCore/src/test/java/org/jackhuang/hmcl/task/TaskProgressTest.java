@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -48,6 +49,30 @@ final class TaskProgressTest {
         });
         assertTrue(executor.test());
         assertEquals(List.of(0.25, 0.5, 0.5, 0.0, 1.0, 1.0), reports);
+    }
+
+    /// The first estimate must be nonnegative even when the clock has not advanced.
+    @Test
+    void fakeProgressStaysInRangeUntilCompletion() {
+        AtomicInteger polls = new AtomicInteger();
+        Task<Integer> task = Task.supplyAsync(() -> 42)
+                .withFakeProgress(null, () -> polls.incrementAndGet() > 2, 3.0);
+        List<Double> reports = new CopyOnWriteArrayList<>();
+        TaskExecutor executor = task.executor(new TaskListener() {
+            /// Records the estimates and final completion in delivery order.
+            @Override
+            public void onTaskProgress(Task<?> source, double fraction) {
+                if (source == task)
+                    reports.add(fraction);
+            }
+        });
+
+        assertTrue(executor.test(), () -> String.valueOf(executor.getException()));
+        assertEquals(42, task.getResult());
+        assertEquals(3, reports.size());
+        assertEquals(0.0, reports.get(0));
+        assertTrue(reports.get(1) >= 0.0 && reports.get(1) < 1.0);
+        assertEquals(1.0, reports.get(2));
     }
 
     /// Direct execution validates fractions and counts even without a listener.

@@ -649,6 +649,8 @@ public abstract class Task<T> {
 
     /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
     /// The wrapper returns the original result once `done` is true.
+    ///
+    /// @param k the positive time scale in seconds, with larger values producing slower progress
     public Task<T> withFakeProgress(@Nullable TaskName name, BooleanSupplier done, double k) {
         return new FakeProgressTask(done, k).setExecutor(Schedulers.defaultScheduler()).setName(name).setSignificance(Task.Significance.MAJOR);
     }
@@ -1013,32 +1015,42 @@ public abstract class Task<T> {
         }
     }
 
+    /// Reports estimated progress until the completion condition is met.
     private final class FakeProgressTask extends Task<T> {
+        /// Upper bound on estimates while waiting.
         private static final double MAX_VALUE = 0.98D;
 
+        /// Signals when the wrapped result can be returned.
         private final BooleanSupplier done;
 
-        private final double k;
+        /// Seconds required to reach half of the upper bound.
+        private final double halfTime;
 
+        /// Creates a wrapper with the given completion condition and time scale.
         private FakeProgressTask(BooleanSupplier done, double k) {
             this.done = done;
-            this.k = k;
+            this.halfTime = k / MAX_VALUE;
         }
 
+        /// Runs the original task before waiting for completion.
         @Override
-        public Collection<Task<?>> getDependents() {
+        public @Unmodifiable Collection<Task<?>> getDependents() {
             return Collections.singleton(Task.this);
         }
 
+        /// Reports completion and forwards the original result once the wait ends.
+        ///
+        /// @throws InterruptedException if interrupted while sleeping between estimates
         @Override
         public void execute() throws InterruptedException {
             if (!done.getAsBoolean()) {
                 updateProgress(0.0D);
 
-                final long start = System.currentTimeMillis();
-                final double k2 = k / MAX_VALUE;
+                final long start = System.nanoTime();
                 while (!done.getAsBoolean()) {
-                    updateProgress(-k / ((System.currentTimeMillis() - start) / 1000D + k2) + MAX_VALUE);
+                    double seconds = (System.nanoTime() - start) / 1_000_000_000D;
+                    // Avoid subtracting nearly equal values when the wait has just begun.
+                    updateProgress(MAX_VALUE * (seconds / (seconds + halfTime)));
 
                     Thread.sleep(1000);
                 }
