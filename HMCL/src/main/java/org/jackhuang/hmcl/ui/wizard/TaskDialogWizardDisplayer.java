@@ -24,11 +24,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
-/// Displays a wizard's root task and releases its optional resources after execution stops.
+/// Displays a wizard's task in a progress dialog and reports its outcome.
 @NotNullByDefault
 public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer {
 
-    /// Tracks tasks and threads cancelled when this wizard closes.
+    /// Creates a displayer with the queue drained by [#onCancel()].
     public TaskDialogWizardDisplayer(Queue<Object> cancelQueue) {
         super(cancelQueue);
     }
