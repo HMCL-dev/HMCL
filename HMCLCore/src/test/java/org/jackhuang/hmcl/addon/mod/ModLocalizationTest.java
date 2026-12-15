@@ -33,6 +33,30 @@ public final class ModLocalizationTest {
         return LocaleUtils.getCandidateLocales(Locale.forLanguageTag(languageTag));
     }
 
+    @Test
+    public void testOversizedLanguageFileFallsBack() throws IOException {
+        assertEquals(new ModLocalization("Fallback", ""), readFromArchive(Map.of(
+                "assets/example/lang/de_at.json", """
+                        {"modmenu.nameTranslation.example":"Oversized","padding":"%s"}
+                        """.formatted("ä".repeat(512 * 1024)),
+                "assets/example/lang/de_de.json", """
+                        {"modmenu.nameTranslation.example":"Fallback"}
+                        """), "example", "de-AT"));
+    }
+
+    @Test
+    public void testOversizedTranslationsFallBackIndependently() throws IOException {
+        assertEquals(new ModLocalization("Beispiel", "Beschreibung"), readFromArchive(Map.of(
+                "assets/example/lang/de_at.json", """
+                        {"fml.menu.mods.info.displayname.example":"%s",
+                         "modmenu.nameTranslation.example":"Beispiel",
+                         "fml.menu.mods.info.description.example":"%s"}
+                        """.formatted("x".repeat(513), "x".repeat(8193)),
+                "assets/example/lang/de_de.json", """
+                        {"modmenu.descriptionTranslation.example":"Beschreibung"}
+                        """), "example", "de-AT"));
+    }
+
     /// Creates an in-memory ZIP archive with the supplied entry path to UTF-8 content mapping
     /// and reads [ModLocalization] for `modId` and `languageTag`.
     private static ModLocalization readFromArchive(

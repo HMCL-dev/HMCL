@@ -13,7 +13,10 @@ import org.jackhuang.hmcl.util.tree.ZipFileTree;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.Pattern;
 
@@ -27,6 +30,10 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 @NotNullByDefault
 public record ModLocalization(String name, String description) {
     public static final ModLocalization EMPTY = new ModLocalization("", "");
+
+    private static final int MAX_LANGUAGE_FILE_BYTES = 1024 * 1024;
+    private static final int MAX_NAME_LENGTH = 512;
+    private static final int MAX_DESCRIPTION_LENGTH = 8192;
 
     private static final Pattern LANGUAGE_ENTRY_PATH = Pattern.compile(
             "assets/(?<namespace>[a-z0-9_.-]+)/lang/(?<language>[a-z]{2,3})(?:_(?<subtag>[a-z]{2}|[0-9]{3}|[a-z]{4}))?\\.json");
@@ -173,8 +180,26 @@ public record ModLocalization(String name, String description) {
         return region.equalsIgnoreCase(preferredRegion) ? 1 : 2;
     }
 
-    /// Streams a single JSON language entry to fill missing fields in `result`, retaining existing values on failure.
+    /// Reads a size-limited JSON entry to fill missing fields in `result`, retaining existing values on failure.
     private static ModLocalization readEntry(ZipFileTree tree, ZipArchiveEntry entry, String modId, ModLocalization result) {
+        if (entry.getSize() > MAX_LANGUAGE_FILE_BYTES) {
+            return result;
+        }
+
+        try (var input = tree.getInputStream(entry)) {
+            byte [] bytes = input.readNBytes(MAX_LANGUAGE_FILE_BYTES + 1);
+            if (bytes.length > MAX_LANGUAGE_FILE_BYTES) {
+                return result;
+            }
+            return parseEntry(bytes, entry.getName(), modId, result);
+        } catch (IOException | JsonParseException | IllegalStateException e) {
+            LOG.warning("Failed to read mod language file " + entry.getName(), e);
+            return result;
+        }
+    }
+
+    private static ModLocalization parseEntry(byte [] bytes, String entryName, String modId,
+                                              ModLocalization result) throws IOException {
         String name = result.name();
         String description = result.description();
         List<String> nameKeys = name.isEmpty()
@@ -187,15 +212,14 @@ public record ModLocalization(String name, String description) {
         int namePriority = nameKeys.size();
         int descriptionPriority = descriptionKeys.size();
 
-        try (var reader = tree.getBufferedReader(entry);
-             var jsonReader = new JsonReader(reader)) {
+        try (var jsonReader = new JsonReader(new InputStreamReader(new ByteArrayInputStream(bytes), StandardCharsets.UTF_8))) {
             jsonReader.setStrictness(Strictness.LENIENT);
             JsonToken rootToken = jsonReader.peek();
             if (rootToken == JsonToken.END_DOCUMENT || rootToken == JsonToken.NULL) {
                 return result;
             }
             if (rootToken != JsonToken.BEGIN_OBJECT) {
-                LOG.warning("Unexpected JSON token " + rootToken + " in mod language file " + entry.getName());
+                LOG.warning("Unexpected JSON token " + rootToken + " in mod language file " + entryName);
                 return result;
             }
 
@@ -214,7 +238,7 @@ public record ModLocalization(String name, String description) {
                 }
 
                 String value = jsonReader.nextString();
-                if (value.isBlank()) {
+                if (value.length() > (updatesName ? MAX_NAME_LENGTH : MAX_DESCRIPTION_LENGTH) || value.isBlank()) {
                     continue;
                 }
                 if (updatesName) {
@@ -225,9 +249,6 @@ public record ModLocalization(String name, String description) {
                     descriptionPriority = descriptionIndex;
                 }
             }
-        } catch (IOException | JsonParseException | IllegalStateException | OutOfMemoryError e) {
-            LOG.warning("Failed to read mod language file " + entry.getName(), e);
-            return result;
         }
 
         return new ModLocalization(name, description);

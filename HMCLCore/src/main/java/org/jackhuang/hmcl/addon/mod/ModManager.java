@@ -42,16 +42,34 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         var zipReaders = List.<Pair<ModMetadataReader, ModLoaderType>>of(
                 pair(ForgeNewModMetadata::fromForgeFile, ModLoaderType.FORGE),
                 pair(ForgeNewModMetadata::fromNeoForgeFile, ModLoaderType.NEO_FORGE),
-                pair(ForgeOldModMetadata::fromFile, ModLoaderType.FORGE),
-                pair(FabricModMetadata::fromFile, ModLoaderType.FABRIC),
-                pair(QuiltModMetadata::fromFile, ModLoaderType.QUILT)
+                pair(withLocalization(ForgeOldModMetadata::fromFile), ModLoaderType.FORGE),
+                pair(withLocalization(FabricModMetadata::fromFile), ModLoaderType.FABRIC),
+                pair(withLocalization(QuiltModMetadata::fromFile), ModLoaderType.QUILT)
         );
 
         map.put("jar", zipReaders);
         map.put("zip", zipReaders);
-        map.put("litemod", List.of(pair(LiteModMetadata::fromFile, ModLoaderType.LITE_LOADER)));
+        map.put("litemod", List.of(pair(withLocalization(LiteModMetadata::fromFile), ModLoaderType.LITE_LOADER)));
 
         READERS = map;
+    }
+
+    private static ModMetadataReader withLocalization(ModMetadataReader reader) {
+        return (manager, file, tree) -> {
+            LocalModFile mod = reader.fromFile(manager, file, tree);
+            manager.readLocalization(mod, tree);
+            return mod;
+        };
+    }
+
+    public void readLocalization(LocalModFile mod, ZipFileTree tree) {
+        if (!mod.isOld() && supportsJsonLanguageFiles && !candidateLocales.isEmpty()) {
+            try {
+                mod.setLocalization(ModLocalization.read(tree, mod.getId(), candidateLocales));
+            } catch (RuntimeException e) {
+                LOG.warning("Failed to read localization for mod " + mod.getFile(), e);
+            }
+        }
     }
 
     private String gameVersion;
@@ -168,8 +186,6 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
                     }
                 }
             }
-            if (modInfo != null && !modInfo.isOld() && supportsJsonLanguageFiles && !candidateLocales.isEmpty())
-                modInfo.setLocalization(ModLocalization.read(tree, modInfo.getId(), candidateLocales));
         } catch (Exception e) {
             LOG.warning("Failed to open mod file " + file, e);
         }
