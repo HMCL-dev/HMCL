@@ -13,6 +13,7 @@ import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jetbrains.annotations.Contract;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -374,46 +375,48 @@ public abstract class Task<T extends @Nullable Object> {
     }
 
     /// Runs the task supplied by `fn` after this task succeeds.
-    public final <U extends @Nullable Object> Task<U> thenCompose(ExceptionalSupplier<Task<U>, ?> fn) {
+    /// If `fn` returns `null`, the composed task fails with [NullPointerException].
+    public final <U extends @Nullable Object> Task<U> thenCompose(ExceptionalSupplier<@NotNull Task<U>, ?> fn) {
         return thenComposeAsync(null, fn);
     }
 
-    /// Calls `fn` on the task scheduler after success, then runs the supplied task.
-    public final <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalSupplier<Task<U>, ?> fn) {
+    /// Like [#thenCompose(ExceptionalSupplier)], but calls `fn` on the task scheduler.
+    public final <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalSupplier<@NotNull Task<U>, ?> fn) {
         return thenComposeAsync(Schedulers.tasks(), fn);
     }
 
-    /// Runs the supplied child after success. The executor controls where `fn` runs.
-    public final <U extends @Nullable Object> Task<U> thenComposeAsync(@Nullable Executor executor, ExceptionalSupplier<Task<U>, ?> fn) {
+    /// Like [#thenCompose(ExceptionalSupplier)], but a non-null `executor` selects where `fn` runs.
+    public final <U extends @Nullable Object> Task<U> thenComposeAsync(@Nullable Executor executor, ExceptionalSupplier<@NotNull Task<U>, ?> fn) {
         Objects.requireNonNull(fn);
         return composeAfterSuccess(executor, ignored -> fn.get()).setName(getCaller());
     }
 
     /// Maps the successful result to a child and runs it.
+    /// If `fn` returns `null`, the composed task fails with [NullPointerException].
     /// Use [#thenComposeOptional(ExceptionalFunction)] if `fn` can return a null child.
-    public <U extends @Nullable Object> Task<U> thenCompose(ExceptionalFunction<T, Task<U>, ?> fn) {
+    public <U extends @Nullable Object> Task<U> thenCompose(ExceptionalFunction<T, @NotNull Task<U>, ?> fn) {
         return thenComposeAsync(null, fn);
     }
 
-    /// Selects the child on the task scheduler after success, then runs it.
-    public <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalFunction<T, Task<U>, ?> fn) {
+    /// Like [#thenCompose(ExceptionalFunction)], but calls `fn` on the task scheduler.
+    public <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalFunction<T, @NotNull Task<U>, ?> fn) {
         return thenComposeAsync(Schedulers.tasks(), fn);
     }
 
-    /// Maps the successful result to a child and runs it. The executor selects where `fn` runs.
-    public <U extends @Nullable Object> Task<U> thenComposeAsync(@Nullable Executor executor, ExceptionalFunction<T, Task<U>, ?> fn) {
+    /// Like [#thenCompose(ExceptionalFunction)], but a non-null `executor` selects where `fn` runs.
+    public <U extends @Nullable Object> Task<U> thenComposeAsync(@Nullable Executor executor, ExceptionalFunction<T, @NotNull Task<U>, ?> fn) {
         Objects.requireNonNull(fn);
         return composeAfterSuccess(executor, fn).setName(getCaller());
     }
 
     /// Runs the child selected by the callback and forwards its outcome.
-    private <U extends @Nullable Object> Task<U> composeAfterSuccess(@Nullable Executor executor, ExceptionalFunction<T, Task<U>, ?> fn) {
+    private <U extends @Nullable Object> Task<U> composeAfterSuccess(@Nullable Executor executor, ExceptionalFunction<T, @NotNull Task<U>, ?> fn) {
         return new Task<U>() {
             /// {@inheritDoc}
             @Override
             public U execute(TaskExecutionContext context) throws Exception {
                 Task<U> next = context.runAfter(Task.this, executor, fn);
-                return context.delegateTo(next);
+                return context.delegateTo(Objects.requireNonNull(next, "Task function returned null"));
             }
         }.setSignificance(Task.Significance.MODERATE);
     }
@@ -649,13 +652,14 @@ public abstract class Task<T extends @Nullable Object> {
     }
 
     /// Creates a task that calls `fn` on its own thread and returns the supplied child's result.
+    /// If `fn` returns `null`, the composed task fails with [NullPointerException].
     /// Use [#composeOptionalAsync(ExceptionalSupplier)] if `fn` can return a null child.
-    public static <T extends @Nullable Object> Task<T> composeAsync(ExceptionalSupplier<Task<T>, ?> fn) {
+    public static <T extends @Nullable Object> Task<T> composeAsync(ExceptionalSupplier<@NotNull Task<T>, ?> fn) {
         return composeAsync(null, fn);
     }
 
-    /// Calls `fn` on `executor`, or on the composed task's thread if `null`, and runs the supplied child.
-    public static <T extends @Nullable Object> Task<T> composeAsync(@Nullable Executor executor, ExceptionalSupplier<Task<T>, ?> fn) {
+    /// Like [#composeAsync(ExceptionalSupplier)], but a non-null `executor` selects where `fn` runs.
+    public static <T extends @Nullable Object> Task<T> composeAsync(@Nullable Executor executor, ExceptionalSupplier<@NotNull Task<T>, ?> fn) {
         return new Task<T>() {
             /// {@inheritDoc}
             @Override
@@ -663,7 +667,7 @@ public abstract class Task<T extends @Nullable Object> {
                 context.checkCancellation();
                 Task<T> child = context.delegateTo(executor, () -> {
                     context.checkCancellation();
-                    return fn.get();
+                    return Objects.requireNonNull(fn.get(), "Task supplier returned null");
                 });
                 return context.delegateTo(child);
             }

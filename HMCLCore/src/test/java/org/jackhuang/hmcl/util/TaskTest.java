@@ -213,6 +213,53 @@ public class TaskTest {
         assertTrue(task.isCancelled());
     }
 
+    /// A missing child fails when passed directly or when its factory runs.
+    @Test
+    public void rejectsMissingComposedChild() {
+        @Nullable Task<String> missing = null;
+        assertThrows(NullPointerException.class, () -> Task.completed(1).thenCompose(missing));
+        assertThrows(NullPointerException.class, Task.completed(1).thenCompose(() -> missing)::run);
+        assertThrows(NullPointerException.class, Task.completed(1).thenComposeAsync(value -> missing)::run);
+        assertThrows(NullPointerException.class, Task.composeAsync(() -> missing)::run);
+    }
+
+    /// A required child can itself complete successfully with a null result.
+    @Test
+    public void acceptsNullChildResults() throws Exception {
+        Task<@Nullable String> task = Task.composeAsync(() -> Task.completed(null));
+        assertNull(task.thenCompose(Task::completed).run());
+    }
+
+    /// Skipping a child publishes a null result and allows the next continuation to run.
+    @Test
+    public void skipsAbsentComposedChildren() {
+        Task<@Nullable String> source = Task.composeOptionalAsync(() -> null);
+        Task<@Nullable String> composed = source.thenComposeOptionalAsync(value -> {
+            assertNull(value);
+            return null;
+        });
+        Task<Boolean> continued = composed.thenApply(value -> value == null);
+        assertTrue(continued.test());
+        assertEquals(Boolean.TRUE, continued.resultNow());
+    }
+
+    /// Optional composition forwards the result or failure of a selected child.
+    @Test
+    public void forwardsOptionalChildOutcome() throws Exception {
+        assertEquals("present", Task.composeOptionalAsync(() -> Task.completed("present"))
+                .thenComposeOptional(Task::completed).run());
+
+        IOException failure = new IOException();
+        AtomicBoolean dispatched = new AtomicBoolean();
+        Task<?> failed = Task.completed(1).thenComposeOptionalAsync(command -> {
+            dispatched.set(true);
+            command.run();
+        }, value -> Task.failed(failure));
+        assertFalse(failed.test());
+        assertTrue(dispatched.get());
+        assertSame(failure, failed.exceptionNow());
+    }
+
     /// Success-only continuations run in order and skip a failed predecessor.
     @Test
     public void testDirectContinuations() throws Exception {
