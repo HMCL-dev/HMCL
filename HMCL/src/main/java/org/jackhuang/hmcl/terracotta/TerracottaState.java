@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.terracotta.profile.TerracottaProfile;
 import org.jackhuang.hmcl.terracotta.provider.AbstractTerracottaProvider;
 import org.jackhuang.hmcl.util.InvocationDispatcher;
+import org.jackhuang.hmcl.util.ProgressThrottle;
 import org.jackhuang.hmcl.util.gson.JsonSubtype;
 import org.jackhuang.hmcl.util.gson.JsonType;
 import org.jackhuang.hmcl.util.gson.TolerableValidationException;
@@ -89,16 +90,18 @@ public abstract sealed class TerracottaState {
             downloadTask = task;
         }
 
-        /// Observes the selected download and publishes its latest progress on the JavaFX thread.
+        /// Publishes throttled progress from the selected download on the JavaFX thread.
         TaskListener downloadListener() {
             return new TaskListener() {
-                /// Coalesces worker updates until the JavaFX thread consumes them.
+                /// Limits progress submissions for this download.
+                private final ProgressThrottle throttle = new ProgressThrottle();
+                /// Coalesces accepted updates until the JavaFX thread consumes them.
                 private final InvocationDispatcher<Double> updates = InvocationDispatcher.runOn(Platform::runLater, progress::set);
 
                 /// {@inheritDoc}
                 @Override
-                public void onTaskProgress(Task<?> task, double fraction) {
-                    if (task == downloadTask)
+                public synchronized void onTaskProgress(Task<?> task, double fraction) {
+                    if (task == downloadTask && throttle.shouldReport(fraction))
                         updates.accept(fraction);
                 }
             };

@@ -29,6 +29,7 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.util.FXThread;
 import org.jackhuang.hmcl.util.InvocationDispatcher;
+import org.jackhuang.hmcl.util.ProgressThrottle;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -100,6 +101,8 @@ public final class TaskListPane extends StackPane {
                 private final String title;
                 /// Stage under which the row belongs.
                 private final @Nullable TaskStage stage;
+                /// Limits progress submissions independently of other rows.
+                private final ProgressThrottle throttle = new ProgressThrottle();
                 /// Applies only the latest pending row change on the JavaFX thread.
                 private final InvocationDispatcher<Runnable> updates = InvocationDispatcher.runOn(action -> update(action), Runnable::run);
                 /// Displayed row, accessed only on the JavaFX thread.
@@ -124,9 +127,9 @@ public final class TaskListPane extends StackPane {
                     return row;
                 }
 
-                /// Shows the latest fraction on the row.
+                /// Coalesces accepted progress reports until the JavaFX thread consumes them.
                 synchronized void report(double fraction) {
-                    if (!finished)
+                    if (!finished && throttle.shouldReport(fraction))
                         updates.accept(() -> show().progress.set(fraction));
                 }
 
@@ -186,11 +189,12 @@ public final class TaskListPane extends StackPane {
                     return;
 
                 TaskRowUpdate pending = new TaskRowUpdate(task, stage);
+                // Showing the indeterminate row must not delay the first progress report.
+                pending.updates.accept(pending::show);
                 running.put(task, pending);
-                pending.report(ProgressIndicator.INDETERMINATE_PROGRESS);
             }
 
-            /// Submits the latest progress for a visible row to the JavaFX thread.
+            /// Routes progress to the corresponding row's throttle.
             @Override
             public void onTaskProgress(Task<?> task, double fraction) {
                 @Nullable TaskRowUpdate pending = running.get(task);
