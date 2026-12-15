@@ -50,26 +50,31 @@ public final class TerracottaBundle {
         this.files = files;
     }
 
+    /// Downloads the bundle to a temporary archive and reports progress through the supplied context.
     public Task<Path> download(AbstractTerracottaProvider.DownloadContext context) {
         return Task.supplyAsync(() -> Files.createTempFile("terracotta-", ".tar.gz"))
                 .thenComposeAsync(pkg -> {
                     FileDownloadTask download = new FileDownloadTask(links, pkg, hash) {
+                        /// {@inheritDoc}
                         @Override
                         protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
                             FetchTask.Context<@Nullable Void> delegate = super.getContext(response, checkETag, bmclapiHash);
                             return new Context<>() {
+                                /// {@inheritDoc}
                                 @Override
                                 public void write(byte[] buffer, int offset, int len) throws IOException {
                                     context.checkCancellation();
                                     delegate.write(buffer, offset, len);
                                 }
 
+                                /// {@inheritDoc}
                                 @Override
                                 public @Nullable Void finish() throws IOException {
                                     context.checkCancellation();
                                     return delegate.finish();
                                 }
 
+                                /// {@inheritDoc}
                                 @Override
                                 public void close() throws IOException {
                                     delegate.close();

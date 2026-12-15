@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 
 /// Downloads text, decoding HTTP responses using their declared charset or UTF-8.
 public final class GetTask extends FetchTask<String> {
@@ -38,11 +39,13 @@ public final class GetTask extends FetchTask<String> {
         setName(candidates.getPrimaryCandidate().displayUrl());
     }
 
+    /// {@inheritDoc}
     @Override
     protected String useCachedResult(Path cachedFile) throws IOException {
         return Files.readString(cachedFile);
     }
 
+    /// {@inheritDoc}
     @Override
     protected Context<String> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) {
         long length = -1;
@@ -51,11 +54,13 @@ public final class GetTask extends FetchTask<String> {
         final var baos = new ByteArrayOutputStream(length <= 0 ? 8192 : (int) length);
 
         return new Context<>() {
+            /// {@inheritDoc}
             @Override
             public void write(byte[] buffer, int offset, int len) {
                 baos.write(buffer, offset, len);
             }
 
+            /// {@inheritDoc}
             @Override
             public String finish() throws IOException {
                 Charset charset = StandardCharsets.UTF_8;
@@ -65,7 +70,7 @@ public final class GetTask extends FetchTask<String> {
                 String result = baos.toString(charset);
 
                 if (checkETag) {
-                    repository.cacheText(response, result);
+                    repository.cacheText(Objects.requireNonNull(response), result);
                 }
                 return result;
             }

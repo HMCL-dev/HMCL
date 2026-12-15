@@ -81,7 +81,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         }
     }
 
-    /// Selects a verified content-addressed entry or the applicable remote-cache policy.
+    /// Looks up the expected SHA-1 or, if absent, the first fresh cached response in candidate order.
     ///
     /// @return the reusable file, or null on a cache miss
     @Override
@@ -98,7 +98,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
 
         // Check cache
         for (DownloadCandidate candidate : candidates.getCandidates()) {
-            WebURL url = candidate.url();
+            @Nullable WebURL url = candidate.url();
             if (url == null) continue;
 
             try {
@@ -113,11 +113,20 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         return null;
     }
 
+    /// {@inheritDoc}
     @Override
     protected boolean shouldCheckETag() {
         return expectedSha1 == null;
     }
 
+    /// {@inheritDoc}
+    @Override
+    protected void verifyRemoteCache(Path cachedFile) throws IOException {
+        if (expectedSha1 != null)
+            ChecksumMismatchException.verifyChecksum(cachedFile, CacheRepository.SHA1, expectedSha1);
+    }
+
+    /// {@inheritDoc}
     @Override
     protected Path useCachedResult(Path cache) {
         return cache;
@@ -129,7 +138,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
     /// @param checkETag    whether remote cache metadata is being checked
     /// @param bmclapiHash  the hash supplied by BMCLAPI, or `null`
     /// @return the temporary download sink
-    /// @throws IOException if the temporary file cannot be created
+    /// @throws IOException if required response metadata is missing or the temporary file cannot be opened
     @Override
     protected Context<@Nullable Path> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
         if (expectedSha1 == null && (!checkETag || response == null)) {
@@ -137,12 +146,15 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         }
 
         return new Context<>() {
+            /// Temporary file retained across range requests.
             private final Path temp = Files.createTempFile("hmcl-download-", null);
+            /// Channel closed before validation and caching.
             private final FileChannel fileOutput = FileChannel.open(temp,
                     StandardOpenOption.WRITE,
                     StandardOpenOption.TRUNCATE_EXISTING,
                     StandardOpenOption.CREATE);
 
+            /// {@inheritDoc}
             @Override
             public void write(byte[] buffer, int offset, int len) throws IOException {
                 ByteBuffer byteBuffer = ByteBuffer.wrap(buffer, offset, len);
@@ -152,6 +164,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
                 }
             }
 
+            /// {@inheritDoc}
             @Override
             public @Nullable Path finish() throws IOException {
                 fileOutput.close();
@@ -166,6 +179,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
                 }
             }
 
+            /// {@inheritDoc}
             @Override
             public void close() throws IOException {
                 try {
@@ -178,6 +192,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
                 }
             }
 
+            /// Removes the temporary copy, logging any cleanup failure.
             private void deleteTempFile() {
                 try {
                     Files.deleteIfExists(temp);

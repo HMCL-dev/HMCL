@@ -26,7 +26,9 @@ import java.util.*;
 import static java.util.Objects.requireNonNull;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// A task that can download a file online.
+/// Downloads a file to the destination after applying the configured integrity checks.
+/// Once the file has been installed, I/O failures while caching it are logged
+/// and do not cause the download to be retried or reported as failed.
 ///
 /// @author huangyuhui
 public class FileDownloadTask extends FetchTask<@Nullable Void> {
@@ -52,7 +54,8 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
     /// Optional expected checksum for downloaded and cached content.
     private final @Nullable IntegrityCheck integrityCheck;
     private boolean caching;
-    private Path candidate;
+    /// Optional local file to check when the cache lacks a matching entry.
+    private @Nullable Path candidate;
     private final ArrayList<IntegrityCheckHandler> integrityCheckHandlers = new ArrayList<>();
 
     /// Creates a download task for an absolute URL string.
@@ -122,24 +125,15 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         integrityCheckHandlers.add(Objects.requireNonNull(handler));
     }
 
-    /// Copies a verified cache entry to the destination or downloads the file on a cache miss or copy failure.
+    /// Looks for a verified local copy when checksum-based caching is enabled.
     @Override
-    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        if (integrityCheck != null && caching) {
-            var cached = repository.checkExistentFile(candidate, integrityCheck.algorithm(), integrityCheck.checksum());
-            if (cached.isPresent()) {
-                try {
-                    useCachedResult(cached.get());
-                    LOG.trace("Successfully verified file " + file + " from " + candidates.getPrimaryCandidate().url());
-                    return null;
-                } catch (IOException e) {
-                    LOG.warning("Failed to copy cache files", e);
-                }
-            }
-        }
-        return super.execute(context);
+    protected @Nullable Path findCachedFile() {
+        if (integrityCheck == null || !caching)
+            return null;
+        return repository.checkExistentFile(candidate, integrityCheck.algorithm(), integrityCheck.checksum()).orElse(null);
     }
 
+    /// {@inheritDoc}
     @Override
     protected boolean shouldCheckETag() {
         return integrityCheck == null || !caching;
@@ -150,16 +144,32 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         LOG.trace("Downloading " + url + " to " + file);
     }
 
+    /// {@inheritDoc}
+    @Override
+    protected void verifyRemoteCache(Path cachedFile) throws IOException {
+        if (integrityCheck != null && !integrityCheck.checksum().isEmpty())
+            ChecksumMismatchException.verifyChecksum(cachedFile, integrityCheck.algorithm(), integrityCheck.checksum());
+    }
+
+    /// {@inheritDoc}
     @Override
     protected @Nullable Void useCachedResult(Path cache) throws IOException {
+        checkIntegrity(cache);
         FileUtils.copyFile(cache, file);
+        LOG.trace("Copied cached file " + cache + " to " + file);
         return null;
     }
 
+    /// Runs the registered checks before the source file can replace the destination.
+    private void checkIntegrity(Path source) throws IOException {
+        for (IntegrityCheckHandler handler : integrityCheckHandlers) {
+            handler.checkIntegrity(source, file);
+        }
+    }
+
+    /// {@inheritDoc}
     @Override
     protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-        Path temp = Files.createTempFile(null, null);
-
         @Nullable String algorithm;
         @Nullable String checksum;
         if (integrityCheck != null) {
@@ -175,13 +185,16 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
         @Nullable MessageDigest digest = algorithm != null ? DigestUtils.getDigest(algorithm) : null;
 
+        Path temp = Files.createTempFile(null, null);
         FileChannel fileOutput = FileChannel.open(temp,
                 StandardOpenOption.WRITE,
                 StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.CREATE);
         return new Context<>() {
+            /// Whether the temporary file has been moved to the destination.
             private boolean moved;
 
+            /// {@inheritDoc}
             @Override
             public void write(byte[] buffer, int offset, int len) throws IOException {
                 if (digest != null) {
@@ -195,13 +208,12 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                 }
             }
 
+            /// {@inheritDoc}
             @Override
             public @Nullable Void finish() throws IOException {
                 fileOutput.close();
 
-                for (IntegrityCheckHandler handler : integrityCheckHandlers) {
-                    handler.checkIntegrity(temp, file);
-                }
+                checkIntegrity(temp);
 
                 if (checksum != null && !checksum.isEmpty()) {
                     String actualChecksum = HexFormat.of().formatHex(digest.digest());
@@ -228,11 +240,16 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                 }
 
                 if (checkETag) {
-                    repository.cacheRemoteFile(response, file);
+                    try {
+                        repository.cacheRemoteFile(requireNonNull(response), file);
+                    } catch (IOException e) {
+                        LOG.warning("Failed to cache remote file", e);
+                    }
                 }
                 return null;
             }
 
+            /// {@inheritDoc}
             @Override
             public void close() throws IOException {
                 try {
@@ -247,6 +264,7 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                 }
             }
 
+            /// Removes an unpublished file, logging any cleanup failure.
             private void deleteTempFile() {
                 try {
                     Files.deleteIfExists(temp);
