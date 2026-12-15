@@ -17,6 +17,7 @@ import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jetbrains.annotations.Contract;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -530,34 +531,53 @@ public abstract class Task<T> {
     }
 
     /// Selects the next task on success without scheduling the supplier separately.
-    public final <U extends @Nullable Object> Task<U> thenCompose(ExceptionalSupplier<@Nullable Task<U>, ?> fn) {
+    /// If `fn` returns `null`, the composed task fails with [NullPointerException].
+    public final <U extends @Nullable Object> Task<U> thenCompose(ExceptionalSupplier<@NotNull Task<U>, ?> fn) {
         return thenComposeAsync(DIRECT, fn);
     }
 
-    /// Selects the next task on the default scheduler after success.
-    public final <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalSupplier<@Nullable Task<U>, ?> fn) {
+    /// Like [#thenCompose(ExceptionalSupplier)], but calls the supplier on the default scheduler.
+    public final <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalSupplier<@NotNull Task<U>, ?> fn) {
         return thenComposeAsync(Schedulers.defaultScheduler(), fn);
     }
 
-    /// Runs the supplier on the supplied executor. A null task completes the chain with null.
-    public final <U extends @Nullable Object> Task<U> thenComposeAsync(Executor executor, ExceptionalSupplier<@Nullable Task<U>, ?> fn) {
+    /// Like [#thenCompose(ExceptionalSupplier)], but calls the supplier on the supplied executor.
+    public final <U extends @Nullable Object> Task<U> thenComposeAsync(Executor executor, ExceptionalSupplier<@NotNull Task<U>, ?> fn) {
         Objects.requireNonNull(fn);
         return thenComposeAsync(executor, ignored -> fn.get());
     }
 
     /// Selects the next task from the successful result without scheduling the function separately.
-    public <U extends @Nullable Object> Task<U> thenCompose(ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+    /// If `fn` returns `null`, the composed task fails with [NullPointerException].
+    /// Use [#thenComposeOptional(ExceptionalFunction)] to allow a missing child.
+    public <U extends @Nullable Object> Task<U> thenCompose(ExceptionalFunction<T, @NotNull Task<U>, ?> fn) {
         return thenComposeAsync(DIRECT, fn);
     }
 
-    /// Maps the successful result to the next task on the default scheduler.
-    public <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+    /// Like [#thenCompose(ExceptionalFunction)], but calls the function on the default scheduler.
+    public <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalFunction<T, @NotNull Task<U>, ?> fn) {
         return thenComposeAsync(Schedulers.defaultScheduler(), fn);
     }
 
-    /// Runs the function on the supplied executor. A null task completes the chain with null.
-    public <U extends @Nullable Object> Task<U> thenComposeAsync(Executor executor, ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
-        return new UniCompose<>(fn).setExecutor(Objects.requireNonNull(executor));
+    /// Like [#thenCompose(ExceptionalFunction)], but calls the function on the supplied executor.
+    public <U extends @Nullable Object> Task<U> thenComposeAsync(Executor executor, ExceptionalFunction<T, @NotNull Task<U>, ?> fn) {
+        return new UniCompose<>(fn, false).setExecutor(Objects.requireNonNull(executor));
+    }
+
+    /// Selects a child from the successful result without scheduling the function separately.
+    /// The composed task forwards the child's outcome or succeeds with `null` if `fn` returns `null`.
+    public <U extends @Nullable Object> Task<@Nullable U> thenComposeOptional(ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+        return thenComposeOptionalAsync(DIRECT, fn);
+    }
+
+    /// Like [#thenComposeOptional(ExceptionalFunction)], but calls the function on the default scheduler.
+    public <U extends @Nullable Object> Task<@Nullable U> thenComposeOptionalAsync(ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+        return thenComposeOptionalAsync(Schedulers.defaultScheduler(), fn);
+    }
+
+    /// Like [#thenComposeOptional(ExceptionalFunction)], but calls the function on the supplied executor.
+    public <U extends @Nullable Object> Task<@Nullable U> thenComposeOptionalAsync(Executor executor, ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+        return new UniCompose<>(fn, true).setExecutor(Objects.requireNonNull(executor));
     }
 
     /// Observes either outcome without scheduling the callback separately and forwards the original result or failure.
@@ -705,9 +725,26 @@ public abstract class Task<T> {
         return supplyAsync(executor, closure.toCallable());
     }
 
-    /// Evaluates the supplier on the default scheduler and forwards the child task's result.
-    /// If the supplier returns `null`, the task completes with a null result.
-    public static <T extends @Nullable Object> Task<T> composeAsync(ExceptionalSupplier<@Nullable Task<T>, ?> fn) {
+    /// Evaluates the supplier on the default scheduler and forwards the child's outcome.
+    /// If `fn` returns `null`, the composed task fails with [NullPointerException].
+    /// Use [#composeOptionalAsync(ExceptionalSupplier)] to allow a missing child.
+    public static <T extends @Nullable Object> Task<T> composeAsync(ExceptionalSupplier<@NotNull Task<T>, ?> fn) {
+        return compose(fn, false);
+    }
+
+    /// Like [#composeAsync(ExceptionalSupplier)], but evaluates the supplier on the supplied executor.
+    public static <T extends @Nullable Object> Task<T> composeAsync(Executor executor, ExceptionalSupplier<@NotNull Task<T>, ?> fn) {
+        return composeAsync(fn).setExecutor(executor);
+    }
+
+    /// Evaluates the supplier on the default scheduler and forwards the child's outcome.
+    /// If `fn` returns `null`, the composed task succeeds with `null` without running a child.
+    public static <T extends @Nullable Object> Task<@Nullable T> composeOptionalAsync(ExceptionalSupplier<@Nullable Task<T>, ?> fn) {
+        return compose(fn, true);
+    }
+
+    /// Creates a task that accepts a missing child only when `optional` is true.
+    private static <T extends @Nullable Object> Task<T> compose(ExceptionalSupplier<@Nullable Task<T>, ?> fn, boolean optional) {
         return new Task<T>() {
             /// The selected child, or `null` if the supplier selected no task.
             private @Nullable Task<T> then;
@@ -718,6 +755,8 @@ public abstract class Task<T> {
                 then = fn.get();
                 if (then != null)
                     then.storeTo(this::setResult);
+                else if (!optional)
+                    throw new NullPointerException("Task supplier returned null");
             }
 
             /// Returns the child to run, or an empty collection if none was selected.
@@ -726,11 +765,6 @@ public abstract class Task<T> {
                 return then == null ? Collections.emptySet() : Collections.singleton(then);
             }
         }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
-    }
-
-    /// Like [#composeAsync(ExceptionalSupplier)], but evaluates the supplier on the supplied executor.
-    public static <T extends @Nullable Object> Task<T> composeAsync(Executor executor, ExceptionalSupplier<@Nullable Task<T>, ?> fn) {
-        return composeAsync(fn).setExecutor(executor);
     }
 
     /// Creates a task that computes its result on the default scheduler.
@@ -948,9 +982,13 @@ public abstract class Task<T> {
         /// Selects the next task from the predecessor's result.
         private final ExceptionalFunction<T, @Nullable Task<U>, ?> fn;
 
+        /// Whether a missing child completes this task successfully with a null result.
+        private final boolean optional;
+
         /// Selects a task using the predecessor's result.
-        UniCompose(ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
+        UniCompose(ExceptionalFunction<T, @Nullable Task<U>, ?> fn, boolean optional) {
             this.fn = Objects.requireNonNull(fn);
+            this.optional = optional;
             setSignificance(Significance.MODERATE);
             setName(fn.toString());
         }
@@ -961,6 +999,8 @@ public abstract class Task<T> {
             succ = fn.apply(Task.this.getResult());
             if (succ != null)
                 succ.storeTo(this::setResult);
+            else if (!optional)
+                throw new NullPointerException("Task function returned null");
         }
 
         /// {@inheritDoc}
