@@ -190,9 +190,7 @@ public final class GameLibrariesTask extends Task<@Nullable Void> {
             progress.update(++completed, libraries.size());
         }
 
-        if (!dependencies.isEmpty()) {
-            context.addStageItems(dependencies.size());
-        }
+        context.addStageItems(dependencies.size());
         context.runAll(dependencies, FetchTask.getDownloadExecutorConcurrency());
         return null;
     }

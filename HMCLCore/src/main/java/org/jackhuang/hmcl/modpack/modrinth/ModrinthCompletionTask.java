@@ -152,9 +152,7 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
             dependencies.add(task.withCounter());
         }
 
-        if (!dependencies.isEmpty()) {
-            context.addStageItems(dependencies.size());
-        }
+        context.addStageItems(dependencies.size());
 
         boolean dependenciesSucceeded = context.tryRunAll(dependencies);
 

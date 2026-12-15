@@ -180,8 +180,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
                 Files.deleteIfExists(actualPath);
         }
 
-        if (!dependencies.isEmpty())
-            context.addStageItems(dependencies.size());
+        context.addStageItems(dependencies.size());
         context.runAll(dependencies);
 
         Files.createDirectories(configurationFile.getParent());

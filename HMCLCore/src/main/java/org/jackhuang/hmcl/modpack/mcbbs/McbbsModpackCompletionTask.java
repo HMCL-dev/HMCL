@@ -255,9 +255,7 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
                 }
             }
 
-        if (!dependencies.isEmpty()) {
-            context.addStageItems(dependencies.size());
-        }
+        context.addStageItems(dependencies.size());
 
         context.runAll(dependencies);
 

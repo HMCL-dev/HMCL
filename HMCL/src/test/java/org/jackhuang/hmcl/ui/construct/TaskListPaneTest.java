@@ -3,12 +3,14 @@
 package org.jackhuang.hmcl.ui.construct;
 
 import javafx.application.Platform;
+import javafx.collections.ListChangeListener;
 import javafx.scene.Scene;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.junit.jupiter.api.Assertions.*;
@@ -31,7 +34,14 @@ final class TaskListPaneTest {
     /// Grouped downloads and independently constructed component stages reuse their declared rows.
     @Test
     void groupsDownloadsAndMatchesComponentHints() throws Exception {
-        Task<Integer> root = Task.completed(1)
+        Task<?> root = new Task<@Nullable Void>() {
+            /// Adds a total to the grouped row before the counter credits the item.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) {
+                context.addStageItems(2);
+                return null;
+            }
+        }.withCounter()
                 .withStage(InstallStage.ASSETS)
                 .withStageHints(InstallStage.ASSETS)
                 .withStage(new InstallStage.Component(GameComponentType.FORGE, "build:1"))
@@ -57,11 +67,39 @@ final class TaskListPaneTest {
                     .map(Label.class::cast)
                     .map(Label::getText)
                     .toList();
-            assertTrue(titles.contains(i18n("launch.state.modpack")), titles::toString);
+            assertTrue(titles.contains(i18n("launch.state.modpack") + " - 1/2"), titles::toString);
             assertTrue(titles.contains(i18n("install.installer.install", i18n("install.installer.forge") + " build:1")), titles::toString);
             assertTrue(titles.contains(i18n("install.installer.install", i18n("install.installer.forge") + " build:2")), titles::toString);
             return true;
         });
+    }
+
+    /// A task that finishes before the next UI update never inserts a transient row.
+    @Test
+    void skipsRowsForAlreadyCompletedTasks() throws Exception {
+        AtomicInteger additions = new AtomicInteger();
+        Task<?> task = new Task<@Nullable Void>() {
+            /// Reports several values before the UI can render the task.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) {
+                context.progress().update(0.25);
+                context.progress().update(0.75);
+                return null;
+            }
+        };
+        onFxThread(() -> {
+            TaskListPane pane = new TaskListPane();
+            pane.setTask(task);
+            ListView<?> list = (ListView<?>) pane.getChildren().get(0);
+            list.getItems().addListener((ListChangeListener<Object>) change -> {
+                while (change.next())
+                    additions.addAndGet(change.getAddedSize());
+            });
+            // The task uses only background workers, keeping all queued row updates pending.
+            assertTrue(task.test());
+            return true;
+        });
+        assertEquals(0, onFxThread(additions::get));
     }
 
     /// Waits for the requested action and any earlier progress updates on the JavaFX thread.

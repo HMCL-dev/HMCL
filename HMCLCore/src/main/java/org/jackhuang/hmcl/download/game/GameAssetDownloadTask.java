@@ -103,9 +103,7 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
             progress.update(++completed, index.getObjects().size());
         }
 
-        if (!dependencies.isEmpty()) {
-            context.addStageItems(dependencies.size());
-        }
+        context.addStageItems(dependencies.size());
         context.runAll(dependencies, FetchTask.getDownloadExecutorConcurrency());
         return null;
     }

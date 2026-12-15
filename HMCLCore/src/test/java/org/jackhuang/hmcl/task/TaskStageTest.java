@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.task;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -44,6 +45,52 @@ final class TaskStageTest {
         assertTrue(task.test());
         assertEquals(7, task.resultNow());
         assertNull(task.getStage());
+    }
+
+    /// Only positive totals and completions in a stage produce notifications.
+    @Test
+    void reportsStageDeltas() {
+        Task<?> staged = new Task<@Nullable Void>() {
+            /// Announces work in two batches with an empty batch between them.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) {
+                context.addStageItems(2);
+                context.completeStageItem();
+                context.addStageItems(0);
+                context.addStageItems(3);
+                context.completeStageItem();
+                return null;
+            }
+        }.withStage(InstallStage.LIBRARIES);
+        Task<?> unstaged = new Task<@Nullable Void>() {
+            /// Unstaged reports are ignored, but invalid counts are still rejected.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) {
+                context.addStageItems(10);
+                context.completeStageItem();
+                assertThrows(IllegalArgumentException.class, () -> context.addStageItems(-1));
+                return null;
+            }
+        };
+        /// An increment attributed to a stage.
+        ///
+        /// @param stage the credited stage
+        /// @param completed the increase in completed items
+        /// @param total the increase in total items
+        record Delta(TaskStage stage, int completed, int total) {}
+        var deltas = new ConcurrentLinkedQueue<Delta>();
+        Task<?> root = Task.allOf(staged, unstaged).addTaskListener(new TaskListener() {
+            /// Records each notification in delivery order.
+            @Override
+            public void onStageProgress(TaskStage.Scope scope, int completedDelta, int totalDelta) {
+                deltas.add(new Delta(scope.stage(), completedDelta, totalDelta));
+            }
+        });
+        assertTrue(root.test());
+        assertEquals(List.of(new Delta(InstallStage.LIBRARIES, 0, 2),
+                new Delta(InstallStage.LIBRARIES, 1, 0),
+                new Delta(InstallStage.LIBRARIES, 0, 3),
+                new Delta(InstallStage.LIBRARIES, 1, 0)), List.copyOf(deltas));
     }
 
     /// Only successful items report progress, and a nested stage takes precedence over its parent.

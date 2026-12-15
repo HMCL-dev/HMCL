@@ -185,9 +185,7 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
                 })
                 .toList();
 
-        if (!dependencies.isEmpty()) {
-            context.addStageItems(dependencies.size());
-        }
+        context.addStageItems(dependencies.size());
 
         boolean dependenciesSucceeded = context.tryRunAll(dependencies);
 

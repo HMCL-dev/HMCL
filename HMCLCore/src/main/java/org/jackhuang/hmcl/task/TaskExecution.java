@@ -1010,7 +1010,9 @@ final class TaskExecution {
         /// {@inheritDoc}
         @Override
         public void addStageItems(int count) {
-            if (stageScope != null)
+            if (count < 0)
+                throw new IllegalArgumentException("Negative stage item count: " + count);
+            if (count > 0 && stageScope != null)
                 notifyProgressListeners(listener -> listener.onStageProgress(stageScope, 0, count));
         }
 

@@ -17,10 +17,12 @@ public abstract class AbstractTerracottaProvider {
         READY
     }
 
+    /// Receives the bundle download task and checks whether installation is still pending.
     public interface DownloadContext {
         /// Selects the task whose progress represents the bundle download.
         void trackDownload(Task<?> task);
 
+        /// Throws [CancellationException] if the download should stop.
         void checkCancellation() throws CancellationException;
     }
 

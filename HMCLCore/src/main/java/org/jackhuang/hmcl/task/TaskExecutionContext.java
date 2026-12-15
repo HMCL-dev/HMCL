@@ -45,7 +45,9 @@ public interface TaskExecutionContext {
     TaskProgress progress();
 
     /// Adds `count` items to the total for the task's declared or inherited stage.
-    /// Has no effect outside a stage.
+    /// A count of zero or a report outside a stage has no effect.
+    ///
+    /// @throws IllegalArgumentException if `count` is negative, even outside a stage
     void addStageItems(int count);
 
     /// Reports one completed item in the task's declared or inherited stage.

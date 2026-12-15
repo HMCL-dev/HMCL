@@ -50,7 +50,8 @@ public final class TerracottaBundle {
         this.files = files;
     }
 
-    /// Downloads the bundle to a temporary archive and reports progress through the supplied context.
+    /// Downloads the bundle to a temporary archive, reporting progress through the supplied context
+    /// and checking cancellation before writes and publication.
     public Task<Path> download(AbstractTerracottaProvider.DownloadContext context) {
         return Task.supplyAsync(() -> Files.createTempFile("terracotta-", ".tar.gz"))
                 .thenComposeAsync(pkg -> {
