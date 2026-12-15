@@ -132,8 +132,15 @@ public final class UpdateChecker {
         boolean effectivePreview = !isChannelLocked() && preview;
 
         Platform.runLater(() -> {
-            if (isCheckingUpdate())
+            if (isCheckingUpdate() || error.get() instanceof SelfVerificationException)
                 return;
+
+            if (!IntegrityChecker.DISABLE_SELF_INTEGRITY_CHECK && Boolean.FALSE.equals(IntegrityChecker.getSelfVerified())) {
+                latestVersion.set(null);
+                error.set(new SelfVerificationException());
+                return;
+            }
+
             checkingUpdate.set(true);
 
             thread(() -> {

@@ -84,9 +84,7 @@ public class GameInstallTask extends Task<GameInstancePatch> {
                 Task.allOf(
                         new GameAssetDownloadTask(dependencyManager, newManifest, GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY, true),
                         new GameLibrariesTask(dependencyManager, newManifest, true)
-                ).withRunAsync(() -> {
-                    // ignore failure
-                })
+                ).handle((ignored, failure) -> null)
         ));
     }
 

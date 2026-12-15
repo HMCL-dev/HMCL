@@ -109,6 +109,15 @@ public abstract class HttpRequest {
         return con;
     }
 
+    /// Creates a connection for a decoded text response, requesting gzip unless an encoding is already set.
+    final HttpURLConnection createTextConnection() throws IOException {
+        HttpURLConnection con = createConnection();
+        if (con.getRequestProperty("Accept-Encoding") == null) {
+            con.setRequestProperty("Accept-Encoding", "gzip");
+        }
+        return con;
+    }
+
     protected void checkResponseCode(HttpURLConnection con) throws IOException {
         int code = con.getResponseCode();
         if (code / 100 != 2) {
@@ -130,13 +139,9 @@ public abstract class HttpRequest {
         @Override
         public String getString() throws IOException {
             return getStringWithRetry(() -> {
-                HttpURLConnection con = createConnection();
-                con = resolveConnection(con);
+                HttpURLConnection con = resolveConnection(createTextConnection());
                 checkResponseCode(con);
-
-                return IOUtils.readFullyAsString("gzip".equals(con.getContentEncoding())
-                        ? IOUtils.wrapFromGZip(con.getInputStream())
-                        : con.getInputStream());
+                return NetworkUtils.readFullyAsString(con);
             }, retryTimes);
         }
     }
@@ -189,7 +194,7 @@ public abstract class HttpRequest {
         @Override
         public String getString() throws IOException {
             return getStringWithRetry(() -> {
-                HttpURLConnection con = createConnection();
+                HttpURLConnection con = createTextConnection();
                 con.setDoOutput(true);
 
                 if (bytes != null) {
