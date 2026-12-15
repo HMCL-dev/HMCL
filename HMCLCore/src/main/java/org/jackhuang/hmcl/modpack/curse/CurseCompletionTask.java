@@ -196,10 +196,7 @@ public final class CurseCompletionTask extends Task<Void> {
                 })
                 .toList();
 
-        if (!dependencies.isEmpty()) {
-            getProperties().put("total", dependencies.size());
-            notifyPropertiesChanged();
-        }
+        addStageItems(dependencies.size());
     }
 
     /// Returns the destination for a missing CurseForge file based on its project class.

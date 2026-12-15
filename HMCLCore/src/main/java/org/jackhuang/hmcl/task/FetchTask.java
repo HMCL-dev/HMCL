@@ -282,6 +282,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                           ContentEncoding contentEncoding) throws IOException, InterruptedException {
         try (var counter = new CounterInputStream(inputStream);
              var input = contentEncoding.wrap(counter)) {
+            TaskProgress progress = progress();
             long lastDownloaded = 0L;
             byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
             while (true) {
@@ -301,7 +302,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     resume.countUncompressed += len;
 
                 if (contentLength >= 0)
-                    updateProgress(counter.downloaded, contentLength);
+                    progress.update(counter.downloaded, contentLength);
 
                 updateDownloadSpeed(counter.downloaded - lastDownloaded);
                 lastDownloaded = counter.downloaded;

@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.task;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -46,6 +47,44 @@ final class TaskStageTest {
         assertNull(task.getStage());
     }
 
+    /// Totals and completions accumulate only within the nearest stage.
+    @Test
+    void reportsStageDeltas() {
+        Task<?> staged = new Task<@Nullable Void>() {
+            /// Announces work in two batches.
+            @Override
+            public void execute() {
+                addStageItems(2);
+                completeStageItem();
+                addStageItems(3);
+                completeStageItem();
+            }
+        }.withStage(InstallStage.LIBRARIES);
+        Task<?> unstaged = new Task<@Nullable Void>() {
+            /// Unstaged reports are ignored, but invalid counts are still rejected.
+            @Override
+            public void execute() {
+                addStageItems(10);
+                completeStageItem();
+                assertThrows(IllegalArgumentException.class, () -> addStageItems(-1));
+            }
+        };
+        AtomicInteger completed = new AtomicInteger();
+        AtomicInteger total = new AtomicInteger();
+        TaskExecutor executor = Task.allOf(staged, unstaged).executor(new TaskListener() {
+            /// Accumulates reported increments independently of the display.
+            @Override
+            public void onStageProgress(TaskStage stage, int completedDelta, int totalDelta) {
+                assertEquals(InstallStage.LIBRARIES, stage);
+                completed.addAndGet(completedDelta);
+                total.addAndGet(totalDelta);
+            }
+        });
+        assertTrue(executor.test());
+        assertEquals(2, completed.get());
+        assertEquals(5, total.get());
+    }
+
     /// Only successful items report progress, and a nested stage takes precedence over its parent.
     @Test
     void countsItemsInNearestStage() {
@@ -59,10 +98,10 @@ final class TaskStageTest {
         TaskExecutor executor = root.executor(new TaskListener() {
             /// Checks the stage visible at the time of the notification.
             @Override
-            public void onPropertiesUpdate(Task<?> task) {
-                assertSame(item, task);
-                assertEquals(InstallStage.ASSETS, task.getInheritedStage());
-                updates.incrementAndGet();
+            public void onStageProgress(TaskStage stage, int completedDelta, int totalDelta) {
+                assertEquals(InstallStage.ASSETS, stage);
+                assertEquals(0, totalDelta);
+                updates.addAndGet(completedDelta);
             }
         });
 

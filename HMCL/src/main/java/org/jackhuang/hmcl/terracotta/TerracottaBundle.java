@@ -7,7 +7,6 @@ import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.ArtifactMalformedException;
 import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
-import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.terracotta.provider.AbstractTerracottaProvider;
 import org.jackhuang.hmcl.util.DigestUtils;
@@ -51,10 +50,11 @@ public final class TerracottaBundle {
         this.files = files;
     }
 
-    /// Downloads the bundle to a temporary archive, checking cancellation before writes and publication.
+    /// Downloads the bundle to a temporary archive, reporting progress through the supplied context
+    /// and checking cancellation before writes and publication.
     public Task<Path> download(AbstractTerracottaProvider.DownloadContext context) {
         return Task.supplyAsync(() -> Files.createTempFile("terracotta-", ".tar.gz"))
-                .thenComposeAsync(Schedulers.javafx(), pkg -> {
+                .thenComposeAsync(pkg -> {
                     FileDownloadTask download = new FileDownloadTask(links, pkg, hash) {
                         /// {@inheritDoc}
                         @Override
@@ -84,7 +84,7 @@ public final class TerracottaBundle {
                         }
                     };
 
-                    context.bindProgress(download.progressProperty());
+                    context.trackDownload(download);
                     return download.thenSupplyAsync(() -> pkg);
                 });
     }

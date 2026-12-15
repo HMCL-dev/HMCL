@@ -107,10 +107,7 @@ public final class GameAssetDownloadTask extends Task<Void> {
             updateProgress(++progress, index.getObjects().size());
         }
 
-        if (!dependencies.isEmpty()) {
-            getProperties().put("total", dependencies.size());
-            notifyPropertiesChanged();
-        }
+        addStageItems(dependencies.size());
     }
 
     public static final boolean DOWNLOAD_INDEX_FORCIBLY = true;
