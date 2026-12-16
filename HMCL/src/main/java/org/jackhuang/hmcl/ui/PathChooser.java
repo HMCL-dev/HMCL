@@ -108,26 +108,26 @@ public class PathChooser {
 
     public @Nullable Path showOpenDirectory() {
         @Nullable Path result = FileUtils.toPath(getDirectoryChooser().showDialog(Controllers.getStage()));
-        context.postOpen(result, true);
+        context.postOpen(result);
         return result;
     }
 
     public @Nullable Path showOpen() {
         @Nullable Path result = FileUtils.toPath(getFileChooser().showOpenDialog(Controllers.getStage()));
-        context.postOpen(result, false);
+        context.postOpen(result);
         return result;
     }
 
     public @Nullable Path showSave() {
         @Nullable Path result = FileUtils.toPath(getFileChooser().showSaveDialog(Controllers.getStage()));
-        context.postOpen(result, false);
+        context.postOpen(result);
         return result;
     }
 
     public @Nullable @Unmodifiable List<Path> showMulti() {
         @Nullable List<Path> result = FileUtils.toPaths(getFileChooser().showOpenMultipleDialog(Controllers.getStage()));
         if (result != null && !result.isEmpty()) {
-            context.postOpen(result.get(result.size() - 1), false);
+            context.postOpen(result.get(result.size() - 1));
             return result;
         }
         return null;
@@ -145,13 +145,13 @@ public class PathChooser {
         ChooserContext EXPORT = new PersistentContext("export");
 
         /// Uses the supplied game instance's run directory when an instance is available.
-        static ChooserContext GAME(Supplier<@Nullable GameInstance> supplier) {
+        static ChooserContext game(Supplier<@Nullable GameInstance> supplier) {
             return new SimpleContext(() -> Optional.ofNullable(supplier.get()).map(GameInstance::getRunDirectory));
         }
 
         Optional<Path> getDir();
 
-        default void postOpen(@Nullable Path path, boolean isDir) {
+        default void postOpen(@Nullable Path path) {
         }
 
         static Path getDefaultDir() {
@@ -167,7 +167,7 @@ public class PathChooser {
             }
 
             @Override
-            public void postOpen(@Nullable Path path, boolean isDir) {
+            public void postOpen(@Nullable Path path) {
                 @Nullable Path directory = PathChooser.toDirectory(path);
                 if (directory != null) {
                     SettingsManager.userState().getRecentFileChooserPaths().put(name, directory.toString());
