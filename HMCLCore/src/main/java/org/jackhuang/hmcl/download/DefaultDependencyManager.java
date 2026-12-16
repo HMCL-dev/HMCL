@@ -175,7 +175,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
             try {
                 GameInstance instance = draft.getBaseSnapshot().getInstance(instanceId);
                 return Objects.requireNonNull(updater.apply(instance), "Instance updater returned null")
-                        .thenComposeAsync(manifest -> {
+                        .thenComposeOptionalAsync(manifest -> {
                             if (!instanceId.equals(manifest.id())) {
                                 throw new IllegalArgumentException(
                                         "Instance updater changed id from " + instanceId + " to " + manifest.id());
@@ -192,7 +192,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                             return null;
                         }).thenRunAsync(() -> {
                             draft.commit();
-                        }).whenComplete(exception -> {
+                        }).whenCompleteAsync((ignored, exception) -> {
                             if (draft.isOpen()) {
                                 draft.abort();
                             }
@@ -222,16 +222,16 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
         validateGameInstance(instance);
 
         return Task.allOf(
-                Task.composeAsync(() -> {
+                Task.composeOptionalAsync(() -> {
                     Path instanceJar = instance.getInstanceJarFile();
 
                     return Files.notExists(instanceJar) || FileUtils.size(instanceJar) == 0L
                             ? new GameDownloadTask(this, manifest).thenAcceptAsync(
                             cachedJar -> FileUtils.copyFile(cachedJar, instanceJar))
                             : null;
-                }).thenComposeAsync(checkPatchCompletionAsync(instance, manifest, integrityCheck)),
+                }).thenCompose(checkPatchCompletionAsync(instance, manifest, integrityCheck)),
                 new GameAssetDownloadTask(this, manifest, GameAssetDownloadTask.DOWNLOAD_INDEX_IF_NECESSARY, integrityCheck)
-                        .setSignificance(Task.TaskSignificance.MODERATE),
+                        .setSignificance(Task.Significance.MODERATE),
                 new GameLibrariesTask(this, manifest, integrityCheck)
         );
     }
@@ -248,7 +248,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
             boolean integrityCheck) {
         validateGameInstance(instance);
 
-        return Task.composeAsync(() -> {
+        return Task.composeOptionalAsync(() -> {
             List<Task<?>> tasks = new ArrayList<>(0);
 
             GameVersionNumber detectedVersion = instance.getVersion();
@@ -334,8 +334,8 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                                         : updated;
                             });
                 })
-                .withStage("hmcl.install.%s:%s".formatted(
-                        componentVersion.getComponentType().getPatchId(),
+                .withStage(new InstallStage.Component(
+                        componentVersion.getComponentType(),
                         componentVersion.getSelfVersion()));
     }
 
@@ -360,7 +360,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                         Optional.ofNullable(versions.getRemoteVersion(componentVersion))
                                 .orElseThrow(() -> new IOException(
                                         "Remote component " + componentType + " has no version " + componentVersion))))
-                .withStage("hmcl.install.%s:%s".formatted(componentType, componentVersion));
+                .withStage(new InstallStage.Component(componentType, componentVersion));
     }
 
     /// Installs a component using a working manifest that may be ahead of the instance's stored state.
@@ -415,7 +415,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                         Optional.ofNullable(versions.getRemoteVersion(componentVersion))
                                 .orElseThrow(() -> new IOException(
                                         "Remote component " + componentType + " has no version " + componentVersion))))
-                .withStage("hmcl.install.%s:%s".formatted(componentType, componentVersion));
+                .withStage(new InstallStage.Component(componentType, componentVersion));
     }
 
     /// Installs a component from a local installer jar into a registered instance.

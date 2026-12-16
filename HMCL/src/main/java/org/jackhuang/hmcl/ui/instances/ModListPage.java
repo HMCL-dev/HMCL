@@ -216,8 +216,26 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             toolbarSelecting.getChildren().setAll(
                     createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
-                        Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () -> {
-                            removeSelected(listView.getSelectionModel().getSelectedItems());
+                        List<ModInfoObject> selectedMods = listView.getSelectionModel().getSelectedItems().stream()
+                            .filter(Objects::nonNull)
+                            .toList();
+
+                        if (selectedMods.isEmpty()) return;
+
+                        List<String> modNames = selectedMods.stream()
+                            .map(mod -> {
+                                LocalModFile modInfo = mod.getModInfo();
+                                String name = modInfo.getName();
+                                return StringUtils.normalizeWhitespaces(StringUtils.isBlank(name) ? modInfo.getFileName() : name);
+                            })
+                            .toList();
+
+                        String message = modNames.size() == 1
+                            ? i18n("mods.delete.confirm", modNames.get(0))
+                            : i18n("mods.delete.confirm.multiple", modNames.size(), String.join("\n", modNames));
+
+                        Controllers.confirmPlainText(message, i18n("button.remove"), () -> {
+                            removeSelected(selectedMods);
                         }, null);
                     }),
                     createToolbarButton(i18n("mods.enable"), SVG.CHECK, () ->
@@ -375,7 +393,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                     // Actually addMod will not throw exceptions because FileChooser has already filtered files.
                 }
             }
-        }).withRunAsync(Schedulers.javafx(), () -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (ignored, failureCause) -> {
             List<String> prompt = new ArrayList<>(1);
             if (!succeeded.isEmpty())
                 prompt.add(i18n("mods.add.success", String.join(", ", succeeded)));
@@ -386,7 +404,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         }).start();
     }
 
-    void removeSelected(ObservableList<ModInfoObject> selectedItems) {
+    void removeSelected(Collection<ModInfoObject> selectedItems) {
         List<String> failed = new ArrayList<>();
         selectedItems.stream()
                 .filter(Objects::nonNull)
@@ -442,7 +460,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
         Path modDirectory = gameInstance.getModManager().getDirectory();
         Runnable action = () -> Controllers.taskDialog(Task
-                        .composeAsync(() -> {
+                        .composeOptionalAsync(() -> {
                             GameVersionNumber version = gameInstance.getVersion();
                             if (version != GameVersionNumber.unknown()) {
                                 return new AddonCheckUpdatesTask(DownloadProviders.getDownloadProvider(), version.toString(), mods);
@@ -451,7 +469,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                                 return null;
                             }
                         })
-                        .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                        .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                             if (exception instanceof CancellationException) return;
                             if (exception != null || result == null) {
                                 Controllers.dialog(i18n("addon.check_update.failed_check"), i18n("message.failed"), MessageDialogPane.MessageType.ERROR);
@@ -462,7 +480,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                                 Controllers.navigateForward(new AddonUpdatesPage(DownloadProviders.getDownloadProvider(), modDirectory, result));
                             }
                         })
-                        .withStagesHints("update.checking"),
+                        .withStageHints(AddonCheckUpdatesTask.STAGE),
                 i18n("addon.check_update"), TaskCancellationAction.NORMAL);
 
         if (gameInstance.isModpack()) {
