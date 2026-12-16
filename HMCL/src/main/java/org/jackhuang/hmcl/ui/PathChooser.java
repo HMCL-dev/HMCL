@@ -15,7 +15,6 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
-import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
@@ -119,10 +118,10 @@ public class PathChooser {
     }
 
     public @Nullable @Unmodifiable List<Path> showMulti() {
-        @Nullable List<File> result = getFileChooser().showOpenMultipleDialog(Controllers.getStage());
-        if (result != null) {
-            context.postOpen(result.get(result.size() - 1).toPath(), false);
-            return result.stream().map(File::toPath).toList();
+        @Nullable List<Path> result = FileUtils.toPaths(getFileChooser().showOpenMultipleDialog(Controllers.getStage()));
+        if (result != null && !result.isEmpty()) {
+            context.postOpen(result.get(result.size() - 1), false);
+            return result;
         }
         return null;
     }
