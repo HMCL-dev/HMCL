@@ -696,38 +696,6 @@ public final class Controllers {
         decorator.showToast(content);
     }
 
-    /// Shows `directoryChooser` with the current main window as its owner.
-    ///
-    /// @param directoryChooser the chooser to show
-    /// @return the selected directory, or `null` if the chooser is cancelled
-    public static @Nullable Path showDialog(DirectoryChooser directoryChooser) {
-        return FileUtils.toPath(directoryChooser.showDialog(getStage()));
-    }
-
-    /// Shows `fileChooser` for opening one file with the current main window as its owner.
-    ///
-    /// @param fileChooser the chooser to show
-    /// @return the selected file, or `null` if the chooser is cancelled
-    public static @Nullable Path showOpenDialog(FileChooser fileChooser) {
-        return FileUtils.toPath(fileChooser.showOpenDialog(getStage()));
-    }
-
-    /// Shows `fileChooser` for saving one file with the current main window as its owner.
-    ///
-    /// @param fileChooser the chooser to show
-    /// @return the selected file, or `null` if the chooser is cancelled
-    public static @Nullable Path showSaveDialog(FileChooser fileChooser) {
-        return FileUtils.toPath(fileChooser.showSaveDialog(getStage()));
-    }
-
-    /// Shows `fileChooser` for opening multiple files with the current main window as its owner.
-    ///
-    /// @param fileChooser the chooser to show
-    /// @return the selected files, or `null` if the chooser is cancelled
-    public static @Nullable List<Path> showOpenMultipleDialog(FileChooser fileChooser) {
-        return FileUtils.toPaths(fileChooser.showOpenMultipleDialog(getStage()));
-    }
-
     /// Dispatches supported hmcl links or opens other links externally; ignores unknown internal links.
     public static void onHyperlinkAction(String href) {
         if (href.startsWith("hmcl://")) {
