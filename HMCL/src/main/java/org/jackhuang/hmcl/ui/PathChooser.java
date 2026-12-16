@@ -40,10 +40,17 @@ public class PathChooser {
         return new FileChooser.ExtensionFilter(i18n("extension.png"), FXUtils.IMAGE_EXTENSIONS.stream().map(ext -> "*." + ext).toList());
     }
 
-    private static @Nullable Path toDirectory(Path path) {
-        if (Files.isDirectory(path))
-            return path;
-        return Files.isRegularFile(path) ? path.getParent() : null;
+    private static @Nullable Path toDirectory(@Nullable Path path) {
+        if (path == null)
+            return null;
+
+        Path absolutePath = FileUtils.toAbsolute(path);
+        if (Files.isDirectory(absolutePath))
+            return absolutePath;
+
+        @Nullable Path parent = absolutePath.getParent();
+        return parent != null && (Files.isRegularFile(absolutePath) || Files.notExists(absolutePath))
+                && Files.isDirectory(parent) ? parent : null;
     }
 
     public PathChooser setChooserContext(ChooserContext context) {
@@ -155,14 +162,15 @@ public class PathChooser {
         record PersistentContext(String name) implements ChooserContext {
             @Override
             public Optional<Path> getDir() {
-                return FileUtils.tryGetPath(SettingsManager.userSettings().getRecentFileChooserPaths().get(name));
+                @Nullable String path = SettingsManager.userSettings().getRecentFileChooserPaths().get(name);
+                return StringUtils.isBlank(path) ? Optional.empty() : FileUtils.tryGetPath(path);
             }
 
             @Override
             public void postOpen(@Nullable Path path, boolean isDir) {
-                if (path != null) {
-                    String s = FileUtils.getAbsolutePath(isDir ? path : path.getParent());
-                    SettingsManager.userSettings().getRecentFileChooserPaths().put(name, s);
+                @Nullable Path directory = PathChooser.toDirectory(path);
+                if (directory != null) {
+                    SettingsManager.userSettings().getRecentFileChooserPaths().put(name, directory.toString());
                 }
             }
         }
