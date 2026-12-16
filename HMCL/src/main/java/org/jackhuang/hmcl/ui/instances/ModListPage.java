@@ -67,6 +67,7 @@ import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -226,7 +227,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                             .map(mod -> {
                                 LocalModFile modInfo = mod.getModInfo();
                                 String name = modInfo.getName();
-                                return StringUtils.isBlank(name) ? modInfo.getFileName() : name;
+                                return StringUtils.normalizeWhitespaces(StringUtils.isBlank(name) ? modInfo.getFileName() : name);
                             })
                             .toList();
 
