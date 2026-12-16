@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2024 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2024 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.main;
 
 import com.jfoenix.controls.JFXButton;
@@ -59,8 +44,10 @@ import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.platform.Architecture;
+import org.jackhuang.hmcl.util.platform.NativePlatform;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
-import org.jackhuang.hmcl.util.platform.Platform;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -80,7 +67,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 public final class JavaDownloadDialog extends StackPane {
 
     public static Runnable showDialogAction(DownloadProvider downloadProvider) {
-        Platform platform = Platform.SYSTEM_PLATFORM;
+        NativePlatform platform = SystemInfo.SYSTEM_PLATFORM;
 
         List<GameJavaVersion> supportedVersions = GameJavaVersion.getSupportedVersions(platform);
 
@@ -97,11 +84,11 @@ public final class JavaDownloadDialog extends StackPane {
     }
 
     private final DownloadProvider downloadProvider;
-    private final Platform platform;
+    private final NativePlatform platform;
     private final List<GameJavaVersion> supportedGameJavaVersions;
     private final EnumSet<DiscoJavaDistribution> distributions;
 
-    private JavaDownloadDialog(DownloadProvider downloadProvider, Platform platform, List<GameJavaVersion> supportedGameJavaVersions, EnumSet<DiscoJavaDistribution> distributions) {
+    private JavaDownloadDialog(DownloadProvider downloadProvider, NativePlatform platform, List<GameJavaVersion> supportedGameJavaVersions, EnumSet<DiscoJavaDistribution> distributions) {
         this.downloadProvider = downloadProvider;
         this.platform = platform;
         this.supportedGameJavaVersions = supportedGameJavaVersions;
@@ -174,9 +161,9 @@ public final class JavaDownloadDialog extends StackPane {
             if (selectedVersions.isEmpty())
                 return;
 
-            Task<Void> task = Task.allOf(selectedVersions.stream().map(javaVersion -> JavaManager.getDownloadJavaTask(downloadProvider, platform, javaVersion).wrapResult()).toList())
-                    .whenComplete(Schedulers.javafx(), (results, exception) -> {
-                        Throwable exceptionToDisplay;
+            Task<?> task = Task.allOf(selectedVersions.stream().map(javaVersion -> JavaManager.getDownloadJavaTask(downloadProvider, platform, javaVersion).wrapResult()).toList())
+                    .whenCompleteAsync(Schedulers.javafx(), (results, exception) -> {
+                        @Nullable Throwable exceptionToDisplay;
                         if (exception == null) {
                             List<Throwable> exceptions = results.stream()
                                     .filter(Result::isFailure)
@@ -353,7 +340,7 @@ public final class JavaDownloadDialog extends StackPane {
             setHeading(new Label(i18n("java.download.title")));
             setBody(body);
             setActions(warningLabel, downloadButtonPane, cancelButton);
-            if (platform.getOperatingSystem() == OperatingSystem.LINUX && platform.getArchitecture() == Architecture.RISCV64) {
+            if (platform.os() == OperatingSystem.LINUX && platform.arch() == Architecture.RISCV64) {
                 JFXHyperlink hyperlink = new JFXHyperlink(i18n("java.download.banshanjdk-8"));
                 hyperlink.setExternalLink("https://www.zthread.cn/#product");
                 getActions().add(0, hyperlink);
@@ -413,7 +400,7 @@ public final class JavaDownloadDialog extends StackPane {
                                 })
                                 .thenSupplyAsync(() -> targetFile);
                     })
-                    .whenComplete(Schedulers.javafx(), ((result, exception) -> {
+                    .whenCompleteAsync(Schedulers.javafx(), ((result, exception) -> {
                         if (exception == null) {
                             String javaVersion = version.getJavaVersion();
                             JavaInfo info = new JavaInfo(platform, javaVersion, distribution.getVendor());
@@ -461,7 +448,7 @@ public final class JavaDownloadDialog extends StackPane {
                     for (List<DiscoJavaRemoteVersion> l : result.values())
                         Collections.reverse(l);
                     return result;
-                }).whenComplete(Schedulers.javafx(), ((result, exception) -> {
+                }).whenCompleteAsync(Schedulers.javafx(), ((result, exception) -> {
                     if (exception == null) {
                         versionList.status = DiscoJavaVersionList.Status.SUCCESS;
                         versionList.versions = result;

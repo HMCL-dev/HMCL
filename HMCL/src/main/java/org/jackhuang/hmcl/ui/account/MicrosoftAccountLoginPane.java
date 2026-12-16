@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.account;
 
 import com.jfoenix.controls.JFXButton;
@@ -49,6 +34,7 @@ import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.upgrade.IntegrityChecker;
 import org.jackhuang.hmcl.util.QrCodeUtils;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -140,23 +126,21 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
         rootContainer.setAlignment(Pos.TOP_CENTER);
 
         StackPane warningPane = new StackPane();
+        rootContainer.getChildren().add(warningPane);
 
         if (!IntegrityChecker.isOfficial()) {
             var unofficialHintPane = new HintPane(MessageDialogPane.MessageType.WARNING);
             unofficialHintPane.setSegment(i18n("unofficial.hint"));
-            warningPane.getChildren().add(unofficialHintPane);
-        } else if (Accounts.OAUTH_CALLBACK.getClientId().isEmpty()) {
-            HintPane snapshotHint = new HintPane(MessageDialogPane.MessageType.WARNING);
-            snapshotHint.setSegment(i18n("account.methods.microsoft.snapshot"));
-            warningPane.getChildren().add(snapshotHint);
-            btnLogin.setDisable(true);
-            loginButtonSpinner.setLoading(false);
-            return;
+            warningPane.getChildren().setAll(unofficialHintPane);
         }
 
-        rootContainer.getChildren().add(warningPane);
-
-        if (currentStep instanceof Step.Init) {
+        if (Accounts.OAUTH_CALLBACK.getClientId().isEmpty()) {
+            HintPane snapshotHint = new HintPane(MessageDialogPane.MessageType.ERROR);
+            snapshotHint.setSegment(i18n("account.methods.microsoft.snapshot"));
+            warningPane.getChildren().setAll(snapshotHint);
+            btnLogin.setDisable(true);
+            loginButtonSpinner.setLoading(false);
+        } else if (currentStep instanceof Step.Init) {
             btnLogin.setOnAction(e -> this.step.set(new Step.StartAuthorizationCodeLogin()));
             loginButtonSpinner.setLoading(false);
 
@@ -170,7 +154,7 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
             rootContainer.getChildren().add(new JFXSpinner());
 
             browserTaskExecutor = Task.supplyAsync(() -> Accounts.FACTORY_MICROSOFT.create(null, null, null, null, OAuth.GrantFlow.AUTHORIZATION_CODE))
-                    .whenComplete(Schedulers.javafx(), this::onLoginCompleted)
+                    .whenCompleteAsync(Schedulers.javafx(), this::onLoginCompleted)
                     .executor(true);
         } else if (currentStep instanceof Step.StartDeviceCodeLogin) {
             loginButtonSpinner.setLoading(true);
@@ -179,7 +163,7 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
             rootContainer.getChildren().add(new JFXSpinner());
 
             deviceTaskExecutor = Task.supplyAsync(() -> Accounts.FACTORY_MICROSOFT.create(null, null, null, null, OAuth.GrantFlow.DEVICE))
-                    .whenComplete(Schedulers.javafx(), this::onLoginCompleted)
+                    .whenCompleteAsync(Schedulers.javafx(), this::onLoginCompleted)
                     .executor(true);
         } else if (currentStep instanceof Step.WaitForOpenBrowser wait) {
             btnLogin.setOnAction(e -> {
@@ -267,6 +251,9 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
         if (currentStep instanceof Step.Init || currentStep instanceof Step.StartAuthorizationCodeLogin || currentStep instanceof Step.WaitForOpenBrowser) {
             JFXHyperlink useQrCode = new JFXHyperlink(i18n("account.methods.microsoft.methods.device"));
             useQrCode.setOnAction(e -> this.step.set(new Step.StartDeviceCodeLogin()));
+
+            if (Accounts.OAUTH_CALLBACK.getClientId().isEmpty()) useQrCode.setDisable(true);
+
             linkBox.getChildren().add(useQrCode);
         } else if (currentStep instanceof Step.StartDeviceCodeLogin || currentStep instanceof Step.WaitForScanQrCode) {
             JFXHyperlink userBrowser = new JFXHyperlink(i18n("account.methods.microsoft.methods.browser"));
@@ -296,8 +283,10 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
         fireEvent(new DialogCloseEvent());
     }
 
-    private void onLoginCompleted(MicrosoftAccount account, Exception exception) {
+    /// Completes a successful login or reports a non-cancellation failure.
+    private void onLoginCompleted(@Nullable MicrosoftAccount account, @Nullable Throwable exception) {
         if (exception == null) {
+            Objects.requireNonNull(account);
             boolean storageReadOnly = accountToRelogin != null
                     ? Accounts.isAccountFilesReadOnly(accountToRelogin)
                     : Accounts.isAccountFilesReadOnly(account);
@@ -317,11 +306,16 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
 
     /// Adds the logged-in account, selects it, and completes the login callback.
     private void completeLogin(MicrosoftAccount account) {
-        if (accountToRelogin != null) Accounts.getAccounts().remove(accountToRelogin);
+        int reloginIndex = accountToRelogin != null ? Accounts.getAccounts().indexOf(accountToRelogin) : -1;
+        if (reloginIndex != -1) Accounts.getAccounts().remove(reloginIndex);
 
         int oldIndex = Accounts.getAccounts().indexOf(account);
         if (oldIndex == -1) {
-            Accounts.getAccounts().add(account);
+            if (reloginIndex != -1) {
+                Accounts.getAccounts().add(reloginIndex, account);
+            } else {
+                Accounts.getAccounts().add(account);
+            }
         } else {
             Accounts.getAccounts().remove(oldIndex);
             Accounts.getAccounts().add(oldIndex, account);

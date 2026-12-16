@@ -1,24 +1,10 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.util.Lang;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -35,40 +21,59 @@ public final class AsyncTaskExecutor extends TaskExecutor {
 
     private CompletableFuture<Boolean> future;
 
+    /// Forwards progress from all participating workers on the reporting thread.
+    private final TaskListener progressListener = new TaskListener() {
+        /// {@inheritDoc}
+        @Override
+        public void onTaskProgress(Task<?> task, double fraction) {
+            for (TaskListener listener : taskListeners)
+                listener.onTaskProgress(task, fraction);
+        }
+
+        /// {@inheritDoc}
+        @Override
+        public void onStageProgress(TaskStage stage, int completedDelta, int totalDelta) {
+            for (TaskListener listener : taskListeners)
+                listener.onStageProgress(stage, completedDelta, totalDelta);
+        }
+    };
+
     public AsyncTaskExecutor(Task<?> task) {
         super(task);
     }
 
+    /// Starts execution and notifies stop listeners once with the root task's final outcome.
     @Override
     public TaskExecutor start() {
         taskListeners.forEach(TaskListener::onStart);
-        future = executeTasks(null, Collections.singleton(firstTask))
-                .thenApplyAsync(exception -> {
-                    boolean success = exception == null;
-
-                    if (!success) {
-                        // We log exception stacktrace because some of exceptions occurred because of bugs.
-                        LOG.warning("An exception occurred in task execution", exception);
-
-                        Throwable resolvedException = resolveException(exception);
-                        if (resolvedException instanceof RuntimeException &&
-                                !(resolvedException instanceof CancellationException) &&
-                                !(resolvedException instanceof JsonParseException) &&
-                                !(resolvedException instanceof RejectedExecutionException)) {
-                            // Track uncaught RuntimeException which are thrown mostly by our mistake
-                            if (uncaughtExceptionHandler != null)
-                                uncaughtExceptionHandler.uncaughtException(Thread.currentThread(), resolvedException);
+        future = executeTasksExceptionally(null, Collections.singleton(firstTask))
+                .handleAsync((unused, throwable) -> {
+                    @Nullable Throwable failure = resolveException(throwable);
+                    // A handler may have recovered a child failure.
+                    exception = failure == null ? null : asException(failure);
+                    boolean success = failure == null;
+                    try {
+                        if (failure instanceof CancellationException cancellation) {
+                            if (cancellation.getSuppressed().length > 0)
+                                LOG.warning("Additional failures occurred during task cancellation", cancellation);
+                        } else if (failure instanceof Exception e) {
+                            LOG.warning("An exception occurred in task execution", e);
+                            if (e instanceof RuntimeException &&
+                                    !(e instanceof JsonParseException) &&
+                                    !(e instanceof RejectedExecutionException) &&
+                                    uncaughtExceptionHandler != null) {
+                                uncaughtExceptionHandler.uncaughtException(Thread.currentThread(), e);
+                            }
                         }
+                    } finally {
+                        taskListeners.forEach(it -> it.onStop(success, this));
                     }
-
-                    taskListeners.forEach(it -> it.onStop(success, this));
+                    if (failure != null && !(failure instanceof Exception))
+                        throw new CompletionException(failure);
                     return success;
                 })
                 .exceptionally(e -> {
-                    Throwable resolved = resolveException(e);
-                    if (resolved instanceof OutOfMemoryError)
-                        taskListeners.forEach(it -> it.onStop(false, this));
-                    Lang.handleUncaughtException(resolved);
+                    Lang.handleUncaughtException(resolveException(e));
                     return false;
                 });
         return this;
@@ -89,16 +94,16 @@ public final class AsyncTaskExecutor extends TaskExecutor {
         return false;
     }
 
+    /// Requests cancellation, including before execution starts. Cancellation before start prevents
+    /// task bodies from executing, but the executor must still be started to deliver stop notifications.
+    /// Already running task bodies may finish before execution observes the request.
     @Override
     public synchronized void cancel() {
-        if (future == null) {
-            throw new IllegalStateException("Cannot cancel a not started TaskExecutor");
-        }
-
         cancelled = true;
     }
 
-    private CompletableFuture<?> executeTasksExceptionally(Task<?> parentTask, Collection<? extends Task<?>> tasks) {
+    /// Runs the group concurrently and propagates any failure through the returned future.
+    private CompletableFuture<?> executeTasksExceptionally(@Nullable Task<?> parentTask, @Nullable Collection<? extends Task<?>> tasks) {
         if (tasks == null || tasks.isEmpty())
             return CompletableFuture.completedFuture(null);
 
@@ -130,20 +135,26 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                 });
     }
 
-    private <T> CompletableFuture<T> executeCompletableFutureTask(Task<?> parentTask, CompletableFutureTask<T> task) {
+    /// Resolves the stage and connects progress notifications before publishing readiness.
+    private void prepareTask(@Nullable Task<?> parentTask, Task<?> task) {
+        checkCancellation();
+
+        task.setCancelled(this::isCancelled);
+        task.setState(Task.TaskState.READY);
+        task.inheritStage(parentTask);
+        task.setProgressListener(progressListener);
+
+        if (task.getSignificance().shouldLog())
+            LOG.trace("Executing task: " + task.displayName());
+
+        taskListeners.forEach(it -> it.onReady(task));
+    }
+
+    /// Tracks a future-backed task and its nested executions.
+    private <T> CompletableFuture<T> executeCompletableFutureTask(@Nullable Task<?> parentTask, CompletableFutureTask<T> task) {
         return CompletableFuture.completedFuture(null)
                 .thenComposeAsync(unused -> {
-                    checkCancellation();
-
-                    task.setCancelled(this::isCancelled);
-                    task.setState(Task.TaskState.READY);
-                    if (parentTask != null && task.getStage() == null)
-                        task.setStage(parentTask.getStage());
-
-                    if (task.getSignificance().shouldLog())
-                        LOG.trace("Executing task: " + task.getName());
-
-                    taskListeners.forEach(it -> it.onReady(task));
+                    prepareTask(parentTask, task);
 
                     return task.getFuture(new TaskCompletableFuture() {
                         @Override
@@ -160,65 +171,16 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                 .thenApplyAsync(result -> {
                     checkCancellation();
 
-                    if (task.getSignificance().shouldLog()) {
-                        LOG.trace("Task finished: " + task.getName());
-                    }
-
                     task.setResult(result);
-                    task.fireDoneEvent(this, false);
-                    taskListeners.forEach(it -> it.onFinished(task));
-
-                    task.setState(Task.TaskState.SUCCEEDED);
-
                     return result;
-                })
-                .exceptionally(throwable -> {
-                    Throwable resolved = resolveException(throwable);
-                    if (resolved instanceof Exception e) {
-                        if (e instanceof InterruptedException || e instanceof CancellationException) {
-                            task.setException(null);
-                            if (task.getSignificance().shouldLog()) {
-                                LOG.trace("Task aborted: " + task.getName());
-                            }
-                            task.fireDoneEvent(this, true);
-                            taskListeners.forEach(it -> it.onFailed(task, e));
-                        } else {
-                            task.setException(e);
-                            exception = e;
-                            if (task.getSignificance().shouldLog()) {
-                                LOG.trace("Task failed: " + task.getName(), e);
-                            }
-                            task.fireDoneEvent(this, true);
-                            taskListeners.forEach(it -> it.onFailed(task, e));
-                        }
-
-                        task.setState(Task.TaskState.FAILED);
-                    } else if (resolved instanceof OutOfMemoryError e) {
-                        handleOutOfMemoryError(task, e);
-                    }
-
-                    throw new CompletionException(resolved); // rethrow error
                 });
     }
 
-    private <T> CompletableFuture<T> executeNormalTask(Task<?> parentTask, Task<T> task) {
+    /// Runs the task body between its dependents and dependencies.
+    private <T> CompletableFuture<T> executeNormalTask(@Nullable Task<?> parentTask, Task<T> task) {
         return CompletableFuture.completedFuture(null)
                 .thenComposeAsync(unused -> {
-                    checkCancellation();
-
-                    task.setCancelled(this::isCancelled);
-                    task.setState(Task.TaskState.READY);
-                    if (task.getStage() != null) {
-                        task.setInheritedStage(task.getStage());
-                    } else if (parentTask != null) {
-                        task.setInheritedStage(parentTask.getInheritedStage());
-                    }
-                    task.setNotifyPropertiesChanged(() -> taskListeners.forEach(it -> it.onPropertiesUpdate(task)));
-
-                    if (task.getSignificance().shouldLog())
-                        LOG.trace("Executing task: " + task.getName());
-
-                    taskListeners.forEach(it -> it.onReady(task));
+                    prepareTask(parentTask, task);
 
                     if (task.doPreExecute()) {
                         return CompletableFuture.runAsync(wrap(task::preExecute), task.getExecutor());
@@ -241,6 +203,9 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     }
 
                     return CompletableFuture.runAsync(wrap(() -> {
+                        // Cancellation may arrive while waiting for predecessors or the executor.
+                        if (isDependentsSucceeded)
+                            checkCancellation();
                         task.setState(Task.TaskState.RUNNING);
                         taskListeners.forEach(it -> it.onRunning(task));
                         task.execute();
@@ -267,7 +232,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     boolean isDependenciesSucceeded = dependenciesException == null;
 
                     if (!isDependenciesSucceeded) {
-                        LOG.error("Subtasks failed for " + task.getName());
+                        LOG.error("Subtasks failed for " + task.displayName());
                         task.setException(dependenciesException);
                         if (task.isRelyingOnDependencies()) {
                             rethrow(dependenciesException);
@@ -275,74 +240,68 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                     }
 
                     checkCancellation();
-
-                    if (task.getSignificance().shouldLog()) {
-                        LOG.trace("Task finished: " + task.getName());
-                    }
-
-                    task.fireDoneEvent(this, false);
-                    taskListeners.forEach(it -> it.onFinished(task));
-
-                    task.setState(Task.TaskState.SUCCEEDED);
-
                     return task.getResult();
-                })
-                .exceptionally(throwable -> {
-                    Throwable resolved = resolveException(throwable);
-                    if (resolved instanceof Exception) {
-                        Exception e = convertInterruptedException((Exception) resolved);
-                        task.setException(e);
-                        exception = e;
-                        if (e instanceof CancellationException) {
-                            if (task.getSignificance().shouldLog()) {
-                                LOG.trace("Task aborted: " + task.getName());
-                            }
-                        } else {
-                            if (task.getSignificance().shouldLog()) {
-                                LOG.trace("Task failed: " + task.getName(), e);
-                            }
-                        }
-                        task.fireDoneEvent(this, true);
-                        taskListeners.forEach(it -> it.onFailed(task, e));
-
-                        task.setState(Task.TaskState.FAILED);
-                    } else if (resolved instanceof OutOfMemoryError e) {
-                        handleOutOfMemoryError(task, e);
-                    }
-
-                    throw new CompletionException(resolved); // rethrow error
                 });
     }
 
-    private <T> CompletableFuture<T> executeTask(Task<?> parentTask, Task<T> task) {
-        if (task instanceof CompletableFutureTask<T> completableFutureTask) {
-            return executeCompletableFutureTask(parentTask, completableFutureTask);
-        } else {
-            return executeNormalTask(parentTask, task);
-        }
+    /// Delivers one completion notification per task, treating interruption as cancellation.
+    private <T> CompletableFuture<T> executeTask(@Nullable Task<?> parentTask, Task<T> task) {
+        CompletableFuture<T> future = task instanceof CompletableFutureTask<T> futureTask
+                ? executeCompletableFutureTask(parentTask, futureTask)
+                : executeNormalTask(parentTask, task);
+        return future.handle((result, throwable) -> {
+            task.setProgressListener(null);
+            if (throwable == null) {
+                handleSuccess(task);
+                return result;
+            }
+
+            Throwable failure = resolveException(throwable);
+            if (failure instanceof InterruptedException interrupted) {
+                CancellationException cancellation = new CancellationException(interrupted.getMessage());
+                cancellation.initCause(interrupted);
+                failure = cancellation;
+            }
+            handleFailure(task, failure);
+            throw new CompletionException(failure);
+        });
     }
 
-    /// Completes the failed task lifecycle while preserving the original error for the global handler.
-    private void handleOutOfMemoryError(Task<?> task, OutOfMemoryError error) {
-        Exception taskException = new Exception(error);
-        task.setException(taskException);
-        exception = taskException;
+    /// Retains the original cause when storing a failure in the exception-based task API.
+    private static Exception asException(Throwable failure) {
+        return failure instanceof Exception e ? e : new Exception(failure);
+    }
+
+    /// Records a completed task and notifies listeners before its parent resumes.
+    private void handleSuccess(Task<?> task) {
+        if (task.getSignificance().shouldLog())
+            LOG.trace("Task finished: " + task.displayName());
+
+        task.fireDoneEvent(this, false);
+        taskListeners.forEach(it -> it.onFinished(task));
+        task.setState(Task.TaskState.SUCCEEDED);
+    }
+
+    /// Records a failed task and notifies listeners before its parent resumes.
+    private void handleFailure(Task<?> task, Throwable failure) {
+        Exception stored = asException(failure);
+        task.setException(stored);
+        exception = stored;
+
+        if (task.getSignificance().shouldLog() && failure instanceof Exception) {
+            if (failure instanceof CancellationException)
+                LOG.trace("Task aborted: " + task.displayName());
+            else
+                LOG.trace("Task failed: " + task.displayName(), failure);
+        }
         task.fireDoneEvent(this, true);
-        taskListeners.forEach(it -> it.onFailed(task, error));
+        taskListeners.forEach(it -> it.onFailed(task, failure));
         task.setState(Task.TaskState.FAILED);
     }
 
     private void checkCancellation() {
         if (isCancelled()) {
             throw new CancellationException("Cancelled by user");
-        }
-    }
-
-    private static Exception convertInterruptedException(Exception e) {
-        if (e instanceof InterruptedException) {
-            return new CancellationException(e.getMessage());
-        } else {
-            return e;
         }
     }
 

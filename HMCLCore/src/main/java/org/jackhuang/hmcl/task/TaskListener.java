@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
 import java.util.EventListener;
@@ -79,6 +64,20 @@ public abstract class TaskListener implements EventListener {
     public void onStop(boolean success, TaskExecutor executor) {
     }
 
-    public void onPropertiesUpdate(Task<?> task) {
+    /// Receives each progress report on the reporting thread. Multiple workers may report
+    /// concurrently for the same task. A retry may reduce the fraction.
+    ///
+    /// @param task the task reporting progress
+    /// @param fraction the reported fraction between zero and one, inclusive
+    public void onTaskProgress(Task<?> task, double fraction) {
+    }
+
+    /// Receives increments to the counts of a task's declared or inherited stage.
+    /// Workers may report concurrently for the same stage. Each increment must be applied once.
+    ///
+    /// @param stage the nearest stage declared by the reporting task or its ancestors
+    /// @param completedDelta the number of additional completed items
+    /// @param totalDelta the number of additional items in the total
+    public void onStageProgress(TaskStage stage, int completedDelta, int totalDelta) {
     }
 }

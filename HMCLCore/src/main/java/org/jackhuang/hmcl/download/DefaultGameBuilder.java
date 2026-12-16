@@ -1,25 +1,11 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download;
 
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -121,19 +107,17 @@ public class DefaultGameBuilder extends GameBuilder {
             if (gameVersion == null)
                 throw new IllegalStateException("GameBuilder.gameVersion must be set");
 
-            var hints = new ArrayList<Task.StagesHint>();
+            var hints = new ArrayList<TaskStage.Hint>();
 
             components.forEach((componentType, version) -> {
-                hints.add(new Task.StagesHint(
-                        "hmcl.install.%s:%s".formatted(
-                                componentType.getPatchId(),
-                                version instanceof ComponentRemoteVersion remoteVersion
-                                        ? remoteVersion.getSelfVersion()
-                                        : (String) version)));
+                String componentVersion = version instanceof ComponentRemoteVersion remoteVersion
+                        ? remoteVersion.getSelfVersion()
+                        : (String) version;
+                hints.add(new TaskStage.Hint(new InstallStage.Component(componentType, componentVersion)));
 
                 if (componentType == GameComponentType.GAME) {
-                    hints.add(new Task.StagesHint("hmcl.install.libraries"));
-                    hints.add(new Task.StagesHint("hmcl.install.assets"));
+                    hints.add(new TaskStage.Hint(InstallStage.LIBRARIES));
+                    hints.add(new TaskStage.Hint(InstallStage.ASSETS));
                 }
             });
 
@@ -169,7 +153,7 @@ public class DefaultGameBuilder extends GameBuilder {
             Task<?> buildTask = libraryTask.thenComposeAsync(manifest -> {
                         GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
                         return new GameDownloadTask(dependencyManager, resolved)
-                                .withStage("hmcl.install.game:" + gameVersion)
+                                .withStage(new InstallStage.Component(GameComponentType.GAME, gameVersion))
                                 .thenApplyAsync(minecraftJar -> {
                                     draft.put(resolved.withPatches(manifest.patches()));
                                     draft.putPrimaryJar(instanceId, minecraftJar);
@@ -178,12 +162,12 @@ public class DefaultGameBuilder extends GameBuilder {
                                     return instance;
                                 });
                     })
-                    .whenComplete(exception -> {
+                    .whenCompleteAsync((ignored, exception) -> {
                         if (draft.isOpen()) {
                             draft.abort();
                         }
                     })
-                    .withStagesHints(hints);
+                    .withStageHints(hints);
             draftTransferred = true;
             return buildTask;
         } catch (RuntimeException | Error failure) {
