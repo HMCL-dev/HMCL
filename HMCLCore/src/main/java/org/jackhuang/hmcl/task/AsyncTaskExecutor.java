@@ -21,6 +21,23 @@ public final class AsyncTaskExecutor extends TaskExecutor {
 
     private CompletableFuture<Boolean> future;
 
+    /// Forwards progress from all participating workers on the reporting thread.
+    private final TaskListener progressListener = new TaskListener() {
+        /// {@inheritDoc}
+        @Override
+        public void onTaskProgress(Task<?> task, double fraction) {
+            for (TaskListener listener : taskListeners)
+                listener.onTaskProgress(task, fraction);
+        }
+
+        /// {@inheritDoc}
+        @Override
+        public void onStageProgress(TaskStage stage, int completedDelta, int totalDelta) {
+            for (TaskListener listener : taskListeners)
+                listener.onStageProgress(stage, completedDelta, totalDelta);
+        }
+    };
+
     public AsyncTaskExecutor(Task<?> task) {
         super(task);
     }
@@ -118,24 +135,26 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                 });
     }
 
+    /// Resolves the stage and connects progress notifications before publishing readiness.
+    private void prepareTask(@Nullable Task<?> parentTask, Task<?> task) {
+        checkCancellation();
+
+        task.setCancelled(this::isCancelled);
+        task.setState(Task.TaskState.READY);
+        task.inheritStage(parentTask);
+        task.setProgressListener(progressListener);
+
+        if (task.getSignificance().shouldLog())
+            LOG.trace("Executing task: " + task.displayName());
+
+        taskListeners.forEach(it -> it.onReady(task));
+    }
+
     /// Tracks a future-backed task and its nested executions.
     private <T> CompletableFuture<T> executeCompletableFutureTask(@Nullable Task<?> parentTask, CompletableFutureTask<T> task) {
         return CompletableFuture.completedFuture(null)
                 .thenComposeAsync(unused -> {
-                    checkCancellation();
-
-                    task.setCancelled(this::isCancelled);
-                    task.setState(Task.TaskState.READY);
-                    if (task.getStage() != null) {
-                        task.setInheritedStage(task.getStage());
-                    } else if (parentTask != null) {
-                        task.setInheritedStage(parentTask.getInheritedStage());
-                    }
-
-                    if (task.getSignificance().shouldLog())
-                        LOG.trace("Executing task: " + task.displayName());
-
-                    taskListeners.forEach(it -> it.onReady(task));
+                    prepareTask(parentTask, task);
 
                     return task.getFuture(new TaskCompletableFuture() {
                         @Override
@@ -161,21 +180,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
     private <T> CompletableFuture<T> executeNormalTask(@Nullable Task<?> parentTask, Task<T> task) {
         return CompletableFuture.completedFuture(null)
                 .thenComposeAsync(unused -> {
-                    checkCancellation();
-
-                    task.setCancelled(this::isCancelled);
-                    task.setState(Task.TaskState.READY);
-                    if (task.getStage() != null) {
-                        task.setInheritedStage(task.getStage());
-                    } else if (parentTask != null) {
-                        task.setInheritedStage(parentTask.getInheritedStage());
-                    }
-                    task.setNotifyPropertiesChanged(() -> taskListeners.forEach(it -> it.onPropertiesUpdate(task)));
-
-                    if (task.getSignificance().shouldLog())
-                        LOG.trace("Executing task: " + task.displayName());
-
-                    taskListeners.forEach(it -> it.onReady(task));
+                    prepareTask(parentTask, task);
 
                     if (task.doPreExecute()) {
                         return CompletableFuture.runAsync(wrap(task::preExecute), task.getExecutor());
@@ -245,6 +250,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                 ? executeCompletableFutureTask(parentTask, futureTask)
                 : executeNormalTask(parentTask, task);
         return future.handle((result, throwable) -> {
+            task.setProgressListener(null);
             if (throwable == null) {
                 handleSuccess(task);
                 return result;

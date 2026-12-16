@@ -7,7 +7,7 @@ import javafx.scene.control.ButtonBase;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.task.TaskListener;
-import org.jackhuang.hmcl.ui.construct.TaskExecutorDialogPane;
+import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -158,7 +158,7 @@ final class TaskManagerTest {
         Submission next = submit(Task.runAsync(() -> assertEquals(2, order.getAndIncrement())), null);
         await(parentEntered);
         Submission child = onFxThread(() -> {
-            TaskExecutorDialogPane pane = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+            TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
             pane.setExecutor(Task.runAsync(() -> {
                 await(releaseChild);
                 assertEquals(0, order.getAndIncrement());
@@ -189,7 +189,7 @@ final class TaskManagerTest {
         AtomicInteger nextBodies = new AtomicInteger();
         Submission parent = submit(Task.runAsync(() -> await(releaseParent)), null);
         Submission child = onFxThread(() -> {
-            TaskExecutorDialogPane pane = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+            TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
             pane.setExecutor(Task.runAsync(() -> await(releaseChild)).executor());
             return new Submission(pane, pane.startExecutor(parent.pane()));
         });
@@ -231,7 +231,7 @@ final class TaskManagerTest {
             TaskExecutor executor = task.executor();
             if (listener != null)
                 executor.addTaskListener(listener);
-            TaskExecutorDialogPane pane = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+            TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
             pane.setExecutor(executor);
             return new Submission(pane, pane.startExecutor());
         });
@@ -254,6 +254,6 @@ final class TaskManagerTest {
     /// @param pane the submitted dialog
     /// @param completion completion after the executor's cleanup listeners
     @NotNullByDefault
-    private record Submission(TaskExecutorDialogPane pane, CompletableFuture<Boolean> completion) {
+    private record Submission(TaskDialogPane pane, CompletableFuture<Boolean> completion) {
     }
 }

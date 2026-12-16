@@ -404,7 +404,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
         Path resourcePackDirectory = gameInstance.getResourcePackManager().getDirectory();
         Runnable action = () -> Controllers.taskDialog(Task
-                        .composeAsync(() -> {
+                        .composeOptionalAsync(() -> {
                             GameVersionNumber version = gameInstance.getVersion();
                             if (version != GameVersionNumber.unknown()) {
                                 return new AddonCheckUpdatesTask(DownloadProviders.getDownloadProvider(), version.toString(), resourcePacks);
@@ -422,7 +422,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                                 Controllers.navigateForward(new AddonUpdatesPage(DownloadProviders.getDownloadProvider(), resourcePackDirectory, result));
                             }
                         })
-                        .withStagesHints("update.checking"),
+                        .withStageHints(AddonCheckUpdatesTask.STAGE),
                 i18n("addon.check_update"), TaskCancellationAction.NORMAL);
 
         if (gameInstance.isModpack()) {

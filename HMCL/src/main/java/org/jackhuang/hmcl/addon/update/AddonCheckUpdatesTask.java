@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.task.CompletableFutureTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskCompletableFuture;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.Pair;
 import org.jetbrains.annotations.Nullable;
 
@@ -25,6 +26,9 @@ import static org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepositor
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
+    /// Checking for addon updates.
+    public static final TaskStage STAGE = new TaskStage.Simple("update.checking");
+
     private final List<Task<Pair<AddonUpdate, @Nullable AddonUpdate>>> dependents;
     private final List<Path> modFiles;
     private final Map<Path, FingerprintBatch> fingerprintBatches = new HashMap<>();
@@ -44,11 +48,14 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
                     .setSignificance(Task.Significance.MINOR);
             return Task.combine(curseForge, modrinth)
                     .thenApplyAsync(results -> mergeCandidates(results.key(), results.value()))
-                    .setSignificance(Task.Significance.MINOR).withCounter("update.checking");
+                    .setSignificance(Task.Significance.MINOR).withCounter();
         }).toList();
+    }
 
-        setStage("update.checking");
-        getProperties().put("total", dependents.size());
+    /// Returns the stage shared by this task and its counted items.
+    @Override
+    public TaskStage getStage() {
+        return STAGE;
     }
 
     @Override
@@ -56,9 +63,10 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
         return true;
     }
 
+    /// Announces the item total before the executor runs the counted tasks.
     @Override
     public void preExecute() {
-        notifyPropertiesChanged();
+        addStageItems(dependents.size());
         curseForgeFileLists.clear();
         fingerprintBatches.clear();
         if (modFiles.size() > 1) {

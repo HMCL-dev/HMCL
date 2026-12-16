@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.task.TaskName;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -58,6 +59,31 @@ public class TaskTest {
         assertEquals(TaskTest.class.getName(), frame.getClassName());
         assertEquals("createTaskWithCallSiteName", frame.getMethodName());
         assertEquals(TaskTest.class.getName() + ".createTaskWithCallSiteName(TaskTest.java:" + frame.getLineNumber() + ")", name.text());
+    }
+
+    /// Naming a factory task or continuation leaves its executor and visibility unchanged.
+    @Test
+    public void testTaskNameOverrides() {
+        AtomicBoolean dispatched = new AtomicBoolean();
+        Executor executor = command -> {
+            dispatched.set(true);
+            command.run();
+        };
+        for (Task<?> task : List.of(
+                Task.supplyAsync(executor, () -> 1),
+                Task.runAsync(executor, () -> {}),
+                Task.composeAsync(executor, () -> Task.completed(1)),
+                Task.completed(1).thenApplyAsync(executor, value -> value + 1),
+                Task.completed(1).thenAcceptAsync(executor, value -> {}),
+                Task.completed(1).thenRunAsync(executor, () -> {}),
+                Task.completed(1).thenSupplyAsync(executor, () -> 2))) {
+            assertInstanceOf(TaskName.CallSite.class, task.getName());
+            task.setName("custom");
+            assertEquals(new TaskName.Simple("custom"), task.getName());
+            assertEquals(Task.Significance.MODERATE, task.getSignificance());
+            assertTrue(task.test());
+            assertTrue(dispatched.getAndSet(false));
+        }
     }
 
     /// Verifies call-site formatting when a stack frame lacks a source file name and rejects null arguments.
@@ -302,10 +328,58 @@ public class TaskTest {
     public void testCompletionStageInheritance() {
         Task<Integer> source = Task.supplyAsync(() -> 1);
         Task<Integer> observed = source.whenComplete((value, failure) -> assertNull(failure));
-        assertTrue(observed.withStage("install").test());
-        assertEquals("install", source.getInheritedStage());
-        assertEquals("install", observed.getInheritedStage());
+        TaskStage stage = new TaskStage.Simple("install");
+        assertTrue(observed.withStage(stage).test());
+        assertEquals(stage, source.getInheritedStage());
+        assertEquals(stage, observed.getInheritedStage());
         assertNull(observed.getStage());
+    }
+
+    /// A missing child fails when passed directly or when its factory runs.
+    @Test
+    public void rejectsMissingComposedChild() {
+        @Nullable Task<String> missing = null;
+        assertThrows(NullPointerException.class, () -> Task.completed(1).thenCompose(missing));
+        assertThrows(NullPointerException.class, Task.completed(1).thenCompose(() -> missing)::run);
+        assertThrows(NullPointerException.class, Task.completed(1).thenComposeAsync(value -> missing)::run);
+        assertThrows(NullPointerException.class, Task.composeAsync(() -> missing)::run);
+    }
+
+    /// A required child can itself complete successfully with a null result.
+    @Test
+    public void acceptsNullChildResults() throws Exception {
+        Task<@Nullable String> task = Task.composeAsync(() -> Task.completed(null));
+        assertNull(task.thenCompose(Task::completed).run());
+    }
+
+    /// Skipping a child publishes a null result and allows the next continuation to run.
+    @Test
+    public void skipsAbsentComposedChildren() {
+        Task<@Nullable String> source = Task.composeOptionalAsync(() -> null);
+        Task<@Nullable String> composed = source.thenComposeOptionalAsync(value -> {
+            assertNull(value);
+            return null;
+        });
+        Task<Boolean> continued = composed.thenApply(value -> value == null);
+        assertTrue(continued.test());
+        assertEquals(Boolean.TRUE, continued.getResult());
+    }
+
+    /// Optional composition forwards the result or failure of a selected child.
+    @Test
+    public void forwardsOptionalChildOutcome() throws Exception {
+        assertEquals("present", Task.composeOptionalAsync(() -> Task.completed("present"))
+                .thenComposeOptional(Task::completed).run());
+
+        IOException failure = new IOException();
+        AtomicBoolean dispatched = new AtomicBoolean();
+        Task<?> failed = Task.completed(1).thenComposeOptionalAsync(command -> {
+            dispatched.set(true);
+            command.run();
+        }, value -> Task.failed(failure));
+        assertFalse(failed.test());
+        assertTrue(dispatched.get());
+        assertSame(failure, failed.getException());
     }
 
     /// Success-only continuations run in order and skip a failed predecessor.
@@ -346,7 +420,7 @@ public class TaskTest {
         IOException cleanupFailure = new IOException("abort");
         TaskExecutor executor = Task.failed(cancellation)
                 .whenCompleteAsync((value, failure) -> { throw cleanupFailure; })
-                .withStagesHints("install")
+                .withStageHints(new TaskStage.Simple("install"))
                 .executor();
         assertFalse(executor.test());
         assertSame(cancellation, executor.getException());
@@ -359,7 +433,8 @@ public class TaskTest {
         AtomicInteger calls = new AtomicInteger();
         for (var continuation : List.<Function<Task<Integer>, Task<?>>>of(
                 source -> source.thenSupplyAsync(calls::incrementAndGet),
-                source -> source.thenSupplyAsync("supplier", calls::incrementAndGet),
+                source -> source.thenSupplyAsync(calls::incrementAndGet)
+                        .setName("supplier").setSignificance(Task.Significance.MAJOR),
                 source -> source.thenApply(value -> calls.incrementAndGet()),
                 source -> source.thenAccept(value -> calls.incrementAndGet()),
                 source -> source.thenRunAsync(calls::incrementAndGet),
