@@ -231,7 +231,7 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
     public void refresh() {
         setLoading(true);
         Task.runAsync(dataPack::loadFromDir)
-                .withRunAsync(Schedulers.javafx(), () -> setLoading(false))
+                .whenCompleteAsync(Schedulers.javafx(), (ignored, failureCause) -> setLoading(false))
                 .start();
     }
 

@@ -476,7 +476,7 @@ public final class Controllers {
                             return ModpackHelper.getInstallTask(
                                     repository, modpackFile, new GameInstanceID(modpack.getName()), modpack, null);
                         })
-                        .whenComplete(Schedulers.javafx(), (ignored, exception) -> {
+                        .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                             if (exception != null) {
                                 LOG.warning("Failed to install bundled modpack", exception);
                                 return;
@@ -659,7 +659,7 @@ public final class Controllers {
     /// Creates a task dialog and submits its executor to the serial business-task queue.
     ///
     /// Submits the executor even if the pane cannot be shown, and returns the pane.
-    public static TaskExecutorDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel) {
+    public static TaskDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel) {
         return taskDialog(task, title, onCancel, null);
     }
 
@@ -670,10 +670,10 @@ public final class Controllers {
     /// @param onCancel the cancellation action
     /// @param parent the executing parent dialog, or `null` to queue an independent operation
     /// @return the submitted task dialog
-    public static TaskExecutorDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel,
-                                                  @Nullable TaskExecutorDialogPane parent) {
+    public static TaskDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel,
+                                            @Nullable TaskDialogPane parent) {
         TaskExecutor executor = task.executor();
-        TaskExecutorDialogPane pane = new TaskExecutorDialogPane(onCancel);
+        TaskDialogPane pane = new TaskDialogPane(onCancel);
         pane.setTitle(title);
         pane.setExecutor(executor);
         dialog(pane);

@@ -22,7 +22,7 @@ public abstract class AbstractWizardDisplayer implements WizardDisplayer {
     /// Displays task progress and submits the wizard's execution to the serial business-task queue.
     @Override
     public void handleTask(SettingsMap settings, Task<?> task) {
-        TaskExecutor executor = task.withRunAsync(Schedulers.javafx(), this::navigateToSuccess).executor();
+        TaskExecutor executor = task.thenRunAsync(Schedulers.javafx(), this::navigateToSuccess).executor();
         TaskListPane pane = new TaskListPane();
         pane.setExecutor(executor);
         navigateTo(pane, Navigation.NavigationDirection.FINISH);
