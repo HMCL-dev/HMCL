@@ -197,18 +197,23 @@ public final class PackageInfoTest {
         }
     }
 
-    /// Verifies lookup precedence (system property > environment variable > adjacent file) and standalone absence.
+    /// Verifies lookup precedence (system property > environment variable > `<jarDir>/.hmcl/config/package-info.json`) and standalone absence.
     @Test
     public void loadPrecedenceAndStandaloneAbsence(@TempDir Path tempDir) throws IOException {
         Path jarDir = Files.createDirectories(tempDir.resolve("app"));
         Path fakeJar = Files.writeString(jarDir.resolve("HMCL.sh"), "");
 
-        // No package-info.json and no overrides -> standalone build (null).
+        // No .hmcl/config/package-info.json and no overrides -> standalone build (null).
         assertNull(PackageInfo.load(null, null, fakeJar));
         assertNull(PackageInfo.load("   ", "", fakeJar));
 
-        // Adjacent package-info.json is discovered automatically.
-        Path adjacentFile = jarDir.resolve(PackageInfo.FILE_NAME);
+        // A file directly in jarDir (outside .hmcl/config/) is not auto-discovered.
+        Files.writeString(jarDir.resolve(PackageInfo.FILE_NAME), minimalJson("ignored"));
+        assertNull(PackageInfo.load(null, null, fakeJar));
+
+        // <jarDir>/.hmcl/config/package-info.json is discovered automatically.
+        Path adjacentFile = jarDir.resolve(PackageInfo.DEFAULT_RELATIVE_PATH);
+        Files.createDirectories(adjacentFile.getParent());
         Files.writeString(adjacentFile, minimalJson("deb"));
         @Nullable PackageInfo fromAdjacent = PackageInfo.load(null, null, fakeJar);
         assertNotNull(fromAdjacent);
@@ -239,8 +244,10 @@ public final class PackageInfoTest {
         assertEquals(PackageInfo.UpdateMode.MANAGED, missingExplicit.update().mode());
         assertFalse(missingExplicit.update().check());
 
-        // Corrupted adjacent package-info.json must also fall back safely rather than returning null.
-        Files.writeString(tempDir.resolve(PackageInfo.FILE_NAME), "{ broken json");
+        // Corrupted <jarDir>/.hmcl/config/package-info.json must also fall back safely rather than returning null.
+        Path adjacentFile = tempDir.resolve(PackageInfo.DEFAULT_RELATIVE_PATH);
+        Files.createDirectories(adjacentFile.getParent());
+        Files.writeString(adjacentFile, "{ broken json");
         @Nullable PackageInfo brokenAdjacent = PackageInfo.load(null, null, fakeJar);
         assertNotNull(brokenAdjacent);
         assertTrue(brokenAdjacent.isFallback());

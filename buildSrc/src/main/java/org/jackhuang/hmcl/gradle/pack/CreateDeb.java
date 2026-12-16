@@ -36,7 +36,7 @@ import java.util.zip.GZIPOutputStream;
 /// The generated `data.tar.gz` contains five installed artifacts:
 ///
 /// - the bundled HMCL shell launcher under `/usr/share/java/hmcl/<channel>/`
-/// - a `package-info.json` descriptor alongside the bundled launcher
+/// - a `package-info.json` descriptor under `/usr/share/java/hmcl/<channel>/.hmcl/config/`
 /// - a channel-specific command under `/usr/bin/`
 /// - a desktop entry under `/usr/share/applications/`
 /// - the HMCL icon under `/usr/share/icons/hicolor/256x256/apps/`
@@ -111,7 +111,7 @@ public abstract class CreateDeb extends DefaultTask {
 
     /// Returns the installed path of the `package-info.json` file for this Debian package channel.
     private String getPackageInfoTargetPath() {
-        return getTargetDirectory() + "/package-info.json";
+        return getTargetDirectory() + "/.hmcl/config/package-info.json";
     }
 
     private String getDesktopFilePath() {
@@ -290,11 +290,8 @@ public abstract class CreateDeb extends DefaultTask {
                 if [ -z "${HMCL_DEPENDENCIES_DIR:-}" ]; then
                     export HMCL_DEPENDENCIES_DIR="$HMCL_USER_HOME/dependencies"
                 fi
-                if [ -z "${HMCL_PACKAGE_INFO:-}" ]; then
-                    export HMCL_PACKAGE_INFO="%s"
-                fi
                 exec %s "$@"
-                """.formatted(getCurrentTypeName(), getPackageInfoTargetPath(), getTargetPath());
+                """.formatted(getCurrentTypeName(), getTargetPath());
     }
 
     /// Generates the `package-info.json` payload identifying this Debian package and its manual update policy.

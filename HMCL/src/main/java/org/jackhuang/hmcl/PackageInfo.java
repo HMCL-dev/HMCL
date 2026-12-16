@@ -50,8 +50,11 @@ public record PackageInfo(
     public static final JsonSchema CURRENT_SCHEMA =
             new JsonSchema("package-info", new JsonSchema.Version(1, 0, 0));
 
-    /// Default filename searched next to the running launcher JAR or executable.
+    /// Default filename for the packaging metadata file.
     public static final String FILE_NAME = "package-info.json";
+
+    /// Relative path under the launcher JAR directory where `package-info.json` is discovered automatically.
+    public static final Path DEFAULT_RELATIVE_PATH = Path.of(".hmcl", "config", FILE_NAME);
 
     /// JVM system property overriding the path to the packaging metadata file.
     public static final String PROPERTY_PACKAGE_INFO = "hmcl.package.info";
@@ -101,7 +104,7 @@ public record PackageInfo(
         return UNKNOWN_FORMAT.equals(format);
     }
 
-    /// Returns the adjacent `package-info.json` path next to `executableOrJar` if such a path exists on disk.
+    /// Returns the `<jarDir>/.hmcl/config/package-info.json` path next to `executableOrJar` if such a path exists on disk.
     ///
     /// @param executableOrJar the launcher JAR or executable path to inspect
     /// @return the existing adjacent metadata path, or `null` when absent
@@ -113,7 +116,7 @@ public record PackageInfo(
         if (parent == null) {
             return null;
         }
-        Path candidate = parent.resolve(FILE_NAME);
+        Path candidate = parent.resolve(DEFAULT_RELATIVE_PATH);
         return Files.exists(candidate) ? candidate : null;
     }
 
