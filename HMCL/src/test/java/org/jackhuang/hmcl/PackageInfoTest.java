@@ -6,6 +6,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -29,9 +30,9 @@ public final class PackageInfoTest {
                   "packageName": "hmcl",
                   "packageVersion": "3.7.0",
                   "distributor": "HMCL",
-                  "channelLocked": true,
                   "update": {
                     "mode": "manual",
+                    "channelLocked": true,
                     "downloadUrl": "https://hmcl.huangyuhui.net/download/"
                   }
                 }
@@ -43,7 +44,7 @@ public final class PackageInfoTest {
         assertEquals("hmcl", info.packageName());
         assertEquals("3.7.0", info.packageVersion());
         assertEquals("HMCL", info.distributor());
-        assertTrue(info.channelLocked());
+        assertTrue(info.update().channelLocked());
         assertEquals(PackageInfo.UpdateMode.MANUAL, info.update().mode());
         assertTrue(info.update().check());
         assertTrue(info.update().autoPrompt());
@@ -73,11 +74,27 @@ public final class PackageInfoTest {
         assertNull(info.packageName());
         assertNull(info.packageVersion());
         assertNull(info.distributor());
-        assertTrue(info.channelLocked());
+        assertTrue(info.update().channelLocked());
         assertEquals(PackageInfo.UpdateMode.MANAGED, info.update().mode());
         assertFalse(info.update().check());
         assertFalse(info.update().autoPrompt());
         assertEquals(Metadata.DOWNLOAD_URL, info.update().resolveDownloadUrl());
+    }
+
+    /// Verifies that only the nested update policy can unlock the build's update channel.
+    @Test
+    public void ignoresTopLevelChannelLock() {
+        String json = """
+                {
+                  "$schema": "https://schemas.glavo.site/hmcl/package-info/1.0.0",
+                  "format": "deb",
+                  "channelLocked": false,
+                  "update": { "mode": "manual" }
+                }
+                """;
+
+        PackageInfo info = PackageInfo.parse(JsonParser.parseString(json).getAsJsonObject());
+        assertTrue(info.update().channelLocked());
     }
 
     /// Verifies that forward-compatible newer minor schema versions remain readable and preserve passive check settings.
@@ -89,10 +106,10 @@ public final class PackageInfoTest {
                   "format": "scoop",
                   "packageName": "hmcl",
                   "distributor": "Scoop",
-                  "channelLocked": false,
                   "update": {
                     "mode": "managed",
                     "check": true,
+                    "channelLocked": false,
                     "command": "scoop update hmcl"
                   }
                 }
@@ -100,7 +117,7 @@ public final class PackageInfoTest {
 
         PackageInfo info = PackageInfo.parse(JsonParser.parseString(json).getAsJsonObject());
         assertEquals("scoop", info.format());
-        assertFalse(info.channelLocked());
+        assertFalse(info.update().channelLocked());
         assertEquals(PackageInfo.UpdateMode.MANAGED, info.update().mode());
         assertTrue(info.update().check());
         assertFalse(info.update().autoPrompt());
@@ -131,7 +148,7 @@ public final class PackageInfoTest {
     /// Verifies rejection of incompatible schemas, non-HTTP(S) download URLs, multiline commands, and invalid types.
     @Test
     public void rejectsInvalidSchemasAndUnsafeFields() {
-        String[] invalidPayloads = {
+        String @Unmodifiable [] invalidPayloads = {
                 """
                 { "format": "deb" }
                 """,
@@ -163,7 +180,7 @@ public final class PackageInfoTest {
                 {
                   "$schema": "https://schemas.glavo.site/hmcl/package-info/1.0.0",
                   "format": "deb",
-                  "channelLocked": "true"
+                  "update": { "channelLocked": "true" }
                 }
                 """,
                 """
@@ -251,6 +268,7 @@ public final class PackageInfoTest {
         @Nullable PackageInfo brokenAdjacent = PackageInfo.load(null, null, fakeJar);
         assertNotNull(brokenAdjacent);
         assertTrue(brokenAdjacent.isFallback());
+        assertTrue(brokenAdjacent.update().channelLocked());
         assertEquals(PackageInfo.UpdateMode.MANAGED, brokenAdjacent.update().mode());
         assertFalse(brokenAdjacent.update().check());
         assertFalse(brokenAdjacent.update().autoPrompt());

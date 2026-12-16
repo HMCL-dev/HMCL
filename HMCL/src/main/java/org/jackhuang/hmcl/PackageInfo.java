@@ -34,8 +34,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// @param packageName the package name in the target package manager, or `null` when unspecified
 /// @param packageVersion the package version including any distribution revision, or `null` when unspecified
 /// @param distributor the organization or repository distributing the package, or `null` when unspecified
-/// @param channelLocked whether switching update channels in the UI is disabled
-/// @param update the update policy controlling update checks, prompts, and actions
+/// @param update the policy controlling update channels, checks, prompts, and actions
 @NotNullByDefault
 public record PackageInfo(
         JsonSchema schema,
@@ -43,7 +42,6 @@ public record PackageInfo(
         @Nullable String packageName,
         @Nullable String packageVersion,
         @Nullable String distributor,
-        boolean channelLocked,
         UpdatePolicy update
 ) {
     /// Current JSON schema supported for `package-info.json` files.
@@ -94,7 +92,6 @@ public record PackageInfo(
                 null,
                 null,
                 null,
-                true,
                 UpdatePolicy.managedDefault()
         );
     }
@@ -143,7 +140,6 @@ public record PackageInfo(
         @Nullable String packageName = readOptionalString(jsonObject, "packageName");
         @Nullable String packageVersion = readOptionalString(jsonObject, "packageVersion");
         @Nullable String distributor = readOptionalString(jsonObject, "distributor");
-        boolean channelLocked = readOptionalBoolean(jsonObject, "channelLocked", true);
 
         UpdatePolicy updatePolicy;
         @Nullable JsonElement updateElement = jsonObject.get("update");
@@ -161,7 +157,6 @@ public record PackageInfo(
                 packageName,
                 packageVersion,
                 distributor,
-                channelLocked,
                 updatePolicy
         );
     }
@@ -224,7 +219,7 @@ public record PackageInfo(
         if (distributor != null) {
             builder.append("distributor=").append(distributor).append(", ");
         }
-        builder.append("channelLocked=").append(channelLocked);
+        builder.append("channelLocked=").append(update.channelLocked());
         builder.append(", update=").append(update.mode().modeName());
         builder.append(')');
         return builder.toString();
@@ -260,6 +255,7 @@ public record PackageInfo(
 
         boolean defaultAutoPrompt = mode == UpdateMode.MANUAL && check;
         boolean autoPrompt = check && readOptionalBoolean(updateObject, "autoPrompt", defaultAutoPrompt);
+        boolean channelLocked = readOptionalBoolean(updateObject, "channelLocked", true);
 
         @Nullable String downloadUrl = readOptionalString(updateObject, "downloadUrl");
         if (downloadUrl != null) {
@@ -274,7 +270,7 @@ public record PackageInfo(
             throw new JsonParseException("Update command must be a single line");
         }
 
-        return new UpdatePolicy(mode, check, autoPrompt, downloadUrl, command);
+        return new UpdatePolicy(mode, check, autoPrompt, channelLocked, downloadUrl, command);
     }
 
     /// Reads a required non-blank string property from `object`.
@@ -376,6 +372,8 @@ public record PackageInfo(
     /// @param mode the high-level update handling strategy
     /// @param check whether background update checks against HMCL's update server are permitted
     /// @param autoPrompt whether startup update notifications and automatic dialogs are permitted
+    /// @param channelLocked whether checks are restricted to the build's own channel with previews excluded.
+    ///                      Defaults to `true` when omitted from the JSON policy.
     /// @param downloadUrl optional HTTP(S) URL opened when the user chooses to download an update manually
     /// @param command optional single-line shell command shown or copied for package-manager updates
     @NotNullByDefault
@@ -383,6 +381,7 @@ public record PackageInfo(
             UpdateMode mode,
             boolean check,
             boolean autoPrompt,
+            boolean channelLocked,
             @Nullable String downloadUrl,
             @Nullable String command
     ) {
@@ -401,7 +400,7 @@ public record PackageInfo(
 
         /// Returns the default policy for package-manager-managed installations.
         public static UpdatePolicy managedDefault() {
-            return new UpdatePolicy(UpdateMode.MANAGED, false, false, null, null);
+            return new UpdatePolicy(UpdateMode.MANAGED, false, false, true, null, null);
         }
 
         /// Returns the external download URL to open, falling back to [Metadata#DOWNLOAD_URL].

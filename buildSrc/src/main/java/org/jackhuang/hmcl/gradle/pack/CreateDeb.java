@@ -302,10 +302,10 @@ public abstract class CreateDeb extends DefaultTask {
         root.addProperty("packageName", getCurrentType().getPackageName());
         root.addProperty("packageVersion", getVersion().get());
         root.addProperty("distributor", "HMCL");
-        root.addProperty("channelLocked", true);
 
         JsonObject update = new JsonObject();
         update.addProperty("mode", "manual");
+        update.addProperty("channelLocked", true);
         update.addProperty("downloadUrl", DOWNLOAD_URL);
         root.add("update", update);
 

@@ -60,7 +60,7 @@ public final class UpdateChecker {
     /// Returns whether switching update channels is locked by the active packaging policy.
     public static boolean isChannelLocked() {
         @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
-        return packageInfo != null && packageInfo.channelLocked();
+        return packageInfo != null && packageInfo.update().channelLocked();
     }
 
     /// Triggers the initial update check when permitted by the active packaging policy.
