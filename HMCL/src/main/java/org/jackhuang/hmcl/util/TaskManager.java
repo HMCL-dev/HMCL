@@ -20,13 +20,12 @@ import org.jetbrains.annotations.UnmodifiableView;
 import java.util.ArrayDeque;
 import java.util.IdentityHashMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Consumer;
 
 /// Serializes independent task executions and tracks their dialogs and pending completion actions.
 ///
 /// All operations and access to the observable list must occur on the JavaFX application thread.
 /// Entries remain registered while hidden. Completed entries remain until their pending action
-/// is activated. Entries without a pending action are removed when their executions finish.
+/// is activated; entries without a pending action are removed when their tasks stop.
 /// Explicit child executions share their parent's execution slot. The next independent task
 /// starts only after every task in that slot has reported completion and its cleanup listeners
 /// have run. Hiding or detaching a dialog does not release its slot.
@@ -100,30 +99,21 @@ public final class TaskManager {
         return status.getReadOnlyProperty();
     }
 
-    /// Submits a task after its listeners have been installed. Repeated submissions
-    /// share a future while the task is registered.
+    /// Submits an unstarted task, returning the same future while it remains registered.
+    /// All task listeners must be installed before submission. Callers must not subsequently
+    /// invoke [Task#start()] or [Task#test()] directly.
     ///
+    /// @param task   the task to submit; a task that has completed must not be resubmitted
     /// @param parent an executing parent whose slot this task shares, or `null` to queue
-    ///               an independent execution
-    /// @return a future reporting success after the completion listeners and their preceding JavaFX
-    ///         callbacks have run. Startup failures complete it exceptionally, including
-    ///         [IllegalStateException] if the task was already started when its turn arrived.
+    ///               an independent execution; a parent must still belong to the active group
+    /// @return a future completed after the task's completion listeners and their preceding JavaFX
+    ///         callbacks have run; its value indicates execution success
     /// @throws IllegalArgumentException if `parent` is not executing in the active group
     public CompletableFuture<Boolean> submit(Task<?> task, @Nullable Task<?> parent) {
-        return submit(task, parent, null, null);
-    }
-
-    /// Submits the task and reports actual startup rejection or execution completion on the JavaFX thread.
-    /// Changes made by callers to the returned future do not trigger either callback.
-    public CompletableFuture<Boolean> submit(
-            Task<?> task,
-            @Nullable Task<?> parent,
-            @Nullable Consumer<Throwable> onStartRejected,
-            @Nullable Consumer<Boolean> onCompleted) {
         FXUtils.checkFxUserThread();
         @Nullable Execution existing = executions.get(task);
         if (existing != null)
-            return existing.observe(onStartRejected, onCompleted);
+            return existing.completion;
 
         Group group;
         if (parent == null) {
@@ -136,98 +126,66 @@ public final class TaskManager {
         }
         Execution execution = new Execution(task, group);
         executions.put(task, execution);
+        task.addTaskListener(new TaskListener() {
+            /// Releases the slot after earlier completion listeners and their JavaFX callbacks.
+            @Override
+            public void onExecutionFinished(Task<?> finishedTask, boolean success) {
+                Platform.runLater(() -> complete(execution, success));
+            }
+        });
         if (parent == null) {
             queue.addLast(execution);
             startNext();
         } else {
             start(execution);
         }
-        return execution.observe(onStartRejected, onCompleted);
+        return execution.completion;
     }
 
     /// Starts the oldest independent execution when no group owns the slot.
     private void startNext() {
-        while (activeGroup == null && !queue.isEmpty()) {
-            Execution next = queue.removeFirst();
-            activeGroup = next.group;
-            start(next);
-        }
+        if (activeGroup != null || queue.isEmpty())
+            return;
+        Execution next = queue.removeFirst();
+        activeGroup = next.group;
+        start(next);
     }
 
     /// Starts a group member while retaining the group's exclusive slot.
     private void start(Execution execution) {
         execution.group.members++;
-        try {
-            execution.task.addTaskListener(execution);
-            execution.listening = true;
-            if (!execution.task.start())
-                throw new IllegalStateException("Task has already been submitted");
-        } catch (RuntimeException | Error failure) {
-            release(execution);
-            execution.completion.completeExceptionally(failure);
-        }
+        execution.task.start();
     }
 
-    /// Releases this submission once, ignoring late notifications from previous submissions.
-    private boolean release(Execution execution) {
-        if (!executions.remove(execution.task, execution))
-            return false;
-        if (execution.listening)
-            execution.task.removeTaskListener(execution);
+    /// Completes a submitted execution once, releasing its group after its last member stops.
+    private void complete(Execution execution, boolean success) {
+        if (executions.remove(execution.task) == null)
+            return;
         if (--execution.group.members == 0)
             activeGroup = null;
-        return true;
+        execution.completion.complete(success);
+        startNext();
     }
 
-    /// Counts executions that must finish before an independent task may start.
+    /// Counts tasks that must stop before an independent task may start.
     private static final class Group {
         /// The number of started group members whose completion notifications have not been processed.
         private int members;
     }
 
     /// Retains scheduling state even if its progress dialog is hidden or detached.
-    private final class Execution extends TaskListener {
+    private static final class Execution {
         /// The task started when its group owns the slot.
         private final Task<?> task;
         /// The execution slot shared with explicitly declared children.
         private final Group group;
-        /// Whether the root accepted this listener before its start was attempted.
-        private boolean listening;
         /// Completion observed after cleanup listeners have run.
         private final CompletableFuture<Boolean> completion = new CompletableFuture<>();
-        /// The shared caller-visible future, which callers may cancel independently.
-        private final CompletableFuture<Boolean> clientCompletion = completion.copy();
 
         /// Creates an unstarted execution in the supplied group.
         private Execution(Task<?> task, Group group) {
             this.task = task;
             this.group = group;
-        }
-
-        /// Observes actual startup failures and completions independently of changes to the caller's future.
-        private CompletableFuture<Boolean> observe(@Nullable Consumer<Throwable> onStartRejected, @Nullable Consumer<Boolean> onCompleted) {
-            if (onStartRejected != null || onCompleted != null) {
-                completion.whenComplete((success, failure) -> {
-                    if (failure != null) {
-                        if (onStartRejected != null)
-                            onStartRejected.accept(failure);
-                    } else if (onCompleted != null) {
-                        onCompleted.accept(Boolean.TRUE.equals(success));
-                    }
-                });
-            }
-            return clientCompletion;
-        }
-
-        /// Releases the slot after earlier completion listeners and their JavaFX callbacks.
-        @Override
-        public void onExecutionFinished(Task<?> task, boolean success) {
-            Platform.runLater(() -> {
-                if (release(this)) {
-                    completion.complete(success);
-                    startNext();
-                }
-            });
         }
     }
 

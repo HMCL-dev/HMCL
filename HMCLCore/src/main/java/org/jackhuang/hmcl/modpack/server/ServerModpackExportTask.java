@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -61,6 +62,7 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
         try (Zipper zip = new Zipper(modpackFile)) {
             Path runDirectory = instance.getRunDirectory();
+            TaskProgress taskProgress = context.progress();
             List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
                 if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
@@ -73,7 +75,7 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
                 } else {
                     return false;
                 }
-            }, progress -> context.progress().update(progress));
+            }, taskProgress::update);
 
             GameVersionNumber version = instance.getVersion();
             if (version == GameVersionNumber.unknown()) {

@@ -165,37 +165,23 @@ public class DefaultGameBuilder extends GameBuilder {
                 /// Installs configured components, downloads the client JAR, and commits the draft.
                 @Override
                 public DefaultGameInstance execute(TaskExecutionContext context) throws Exception {
-                    try {
-                        GameInstanceManifest manifest = context.run(componentsTask);
-                        GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
-                        Path minecraftJar = context.run(new GameDownloadTask(dependencyManager, resolved)
-                                .withStage(new InstallStage.Component(GameComponentType.GAME, gameVersion)));
-                        draft.put(resolved.withPatches(manifest.patches()));
-                        draft.putPrimaryJar(instanceId, minecraftJar);
-                        context.checkCancellation();
-                        DefaultGameInstance instance = draft.commit().getInstance(instanceId);
-                        onInstanceCommitted(instance);
-                        return instance;
-                    } catch (Throwable failure) {
-                        DefaultDependencyManager.abortDraftAfterFailure(draft, failure);
-                        throw failure;
-                    }
+                    GameInstanceManifest manifest = context.run(componentsTask);
+                    GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
+                    Path minecraftJar = context.run(new GameDownloadTask(dependencyManager, resolved)
+                            .withStage(new InstallStage.Component(GameComponentType.GAME, gameVersion)));
+                    draft.put(resolved.withPatches(manifest.patches()));
+                    draft.putPrimaryJar(instanceId, minecraftJar);
+                    context.checkCancellation();
+                    DefaultGameInstance instance = draft.commit().getInstance(instanceId);
+                    onInstanceCommitted(instance);
+                    return instance;
                 }
 
-                /// Releases the transferred draft if this build task finishes before its body starts.
+                /// Releases the transferred draft if it was not committed.
                 @Override
-                protected void onFinished(@Nullable Throwable failure) {
-                    if (!draft.isOpen()) {
-                        return;
-                    }
-                    if (failure != null) {
-                        DefaultDependencyManager.abortDraftAfterFailure(draft, failure);
-                    } else {
-                        try {
-                            draft.abort();
-                        } catch (IOException e) {
-                            throw new UncheckedIOException("Cannot abort game builder draft", e);
-                        }
+                protected void onFinished(@Nullable Throwable failure) throws Exception {
+                    if (draft.isOpen()) {
+                        draft.abort();
                     }
                 }
             }.setSignificance(Task.Significance.MODERATE);

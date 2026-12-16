@@ -675,7 +675,7 @@ public final class Controllers {
         pane.setTitle(title);
         pane.setTask(task);
         dialog(pane);
-        pane.startTask(parent).exceptionally(Lang::handleUncaughtException);
+        pane.startTask(parent);
         return pane;
     }
 

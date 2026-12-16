@@ -186,7 +186,7 @@ public final class JavaDownloadDialog extends StackPane {
                             exceptionToDisplay = exception;
                         }
 
-                        if (exceptionToDisplay != null && !(exceptionToDisplay instanceof CancellationException)) {
+                        if (exceptionToDisplay != null) {
                             LOG.warning("Failed to download java", exceptionToDisplay);
                             Controllers.dialog(I18n.localizeErrorMessage(exceptionToDisplay), i18n("install.failed"));
                         }

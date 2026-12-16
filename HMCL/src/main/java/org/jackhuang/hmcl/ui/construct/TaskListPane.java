@@ -436,8 +436,11 @@ public final class TaskListPane extends StackPane {
         }
     }
 
+    /// The visible state of a running or failed task.
     private static final class ProgressListNode extends Node {
+        /// The translated task name.
         private final String title;
+        /// The failure message, initially empty.
         private final StringProperty message = new SimpleStringProperty("");
         /// The progress shown on this row, initially indeterminate.
         private final DoubleProperty progress = new SimpleDoubleProperty(ProgressIndicator.INDETERMINATE_PROGRESS);

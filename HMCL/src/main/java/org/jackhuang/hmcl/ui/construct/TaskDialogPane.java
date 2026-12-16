@@ -28,7 +28,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
@@ -47,16 +46,12 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
     private @Nullable Task<?> task;
     /// The lifecycle listener for the current attachment.
     private @Nullable TaskListener listener;
-    /// Whether completion of the attached task closes the dialog.
-    private boolean autoClose;
     /// The cancellation action, or `null` when cancellation is disabled.
     private @Nullable TaskCancellationAction onCancel;
     /// An optional action invoked when the dialog is first sent to the background.
     private @Nullable Runnable onBackground;
     /// Whether the current task has started and has not yet reported completion.
     private boolean running;
-    /// Whether the current attachment has already processed terminal completion.
-    private boolean finished;
     /// Whether this task has been submitted and is waiting for an execution slot.
     private final ReadOnlyBooleanWrapper queued = new ReadOnlyBooleanWrapper(this, "queued");
     /// The current submission's completion future, retained to prevent duplicate starts.
@@ -172,14 +167,27 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
         FXUtils.checkFxUserThread();
         if (this.task == task)
             return;
-        @Nullable TaskListener nextListener = null;
+        if (this.task != null && listener != null)
+            this.task.removeTaskListener(listener);
+        listener = null;
+        TaskManager.getInstance().unregister(this);
+        this.task = task;
+        submission = null;
+        queued.set(false);
+        lblProgress.setText("");
+        pendingAction.set(null);
+        running = false;
+        runningInBackground.set(false);
+        updateButtons();
+
+        taskListPane.setTask(task);
         if (task != null) {
-            nextListener = new TaskListener() {
+            TaskListener nextListener = new TaskListener() {
                 /// Registers this dialog when its current task starts.
                 @Override
-                public void onExecutionStarted(Task<?> task) {
+                public void onExecutionStarted(Task<?> startedTask) {
                     runInFX(() -> {
-                        if (listener != this)
+                        if (TaskDialogPane.this.task != task)
                             return;
                         running = true;
                         queued.set(false);
@@ -191,75 +199,42 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
 
                 /// Retains a successful task's pending action, otherwise removes the completed task.
                 @Override
-                public void onExecutionFinished(Task<?> task, boolean success) {
+                public void onExecutionFinished(Task<?> finishedTask, boolean success) {
                     Platform.runLater(() -> {
-                        if (listener == this)
-                            finish(success);
+                        if (TaskDialogPane.this.task != finishedTask)
+                            return;
+                        if (queued.get()) {
+                            queued.set(false);
+                            lblProgress.setText("");
+                        }
+                        running = false;
+                        runningInBackground.set(false);
+                        if (!success)
+                            pendingAction.set(null);
+                        if (pendingAction.get() == null)
+                            TaskManager.getInstance().unregister(TaskDialogPane.this);
+                        updateButtons();
+                        if (autoClose) {
+                            fireEvent(new DialogCloseEvent());
+                            if (Controllers.AUTO_TRIM_HEAP) {
+                                // Trim heap memory when tasks finish, allowing GC to return memory to the OS faster,
+                                // prevent excessive peak memory from consuming system resources.
+                                Platform.runLater(Controllers::trimHeap);
+                            }
+                        }
                     });
                 }
             };
+            listener = nextListener;
             task.addTaskListener(nextListener);
         }
-        if (this.task != null && listener != null)
-            this.task.removeTaskListener(listener);
-        listener = nextListener;
-        TaskManager.getInstance().unregister(this);
-        this.task = task;
-        this.autoClose = autoClose;
-        submission = null;
-        queued.set(false);
-        lblProgress.setText("");
-        pendingAction.set(null);
-        running = false;
-        finished = false;
-        runningInBackground.set(false);
-        updateButtons();
-
-        taskListPane.setTask(task);
-    }
-
-    /// Clears active and queued state once per attachment, preserving any pending action after a successful run.
-    private void finish(boolean success) {
-        if (finished)
-            return;
-        finished = true;
-        if (queued.get()) {
-            queued.set(false);
-            lblProgress.setText("");
-        }
-        running = false;
-        runningInBackground.set(false);
-        if (!success)
-            pendingAction.set(null);
-        if (pendingAction.get() == null)
-            TaskManager.getInstance().unregister(this);
-        updateButtons();
-        if (autoClose)
-            closeDialog();
-    }
-
-    /// Closes the progress dialog and schedules its usual heap trim.
-    private void closeDialog() {
-        fireEvent(new DialogCloseEvent());
-        if (Controllers.AUTO_TRIM_HEAP)
-            Platform.runLater(Controllers::trimHeap);
     }
 
     /// Submits this dialog's task to the serial task queue, once per attached task.
     ///
-    /// @return a future completed after execution and listener cleanup
+    /// @return completion after execution and completion-listener cleanup
     public CompletableFuture<Boolean> startTask() {
-        return startTask((TaskDialogPane) null);
-    }
-
-    /// Submits this dialog's task and reports actual startup rejection or execution completion on the JavaFX thread.
-    /// Changes made to the returned future do not trigger `onSettled`.
-    ///
-    /// @param onSettled callback receiving `(succeeded, startupFailure)` on the JavaFX thread
-    /// @return a future completed after execution and listener cleanup
-    /// @throws IllegalStateException if this dialog has no task
-    public CompletableFuture<Boolean> startTask(BiConsumer<Boolean, @Nullable Throwable> onSettled) {
-        return startTask(null, Objects.requireNonNull(onSettled, "onSettled"));
+        return startTask(null);
     }
 
     /// Submits this task, optionally sharing an executing parent's exclusive slot.
@@ -267,78 +242,23 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
     /// Must be called on the JavaFX thread after all task listeners are installed.
     ///
     /// @param parent the executing parent dialog, or `null` to queue an independent task
-    /// @return a future completed after execution and listener cleanup
+    /// @return completion after execution and completion-listener cleanup
     /// @throws IllegalStateException if this dialog has no task
     public CompletableFuture<Boolean> startTask(@Nullable TaskDialogPane parent) {
-        return startTask(parent, null);
-    }
-
-    /// Submits this task and optionally observes the manager's internal completion callback.
-    private CompletableFuture<Boolean> startTask(
-            @Nullable TaskDialogPane parent,
-            @Nullable BiConsumer<Boolean, @Nullable Throwable> onSettled) {
         FXUtils.checkFxUserThread();
-        if (submission != null) {
-            if (onSettled != null) {
-                if (task != null) {
-                    TaskManager.getInstance().submit(task, null,
-                            failure -> onSettled.accept(false, failure),
-                            success -> onSettled.accept(success, null));
-                } else {
-                    submission.whenComplete((success, failure) ->
-                            onSettled.accept(failure == null && Boolean.TRUE.equals(success), failure));
-                }
-            }
+        if (submission != null)
             return submission;
-        }
         if (task == null)
             throw new IllegalStateException("No task is attached");
-        if (finished) {
-            IllegalStateException failure = new IllegalStateException("Task has already finished");
-            CompletableFuture<Boolean> rejected = CompletableFuture.failedFuture(failure);
-            submission = rejected;
-            if (onSettled != null)
-                onSettled.accept(false, failure);
-            return rejected;
-        }
         @Nullable Task<?> parentTask = parent == null
                 ? null
                 : Objects.requireNonNull(parent.task, "parent task");
-        Task<?> submittedTask = task;
-        TaskListener attachment = Objects.requireNonNull(listener);
         queued.set(true);
         lblProgress.setText(i18n("task.queued"));
         TaskManager.getInstance().register(this);
         updateButtons();
-        Runnable rejectPane = () -> {
-            if (listener == attachment) {
-                boolean close = autoClose && (running || queued.get());
-                setTask(null);
-                if (close)
-                    closeDialog();
-            }
-        };
-        Consumer<Throwable> reject = failure -> {
-            rejectPane.run();
-            if (onSettled != null)
-                onSettled.accept(false, failure);
-        };
-        Consumer<Boolean> onCompleted = success -> {
-            if (listener == attachment)
-                finish(success);
-            if (onSettled != null)
-                onSettled.accept(success, null);
-        };
-        CompletableFuture<Boolean> submitted;
-        try {
-            submitted = TaskManager.getInstance().submit(submittedTask, parentTask, reject, onCompleted);
-        } catch (IllegalArgumentException failure) {
-            rejectPane.run();
-            throw failure;
-        }
-        if (listener == attachment)
-            submission = submitted;
-        return submitted;
+        submission = TaskManager.getInstance().submit(task, parentTask);
+        return submission;
     }
 
     /// Returns whether this dialog's submitted task is waiting for its execution slot.

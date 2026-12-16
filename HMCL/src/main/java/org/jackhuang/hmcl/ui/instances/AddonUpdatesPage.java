@@ -55,7 +55,6 @@ import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.concurrent.CancellationException;
 import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
@@ -167,8 +166,6 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         Controllers.taskDialog(
                 task.whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                     fireEvent(new PageCloseEvent());
-                    if (exception instanceof CancellationException)
-                        return;
                     if (!task.getFailedAddons().isEmpty()) {
                         Controllers.dialog(i18n("addon.check_update.failed_download") + "\n" +
                                         task.getFailedAddons().stream().map(LocalAddonFile::getFileName).collect(Collectors.joining("\n")),
@@ -208,7 +205,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         }).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
             if (exception == null) {
                 Controllers.dialog(path.toString(), i18n("message.success"));
-            } else if (!(exception instanceof CancellationException)) {
+            } else {
                 Controllers.dialog("", i18n("message.error"), MessageDialogPane.MessageType.ERROR);
             }
         }), i18n("button.export"), TaskCancellationAction.NORMAL);

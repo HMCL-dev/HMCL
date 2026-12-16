@@ -32,7 +32,6 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_FILE;
 import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_NAME;
@@ -113,10 +112,6 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
                 if (url.endsWith("server-manifest.json")) {
                     // if urlString ends with .json, we assume that the url is server-manifest.json
                     Controllers.taskDialog(new GetTask(WebURL.parse(url)).whenCompleteAsync(Schedulers.javafx(), (result, e) -> {
-                        if (e instanceof CancellationException) {
-                            handler.reject("");
-                            return;
-                        }
                         ServerModpackManifest manifest = JsonUtils.fromMaybeMalformedJson(result, ServerModpackManifest.class);
                         if (manifest == null) {
                             handler.reject(i18n("modpack.type.server.malformed"));
@@ -139,8 +134,6 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
                                             handler.resolve();
                                             controller.getSettings().put(MODPACK_FILE, modpack);
                                             controller.onNext();
-                                        } else if (e instanceof CancellationException) {
-                                            handler.reject("");
                                         } else {
                                             handler.reject(e.getMessage());
                                         }

@@ -7,30 +7,24 @@ import org.jetbrains.annotations.NotNullByDefault;
 
 import java.util.function.Consumer;
 
-/// Handles a cancellation request from a task dialog.
 @NotNullByDefault
 @FunctionalInterface
 public interface TaskCancellationAction extends Consumer<TaskDialogPane> {
 
-    /// Disables cancellation from the dialog.
     TaskCancellationAction NO_CANCEL = new TaskCancellationAction() {
-        /// {@inheritDoc}
         @Override
         public boolean isEnabled() {
             return false;
         }
 
-        /// {@inheritDoc}
         @Override
         public void accept(TaskDialogPane pane) {
         }
     };
 
-    /// Allows the dialog to cancel the task without a follow-up action.
     TaskCancellationAction NORMAL = ignored -> {
     };
 
-    /// Returns whether the dialog may request cancellation.
     default boolean isEnabled() {
         return true;
     }

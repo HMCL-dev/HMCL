@@ -51,7 +51,6 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
         this.assetIndexFile = gameRepository.getLayout().getAssetIndexFile(assetId);
         this.forceDownloadingIndex = forceDownloadingIndex;
         this.integrityCheck = integrityCheck;
-        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns the stage shared by this task and its counted items.

@@ -20,7 +20,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -32,7 +31,6 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
     private final List<LocalAddonFile<?>> failedAddons = new ArrayList<>();
 
     public AddonUpdateTask(DownloadProvider downloadProvider, Path addonDirectory, List<AddonUpdate> addons) {
-        setSignificance(Task.Significance.MODERATE);
         for (AddonUpdate addon : addons) {
             LocalAddonFile<?> local = addon.localAddonFile();
             RemoteAddon.Version remote = addon.targetVersion();
@@ -73,7 +71,7 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
                                         }
                                     })
                     ).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
-                        if (exception != null && !(exception instanceof CancellationException)) {
+                        if (exception != null) {
                             LOG.warning("Failed to update addon", exception);
                             failedAddons.add(local);
                         }

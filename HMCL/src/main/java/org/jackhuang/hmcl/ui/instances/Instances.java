@@ -32,7 +32,6 @@ import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jackhuang.hmcl.ui.construct.Validator;
 import org.jackhuang.hmcl.ui.download.ModpackInstallWizardProvider;
 import org.jackhuang.hmcl.ui.export.ExportWizardProvider;
-import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -114,7 +113,7 @@ public final class Instances {
                 });
         pane.setTask(task);
         Controllers.dialog(pane);
-        pane.startTask().exceptionally(Lang::handleUncaughtException);
+        pane.startTask();
     }
 
     public static void deleteInstance(HMCLGameInstance gameInstance) {
@@ -205,18 +204,16 @@ public final class Instances {
                                 activeDraft.set(draft);
                                 return draft;
                             })
-                            .thenComposeAsync(draft -> {
-                                Task<@Nullable Void> optionalDownloads = Task.allOf(
-                                        new GameAssetDownloadTask(dependencyManager, newManifest,
-                                                GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY, true),
-                                        new GameLibrariesTask(dependencyManager, newManifest, true)
-                                ).handle((ignored, failure) -> {
-                                    if (failure != null && (failure instanceof CancellationException || !(failure instanceof Exception)))
-                                        Lang.rethrow(failure);
-                                    return null;
-                                });
-                                return Task.allOf(gameDownloadTask, optionalDownloads);
-                            })
+                            .thenComposeAsync(draft -> Task.allOf(
+                                    gameDownloadTask,
+                                    Task.allOf(
+                                            new GameAssetDownloadTask(
+                                                    dependencyManager,
+                                                    newManifest,
+                                                    GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY,
+                                                    true),
+                                            new GameLibrariesTask(dependencyManager, newManifest, true))
+                                            .handle((ignored, failure) -> null)))
                             .thenAcceptAsync(ignored -> {
                                 GameRepositoryDraft draft = activeDraft.get();
                                 if (draft == null) {
@@ -235,7 +232,7 @@ public final class Instances {
                             .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                                 if (exception == null) {
                                     repository.setSelectedInstance(repository.getInstance(instanceId));
-                                } else if (!(exception instanceof CancellationException)) {
+                                } else {
                                     Controllers.dialog(
                                             I18n.localizeErrorMessage(exception), i18n("install.failed"), MessageDialogPane.MessageType.ERROR);
                                 }
@@ -283,7 +280,6 @@ public final class Instances {
                 gameInstance.getResolvedManifest(),
                 GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY,
                 true);
-        task.setSignificance(Task.Significance.MAJOR);
         Controllers.taskDialog(task, i18n("instance.manage.redownload_assets_index"), TaskCancellationAction.NO_CANCEL);
     }
 
