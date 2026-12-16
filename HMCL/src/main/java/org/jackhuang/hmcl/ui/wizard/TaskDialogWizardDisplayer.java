@@ -9,9 +9,10 @@ import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
-import org.jackhuang.hmcl.ui.construct.TaskExecutorDialogPane;
+import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jackhuang.hmcl.util.SettingsMap;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Queue;
@@ -20,9 +21,12 @@ import java.util.concurrent.CancellationException;
 import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
-public abstract class TaskExecutorDialogWizardDisplayer extends AbstractWizardDisplayer {
+/// Displays a wizard's task in a progress dialog and reports its outcome.
+@NotNullByDefault
+public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer {
 
-    public TaskExecutorDialogWizardDisplayer(Queue<Object> cancelQueue) {
+    /// Creates a displayer with the queue drained by [#onCancel()].
+    public TaskDialogWizardDisplayer(Queue<Object> cancelQueue) {
         super(cancelQueue);
     }
 
@@ -30,7 +34,7 @@ public abstract class TaskExecutorDialogWizardDisplayer extends AbstractWizardDi
     @Override
     public void handleTask(SettingsMap settings, Task<?> task) {
         @Nullable WizardProvider.TaskCleanup cleanup = settings.remove(WizardProvider.TaskCleanup.KEY);
-        TaskExecutorDialogPane pane = new TaskExecutorDialogPane(it -> {
+        TaskDialogPane pane = new TaskDialogPane(it -> {
             if (cleanup != null) {
                 // Keep the installation modal until onStop has released its repository draft.
                 it.setCancel(null);

@@ -98,12 +98,12 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
 
         Task<FriendResponse> request = prepared == null ? Task.supplyAsync(Schedulers.io(), control::getFriendList)
                 : Task.fromCompletableFuture(prepared);
-        refreshTask = request.whenComplete(Schedulers.javafx(), (friends, error) -> {
+        refreshTask = request.whenCompleteAsync(Schedulers.javafx(), (friends, error) -> {
             if (closed) return;
             if (error instanceof ResponseCodeException response && (response.getResponseCode() == 401 || response.getResponseCode() == 403)) {
                 refreshTask = AccountListItem.refreshAsync(account)
-                        .thenComposeAsync(Task.supplyAsync(Schedulers.io(), control::getFriendList))
-                        .whenComplete(Schedulers.javafx(), (result, failure) -> finishRefresh(beforeRefresh, result, failure)).executor();
+                        .thenCompose(Task.supplyAsync(Schedulers.io(), control::getFriendList))
+                        .whenCompleteAsync(Schedulers.javafx(), (result, failure) -> finishRefresh(beforeRefresh, result, failure)).executor();
                 refreshTask.start();
             } else {
                 finishRefresh(beforeRefresh, friends, error);
@@ -112,7 +112,7 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
         refreshTask.start();
     }
 
-    private void finishRefresh(FriendResponse beforeRefresh, FriendResponse friends, Exception error) {
+    private void finishRefresh(FriendResponse beforeRefresh, FriendResponse friends, Throwable error) {
         if (closed) return;
         refreshTask = null;
         setLoading(false);
@@ -143,7 +143,7 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
             return;
         }
 
-        refreshTask = Task.supplyAsync(Schedulers.io(), () -> control.getPresence(PresenceStatus.ONLINE)).whenComplete(Schedulers.javafx(), (presence, presenceError) -> {
+        refreshTask = Task.supplyAsync(Schedulers.io(), () -> control.getPresence(PresenceStatus.ONLINE)).whenCompleteAsync(Schedulers.javafx(), (presence, presenceError) -> {
             if (closed) return;
             refreshTask = null;
             refreshButton.setDisable(false);
@@ -179,7 +179,7 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
         return updatingFriend.getReadOnlyProperty();
     }
 
-    boolean addFriend(String name, Consumer<Exception> onComplete) {
+    boolean addFriend(String name, Consumer<Throwable> onComplete) {
         if (currentFriends != null && currentFriends.friends().stream().anyMatch(friend -> name.equalsIgnoreCase(friend.name()))) {
             return false;
         }
@@ -188,12 +188,12 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     }
 
     void updateFriend(String name, UUID id, FriendUpdateType updateType,
-                      Consumer<Exception> onComplete) {
+                      Consumer<Throwable> onComplete) {
         if (updatingFriend.get()) return;
 
         updatingFriend.set(true);
         Task.supplyAsync(Schedulers.io(), () -> control.updateFriend(name, id, updateType))
-                .whenComplete(Schedulers.javafx(), (result, error) -> {
+                .whenCompleteAsync(Schedulers.javafx(), (result, error) -> {
                     updatingFriend.set(false);
                     if (error == null) {
                         setData(result);

@@ -64,7 +64,7 @@ public final class ExportWizardProvider implements WizardProvider {
             @Nullable Task<?> exportTask;
 
             {
-                setSignificance(TaskSignificance.MODERATE);
+                setSignificance(Task.Significance.MODERATE);
             }
 
             @Override
@@ -153,7 +153,7 @@ public final class ExportWizardProvider implements WizardProvider {
             @Nullable Task<?> dependency;
 
             {
-                setSignificance(TaskSignificance.MODERATE);
+                setSignificance(Task.Significance.MODERATE);
             }
 
             @Override
@@ -173,7 +173,7 @@ public final class ExportWizardProvider implements WizardProvider {
             @Nullable Task<?> dependency;
 
             {
-                setSignificance(TaskSignificance.MODERATE);
+                setSignificance(Task.Significance.MODERATE);
             }
 
             @Override
@@ -193,7 +193,7 @@ public final class ExportWizardProvider implements WizardProvider {
             @Nullable Task<?> dependency;
 
             {
-                setSignificance(TaskSignificance.MODERATE);
+                setSignificance(Task.Significance.MODERATE);
             }
 
             @Override

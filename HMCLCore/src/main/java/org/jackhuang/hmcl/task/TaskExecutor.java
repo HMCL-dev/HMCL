@@ -11,23 +11,18 @@ public abstract class TaskExecutor {
     protected final List<TaskListener> taskListeners = new ArrayList<>(0);
     protected volatile boolean cancelled = false;
     protected Exception exception;
-    private final List<Task.StagesHint> hints;
 
+    /// Creates an executor for the supplied root task.
     public TaskExecutor(Task<?> task) {
         this.firstTask = task;
-        this.hints = task instanceof Task<?>.StagesHintTask hintTask
-                ? hintTask.getHints()
-                : List.of();
     }
 
     public void addTaskListener(TaskListener taskListener) {
         taskListeners.add(taskListener);
     }
 
-    /**
-     * Reason why the task execution failed.
-     * If cancelled, null is returned.
-     */
+    /// Returns the final failure after execution stops, or null on success.
+    /// Cancellation is reported as a [java.util.concurrent.CancellationException].
     @Nullable
     public Exception getException() {
         return exception;
@@ -44,9 +39,5 @@ public abstract class TaskExecutor {
 
     public boolean isCancelled() {
         return cancelled;
-    }
-
-    public List<Task.StagesHint> getHints() {
-        return hints;
     }
 }

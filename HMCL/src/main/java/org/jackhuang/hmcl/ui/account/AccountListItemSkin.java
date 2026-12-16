@@ -116,13 +116,15 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
         }
         btnRefresh.setOnAction(e -> {
             spinnerRefresh.showSpinner();
-            skinnable.refreshAsync().whenComplete(Schedulers.javafx(), ex -> {
-                spinnerRefresh.hideSpinner();
+            skinnable.refreshAsync()
+                    .whenCompleteAsync(Schedulers.javafx(), (ignored, ex) -> {
+                        spinnerRefresh.hideSpinner();
 
-                if (ex != null) {
-                    Controllers.showToast(Accounts.localizeErrorMessage(ex));
-                }
-            }).start();
+                        if (ex != null) {
+                            Controllers.showToast(Accounts.localizeErrorMessage(ex));
+                        }
+                    })
+                    .start();
         });
         FXUtils.installFastTooltip(btnRefresh, i18n("button.refresh"));
         spinnerRefresh.setContent(btnRefresh);
@@ -134,7 +136,9 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
             @Nullable Task<?> uploadTask = skinnable.uploadSkin();
             if (uploadTask != null) {
                 spinnerUpload.showSpinner();
-                uploadTask.whenComplete(Schedulers.javafx(), ex -> spinnerUpload.hideSpinner()).start();
+                uploadTask
+                        .whenCompleteAsync(Schedulers.javafx(), (ignored, ex) -> spinnerUpload.hideSpinner())
+                        .start();
             }
         });
         FXUtils.installFastTooltip(btnUpload, i18n("account.skin." + (skinnable.getAccount() instanceof OfflineAccount ? "edit" : "upload")));

@@ -282,7 +282,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             } finally {
                 lock.unlock();
             }
-        }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (exception == null) {
                 if (result != null) {
                     sourceItems.setAll(result);
@@ -311,7 +311,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                     failures.add(file);
                 }
             }
-        }).withRunAsync(Schedulers.javafx(), () -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (ignored, failureCause) -> {
             if (!failures.isEmpty()) {
                 StringBuilder failure = new StringBuilder(i18n("resourcepack.add.failed"));
                 for (Path file: failures) {
@@ -404,7 +404,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
         Path resourcePackDirectory = gameInstance.getResourcePackManager().getDirectory();
         Runnable action = () -> Controllers.taskDialog(Task
-                        .composeAsync(() -> {
+                        .composeOptionalAsync(() -> {
                             GameVersionNumber version = gameInstance.getVersion();
                             if (version != GameVersionNumber.unknown()) {
                                 return new AddonCheckUpdatesTask(DownloadProviders.getDownloadProvider(), version.toString(), resourcePacks);
@@ -413,7 +413,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                                 return null;
                             }
                         })
-                        .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                        .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                             if (exception != null || result == null) {
                                 Controllers.dialog(i18n("addon.check_update.failed_check"), i18n("message.failed"), MessageDialogPane.MessageType.ERROR);
                             } else if (result.commonUpdates().isEmpty()) {
@@ -422,7 +422,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                                 Controllers.navigateForward(new AddonUpdatesPage(DownloadProviders.getDownloadProvider(), resourcePackDirectory, result));
                             }
                         })
-                        .withStagesHints("update.checking"),
+                        .withStageHints(AddonCheckUpdatesTask.STAGE),
                 i18n("addon.check_update"), TaskCancellationAction.NORMAL);
 
         if (gameInstance.isModpack()) {
@@ -511,6 +511,8 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
     private static final class ResourcePackCell extends ItemCell<ResourcePackInfoObject> {
         private static final PseudoClass WARNING = PseudoClass.getPseudoClass("warning");
+        /// Marks disabled resource pack rows so CSS can style their inactive appearance.
+        private static final PseudoClass INACTIVE = PseudoClass.getPseudoClass("inactive");
 
         private final ResourcePackListPage page;
 
@@ -552,6 +554,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                     }
                 }
             };
+            activeSwitch.selectedProperty().addListener((obs, oldVal, newVal) -> pseudoClassStateChanged(INACTIVE, getItem() != null && !newVal));
             activeSwitch.setOnAction(e -> {
                 if (getItem() != null) getItem().getFile().setEnabled(activeSwitch.isSelected());
             });
@@ -586,7 +589,11 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                 activeSwitch.selectedProperty().unbindBidirectional(boundEnabled);
                 boundEnabled = null;
             }
-            if (item == null) return;
+
+            if (item == null) {
+                pseudoClassStateChanged(INACTIVE, false);
+                return;
+            }
 
             ResourcePackFile file = item.getFile();
             item.iconCache.attachValue(imageContainer.imageProperty(), new WeakReference<>(itemProperty()));
@@ -602,6 +609,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             btnInfo.setOnAction(e -> page.showResourcePackInfo(item));
 
             activeSwitch.selectedProperty().bindBidirectional(boundEnabled = item.enabledProperty());
+            pseudoClassStateChanged(INACTIVE, !boundEnabled.get());
 
             {
                 var compatibility = file.getCompatibility();

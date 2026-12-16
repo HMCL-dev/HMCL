@@ -131,7 +131,7 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
         }, null, new RequiredValidator(), new UserNameValidator());
     }
 
-    private static String addFriendError(Exception error) {
+    private static String addFriendError(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof ResponseCodeException response && response.getData() != null) {
                 try {
