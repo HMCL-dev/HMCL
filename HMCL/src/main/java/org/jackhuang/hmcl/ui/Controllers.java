@@ -538,6 +538,20 @@ public final class Controllers {
         dialog(new MessageDialogPane.Builder(text, title, type).yesOrNo(yes, no).build());
     }
 
+    /// Shows a plain-text question using [#confirmPlainText(String, String, MessageType, Runnable, Runnable)]
+    /// with [MessageType#QUESTION].
+    public static void confirmPlainText(String text, @Nullable String title, @Nullable Runnable yes, @Nullable Runnable no) {
+        confirmPlainText(text, title, MessageType.QUESTION, yes, no);
+    }
+
+    /// Shows a plain-text message without segment parsing, with Yes and No buttons and optional actions.
+    ///
+    /// A null title uses the message type's default title. Each button invokes its corresponding
+    /// action if non-null; Escape activates No. See [#dialog(Region)].
+    public static void confirmPlainText(String text, @Nullable String title, MessageType type, @Nullable Runnable yes, @Nullable Runnable no) {
+        dialog(new MessageDialogPane.Builder(text, title, type).plainText().yesOrNo(yes, no).build());
+    }
+
     /// Shows a warning that confirms backing up a read-only settings file before overwriting it.
     ///
     /// @param text      the file-specific read-only warning
