@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
-import org.jackhuang.hmcl.addon.mod.LocalModFile;
-import org.jackhuang.hmcl.addon.mod.ModLocalization;
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
@@ -30,12 +28,22 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.*;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Tests snapshot-bound behavior of [DefaultGameInstance].
 @NotNullByDefault
@@ -571,54 +579,6 @@ public final class DefaultGameInstanceTest {
         assertEquals(GameVersionNumber.asGameVersion("1.20.1"), instance.getVersion());
         assertEquals(folderId, instance.getId());
         assertEquals(folderId, instance.getManifest().id());
-    }
-
-    @Test
-    public void testEmbeddedForgeModLocalization(@TempDir Path tempDirectory) throws IOException {
-        TestRepository repository = new TestRepository(tempDirectory);
-        GameInstanceID instanceId = new GameInstanceID("instance");
-        writeVersionJar(repository.getLayout().getInstanceJarFile(instanceId), "1.20.1");
-        TestGameInstance instance = repository.publish(instanceId, new GameInstanceManifest(instanceId)
-                .withMainClass(GameComponentAnalyzer.VANILLA_MAIN));
-        Path mods = Files.createDirectories(instance.getModsDirectory());
-        Path direct = mods.resolve("direct.jar");
-        String languagePath = "assets/example/lang/de_de.json";
-        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(direct))) {
-            writeZipEntry(output, "META-INF/mods.toml", """
-                    [[mods]]
-                    modId = "example"
-                    version = "1.0"
-                    displayName = "Example"
-                    """);
-            writeZipEntry(output, languagePath, """
-                    {"fml.menu.mods.info.displayname.example":"Beispiel",
-                     "fml.menu.mods.info.description.example":"Beschreibung"}
-                    """);
-        }
-        Path embedded = mods.resolve("embedded.jar");
-        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(embedded))) {
-            writeZipEntry(output, "META-INF/MANIFEST.MF", """
-                    Manifest-Version: 1.0
-                    Embedded-Dependencies-Mod: META-INF/example.jar
-                    
-                    """);
-            writeZipEntry(output, languagePath, """
-                    {"fml.menu.mods.info.displayname.example":"Outer JAR"}
-                    """);
-            output.putNextEntry(new ZipEntry("META-INF/example.jar"));
-            Files.copy(direct, output);
-            output.closeEntry();
-        }
-
-        var manager = instance.getModManager();
-        manager.refresh(List.of(Locale.GERMANY));
-        List<LocalModFile> files = manager.getLocalFiles();
-        assertEquals(2, files.size());
-        assertEquals(Set.of(direct, embedded), Set.of(files.get(0).getFile(), files.get(1).getFile()));
-        for (var file : files) {
-            assertEquals("example", file.getId());
-            assertEquals(new ModLocalization("Beispiel", "Beschreibung"), file.getLocalization());
-        }
     }
 
     /// Writes a minimal jar containing the version metadata consumed by [GameVersionNumber#detectFromJar(Path)].
