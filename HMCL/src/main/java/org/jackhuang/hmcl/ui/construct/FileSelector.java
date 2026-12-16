@@ -30,7 +30,7 @@ public class FileSelector extends HBox {
     private final JFXTextField pathField = new JFXTextField();
     private final StringProperty text = new SimpleStringProperty(this, "text");
     private final JFXButton selectButton = FXUtils.newToggleButton4(SVG.FOLDER_OPEN, 15);
-    private final ReadOnlyObjectWrapper<@Nullable Path> path = new ReadOnlyObjectWrapper<>(this, "validPath", null);
+    private final ReadOnlyObjectWrapper<@Nullable Path> path = new ReadOnlyObjectWrapper<>(this, "path", null);
     private final BooleanProperty convertToRelativePath = new SimpleBooleanProperty(this, "convertToRelativePath", false);
 
     public FileSelector(SelectionMode selectionMode) {
