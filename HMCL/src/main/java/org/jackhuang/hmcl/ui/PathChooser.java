@@ -158,11 +158,11 @@ public class PathChooser {
             return GameDirectoryManager.getSelectedGameDirectory().getPath().toPath();
         }
 
-        /// Stores the last-used directory in user settings under this context's name.
+        /// Stores the last-used directory in user state under this context's name.
         record PersistentContext(String name) implements ChooserContext {
             @Override
             public Optional<Path> getDir() {
-                @Nullable String path = SettingsManager.userSettings().getRecentFileChooserPaths().get(name);
+                @Nullable String path = SettingsManager.userState().getRecentFileChooserPaths().get(name);
                 return StringUtils.isBlank(path) ? Optional.empty() : FileUtils.tryGetPath(path);
             }
 
@@ -170,7 +170,7 @@ public class PathChooser {
             public void postOpen(@Nullable Path path, boolean isDir) {
                 @Nullable Path directory = PathChooser.toDirectory(path);
                 if (directory != null) {
-                    SettingsManager.userSettings().getRecentFileChooserPaths().put(name, directory.toString());
+                    SettingsManager.userState().getRecentFileChooserPaths().put(name, directory.toString());
                 }
             }
         }
