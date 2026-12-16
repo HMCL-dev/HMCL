@@ -55,7 +55,6 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
                     return Pair.pair(candidate, candidateRelease);
                 }).setName(addon.getFileName()).setSignificance(Task.Significance.MAJOR).withCounter()
         ).toList();
-        getProperties().put("total", dependents.size());
     }
 
     /// Returns the stage shared by this task and its counted items.
@@ -69,9 +68,10 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
         return true;
     }
 
+    /// Announces the item total before the executor runs the counted tasks.
     @Override
     public void preExecute() {
-        notifyPropertiesChanged();
+        addStageItems(dependents.size());
     }
 
     @Override

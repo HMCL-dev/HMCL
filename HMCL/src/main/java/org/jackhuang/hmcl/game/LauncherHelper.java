@@ -27,7 +27,7 @@ import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.ui.construct.PromptDialogPane;
-import org.jackhuang.hmcl.ui.construct.TaskExecutorDialogPane;
+import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -93,7 +93,7 @@ public final class LauncherHelper {
         return gameInstance.getRepository();
     }
 
-    private final TaskExecutorDialogPane launchingStepsPane = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+    private final TaskDialogPane launchingStepsPane = new TaskDialogPane(TaskCancellationAction.NORMAL);
 
     public Account getAccount() {
         return account;
@@ -175,7 +175,7 @@ public final class LauncherHelper {
                         return Task.allOf().withStage(LaunchStage.DEPENDENCIES);
                     return Task.allOf(
                             dependencyManager.checkGameCompletionAsync(gameInstance, context.launchManifest, integrityCheck),
-                            Task.composeAsync(() -> {
+                            Task.composeOptionalAsync(() -> {
                                 try {
                                     @Nullable ModpackConfiguration<?> configuration =
                                             gameInstance.readModpackConfiguration();
@@ -190,7 +190,7 @@ public final class LauncherHelper {
                                     return null;
                                 }
                             }),
-                            Task.composeAsync(() -> {
+                            Task.composeOptionalAsync(() -> {
                                 if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS
                                         || !(setting.getRenderer(gameInstance.getVersion()) instanceof Renderer.Driver renderer)
                                         || renderer.mesaDriverName() == null)
@@ -326,7 +326,7 @@ public final class LauncherHelper {
                         });
                     }
                 }).withFakeProgress(
-                        i18n("message.doing"),
+                        new TaskName.Simple(i18n("message.doing")),
                         () -> launchingLatch.getCount() == 0, 6.95
                 ).withStage(LaunchStage.LAUNCH))
                 .withStageHints(

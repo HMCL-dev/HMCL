@@ -65,6 +65,8 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 public final class GameSettingsPage<S extends GameSettings> extends StackPane
         implements DecoratorPage, PageAware {
 
+    private static final PseudoClass UNAVAILABLE_PSEUDO_CLASS = PseudoClass.getPseudoClass("unavailable");
+
     private static final Object INHERIT_BUTTON_TOOLTIP_KEY = new Object();
     private static final PseudoClass PSEUDO_OVERRIDDEN = PseudoClass.getPseudoClass("overridden");
     private static final String INHERIT_BUTTON_STYLE_CLASS = "toggle-icon-tiny";
@@ -636,6 +638,9 @@ public final class GameSettingsPage<S extends GameSettings> extends StackPane
             jvmSettings.getContent().add(notUseJavawPane);
             notUseJavawPane.setTitle(i18n("settings.advanced.not_use_javaw"));
             notUseJavawPane.setSubtitle(i18n("settings.advanced.windows_only"));
+            if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS) {
+                notUseJavawPane.pseudoClassStateChanged(UNAVAILABLE_PSEUDO_CLASS, true);
+            }
 
             var noJVMArgsPane = createInheritableBooleanButton(GameSettings::noJVMOptionsProperty);
             jvmSettings.getContent().add(noJVMArgsPane);
@@ -847,6 +852,11 @@ public final class GameSettingsPage<S extends GameSettings> extends StackPane
             nativeLibrarySettings.getContent().add(useNativeOpenALPane);
             useNativeOpenALPane.setTitle(i18n("settings.advanced.use_native_openal"));
             useNativeOpenALPane.setSubtitle(i18n("settings.advanced.linux_freebsd_only"));
+
+            if (SystemInfo.CURRENT_OS != OperatingSystem.LINUX && SystemInfo.CURRENT_OS != OperatingSystem.FREEBSD) {
+                useNativeGLFWORsdlPane.pseudoClassStateChanged(UNAVAILABLE_PSEUDO_CLASS, true);
+                useNativeOpenALPane.pseudoClassStateChanged(UNAVAILABLE_PSEUDO_CLASS, true);
+            }
         }
 
     }

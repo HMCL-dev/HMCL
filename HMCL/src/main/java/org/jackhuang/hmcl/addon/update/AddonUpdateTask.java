@@ -29,8 +29,6 @@ public class AddonUpdateTask extends Task<Void> {
     private final List<LocalAddonFile<?>> failedAddons = new ArrayList<>();
 
     public AddonUpdateTask(DownloadProvider downloadProvider, Path addonDirectory, List<AddonUpdate> addons) {
-        getProperties().put("total", addons.size());
-
         for (AddonUpdate addon : addons) {
             LocalAddonFile<?> local = addon.localAddonFile();
             RemoteAddon.Version remote = addon.targetVersion();
@@ -99,9 +97,10 @@ public class AddonUpdateTask extends Task<Void> {
         return true;
     }
 
+    /// Announces the item total before the executor runs the counted tasks.
     @Override
     public void preExecute() {
-        notifyPropertiesChanged();
+        addStageItems(dependents.size());
     }
 
     @Override

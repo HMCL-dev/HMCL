@@ -191,10 +191,7 @@ public final class GameLibrariesTask extends Task<Void> {
             updateProgress(++progress, libraries.size());
         }
 
-        if (!dependencies.isEmpty()) {
-            getProperties().put("total", dependencies.size());
-            notifyPropertiesChanged();
-        }
+        addStageItems(dependencies.size());
     }
 
     private static @Nullable List<FMLLib> getFMLLibs(String forgeVersion) {

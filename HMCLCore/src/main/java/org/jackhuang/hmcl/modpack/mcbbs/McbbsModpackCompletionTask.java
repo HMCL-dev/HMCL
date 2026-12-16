@@ -265,10 +265,7 @@ public class McbbsModpackCompletionTask extends CompletableFutureTask<Void> {
                                 }
                             }
 
-                        if (!dependencies.isEmpty()) {
-                            getProperties().put("total", dependencies.size());
-                            notifyPropertiesChanged();
-                        }
+                        addStageItems(dependencies.size());
 
                         return executor.all(dependencies);
                     })).whenComplete(wrap((unused1, ex) -> {

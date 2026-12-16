@@ -164,10 +164,7 @@ public class ModrinthCompletionTask extends Task<Void> {
             dependencies.add(task.withCounter());
         }
 
-        if (!dependencies.isEmpty()) {
-            getProperties().put("total", dependencies.size());
-            notifyPropertiesChanged();
-        }
+        addStageItems(dependencies.size());
     }
 
     @Override

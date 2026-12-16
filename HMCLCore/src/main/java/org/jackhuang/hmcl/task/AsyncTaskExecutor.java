@@ -21,6 +21,23 @@ public final class AsyncTaskExecutor extends TaskExecutor {
 
     private CompletableFuture<Boolean> future;
 
+    /// Forwards progress from all participating workers on the reporting thread.
+    private final TaskListener progressListener = new TaskListener() {
+        /// {@inheritDoc}
+        @Override
+        public void onTaskProgress(Task<?> task, double fraction) {
+            for (TaskListener listener : taskListeners)
+                listener.onTaskProgress(task, fraction);
+        }
+
+        /// {@inheritDoc}
+        @Override
+        public void onStageProgress(TaskStage stage, int completedDelta, int totalDelta) {
+            for (TaskListener listener : taskListeners)
+                listener.onStageProgress(stage, completedDelta, totalDelta);
+        }
+    };
+
     public AsyncTaskExecutor(Task<?> task) {
         super(task);
     }
@@ -125,7 +142,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
         task.setCancelled(this::isCancelled);
         task.setState(Task.TaskState.READY);
         task.inheritStage(parentTask);
-        task.setNotifyPropertiesChanged(() -> taskListeners.forEach(it -> it.onPropertiesUpdate(task)));
+        task.setProgressListener(progressListener);
 
         if (task.getSignificance().shouldLog())
             LOG.trace("Executing task: " + task.displayName());
@@ -233,6 +250,7 @@ public final class AsyncTaskExecutor extends TaskExecutor {
                 ? executeCompletableFutureTask(parentTask, futureTask)
                 : executeNormalTask(parentTask, task);
         return future.handle((result, throwable) -> {
+            task.setProgressListener(null);
             if (throwable == null) {
                 handleSuccess(task);
                 return result;

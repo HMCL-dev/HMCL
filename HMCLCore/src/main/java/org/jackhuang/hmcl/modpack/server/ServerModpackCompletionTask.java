@@ -207,8 +207,7 @@ public class ServerModpackCompletionTask extends Task<Void> {
                 Files.deleteIfExists(actualPath);
         }
 
-        getProperties().put("total", dependencies.size());
-        notifyPropertiesChanged();
+        addStageItems(dependencies.size());
     }
 
     @Override
