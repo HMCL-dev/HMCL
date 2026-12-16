@@ -70,7 +70,7 @@ public class FileSelector extends HBox {
                 .filter(path -> switch (selectionMode) {
                     case DIRECTORY -> Files.isDirectory(path) || Files.notExists(path);
                     case OPEN_FILE -> Files.isRegularFile(path);
-                    case SAVE_FILE -> true;
+                    case SAVE_FILE -> !Files.isDirectory(path);
                     case FILE_OR_DIRECTORY -> Files.exists(path);
                 }).orElse(null), pathField.textProperty(), convertToRelativePath));
         convertToRelativePath.addListener(o -> {
