@@ -37,6 +37,7 @@ public class WorldExportPageSkin extends SkinBase<WorldExportPage> {
         exportPathSelectPane.setTitle(i18n("world.export.location"));
         var exportPath = new FileSelector(FileSelector.SelectionMode.SAVE_FILE);
         exportPath.getChooser().setChooserContext(PathChooser.ChooserContext.EXPORT)
+                .setInitialFileName(skinnable.getWorld().getWorldName() + ".zip")
                 .setExtensionFilters(new FileChooser.ExtensionFilter(i18n("world"), "*.zip"));
         exportPath.setPrefWidth(400);
         exportPathSelectPane.setRight(exportPath);
