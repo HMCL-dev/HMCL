@@ -224,9 +224,12 @@ public record ModLocalization(String name, String description) {
             }
 
             jsonReader.beginObject();
-            // Stop when neither field can be improved by a higher-priority key.
-            while ((namePriority > 0 || descriptionPriority > 0) && jsonReader.hasNext()) {
+            while (jsonReader.hasNext()) {
                 String key = jsonReader.nextName();
+                if (namePriority == 0 && descriptionPriority == 0) {
+                    jsonReader.skipValue();
+                    continue;
+                }
                 int nameIndex = nameKeys.indexOf(key);
                 int descriptionIndex = descriptionKeys.indexOf(key);
                 // An equally ranked value can replace an earlier occurrence of the same key.
@@ -248,6 +251,10 @@ public record ModLocalization(String name, String description) {
                     description = value;
                     descriptionPriority = descriptionIndex;
                 }
+            }
+            jsonReader.endObject();
+            if (jsonReader.peek() != JsonToken.END_DOCUMENT) {
+                return result;
             }
         }
 

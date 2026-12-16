@@ -542,7 +542,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             filteredItems.setPredicate(item -> {
                 LocalModFile modInfo = item.getModInfo();
-                return predicate.test(item.localization.name())
+                String localizedName = item.localization.name();
+                return (!localizedName.isEmpty() && predicate.test(localizedName))
                         || predicate.test(modInfo.getFileName())
                         || predicate.test(modInfo.getName())
                         || predicate.test(modInfo.getVersion())
