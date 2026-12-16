@@ -14,7 +14,6 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.gson.Validation;
-import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.tree.ZipFileTree;
 import org.tomlj.Toml;
 import org.tomlj.TomlArray;
@@ -24,7 +23,6 @@ import org.tomlj.TomlTable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Type;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -158,32 +156,33 @@ public final class ForgeNewModMetadata {
     }
 
     public static LocalModFile fromForgeFile(ModManager modManager, Path modFile, ZipFileTree tree) throws IOException {
-        return fromFile(modManager, modFile, tree, ModLoaderType.FORGE);
+        return fromFile(modManager, modFile, tree, ModLoaderType.FORGE, List.of());
     }
 
     public static LocalModFile fromNeoForgeFile(ModManager modManager, Path modFile, ZipFileTree tree) throws IOException {
-        return fromFile(modManager, modFile, tree, ModLoaderType.NEO_FORGE);
+        return fromFile(modManager, modFile, tree, ModLoaderType.NEO_FORGE, List.of());
     }
 
-    private static LocalModFile fromFile(ModManager modManager, Path modFile, ZipFileTree tree, ModLoaderType modLoaderType) throws IOException {
+    private static LocalModFile fromFile(ModManager modManager, Path modFile, ZipFileTree tree, ModLoaderType modLoaderType,
+                                         List<String> archiveEntries) throws IOException {
         if (modLoaderType != ModLoaderType.FORGE && modLoaderType != ModLoaderType.NEO_FORGE) {
             throw new IOException("Invalid mod loader: " + modLoaderType);
         }
 
         if (modLoaderType == ModLoaderType.NEO_FORGE) {
             try {
-                return fromFile0("META-INF/neoforge.mods.toml", modLoaderType, modManager, modFile, tree);
+                return fromFile0("META-INF/neoforge.mods.toml", modLoaderType, modManager, modFile, tree, archiveEntries);
             } catch (Exception ignored) {
             }
         }
 
         try {
-            return fromFile0("META-INF/mods.toml", modLoaderType, modManager, modFile, tree);
+            return fromFile0("META-INF/mods.toml", modLoaderType, modManager, modFile, tree, archiveEntries);
         } catch (Exception ignored) {
         }
 
         try {
-            return fromEmbeddedMod(modManager, modFile, tree, modLoaderType);
+            return fromEmbeddedMod(modManager, modFile, tree, modLoaderType, archiveEntries);
         } catch (Exception ignored) {
         }
 
@@ -195,7 +194,8 @@ public final class ForgeNewModMetadata {
             ModLoaderType modLoaderType,
             ModManager modManager,
             Path modFile,
-            ZipFileTree tree) throws IOException, JsonParseException {
+            ZipFileTree tree,
+            List<String> archiveEntries) throws IOException, JsonParseException {
         ZipArchiveEntry modToml = tree.getEntry(tomlPath);
         if (modToml == null)
             throw new IOException("File " + modFile + " is not a Forge 1.13+ or NeoForge mod.");
@@ -224,15 +224,14 @@ public final class ForgeNewModMetadata {
 
         String logoPath = StringUtils.isNotBlank(mod.getLogoFile()) ? mod.getLogoFile() : metadata.getLogoFile();
 
-        LocalModFile localMod = new LocalModFile(modManager, modManager.getLocalMod(mod.getModId(), type), modFile, mod.getDisplayName(), new LocalAddonFile.Description(mod.getDescription()),
+        return new LocalModFile(modManager, modManager.getLocalMod(mod.getModId(), type), modFile, mod.getDisplayName(), new LocalAddonFile.Description(mod.getDescription()),
                 mod.getAuthors(), jarVersion == null ? mod.getVersion() : mod.getVersion().replace("${file.jarVersion}", jarVersion), "",
                 mod.getDisplayURL(),
-                logoPath);
-        modManager.readLocalization(localMod, tree);
-        return localMod;
+                logoPath, archiveEntries);
     }
 
-    private static LocalModFile fromEmbeddedMod(ModManager modManager, Path modFile, ZipFileTree tree, ModLoaderType modLoaderType) throws IOException {
+    private static LocalModFile fromEmbeddedMod(ModManager modManager, Path modFile, ZipFileTree tree, ModLoaderType modLoaderType,
+                                                List<String> archiveEntries) throws IOException {
         ZipArchiveEntry manifestFile = tree.getEntry("META-INF/MANIFEST.MF");
         if (manifestFile == null)
             throw new IOException("Missing MANIFEST.MF in file " + modFile);
@@ -277,17 +276,15 @@ public final class ForgeNewModMetadata {
             throw new IOException("Missing embedded mods");
         }
 
-        Path tempFile = Files.createTempFile("hmcl-", ".zip");
-        try {
-            for (ZipArchiveEntry embeddedModFile : embeddedModFiles) {
-                tree.extractTo(embeddedModFile, tempFile);
-                try (ZipFileTree embeddedTree = CompressingUtils.openZipTree(tempFile)) {
-                    return fromFile(modManager, modFile, embeddedTree, modLoaderType);
-                } catch (Exception ignored) {
-                }
+        for (ZipArchiveEntry embeddedModFile : embeddedModFiles) {
+            String entryName = embeddedModFile.getName();
+            var embeddedEntries = new ArrayList<>(archiveEntries);
+            embeddedEntries.add(entryName);
+            try {
+                return LocalModFile.readEmbeddedArchive(tree, entryName,
+                        embeddedTree -> fromFile(modManager, modFile, embeddedTree, modLoaderType, embeddedEntries));
+            } catch (Exception ignored) {
             }
-        } finally {
-            Files.deleteIfExists(tempFile);
         }
 
         throw new IOException();

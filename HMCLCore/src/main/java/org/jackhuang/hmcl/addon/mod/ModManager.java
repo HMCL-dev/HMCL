@@ -15,9 +15,6 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.tree.ZipFileTree;
-import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
@@ -42,41 +39,19 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         var zipReaders = List.<Pair<ModMetadataReader, ModLoaderType>>of(
                 pair(ForgeNewModMetadata::fromForgeFile, ModLoaderType.FORGE),
                 pair(ForgeNewModMetadata::fromNeoForgeFile, ModLoaderType.NEO_FORGE),
-                pair(withLocalization(ForgeOldModMetadata::fromFile), ModLoaderType.FORGE),
-                pair(withLocalization(FabricModMetadata::fromFile), ModLoaderType.FABRIC),
-                pair(withLocalization(QuiltModMetadata::fromFile), ModLoaderType.QUILT)
+                pair(ForgeOldModMetadata::fromFile, ModLoaderType.FORGE),
+                pair(FabricModMetadata::fromFile, ModLoaderType.FABRIC),
+                pair(QuiltModMetadata::fromFile, ModLoaderType.QUILT)
         );
 
         map.put("jar", zipReaders);
         map.put("zip", zipReaders);
-        map.put("litemod", List.of(pair(withLocalization(LiteModMetadata::fromFile), ModLoaderType.LITE_LOADER)));
+        map.put("litemod", List.of(pair(LiteModMetadata::fromFile, ModLoaderType.LITE_LOADER)));
 
         READERS = map;
     }
 
-    private static ModMetadataReader withLocalization(ModMetadataReader reader) {
-        return (manager, file, tree) -> {
-            LocalModFile mod = reader.fromFile(manager, file, tree);
-            manager.readLocalization(mod, tree);
-            return mod;
-        };
-    }
-
-    public void readLocalization(LocalModFile mod, ZipFileTree tree) {
-        if (!mod.isOld() && supportsJsonLanguageFiles && !candidateLocales.isEmpty()) {
-            try {
-                mod.setLocalization(ModLocalization.read(tree, mod.getId(), candidateLocales));
-            } catch (RuntimeException e) {
-                LOG.warning("Failed to read localization for mod " + mod.getFile(), e);
-            }
-        }
-    }
-
     private String gameVersion;
-    /// Ordered candidate locales used to resolve mod archive localizations during refresh.
-    private @NotNull @Unmodifiable List<@NotNull Locale> candidateLocales = List.of();
-    /// Whether the bound game version supports Minecraft 1.13+ JSON language files.
-    private boolean supportsJsonLanguageFiles;
     private final HashMap<Pair<String, ModLoaderType>, LocalMod> localMods = new HashMap<>();
     private final EnumSet<ModLoaderType> supportedLoaders = EnumSet.noneOf(ModLoaderType.class);
     private GameComponentAnalyzer analyzer;
@@ -212,13 +187,10 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         }
     }
 
-    /// Analyzes the bound instance's game version and installed mod loader components.
     public void analyze() throws IOException {
         lock.lock();
         try {
-            @NotNull GameVersionNumber version = instance.getVersion();
-            gameVersion = version.toString();
-            supportsJsonLanguageFiles = version.isAtLeast("1.13", "18w02a");
+            gameVersion = instance.getVersion().toString();
             analyzer = instance.getAnalyzer();
         } catch (NoSuchGameInstanceException e) {
             throw new IOException(e);
@@ -227,62 +199,42 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         }
     }
 
-    /// Reloads all local mods from disk using the previously configured candidate locales.
     @Override
     public void refresh() throws IOException {
         lock.lock();
         try {
-            refreshLocked();
-        } finally {
-            lock.unlock();
-        }
-    }
+            localFiles.clear();
+            localMods.clear();
 
-    /// Reloads all local mods from disk and resolves mod archive localizations using `candidateLocales`.
-    ///
-    /// @param candidateLocales ordered candidate locales from most specific to most general,
-    ///                         or `null` / empty to skip reading archive localizations
-    public void refresh(@Nullable List<@NotNull Locale> candidateLocales) throws IOException {
-        lock.lock();
-        try {
-            this.candidateLocales = candidateLocales == null ? List.of() : List.copyOf(candidateLocales);
-            refreshLocked();
-        } finally {
-            lock.unlock();
-        }
-    }
+            analyze();
 
-    /// Reloads local mod metadata while holding [#lock].
-    private void refreshLocked() throws IOException {
-        loaded = false;
-        localFiles.clear();
-        localMods.clear();
+            boolean supportSubfolders = analyzer.has(GameComponentType.FORGE)
+                    || analyzer.has(GameComponentType.QUILT)
+                    || analyzer.has(GameComponentType.CLEANROOM)
+                    || analyzer.has(GameComponentType.LITELOADER);
 
-        analyze();
-
-        boolean supportSubfolders = analyzer.has(GameComponentType.FORGE)
-                || analyzer.has(GameComponentType.QUILT)
-                || analyzer.has(GameComponentType.CLEANROOM)
-                || analyzer.has(GameComponentType.LITELOADER);
-
-        if (Files.isDirectory(getDirectory())) {
-            try (DirectoryStream<Path> modsDirectoryStream = Files.newDirectoryStream(getDirectory())) {
-                for (Path subitem : modsDirectoryStream) {
-                    if (supportSubfolders && Files.isDirectory(subitem) && !".connector".equalsIgnoreCase(subitem.getFileName().toString())) {
-                        try (DirectoryStream<Path> subitemDirectoryStream = Files.newDirectoryStream(subitem)) {
-                            for (Path subsubitem : subitemDirectoryStream) {
-                                addModInfo(subsubitem);
+            if (Files.isDirectory(getDirectory())) {
+                try (DirectoryStream<Path> modsDirectoryStream = Files.newDirectoryStream(getDirectory())) {
+                    for (Path subitem : modsDirectoryStream) {
+                        if (supportSubfolders && Files.isDirectory(subitem) && !".connector".equalsIgnoreCase(subitem.getFileName().toString())) {
+                            try (DirectoryStream<Path> subitemDirectoryStream = Files.newDirectoryStream(subitem)) {
+                                for (Path subsubitem : subitemDirectoryStream) {
+                                    addModInfo(subsubitem);
+                                }
                             }
+                        } else {
+                            addModInfo(subitem);
                         }
-                    } else {
-                        addModInfo(subitem);
                     }
                 }
             }
-        }
 
-        updateSupportedLoaders();
-        loaded = true;
+            updateSupportedLoaders();
+
+            loaded = true;
+        } finally {
+            lock.unlock();
+        }
     }
 
     @Override

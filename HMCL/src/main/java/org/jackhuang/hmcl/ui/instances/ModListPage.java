@@ -313,8 +313,14 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         CompletableFuture.supplyAsync(() -> {
             lock.lock();
             try {
-                modManager.refresh(I18n.getLocale().getCandidateLocales());
-                return modManager.getLocalFiles().stream().map(ModInfoObject::new).toList();
+                modManager.refresh();
+                boolean supportsJsonLanguageFiles = GameVersionNumber.asGameVersion(modManager.getGameVersion())
+                        .isAtLeast("1.13", "18w02a");
+                List<Locale> candidateLocales = supportsJsonLanguageFiles
+                        ? I18n.getLocale().getCandidateLocales() : List.of();
+                return modManager.getLocalFiles().stream()
+                        .map(file -> new ModInfoObject(file, readLocalization(file, candidateLocales)))
+                        .toList();
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             } finally {
@@ -339,6 +345,18 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 setLoading(false);
             }
         }, Schedulers.javafx());
+    }
+
+    private static ModLocalization readLocalization(LocalModFile file, List<Locale> candidateLocales) {
+        if (candidateLocales.isEmpty() || file.getModLoaderType() == ModLoaderType.UNKNOWN || StringUtils.isBlank(file.getId())) {
+            return ModLocalization.EMPTY;
+        }
+        try {
+            return file.readArchive(tree -> ModLocalization.read(tree, file.getId(), candidateLocales));
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("Failed to read localization for mod " + file.getFile(), e);
+            return ModLocalization.EMPTY;
+        }
     }
 
     public void add() {
@@ -540,7 +558,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     public static final class ModInfoObject {
         /// The mod file represented by this list item.
         private final LocalModFile localModFile;
-        /// Localized metadata and available languages read from the mod archive.
+        /// Localized metadata read from the mod archive.
         private final ModLocalization localization;
         /// Abbreviation of the matched project, or an empty string when unavailable.
         private final String abbreviation;
@@ -551,14 +569,14 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         private final ItemPropertyAsyncCache<Image, ModInfoObject> iconCache;
 
         /// Resolves project metadata and prepares the icon cache for the mod file.
-        ModInfoObject(LocalModFile localModFile) {
+        ModInfoObject(LocalModFile localModFile, ModLocalization localization) {
             this.localModFile = localModFile;
             this.projectInfo = AddonProjectInfoRegistry.MOD.getInfo(localModFile.getId(), localModFile.getName());
             this.abbreviation = projectInfo != null && StringUtils.isNotBlank(projectInfo.abbrName())
                     ? projectInfo.abbrName()
                     : "";
 
-            this.localization = localModFile.getLocalization();
+            this.localization = localization;
 
             this.iconCache = new ItemPropertyAsyncCache.Soft<>(this, this::loadIcon, this::getDefaultIcon);
         }

@@ -10,14 +10,17 @@ import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.addon.update.AddonUpdateConditions;
 import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
-import org.jetbrains.annotations.NotNull;
+import org.jackhuang.hmcl.util.tree.ZipFileTree;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -40,8 +43,7 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
     private final String url;
     private final String fileName;
     private final String logoPath;
-    /// Localized display metadata read from the mod archive, or [ModLocalization#EMPTY] when unavailable.
-    private @NotNull ModLocalization localization = ModLocalization.EMPTY;
+    private final List<String> archiveEntries;
     private final ReadOnlyBooleanWrapper activeProperty;
 
     public LocalModFile(ModManager modManager, LocalMod mod, Path file, String name, Description description) {
@@ -49,6 +51,11 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
     }
 
     public LocalModFile(ModManager modManager, LocalMod mod, Path file, String name, Description description, String authors, String version, String gameVersion, String url, String logoPath) {
+        this(modManager, mod, file, name, description, authors, version, gameVersion, url, logoPath, List.of());
+    }
+
+    public LocalModFile(ModManager modManager, LocalMod mod, Path file, String name, Description description,
+                        String authors, String version, String gameVersion, String url, String logoPath, List<String> archiveEntries) {
         super();
         this.modManager = modManager;
         this.mod = mod;
@@ -60,6 +67,7 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
         this.gameVersion = gameVersion;
         this.url = url;
         this.logoPath = logoPath;
+        this.archiveEntries = List.copyOf(archiveEntries);
 
         activeProperty = new ReadOnlyBooleanWrapper(this, "active", !modManager.isDisabled(file));
 
@@ -97,14 +105,34 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
         return name;
     }
 
-    /// Returns localized metadata extracted from the mod archive, or [ModLocalization#EMPTY] if none was loaded.
-    public @NotNull ModLocalization getLocalization() {
-        return localization;
+    public <T> T readArchive(ExceptionalFunction<ZipFileTree, T, IOException> reader) throws IOException {
+        try (ZipFileTree tree = CompressingUtils.openZipTree(getFile())) {
+            return readArchive(tree, 0, reader);
+        }
     }
 
-    /// Sets the localized metadata extracted from the mod archive.
-    void setLocalization(@NotNull ModLocalization localization) {
-        this.localization = Objects.requireNonNull(localization, "localization");
+    private <T> T readArchive(ZipFileTree tree, int depth, ExceptionalFunction<ZipFileTree, T, IOException> reader) throws IOException {
+        if (depth == archiveEntries.size()) {
+            return reader.apply(tree);
+        }
+
+        return readEmbeddedArchive(tree, archiveEntries.get(depth),
+                embedded -> readArchive(embedded, depth + 1, reader));
+    }
+
+    public static <T> T readEmbeddedArchive(ZipFileTree tree, String entryName,
+                                            ExceptionalFunction<ZipFileTree, T, IOException> reader) throws IOException {
+        Path tempFile = Files.createTempFile("hmcl-", ".zip");
+        try {
+            try (var input = tree.getInputStream(entryName)) {
+                Files.copy(input, tempFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+            try (ZipFileTree embedded = CompressingUtils.openZipTree(tempFile)) {
+                return reader.apply(embedded);
+            }
+        } finally {
+            Files.deleteIfExists(tempFile);
+        }
     }
 
     public Description getDescription() {
