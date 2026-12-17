@@ -48,7 +48,7 @@ public abstract class AbstractInstallersPage extends Control implements WizardPa
 
     private final BooleanProperty fabricApiOptionVisible = new SimpleBooleanProperty(false);
     private final BooleanProperty installFabricApiProperty = new SimpleBooleanProperty(true);
-    public static final String INSTALL_FABRIC_API_KEY = "installFabricApi";
+    public static final SettingsMap.Key<Boolean> INSTALL_FABRIC_API_KEY = new SettingsMap.Key<>("installFabricApi");
 
     public AbstractInstallersPage(WizardController controller, GameVersionNumber gameVersion, DownloadProvider downloadProvider) {
         this.controller = controller;
