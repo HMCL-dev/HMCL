@@ -12,7 +12,6 @@ import javafx.scene.layout.HBox;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.auth.Account;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
-import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceStatus;
 import org.jackhuang.hmcl.game.TexturesLoader;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.ListPaneBase.ItemCell;
@@ -20,16 +19,14 @@ import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.account.friend.FriendListPage.Row;
 import org.jackhuang.hmcl.ui.construct.Tag;
 import org.jackhuang.hmcl.ui.construct.TwoLineListItem;
-import org.jackhuang.hmcl.util.i18n.I18n;
 
-import java.time.Instant;
-import java.util.Locale;
 import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public final class FriendListCell extends ItemCell<Row> {
     private final Account account;
+    private final FriendListPage page;
     private final Canvas avatar = new Canvas(32, 32);
     private final PauseTransition avatarDelay = new PauseTransition(Duration.millis(120));
     private final TwoLineListItem twoLineListItem = new TwoLineListItem();
@@ -45,6 +42,15 @@ public final class FriendListCell extends ItemCell<Row> {
         super(listView);
 
         this.account = account;
+        this.page = friendListPage;
+        sceneProperty().addListener((observable, oldScene, scene) -> {
+            if (scene == null) {
+                clearAvatarBinding();
+            } else {
+                Row item = getItem();
+                if (item != null && !isEmpty()) loadAvatar(item);
+            }
+        });
 
         twoLineListItem.setPadding(new Insets(8));
         avatar.setMouseTransparent(true);
@@ -67,45 +73,45 @@ public final class FriendListCell extends ItemCell<Row> {
 
     @Override
     protected void updateListItem(Row item) {
-        avatarDelay.stop();
-        avatarDelay.setOnFinished(null);
-        TexturesLoader.unbindAvatar(avatar);
-
+        clearAvatarBinding();
         if (item == null) return;
-
-        var uuid = item.friend().profileId();
-
-        if (TexturesLoader.getCachedAvatarSkin(account, uuid).isPresent()) {
-            TexturesLoader.bindAvatar(avatar, account, uuid);
-        } else {
-            TexturesLoader.drawAvatar(avatar, TexturesLoader.getDefaultSkin(uuid).image());
-            avatarDelay.setOnFinished(event -> TexturesLoader.bindAvatar(avatar, account, uuid));
-            avatarDelay.playFromStart();
-        }
+        loadAvatar(item);
 
         twoLineListItem.setTitle(item.friend().name());
 
         twoLineListItem.getTags().clear();
         switch (item.relationship()) {
-            case FRIEND -> {
-                PresenceStatus state = item.status();
-                Instant lastUpdated = item.lastUpdated();
-                String status = state == null ? i18n("account.friend.presence_status.unknown")
-                        : i18n("account.friend.presence_status." + state.name().toLowerCase(Locale.ROOT));
-                twoLineListItem.setSubtitle(lastUpdated == null ? status
-                        : status + " · " + i18n("account.friend.presence_status.last_updated", I18n.formatDateTime(lastUpdated)));
-                actions.getChildren().setAll(deleteButton, copyButton);
-            }
+            case FRIEND -> actions.getChildren().setAll(deleteButton, copyButton);
             case INCOMING -> {
-                twoLineListItem.setSubtitle(null);
                 twoLineListItem.addTag(i18n("account.friend.incoming"), Tag.Type.WARNING);
                 actions.getChildren().setAll(acceptButton, rejectButton, copyButton);
             }
             case OUTGOING -> {
-                twoLineListItem.setSubtitle(null);
                 twoLineListItem.addTag(i18n("account.friend.outgoing"));
                 actions.getChildren().setAll(revokeButton, copyButton);
             }
+        }
+    }
+
+    private void clearAvatarBinding() {
+        avatarDelay.stop();
+        avatarDelay.setOnFinished(null);
+        TexturesLoader.unbindAvatar(avatar);
+    }
+
+    private void loadAvatar(Row item) {
+        var uuid = item.friend().profileId();
+        TexturesLoader.drawAvatar(avatar, TexturesLoader.getDefaultSkin(uuid).image());
+        if (getScene() == null || page.isClosed()) return;
+
+        if (TexturesLoader.getCachedAvatarSkin(account, uuid).isPresent()) {
+            TexturesLoader.bindAvatar(avatar, account, uuid);
+        } else {
+            avatarDelay.setOnFinished(event -> {
+                if (getScene() != null && getItem() == item && !isEmpty() && !page.isClosed())
+                    TexturesLoader.bindAvatar(avatar, account, uuid);
+            });
+            avatarDelay.playFromStart();
         }
     }
 

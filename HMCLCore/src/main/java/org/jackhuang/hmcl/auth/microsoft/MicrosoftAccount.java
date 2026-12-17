@@ -190,12 +190,6 @@ public final class MicrosoftAccount extends OAuthAccount implements FriendContro
         return service.updateFriend(session.accessToken(), name, uuid, updateType);
     }
 
-    /// Publishes this account's presence and fetches its friends' presence.
-    @Override
-    public PresenceResponse getPresence(@NotNull PresenceStatus selfPresence) throws IOException {
-        return service.getPresence(session.accessToken(), selfPresence);
-    }
-
     @Override
     public String toString() {
         return "MicrosoftAccount[accountID=" + getAccountID() + ", profileID=" + profileID

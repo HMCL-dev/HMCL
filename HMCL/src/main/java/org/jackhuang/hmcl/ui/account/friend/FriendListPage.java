@@ -31,8 +31,8 @@ import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
 import org.jetbrains.annotations.Unmodifiable;
 
-import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -52,7 +52,6 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     private final ReadOnlyBooleanWrapper updatingFriend = new ReadOnlyBooleanWrapper();
     private final ReadOnlyBooleanWrapper loaded = new ReadOnlyBooleanWrapper();
     private FriendResponse currentFriends;
-    private PresenceResponse lastPresence;
     private TaskExecutor refreshTask;
     private boolean closed;
 
@@ -96,20 +95,29 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
             setLoading(true);
         }
 
-        Task<FriendResponse> request = prepared == null ? Task.supplyAsync(Schedulers.io(), control::getFriendList)
-                : Task.fromCompletableFuture(prepared);
-        refreshTask = request.whenCompleteAsync(Schedulers.javafx(), (friends, error) -> {
-            if (closed) return;
-            if (error instanceof ResponseCodeException response && (response.getResponseCode() == 401 || response.getResponseCode() == 403)) {
-                refreshTask = AccountListItem.refreshAsync(account)
-                        .thenCompose(Task.supplyAsync(Schedulers.io(), control::getFriendList))
-                        .whenCompleteAsync(Schedulers.javafx(), (result, failure) -> finishRefresh(beforeRefresh, result, failure)).executor();
-                refreshTask.start();
-            } else {
-                finishRefresh(beforeRefresh, friends, error);
+        Task<FriendResponse> request = Task.supplyAsync(Schedulers.io(), control::getFriendList);
+        if (prepared != null) {
+            request = Task.fromCompletableFuture(prepared)
+                    .handle((friends, error) -> error == null ? Task.completed(friends)
+                            : Task.supplyAsync(Schedulers.io(), control::getFriendList))
+                    .thenCompose(task -> task);
+        }
+        refreshTask = retryAuthentication(request, control::getFriendList)
+                .whenCompleteAsync(Schedulers.javafx(), (friends, error) -> finishRefresh(beforeRefresh, friends, error))
+                .executor(true);
+    }
+
+    private <T> Task<T> retryAuthentication(Task<T> request, Callable<T> retry) {
+        return request.handleAsync(Schedulers.javafx(), (result, error) -> {
+            if (error == null) return Task.completed(result);
+            if (!closed && error instanceof ResponseCodeException response
+                    && (response.getResponseCode() == 401
+                    || response.getResponseCode() == 403 && account instanceof MicrosoftAccount
+                    && FriendPage.isAuthenticationFailure(response))) {
+                return AccountListItem.refreshAsync(account).thenCompose(Task.supplyAsync(Schedulers.io(), retry));
             }
-        }).executor();
-        refreshTask.start();
+            return Task.<T>failed(error);
+        }).thenCompose(task -> task);
     }
 
     private void finishRefresh(FriendResponse beforeRefresh, FriendResponse friends, Throwable error) {
@@ -118,7 +126,8 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
         setLoading(false);
         if (error != null) {
             refreshButton.setDisable(false);
-            if (currentFriends == null && error instanceof ResponseCodeException response && response.getResponseCode() == 404) {
+            if (currentFriends == null && (error instanceof UnsupportedOperationException
+                    || error instanceof ResponseCodeException response && response.getResponseCode() == 404)) {
                 setOnFailedAction(null);
                 setFailedReason(i18n("account.friend.unsupported"));
             } else if (currentFriends == null) {
@@ -137,24 +146,11 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
             setData(friends);
             if (friends.equals(beforeRefresh)) getListView().refresh();
         }
-        if (currentFriends.friends().isEmpty()) {
-            lastPresence = null;
-            refreshButton.setDisable(false);
-            return;
-        }
+        refreshButton.setDisable(false);
+    }
 
-        refreshTask = Task.supplyAsync(Schedulers.io(), () -> control.getPresence(PresenceStatus.ONLINE)).whenCompleteAsync(Schedulers.javafx(), (presence, presenceError) -> {
-            if (closed) return;
-            refreshTask = null;
-            refreshButton.setDisable(false);
-            if (presenceError == null) {
-                lastPresence = presence;
-                renderRows(currentFriends);
-            } else {
-                LOG.debug("Could not refresh friend presence: " + presenceError.getMessage());
-            }
-        }).executor();
-        refreshTask.start();
+    boolean isClosed() {
+        return closed;
     }
 
     void close() {
@@ -171,7 +167,7 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     void confirmUpdateFriend(Row item, FriendUpdateType updateType, String text, String failedText) {
         Controllers.confirm(String.format(text, item.friend().name()), i18n("message.question"),
                 () -> updateFriend(null, item.friend().profileId(), updateType, error -> {
-                    if (error != null) Controllers.dialog(failedText, null, MessageDialogPane.MessageType.ERROR);
+                    if (!closed && error != null) Controllers.dialog(error, failedText, MessageDialogPane.MessageType.ERROR);
                 }), null);
     }
 
@@ -179,7 +175,7 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
         return updatingFriend.getReadOnlyProperty();
     }
 
-    boolean addFriend(String name, Consumer<Throwable> onComplete) {
+    boolean addFriend(String name, Consumer<String> onComplete) {
         if (currentFriends != null && currentFriends.friends().stream().anyMatch(friend -> name.equalsIgnoreCase(friend.name()))) {
             return false;
         }
@@ -188,19 +184,27 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     }
 
     void updateFriend(String name, UUID id, FriendUpdateType updateType,
-                      Consumer<Throwable> onComplete) {
-        if (updatingFriend.get()) return;
+                      Consumer<String> onComplete) {
+        if (closed || updatingFriend.get()) {
+            onComplete.accept(i18n(closed ? "message.cancelled" : "account.friend.update.busy"));
+            return;
+        }
 
         updatingFriend.set(true);
-        Task.supplyAsync(Schedulers.io(), () -> control.updateFriend(name, id, updateType))
+        Callable<FriendResponse> update = () -> control.updateFriend(name, id, updateType);
+        retryAuthentication(Task.supplyAsync(Schedulers.io(), update), update)
                 .whenCompleteAsync(Schedulers.javafx(), (result, error) -> {
+                    if (closed) {
+                        onComplete.accept(i18n("message.cancelled"));
+                        return;
+                    }
                     updatingFriend.set(false);
                     if (error == null) {
                         setData(result);
                     } else {
                         LOG.warning("Failed to update friend: " + error.getMessage());
                     }
-                    onComplete.accept(error);
+                    onComplete.accept(error == null ? null : FriendPage.friendError(error));
                 }).start();
     }
 
@@ -210,30 +214,15 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     }
 
     private void renderRows(FriendResponse friends) {
-        PresenceResponse presence = lastPresence;
-        List<PresenceItem> reported = presence == null ? null : presence.presence();
-        Map<UUID, PresenceItem> presenceMap = new HashMap<>();
-        if (reported != null) {
-            for (PresenceItem item : reported) {
-                presenceMap.put(item.profileId(), item);
-            }
-        }
-        PresenceStatus missingStatus = reported != null && account instanceof MicrosoftAccount
-                ? PresenceStatus.OFFLINE : null;
-
         List<Row> updatedRows = new ArrayList<>();
-        if (!friends.empty()) {
-            @Unmodifiable List<Map.Entry<List<FriendItem>, Relationship>> sources = List.of(
-                    Map.entry(friends.incomingRequests(), Relationship.INCOMING),
-                    Map.entry(friends.outgoingRequests(), Relationship.OUTGOING),
-                    Map.entry(friends.friends(), Relationship.FRIEND)
-            );
-            for (var entry : sources) {
-                for (FriendItem friend : entry.getKey()) {
-                    PresenceItem item = presenceMap.get(friend.profileId());
-                    updatedRows.add(new Row(friend, entry.getValue(), item == null ? missingStatus : item.status(),
-                            item == null ? null : item.lastUpdated()));
-                }
+        @Unmodifiable List<Map.Entry<List<FriendItem>, Relationship>> sources = List.of(
+                Map.entry(friends.incomingRequests(), Relationship.INCOMING),
+                Map.entry(friends.outgoingRequests(), Relationship.OUTGOING),
+                Map.entry(friends.friends(), Relationship.FRIEND)
+        );
+        for (var entry : sources) {
+            for (FriendItem friend : entry.getKey()) {
+                updatedRows.add(new Row(friend, entry.getValue()));
             }
         }
         if (!rows.equals(updatedRows)) {
@@ -268,14 +257,14 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
         } else if (category.get() == Category.REQUESTS
                 && currentFriends.incomingRequests().isEmpty() && currentFriends.outgoingRequests().isEmpty()) {
             setOnFailedAction(null);
-            setFailedReason(i18n("search.no_results_found"));
+            setFailedReason(i18n("account.friend.requests.empty"));
         } else {
             setOnFailedAction(e -> search.clear());
             setFailedReason(i18n("account.friend.no_matches"));
         }
     }
 
-    record Row(FriendItem friend, Relationship relationship, PresenceStatus status, Instant lastUpdated) {
+    record Row(FriendItem friend, Relationship relationship) {
     }
 
     enum Relationship {

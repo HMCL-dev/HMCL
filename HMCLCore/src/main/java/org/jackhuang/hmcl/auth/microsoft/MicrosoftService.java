@@ -11,8 +11,6 @@ import org.glavo.url.WebURL;
 import org.glavo.uuid.UUIDs;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendResponse;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
-import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceResponse;
-import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceStatus;
 import org.jackhuang.hmcl.auth.AuthenticationException;
 import org.jackhuang.hmcl.auth.OAuth;
 import org.jackhuang.hmcl.auth.ServerDisconnectException;
@@ -26,7 +24,6 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.*;
 import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.javafx.ObservableOptionalCache;
-import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -34,7 +31,6 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -54,15 +50,23 @@ public class MicrosoftService {
     private final OAuth.Callback callback;
 
     private final ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> profileRepository;
+    private final ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> friendProfileRepository;
 
     public MicrosoftService(OAuth.Callback callback) {
         this.callback = requireNonNull(callback);
-        this.profileRepository = YggdrasilService.createProfileRepository(
-                MicrosoftService::profileUrl, this::getCompleteGameProfile, POOL, "sessionserver.mojang.com");
+        this.profileRepository = new ObservableOptionalCache<>(this::getCompleteGameProfile,
+                (uuid, error) -> LOG.warning("Failed to fetch properties of " + uuid, error), POOL);
+        this.friendProfileRepository = YggdrasilService.createFriendProfileRepository(
+                MicrosoftService::profileUrl, this::getCompleteGameProfile, "sessionserver.mojang.com");
     }
 
     public ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> getProfileRepository() {
         return profileRepository;
+    }
+
+    /// Returns the cache used for background friend-avatar lookups.
+    public ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> getFriendProfileRepository() {
+        return friendProfileRepository;
     }
 
     public MicrosoftSession authenticate(OAuth.GrantFlow flow) throws AuthenticationException {
@@ -331,17 +335,6 @@ public class MicrosoftService {
                 .getJson(FriendResponse.class);
     }
 
-    /// Publishes the supplied presence and fetches friends' presence.
-    public PresenceResponse getPresence(String accessToken, @NotNull PresenceStatus status) throws IOException {
-        var url = "https://api.minecraftservices.com/presence";
-
-        return HttpRequest.POST(url)
-                .json(mapOf(pair("status", status.name())))
-                .authorization("Bearer", accessToken)
-                .accept("application/json")
-                .getJson(PresenceResponse.class);
-    }
-
     public static class XboxAuthorizationException extends AuthenticationException {
         private final long errorCode;
         private final String redirect;
@@ -522,7 +515,6 @@ public class MicrosoftService {
 
     private static final Gson GSON = new GsonBuilder()
             .registerTypeAdapterFactory(ValidationTypeAdapterFactory.INSTANCE)
-            .registerTypeAdapter(Instant.class, InstantTypeAdapter.INSTANCE)
             .create();
 
 }

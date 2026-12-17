@@ -73,7 +73,7 @@ public class AuthlibInjectorAccountFactory extends AccountFactory<AuthlibInjecto
             Map<String, String> properties = JsonUtils.GSON.fromJson(
                     profilePropertiesObject,
                     JsonUtils.mapTypeOf(String.class, String.class));
-            GameProfile selected = session.selectedProfile();
+            GameProfile selected = session.getSelectedProfile();
             ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> profileRepository =
                     server.getYggdrasilService().getProfileRepository();
             profileRepository.put(selected.getId(), new CompleteGameProfile(selected, properties));

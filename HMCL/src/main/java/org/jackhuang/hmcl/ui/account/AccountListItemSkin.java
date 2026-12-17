@@ -30,13 +30,11 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.construct.SpinnerPane;
 import org.jackhuang.hmcl.util.javafx.BindingMapping;
-import org.jetbrains.annotations.Nullable;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public final class AccountListItemSkin extends SkinBase<AccountListItem> {
 
-    /// Creates the account row and its available actions, including friend management.
     public AccountListItemSkin(AccountListItem skinnable) {
         super(skinnable);
 
@@ -133,7 +131,7 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
         JFXButton btnUpload = FXUtils.newToggleButton4(SVG.CHECKROOM);
         SpinnerPane spinnerUpload = new SpinnerPane();
         btnUpload.setOnAction(e -> {
-            @Nullable Task<?> uploadTask = skinnable.uploadSkin();
+            Task<?> uploadTask = skinnable.uploadSkin();
             if (uploadTask != null) {
                 spinnerUpload.showSpinner();
                 uploadTask
@@ -172,7 +170,8 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
         Accounts.getAccounts().remove(account);
         if (account.isPortable()) {
             account.setPortable(false);
-            if (!Accounts.getAccounts().contains(account)) Accounts.getAccounts().add(account);
+            if (!Accounts.getAccounts().contains(account))
+                Accounts.getAccounts().add(account);
         } else {
             account.setPortable(true);
             if (!Accounts.getAccounts().contains(account)) {

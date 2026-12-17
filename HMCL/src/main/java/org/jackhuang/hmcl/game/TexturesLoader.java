@@ -338,8 +338,8 @@ public final class TexturesLoader {
 
     /// Returns the existing remote profile cache associated with the account's authentication service.
     private static Optional<ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException>> profileRepository(Account account) {
-        if (account instanceof MicrosoftAccount microsoft) return Optional.of(microsoft.getService().getProfileRepository());
-        if (account instanceof YggdrasilAccount yggdrasil) return Optional.of(yggdrasil.getYggdrasilService().getProfileRepository());
+        if (account instanceof MicrosoftAccount microsoft) return Optional.of(microsoft.getService().getFriendProfileRepository());
+        if (account instanceof YggdrasilAccount yggdrasil) return Optional.of(yggdrasil.getYggdrasilService().getFriendProfileRepository());
         return Optional.empty();
     }
 

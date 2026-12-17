@@ -15,6 +15,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -68,7 +69,7 @@ public final class ObservableCache<K, V, E extends Exception> {
         Platform.runLater(observable::invalidate);
     }
 
-    private CompletableFuture<V> query(K key, Executor executor) {
+    private CompletableFuture<V> query(K key, Executor executor, boolean synchronous) {
         CompletableFuture<V> future;
         lock.lock();
         try {
@@ -88,54 +89,66 @@ public final class ObservableCache<K, V, E extends Exception> {
             try {
                 result = source.apply(key);
             } catch (Throwable ex) {
-                lock.lock();
-                try {
-                    pendings.remove(key);
-                } finally {
-                    lock.unlock();
-                }
-                exceptionHandler.accept(key, ex);
-                future.completeExceptionally(ex);
+                fail(key, future, ex);
                 return;
             }
-
-            lock.lock();
-            try {
-                cache.put(key, result);
-                invalidated.remove(key);
-                pendings.remove(key, future);
-            } finally {
-                lock.unlock();
-            }
-            future.complete(result);
-            Platform.runLater(observable::invalidate);
+            complete(key, future, result);
         };
 
-        if (restore != null && getImmediately(key).isEmpty()) {
-            // Cached entries should appear even when the source executor is waiting on earlier requests.
-            Schedulers.io().execute(() -> {
+        Runnable restoreOrLookup = () -> {
+            if (restore != null && getImmediately(key).isEmpty()) {
+                Optional<V> restored;
                 try {
-                    restore.apply(key).ifPresent(value -> restoreValue(key, value));
-                } finally {
-                    executor.execute(lookup);
+                    restored = restore.apply(key);
+                } catch (Throwable error) {
+                    fail(key, future, error);
+                    return;
                 }
-            });
-        } else {
-            executor.execute(lookup);
-        }
+                if (restored.isPresent()) {
+                    complete(key, future, restored.get());
+                    return;
+                }
+            }
+            if (synchronous) lookup.run();
+            else submit(key, future, executor, lookup);
+        };
 
+        if (synchronous) restoreOrLookup.run();
+        else if (restore != null) submit(key, future, Schedulers.io(), restoreOrLookup);
+        else submit(key, future, executor, lookup);
         return future;
     }
 
-    private void restoreValue(K key, V value) {
+    private void submit(K key, CompletableFuture<V> future, Executor executor, Runnable task) {
+        try {
+            executor.execute(task);
+        } catch (RejectedExecutionException error) {
+            fail(key, future, error);
+        }
+    }
+
+    private void complete(K key, CompletableFuture<V> future, V result) {
         lock.lock();
         try {
-            if (cache.putIfAbsent(key, value) != null) return;
-            invalidated.put(key, Boolean.TRUE);
+            cache.put(key, result);
+            invalidated.remove(key);
+            pendings.remove(key, future);
         } finally {
             lock.unlock();
         }
+        future.complete(result);
         Platform.runLater(observable::invalidate);
+    }
+
+    private void fail(K key, CompletableFuture<V> future, Throwable error) {
+        lock.lock();
+        try {
+            pendings.remove(key, future);
+        } finally {
+            lock.unlock();
+        }
+        future.completeExceptionally(error);
+        exceptionHandler.accept(key, error);
     }
 
     public V get(K key) {
@@ -150,7 +163,7 @@ public final class ObservableCache<K, V, E extends Exception> {
         }
 
         try {
-            return query(key, Runnable::run).join();
+            return query(key, executor, true).join();
         } catch (CompletionException | CancellationException ignored) {
         }
 
@@ -189,7 +202,7 @@ public final class ObservableCache<K, V, E extends Exception> {
                 lock.unlock();
             }
             if (!quiet && refresh) {
-                query(key, executor);
+                query(key, executor, false);
             }
             return result;
         }, observable);

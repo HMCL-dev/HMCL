@@ -30,6 +30,7 @@ import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -51,11 +52,15 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
         if (!(Accounts.getSelectedAccount() instanceof MicrosoftAccount account)) return;
 
         long now = System.nanoTime();
-        if (account.getAccountID().equals(preparedAccount) && (now - preparationTime < PREPARATION_TTL
-                || preparedFriends != null && !preparedFriends.isDone())) return;
+        if (account.getAccountID().equals(preparedAccount) && canUsePreparation(now)) return;
         preparedAccount = account.getAccountID();
         preparationTime = now;
         preparedFriends = CompletableFuture.supplyAsync(Lang.wrap(account::getFriendList), Schedulers.io());
+    }
+
+    private static boolean canUsePreparation(long now) {
+        return preparedFriends != null && !preparedFriends.isCompletedExceptionally()
+                && (!preparedFriends.isDone() || now - preparationTime < PREPARATION_TTL);
     }
 
     public FriendPage() {
@@ -104,7 +109,7 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
         setContent(list);
         CompletableFuture<FriendResponse> prepared = null;
         if (account.getAccountID().equals(preparedAccount)) {
-            if (preparedFriends != null && (!preparedFriends.isDone() || System.nanoTime() - preparationTime < PREPARATION_TTL))
+            if (canUsePreparation(System.nanoTime()))
                 prepared = preparedFriends;
             preparedFriends = null;
         }
@@ -119,35 +124,53 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
     private void onAddFriend() {
         if (!(getContent() instanceof FriendListPage friendListPage)) return;
         Controllers.prompt(i18n("account.friend.add.prompt"), (name, resultHandler) -> {
+            if (friendListPage.isClosed()) {
+                resultHandler.resolve();
+                return;
+            }
             boolean submitted = friendListPage.addFriend(name, e -> {
-                if (e == null) {
+                if (friendListPage.isClosed()) {
+                    resultHandler.resolve();
+                } else if (e == null) {
                     resultHandler.resolve();
                     if (getContent() == friendListPage) Controllers.showToast(i18n("account.friend.add.sent", name));
                 } else {
-                    resultHandler.reject(addFriendError(e));
+                    resultHandler.reject(e);
                 }
             });
             if (!submitted) resultHandler.reject(i18n("account.failed.already_friends"));
-        }, null, new RequiredValidator(), new UserNameValidator());
+        }, null, new RequiredValidator(i18n("account.invalid_name")));
     }
 
-    private static String addFriendError(Throwable error) {
+    static boolean isAuthenticationFailure(ResponseCodeException error) {
+        @Nullable String status = friendErrorStatus(error);
+        return status == null || status.equals("invalid_token") || status.equals("unauthorized");
+    }
+
+    private static @Nullable String friendErrorStatus(ResponseCodeException response) {
+        if (response.getData() == null) return null;
+        try {
+            @Nullable MicrosoftService.MinecraftErrorResponse details = JsonUtils.fromJson(
+                    response.getData(), MicrosoftService.MinecraftErrorResponse.class);
+            if (details != null && details.details != null && details.details.status != null)
+                return details.details.status.toLowerCase(Locale.ROOT);
+        } catch (JsonParseException ignored) {
+        }
+        return null;
+    }
+
+    static String friendError(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof ResponseCodeException response && response.getData() != null) {
-                try {
-                    MicrosoftService.MinecraftErrorResponse details = JsonUtils.fromJson(
-                            response.getData(), MicrosoftService.MinecraftErrorResponse.class);
-                    if (details != null && details.details != null && details.details.status != null) {
-                        return switch (details.details.status.toLowerCase(Locale.ROOT)) {
-                            case "unknown_profile" -> i18n("account.failed.unknown_profile");
-                            case "cannot_add_self" -> i18n("account.failed.cannot_add_self");
-                            case "already_friends" -> i18n("account.failed.already_friends");
-                            case "invite_rejected" -> i18n("account.failed.invite_rejected");
-                            default -> Accounts.localizeErrorMessage(error);
-                        };
-                    }
-                } catch (JsonParseException ignored) {
-                }
+            if (cause instanceof ResponseCodeException response) {
+                @Nullable String status = friendErrorStatus(response);
+                if (status == null) continue;
+                return switch (status) {
+                    case "unknown_profile" -> i18n("account.failed.unknown_profile");
+                    case "cannot_add_self" -> i18n("account.failed.cannot_add_self");
+                    case "already_friends" -> i18n("account.failed.already_friends");
+                    case "invite_rejected" -> i18n("account.failed.invite_rejected");
+                    default -> Accounts.localizeErrorMessage(error);
+                };
             }
         }
         return Accounts.localizeErrorMessage(error);

@@ -4,34 +4,36 @@ package org.jackhuang.hmcl.auth.authlibinjector;
 
 import org.glavo.url.WebURL;
 import org.glavo.uuid.UUIDs;
+import org.jackhuang.hmcl.auth.AuthenticationException;
 import org.jackhuang.hmcl.auth.yggdrasil.YggdrasilProvider;
 
 import java.util.UUID;
 
-/// Builds authentication and Minecraft services endpoints for an authlib-injector server.
-public record AuthlibInjectorProvider(String apiRoot) implements YggdrasilProvider {
+public class AuthlibInjectorProvider implements YggdrasilProvider {
 
-    /// Returns the authentication endpoint.
+    private final String apiRoot;
+
+    public AuthlibInjectorProvider(String apiRoot) {
+        this.apiRoot = apiRoot;
+    }
+
     @Override
-    public WebURL getAuthenticationURL() {
+    public WebURL getAuthenticationURL() throws AuthenticationException {
         return WebURL.parse(apiRoot + "authserver/authenticate");
     }
 
-    /// Returns the token refresh endpoint.
     @Override
-    public WebURL getRefreshmentURL() {
+    public WebURL getRefreshmentURL() throws AuthenticationException {
         return WebURL.parse(apiRoot + "authserver/refresh");
     }
 
-    /// Returns the token validation endpoint.
     @Override
-    public WebURL getValidationURL() {
+    public WebURL getValidationURL() throws AuthenticationException {
         return WebURL.parse(apiRoot + "authserver/validate");
     }
 
-    /// Returns the token invalidation endpoint.
     @Override
-    public WebURL getInvalidationURL() {
+    public WebURL getInvalidationURL() throws AuthenticationException {
         return WebURL.parse(apiRoot + "authserver/invalidate");
     }
 
@@ -40,21 +42,19 @@ public record AuthlibInjectorProvider(String apiRoot) implements YggdrasilProvid
         return WebURL.parse(apiRoot + "api/user/profile/" + UUIDs.toCompactString(uuid) + "/skin");
     }
 
-    /// Returns the endpoint for the supplied profile UUID.
     @Override
-    public WebURL getProfilePropertiesURL(UUID uuid) {
+    public WebURL getProfilePropertiesURL(UUID uuid) throws AuthenticationException {
         return WebURL.parse(apiRoot + "sessionserver/session/minecraft/profile/" + UUIDs.toCompactString(uuid));
     }
 
-    /// Returns the friendship endpoint.
+    @Override
+    public String toString() {
+        return apiRoot;
+    }
+
+    /// Returns the endpoint used by servers that implement the optional friendship extension.
     @Override
     public WebURL getFriendsURL() {
         return WebURL.parse(apiRoot + "minecraftservices/friends");
-    }
-
-    /// Returns the presence endpoint.
-    @Override
-    public WebURL getPresenceURL() {
-        return WebURL.parse(apiRoot + "minecraftservices/presence");
     }
 }

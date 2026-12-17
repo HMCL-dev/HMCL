@@ -83,10 +83,14 @@ public class AccountListItem extends RadioButton {
     }
 
     public Task<?> refreshAsync() {
-        return refreshAsync(account);
+        return refreshAsync(account, false);
     }
 
     public static Task<?> refreshAsync(Account account) {
+        return refreshAsync(account, true);
+    }
+
+    private static Task<?> refreshAsync(Account account, boolean failOnCancel) {
         return Task.runAsync(() -> {
             account.clearCache();
             try {
@@ -95,7 +99,7 @@ public class AccountListItem extends RadioButton {
                 try {
                     DialogController.logIn(account);
                 } catch (CancellationException e1) {
-                    // ignore cancellation
+                    if (failOnCancel) throw new AuthenticationException(i18n("message.cancelled"), e1);
                 } catch (Exception e1) {
                     LOG.warning("Failed to refresh " + account + " with password", e1);
                     throw e1;
