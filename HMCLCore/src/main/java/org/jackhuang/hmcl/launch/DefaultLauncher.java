@@ -794,7 +794,7 @@ public class DefaultLauncher extends Launcher {
             }
         }
 
-        if (options.getRenderer() == Renderer.DEFAULT) {
+        if (options.getRenderer() == Renderer.DEFAULT && options.isUseHighPerformanceGPU()) {
             @Unmodifiable List<GraphicsCard> graphicsCards = SystemInfo.getGraphicsCards().stream()
                     .filter(it -> it.getType() != GraphicsCard.Type.DISPLAY_ONLY)
                     .toList();
