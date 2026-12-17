@@ -25,10 +25,7 @@ import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.ui.Controllers;
-import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.ui.SVG;
-import org.jackhuang.hmcl.ui.SVGContainer;
+import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
 import org.jackhuang.hmcl.util.*;
@@ -83,7 +80,7 @@ public class DownloadPage extends Control implements DecoratorPage {
         Task.supplyAsync(() -> {
             Stream<RemoteAddon.Version> versions = addon.data().loadVersions(repository, page.getDownloadProvider());
             return sortVersions(versions);
-        }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (exception == null) {
                 this.versions = result;
 
@@ -170,7 +167,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                     task.setName(file.name());
                     return task;
                 }),
-                i18n("message.downloading"),
+                i18n("message.downloading.file", file.file().filename()),
                 TaskCancellationAction.NORMAL);
     }
 
@@ -247,7 +244,7 @@ public class DownloadPage extends Control implements DecoratorPage {
 
                 ComponentList list = new ComponentList();
                 ScrollPane scrollPane = new ScrollPane(list);
-                FXUtils.smoothScrolling(scrollPane);
+                ScrollUtils.installSmoothScrolling(scrollPane);
                 scrollPane.setFitToWidth(true);
                 scrollPane.setFitToHeight(true);
                 FXUtils.setOverflowHidden(scrollPane, 8);
@@ -405,7 +402,7 @@ public class DownloadPage extends Control implements DecoratorPage {
             @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(type);
             @Nullable AddonProjectInfo mod = registry != null ? registry.getInfoByCurseForgeId(addon.slug()) : null;
             setTitle(mod != null && I18n.isUseChinese() ? mod.displayName() : addon.title());
-            setSubtitle(addon.description());
+            setSubtitle(addon.description() != null ? addon.description().replaceAll("\\R", " ") : "");
             container.getSubtitleLabel().setWrapText(false);
             for (String category : addon.categories()) {
                 if (page.shouldDisplayCategory(category))
@@ -488,7 +485,7 @@ public class DownloadPage extends Control implements DecoratorPage {
             RipplerContainer container = new RipplerContainer(pane);
             container.setPressFeedbackEnabled(interactive);
             if (interactive)
-                FXUtils.onClicked(container, () -> Controllers.dialog(new AddonVersion(mod, dataItem, selfPage)));
+                container.setOnAction(event -> Controllers.dialog(new AddonVersion(mod, dataItem, selfPage)));
             getChildren().setAll(container);
 
             // Workaround for https://github.com/HMCL-dev/HMCL/issues/2129
@@ -499,6 +496,9 @@ public class DownloadPage extends Control implements DecoratorPage {
     private static final class AddonVersion extends JFXDialogLayout {
         /// Creates version details with dependency downloads and a non-navigating summary.
         public AddonVersion(RemoteAddon mod, RemoteAddon.Version version, DownloadPage selfPage) {
+            prefWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
+            prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.7));
+
             RemoteAddon.Type type = selfPage.type;
 
             String title = switch (type) {
@@ -536,7 +536,7 @@ public class DownloadPage extends Control implements DecoratorPage {
             scrollPane.setFitToWidth(true);
             scrollPane.setFitToHeight(true);
             FXUtils.onChangeAndOperate(scrollPane.widthProperty(), d -> FXUtils.setLimitWidth(dependenciesList, d.doubleValue()));
-            FXUtils.smoothScrolling(scrollPane);
+            ScrollUtils.installSmoothScrolling(scrollPane);
             FXUtils.setOverflowHidden(scrollPane, 8);
             spinnerPane.setContent(scrollPane);
             box.getChildren().add(spinnerPane);
@@ -575,9 +575,6 @@ public class DownloadPage extends Control implements DecoratorPage {
                 this.setActions(downloadButton, saveAsButton, cancelButton);
             }
 
-            this.prefWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
-            this.prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.8));
-
             onEscPressed(this, cancelButton::fire);
         }
 
@@ -603,7 +600,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                     }
 
                     queue.add(Task.supplyAsync(Schedulers.io(), () -> dependency.load(selfPage.page.getDownloadProvider()))
-                            .setSignificance(Task.TaskSignificance.MINOR)
+                            .setSignificance(Task.Significance.MINOR)
                             .thenAcceptAsync(Schedulers.javafx(), dep -> {
                                 if (dep == RemoteAddon.BROKEN) {
                                     hasBroken.set(true);
@@ -614,7 +611,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                                 dependencyAddonItem.getProperties().put("DependencyAddonItem.width", listener);
                                 dependencies.get(dependency.getType()).value().add(dependencyAddonItem);
                             })
-                            .setSignificance(Task.TaskSignificance.MINOR));
+                            .setSignificance(Task.Significance.MINOR));
                 }
 
                 return Task.allOf(queue).thenSupplyAsync(() -> {
@@ -636,7 +633,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                         );
                     }
                 });
-            }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+            }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                 if (exception == null) {
                     dependenciesList.getContent().setAll(result.toList());
                     spinnerPane.setFailedReason(null);
@@ -650,7 +647,7 @@ public class DownloadPage extends Control implements DecoratorPage {
 
         private void loadVersionPageUrl(RemoteAddon.Version version, RemoteAddonRepository repo, JFXHyperlink button) {
             Task.supplyAsync(() -> repo.getVersionPageUrl(version))
-                    .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                    .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                         if (exception == null && StringUtils.isNotBlank(result)) {
                             button.setExternalLink(result);
                             button.setDisable(false);
@@ -662,9 +659,13 @@ public class DownloadPage extends Control implements DecoratorPage {
         }
     }
 
+    /// Displays an add-on version's changelog in a scrollable dialog.
     private static final class AddonChangelog extends JFXDialogLayout {
 
+        /// Creates a changelog dialog with a preferred height that follows the window height.
         public AddonChangelog(RemoteAddon.Version version, RemoteAddonRepository repo, DownloadProvider provider) {
+            prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.7));
+
             setHeading(new HBox(new Label(i18n("addon.changelog") + " - " + version.name())));
 
             VBox box = new VBox(8);
@@ -691,24 +692,21 @@ public class DownloadPage extends Control implements DecoratorPage {
 
             setActions(closeButton);
 
-            this.prefWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
-            this.prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.8));
-
             onEscPressed(this, closeButton::fire);
         }
 
         private void loadChangelog(RemoteAddon.Version version, RemoteAddonRepository repo, DownloadProvider provider, SpinnerPane spinnerPane, ScrollPane scrollPane) {
             spinnerPane.setLoading(true);
-            Task.supplyAsync(() ->
-                    StringUtils.convertToHtml(
-                            repo.getAddonChangelog(provider, version.projectId(), version.versionId()),
-                            "238222".equals(version.projectId()) // https://github.com/HMCL-dev/HMCL/pull/4828#issuecomment-3791068569 FUCK YOU JEI, FUCK YOU CURSEFORGE
-                    )
-            ).whenComplete(Schedulers.javafx(), (result, exception) -> {
+            Task.supplyAsync(() -> {
+                String raw = repo.getAddonChangelog(provider, version.projectId(), version.versionId());
+                if ("238222".equals(version.projectId())) // https://github.com/HMCL-dev/HMCL/pull/4828#issuecomment-3791068569 FUCK YOU JEI, FUCK YOU CURSEFORGE
+                    return raw;
+                return StringUtils.convertToHtml(raw);
+            }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                 if (exception == null) {
                     String changelog = StringUtils.isNotBlank(result) ? result : i18n("addon.changelog.empty");
                     scrollPane.setContent(FXUtils.renderAddonChangelog(changelog, repo.getBaseUrl()));
-                    FXUtils.smoothScrolling(scrollPane);
+                    ScrollUtils.installSmoothScrolling(scrollPane);
                     spinnerPane.setFailedReason(null);
                 } else {
                     spinnerPane.setFailedReason(i18n("download.failed.refresh"));

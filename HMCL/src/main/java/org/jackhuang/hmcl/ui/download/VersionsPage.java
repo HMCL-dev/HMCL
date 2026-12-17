@@ -44,8 +44,7 @@ import org.jackhuang.hmcl.ui.wizard.WizardPage;
 import org.jackhuang.hmcl.util.NativePatcher;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.i18n.I18n;
-import org.jackhuang.hmcl.util.platform.OperatingSystem;
-import org.jackhuang.hmcl.util.platform.Platform;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
 
@@ -97,7 +96,7 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
     private void load(boolean refresh) {
         status.set(Status.LOADING);
         Task<?> task = downloadProvider.getVersionsAsync(componentType, gameVersion, refresh)
-                .whenComplete(Schedulers.javafx(), (items, exception) -> {
+                .whenCompleteAsync(Schedulers.javafx(), (items, exception) -> {
                     if (exception == null) {
                         versions.setAll(items);
                         status.set(Status.SUCCESS);
@@ -177,7 +176,7 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
             twoLineListItem.setPadding(new Insets(10, 16, 10, 16));
             ripplerContainer = new RipplerContainer(twoLineListItem);
 
-            FXUtils.onClicked(this, this::onAction);
+            ripplerContainer.setOnAction(event -> this.onAction());
         }
 
         private void onAction() {
@@ -248,7 +247,7 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     }
                 }
 
-                switch (NativePatcher.checkSupportedStatus(gameVersion, Platform.SYSTEM_PLATFORM, OperatingSystem.SYSTEM_VERSION)) {
+                switch (NativePatcher.checkSupportedStatus(gameVersion, SystemInfo.SYSTEM_PLATFORM, SystemInfo.SYSTEM_VERSION)) {
                     case UNTESTED -> tags.add(Tag.warning(i18n("instance.game.support_status.untested")));
                     case UNSUPPORTED -> tags.add(Tag.warning(i18n("instance.game.support_status.unsupported")));
                 }
@@ -373,6 +372,7 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
 
                 transitionPane = new TransitionPane();
                 spinner = new JFXSpinner();
+                TransitionPane.setCacheAllowed(spinner, false);
 
                 StackPane centerWrapper = new StackPane();
                 centerWrapper.setStyle("-fx-padding: 10;");
@@ -382,6 +382,7 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     {
                         list = new JFXListView<>();
                         list.getStyleClass().add("jfx-list-view-float");
+                        list.getStyleClass().add("no-horizontal-scrollbar");
 
                         RemoteVersionListCell dummyCell = new RemoteVersionListCell(control, null);
                         dummyCell.twoLineListItem.setTitle("Dummy");
@@ -429,9 +430,10 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                 }
 
                 FXUtils.onChangeAndOperate(control.status, status -> {
-                    if (status == Status.LOADING)
+                    TransitionPane.setCacheAllowed(control, status != Status.LOADING);
+                    if (status == Status.LOADING) {
                         transitionPane.setContent(spinner, ContainerAnimations.FADE);
-                    else if (status == Status.SUCCESS)
+                    } else if (status == Status.SUCCESS)
                         if (control.versions.isEmpty()) {
                             transitionPane.setContent(emptyPane, ContainerAnimations.FADE);
                         } else {

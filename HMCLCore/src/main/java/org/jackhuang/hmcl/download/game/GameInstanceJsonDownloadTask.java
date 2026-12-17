@@ -29,7 +29,7 @@ public final class GameInstanceJsonDownloadTask extends Task<String> {
         getGameVersionsTask = dependencyManager.getDownloadProvider()
                 .getVersionsAsync(GameComponentType.GAME, null, false);
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     @Override

@@ -21,12 +21,12 @@ import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.WeakListenerHolder;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
-import org.jackhuang.hmcl.ui.construct.AdvancedListBox;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.TabController;
 import org.jackhuang.hmcl.ui.construct.TabItem;
@@ -88,11 +88,13 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
     private WeakListenerHolder listenerHolder;
 
+    /// Creates the download tabs and fills the shared navigation sidebar.
     public DownloadPage() {
         this(null);
     }
 
-    public DownloadPage(GameInstanceID uploadInstance) {
+    /// Creates download navigation, optionally targeting an existing instance for modpack installation.
+    public DownloadPage(@Nullable GameInstanceID uploadInstance) {
         this.newGameTab = new TabItem<>(() -> new VersionsPage(
                 versionPageNavigator,
                 i18n("install.installer.choose", i18n("install.installer.game")),
@@ -128,7 +130,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
         tabController.selectTab(newGameTab);
 
-        AdvancedListBox sideBar = new AdvancedListBox()
+        getSidebar()
                 .startCategory(i18n("download.game").toUpperCase(Locale.ROOT))
                 .addNavigationDrawerTab(tabController, newGameTab, i18n("game"), SVG.STADIA_CONTROLLER, SVG.STADIA_CONTROLLER_FILL)
                 .addNavigationDrawerTab(tabController, modpackTab, i18n("modpack"), SVG.PACKAGE2, SVG.PACKAGE2_FILL)
@@ -137,10 +139,8 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                 .addNavigationDrawerTab(tabController, resourcePackTab, i18n("resourcepack"), SVG.TEXTURE)
                 .addNavigationDrawerTab(tabController, shaderTab, i18n("download.shader"), SVG.WB_SUNNY, SVG.WB_SUNNY_FILL)
                 .addNavigationDrawerTab(tabController, worldTab, i18n("world"), SVG.PUBLIC);
-        FXUtils.setLimitWidth(sideBar, 200);
-        setLeft(sideBar);
 
-        setCenter(transitionPane);
+        setContent(transitionPane);
     }
 
     private static TabItem<DownloadListPage> newDownloadListTab(Supplier<DownloadListPage> pageSupplier) {
@@ -174,7 +174,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                 var task = new FileDownloadTask(downloadProvider.getDownloadCandidates(file.file().url()), dest);
                 task.setName(file.name());
                 return task;
-            }).whenComplete(Schedulers.javafx(), exception -> {
+            }).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                 if (exception != null) {
                     if (!(exception instanceof CancellationException)) {
                         Controllers.dialog(I18n.localizeErrorMessage(exception), i18n("install.failed.downloading"), MessageDialogPane.MessageType.ERROR);
@@ -182,7 +182,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                 } else {
                     Controllers.showToast(i18n("install.success"));
                 }
-            }), i18n("message.downloading"), TaskCancellationAction.NORMAL);
+            }), i18n("message.downloading.file", result), TaskCancellationAction.NORMAL);
             handler.resolve();
         }, file.file().filename(), new Validator(i18n("install.new_game.malformed"), FileUtils::isNameValid), new Validator(i18n("game_directory.already_exists"), existingPaths::notContains));
 
@@ -357,7 +357,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
         @Override
         public Object finish(SettingsMap settings) {
-            settings.put("title", i18n("install.new_game.installation"));
+            settings.put("title", i18n("install.new_game.installation", settings.get(AbstractInstallersPage.INSTANCE_ID)));
             settings.put("success_message", i18n("install.success"));
             settings.put(FailureCallback.KEY, (settings1, exception, next) -> UpdateInstallerWizardProvider.alertFailureMessage(exception, next));
 
@@ -375,9 +375,9 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
             boolean hasFabricApi = settings.get(GameComponentType.FABRIC_API.getPatchId()) instanceof ComponentRemoteVersion;
 
             if (autoInstallFabricApi && hasFabric && !hasFabricApi) {
-                String fetchStage = "install.installer.fabric-api.fetch";
-                String skipStage = "install.installer.fabric-api.skip";
-                String autoChooseStage = "install.installer.fabric-api.auto_choose";
+                TaskStage fetchStage = new TaskStage.Simple("install.installer.fabric-api.fetch");
+                TaskStage skipStage = new TaskStage.Simple("install.installer.fabric-api.skip");
+                TaskStage autoChooseStage = new TaskStage.Simple("install.installer.fabric-api.auto_choose");
 
                 return downloadProvider.getVersionsAsync(
                     GameComponentType.FABRIC_API,
@@ -388,7 +388,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                         if (versions.isEmpty()) {
                             return Task.<ComponentRemoteVersionList<?>>completed(versions)
                                 .withStage(skipStage)
-                                .withStagesHints(new Task.StagesHint(skipStage));
+                                .withStageHints(skipStage);
                         }
 
                         return Task.<ComponentRemoteVersionList<?>>supplyAsync(() -> {
@@ -401,10 +401,10 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                             settings.put(GameComponentType.FABRIC_API.getPatchId(), selectedVersion);
                             return versions;
                         }).withStage(autoChooseStage)
-                            .withStagesHints(new Task.StagesHint(autoChooseStage));
+                            .withStageHints(autoChooseStage);
                     })
                     .thenComposeAsync(versions -> finishVersionDownloadingAsync(settings, builderReference))
-                    .withStagesHints(new Task.StagesHint(fetchStage));
+                    .withStageHints(fetchStage);
             }
 
             return finishVersionDownloadingAsync(settings, builderReference);

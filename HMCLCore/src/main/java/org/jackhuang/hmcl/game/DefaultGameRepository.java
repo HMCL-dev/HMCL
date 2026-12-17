@@ -450,8 +450,8 @@ public abstract class DefaultGameRepository implements GameRepository {
     ///
     /// Registered instances are removed through an exclusive draft: their roots are first moved to
     /// draft-private storage, the new snapshot is published once, and the staged roots are then
-    /// deleted. An unregistered orphan directory uses the legacy trash-or-delete cleanup path and is
-    /// followed by a repository refresh.
+    /// moved to the trash, or deleted if that fails. An unregistered orphan directory uses the
+    /// legacy trash-or-delete cleanup path and is followed by a repository refresh.
     ///
     /// @param id the instance id
     /// @return `false` if removal is denied or the instance directory cannot be staged; `true` if
@@ -483,26 +483,44 @@ public abstract class DefaultGameRepository implements GameRepository {
                 return false;
             }
 
-            if (FileUtils.moveToTrash(removedFile)) {
+            if (moveToTrash(removedFile)) {
                 return true;
             }
 
-            for (Path path : FileUtils.listFilesByExtension(removedFile, "json")) {
-                try {
-                    Files.delete(path);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete file " + path, e);
-                }
-            }
-
-            try {
-                FileUtils.deleteDirectory(removedFile);
-            } catch (IOException e) {
-                LOG.warning("Unable to remove instance directory: " + removedFile, e);
-            }
+            deleteRemovedInstanceDirectory(removedFile);
             return true;
         } finally {
             refreshRepository();
+        }
+    }
+
+    /// Moves a removed instance directory to the trash.
+    ///
+    /// @param directory the directory to move
+    /// @return `true` if the directory was moved to the trash
+    protected boolean moveToTrash(Path directory) {
+        return FileUtils.moveToTrash(directory);
+    }
+
+    /// Deletes a removed instance directory that could not be moved to the trash.
+    ///
+    /// The manifests are deleted first, so that a directory left over after a failure is not
+    /// loaded as an instance.
+    ///
+    /// @param directory the directory to delete
+    static void deleteRemovedInstanceDirectory(Path directory) {
+        for (Path path : FileUtils.listFilesByExtension(directory, "json")) {
+            try {
+                Files.delete(path);
+            } catch (IOException e) {
+                LOG.warning("Failed to delete file " + path, e);
+            }
+        }
+
+        try {
+            FileUtils.deleteDirectory(directory);
+        } catch (IOException e) {
+            LOG.warning("Unable to remove instance directory: " + directory, e);
         }
     }
 

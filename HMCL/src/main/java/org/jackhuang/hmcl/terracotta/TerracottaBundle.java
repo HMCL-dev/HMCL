@@ -7,14 +7,13 @@ import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.ArtifactMalformedException;
 import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
-import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.terracotta.provider.AbstractTerracottaProvider;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
-import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.tree.TarFileTree;
 import org.jetbrains.annotations.Nullable;
 
@@ -51,44 +50,41 @@ public final class TerracottaBundle {
         this.files = files;
     }
 
+    /// Downloads the bundle to a temporary archive, reporting progress through the supplied context
+    /// and checking cancellation before writes and publication.
     public Task<Path> download(AbstractTerracottaProvider.DownloadContext context) {
         return Task.supplyAsync(() -> Files.createTempFile("terracotta-", ".tar.gz"))
-                .thenComposeAsync(Schedulers.javafx(), pkg -> {
+                .thenComposeAsync(pkg -> {
                     FileDownloadTask download = new FileDownloadTask(links, pkg, hash) {
+                        /// {@inheritDoc}
                         @Override
-                        protected Context getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-                            FetchTask.Context delegate = super.getContext(response, checkETag, bmclapiHash);
-                            return new Context() {
-                                @Override
-                                public void withResult(boolean success) {
-                                    super.withResult(success);
-                                    delegate.withResult(success);
-                                }
-
-                                @Override
-                                public void reset() throws IOException {
-                                    delegate.reset();
-                                }
-
+                        protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
+                            FetchTask.Context<@Nullable Void> delegate = super.getContext(response, checkETag, bmclapiHash);
+                            return new Context<>() {
+                                /// {@inheritDoc}
                                 @Override
                                 public void write(byte[] buffer, int offset, int len) throws IOException {
                                     context.checkCancellation();
                                     delegate.write(buffer, offset, len);
                                 }
 
+                                /// {@inheritDoc}
+                                @Override
+                                public @Nullable Void finish() throws IOException {
+                                    context.checkCancellation();
+                                    return delegate.finish();
+                                }
+
+                                /// {@inheritDoc}
                                 @Override
                                 public void close() throws IOException {
-                                    if (isSuccess()) {
-                                        context.checkCancellation();
-                                    }
-
                                     delegate.close();
                                 }
                             };
                         }
                     };
 
-                    context.bindProgress(download.progressProperty());
+                    context.trackDownload(download);
                     return download.thenSupplyAsync(() -> pkg);
                 });
     }
@@ -122,12 +118,12 @@ public final class TerracottaBundle {
                         throw new ChecksumMismatchException(check.algorithm(), check.checksum(), hash);
                     }
 
-                    switch (OperatingSystem.CURRENT_OS) {
+                    switch (SystemInfo.CURRENT_OS) {
                         case LINUX, MACOS, FREEBSD -> Files.setPosixFilePermissions(path, FileUtils.parsePosixFilePermission(archive.getMode()));
                     }
                 }
             }
-        }).whenComplete(exception -> {
+        }).whenCompleteAsync((ignored, exception) -> {
             if (exception != null) {
                 FileUtils.deleteDirectory(root);
             }

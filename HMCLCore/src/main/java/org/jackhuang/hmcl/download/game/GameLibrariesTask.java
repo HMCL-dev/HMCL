@@ -5,9 +5,11 @@ package org.jackhuang.hmcl.download.game;
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -27,12 +29,9 @@ import java.util.Objects;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/**
- * This task is to download game libraries.
- * This task should be executed last(especially after game downloading, Forge, LiteLoader and OptiFine install task).
- *
- * @author huangyuhui
- */
+/// Downloads game libraries after the game and its loader installation tasks have finished.
+///
+/// @author huangyuhui
 public final class GameLibrariesTask extends Task<Void> {
 
     private final AbstractDependencyManager dependencyManager;
@@ -63,8 +62,13 @@ public final class GameLibrariesTask extends Task<Void> {
         this.integrityCheck = integrityCheck;
         this.libraries = libraries;
 
-        setStage("hmcl.install.libraries");
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
+    }
+
+    /// Returns the stage shared by this task and its counted items.
+    @Override
+    public TaskStage getStage() {
+        return InstallStage.LIBRARIES;
     }
 
     @Override
@@ -72,6 +76,7 @@ public final class GameLibrariesTask extends Task<Void> {
         return dependencies;
     }
 
+    /// Checks whether a library is absent or fails the requested checksum and archive integrity checks.
     public static boolean shouldDownloadLibrary(GameRepository gameRepository, GameInstanceManifest manifest, Library library, boolean integrityCheck) {
         Path file = gameRepository.getLayout().getLibraryFile(manifest.id(), library);
         if (!Files.isRegularFile(file)) return true;
@@ -83,12 +88,8 @@ public final class GameLibrariesTask extends Task<Void> {
             if (!library.getDownload().validateChecksum(file, true)) {
                 return true;
             }
-            if (library.checksums() != null) {
-                if (!library.checksums().isEmpty()) {
-                    if (!LibraryDownloadTask.checksumValid(file, library.checksums())) {
-                        return true;
-                    }
-                }
+            if (!library.validateChecksums(file)) {
+                return true;
             }
             if (FileUtils.getExtension(file).equals("jar")) {
                 try {
@@ -141,7 +142,7 @@ public final class GameLibrariesTask extends Task<Void> {
                             DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
                             DownloadCandidates urls = downloadProvider.getDownloadCandidates(fmlLib.downloadUrl());
                             dependencies.add(new FileDownloadTask(urls, file)
-                                    .withCounter("hmcl.install.libraries"));
+                                    .withCounter());
                         }
                     }
                 }
@@ -182,7 +183,7 @@ public final class GameLibrariesTask extends Task<Void> {
             }
 
             if (shouldDownloadLibrary(gameRepository, manifest, library, integrityCheck) && (library.hasDownloadURL() || !"optifine".equals(library.groupId()))) {
-                dependencies.add(new LibraryDownloadTask(dependencyManager, file, library).withCounter("hmcl.install.libraries"));
+                dependencies.add(new LibraryDownloadTask(dependencyManager, file, library).withCounter());
             } else {
                 dependencyManager.getCacheRepository().tryCacheLibrary(library, file);
             }
@@ -190,10 +191,7 @@ public final class GameLibrariesTask extends Task<Void> {
             updateProgress(++progress, libraries.size());
         }
 
-        if (!dependencies.isEmpty()) {
-            getProperties().put("total", dependencies.size());
-            notifyPropertiesChanged();
-        }
+        addStageItems(dependencies.size());
     }
 
     private static @Nullable List<FMLLib> getFMLLibs(String forgeVersion) {

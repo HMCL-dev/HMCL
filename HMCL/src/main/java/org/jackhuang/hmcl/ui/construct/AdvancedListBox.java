@@ -12,6 +12,7 @@ import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.SVGContainer;
+import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jackhuang.hmcl.ui.animation.Motion;
 import org.jetbrains.annotations.Nullable;
 
@@ -23,13 +24,16 @@ public class AdvancedListBox extends ScrollPane {
     {
         setContent(container);
 
-        FXUtils.smoothScrolling(this);
+        ScrollUtils.installSmoothScrolling(this);
 
         setFitToHeight(true);
         setFitToWidth(true);
         setHbarPolicy(ScrollBarPolicy.NEVER);
         setVbarPolicy(ScrollBarPolicy.NEVER);
 
+        // Keep vertical-only list content within the viewport width so wide children cannot
+        // create hidden horizontal overflow or trigger ScrollPane focus-traversal scrolling.
+        container.setMinWidth(0);
         container.getStyleClass().add("advanced-list-box-content");
 
         this.addEventFilter(MouseEvent.MOUSE_ENTERED, event -> {
