@@ -312,12 +312,12 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         }
 
         /// Captures the installation selections and defers reserving the instance until execution.
-        /// Registers cleanup for the eventual builder, including cancellation before its build task
-        /// starts. Successful completion selects the installed instance in the original repository.
+        /// Successful completion selects the installed instance in the original repository.
         ///
         /// @param settings the installer selections and target instance id
+        /// @param builderReference a reference to the builder, used by the installation cleanup
         /// @return a deferred build task retaining the builder task's stage hints
-        private Task<?> finishVersionDownloadingAsync(SettingsMap settings) {
+        private Task<?> finishVersionDownloadingAsync(SettingsMap settings, AtomicReference<@Nullable HMCLGameBuilder> builderReference) {
             @Nullable GameInstanceID instanceId = settings.get(AbstractInstallersPage.INSTANCE_ID);
             if (instanceId == null) {
                 throw new IllegalStateException("Instance ID is not set");
@@ -334,13 +334,6 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
             boolean modded = GameComponentType.MOD_LOADERS.stream()
                     .anyMatch(componentType -> settings.get(componentType.getPatchId()) instanceof ComponentRemoteVersion);
             boolean isolated = repository.shouldIsolateNewInstance(modded);
-
-            AtomicReference<@Nullable HMCLGameBuilder> builderReference = new AtomicReference<>();
-            settings.put(TaskCleanup.KEY, () -> {
-                @Nullable HMCLGameBuilder builder = builderReference.get();
-                if (builder != null)
-                    builder.abort();
-            });
 
             return Task.composeAsync(() -> {
                 try (HMCLGameBuilder builder = dependencyManager.newGameBuilder(instanceId)) {
@@ -367,6 +360,15 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
             settings.put("title", i18n("install.new_game.installation"));
             settings.put("success_message", i18n("install.success"));
             settings.put(FailureCallback.KEY, (settings1, exception, next) -> UpdateInstallerWizardProvider.alertFailureMessage(exception, next));
+
+            AtomicReference<@Nullable HMCLGameBuilder> builderReference = new AtomicReference<>();
+
+            settings.put(TaskCleanup.KEY, () -> {
+                @Nullable HMCLGameBuilder builder = builderReference.get();
+                if (builder != null) {
+                    builder.abort();
+                }
+            });
 
             boolean autoInstallFabricApi = Boolean.TRUE.equals(settings.get(AbstractInstallersPage.INSTALL_FABRIC_API_KEY));
             boolean hasFabric = settings.get(GameComponentType.FABRIC.getPatchId()) instanceof ComponentRemoteVersion;
@@ -396,11 +398,11 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                         }).withStage(autoChooseStage)
                             .withStagesHints(new Task.StagesHint(autoChooseStage));
                     })
-                    .thenComposeAsync(versions -> finishVersionDownloadingAsync(settings))
+                    .thenComposeAsync(versions -> finishVersionDownloadingAsync(settings, builderReference))
                     .withStagesHints(new Task.StagesHint(fetchStage));
             }
 
-            return finishVersionDownloadingAsync(settings);
+            return finishVersionDownloadingAsync(settings, builderReference);
         }
 
         @Override
