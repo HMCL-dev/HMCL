@@ -488,7 +488,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                 FXUtils.installFastTooltip(changelogButton, i18n("addon.changelog"));
                 changelogButton.setOnAction(__ -> Controllers.dialog(new AddonChangelog(dataItem, selfPage.repository, selfPage.page.getDownloadProvider())));
 
-                JFXButton versionPageButton = FXUtils.newToggleButton4(SVG.PUBLIC);
+                JFXButton versionPageButton = FXUtils.newToggleButton4(SVG.OPEN_IN_NEW);
                 FXUtils.installFastTooltip(versionPageButton, i18n("mods.url"));
                 versionPageButton.setDisable(true);
                 loadVersionPageUrl(dataItem, selfPage.repository, versionPageButton);
