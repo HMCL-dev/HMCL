@@ -392,8 +392,13 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                         }
 
                         return Task.<ComponentRemoteVersionList<?>>supplyAsync(() -> {
-                            settings.put(GameComponentType.FABRIC_API.getPatchId(), versions.get(0));
+                            ComponentRemoteVersion selectedVersion = versions.stream()
+                                .filter(version -> version.getVersionType() == ComponentRemoteVersion.Type.RELEASE)
+                                .map(version -> (ComponentRemoteVersion)version)
+                                .findFirst()
+                                .orElseGet(() -> versions.get(0));
 
+                            settings.put(GameComponentType.FABRIC_API.getPatchId(), selectedVersion);
                             return versions;
                         }).withStage(autoChooseStage)
                             .withStagesHints(new Task.StagesHint(autoChooseStage));
