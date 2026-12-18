@@ -475,7 +475,14 @@ public class PersonalizationPage extends StackPane {
 
             var systemColorChoice = new RadioChoiceList.Choice<ThemeColorType>(
                     i18n("settings.launcher.theme_color_type.system"),
-                    ThemeColorType.SYSTEM);
+                    ThemeColorType.SYSTEM) {
+                {
+                    if (FXUtils.JAVAFX_MAJOR_VERSION < 22) {
+                        getRadioButton().setDisable(true);
+                        setSubtitle(i18n("settings.launcher.theme_color_type.system.requires"));
+                    }
+                }
+            };
 
             var customColorChoice = new RadioChoiceList.Choice<ThemeColorType>(
                     i18n("settings.launcher.theme_color_type.custom"),
