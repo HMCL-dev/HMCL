@@ -402,7 +402,7 @@ public class DownloadPage extends Control implements DecoratorPage {
             @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(type);
             @Nullable AddonProjectInfo mod = registry != null ? registry.getInfoByCurseForgeId(addon.slug()) : null;
             setTitle(mod != null && I18n.isUseChinese() ? mod.displayName() : addon.title());
-            setSubtitle(addon.description());
+            setSubtitle(addon.description() != null ? addon.description().replaceAll("\\R", " ") : "");
             container.getSubtitleLabel().setWrapText(false);
             for (String category : addon.categories()) {
                 if (page.shouldDisplayCategory(category))
