@@ -9,13 +9,18 @@ import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameVerificationFixTask;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
+import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.modpack.curse.CurseCompletionTask;
 import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthCompletionTask;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCInstanceConfiguration;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
+import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutor;
+import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -34,12 +39,16 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -321,12 +330,7 @@ public final class DefaultGameInstanceTest {
                 new GameInstanceManifest(new GameInstanceID("instance")),
                 minecraftJar,
                 "forge-test",
-                installer) {
-            @Override
-            protected void updateProgressImmediately(double progress) {
-                // Avoid JavaFX toolkit initialization in this isolated processor test.
-            }
-        };
+                installer);
 
         var executor = task.executor();
         assertTrue(executor.test(), () -> String.valueOf(executor.getException()));
@@ -359,12 +363,7 @@ public final class DefaultGameInstanceTest {
                 new GameInstanceManifest(new GameInstanceID("instance")),
                 minecraftJar,
                 "forge-test",
-                installer) {
-            @Override
-            protected void updateProgressImmediately(double progress) {
-                // Avoid JavaFX toolkit initialization in this isolated processor test.
-            }
-        };
+                installer);
 
         assertFalse(task.executor().test());
         assertEquals("client", Files.readString(minecraftJar));
@@ -537,6 +536,68 @@ public final class DefaultGameInstanceTest {
         assertEquals("GameBuilder.gameVersion must be set", exception.getMessage());
         try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
             assertTrue(draft.isOpen());
+        }
+    }
+
+    /// Cancellation as the export starts leaves a previously exported archive untouched.
+    @Test
+    public void testCancelledExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
+        Files.createDirectories(instance.getRunDirectory());
+        TaskExecutor executor = new ServerModpackExportTask(instance, new ModpackExportInfo(), archive).executor();
+        executor.addTaskListener(new TaskListener() {
+            /// Cancels after the executor has admitted the task.
+            @Override
+            public void onRunning(Task<?> task) {
+                executor.cancel();
+            }
+        });
+
+        assertFalse(executor.test());
+        assertInstanceOf(CancellationException.class, executor.getException());
+        assertEquals("previous", Files.readString(archive));
+    }
+
+    /// Cancelling after writing entries discards only the temporary ZIP.
+    @Test
+    public void testCancelledArchiveWriteDiscardsTemporaryFile(@TempDir Path tempDirectory) throws IOException {
+        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
+        AtomicBoolean cancelled = new AtomicBoolean();
+        assertThrows(CancellationException.class, () -> ModpackArchive.write(cancelled::get, archive, (zip, isOutput) -> {
+            zip.putTextFile("partial", "file.txt");
+            assertEquals("previous", Files.readString(archive));
+            cancelled.set(true);
+        }));
+
+        assertEquals("previous", Files.readString(archive));
+        try (var files = Files.list(tempDirectory)) {
+            assertEquals(List.of(archive), files.toList());
+        }
+    }
+
+    /// Exporting into the input tree excludes both the old destination and the temporary archive.
+    @Test
+    public void testServerExportReplacesDestinationAfterClose(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        writeVersionJar(repository.getLayout().getInstanceJarFile(id), "1.20.1");
+        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Path run = Files.createDirectories(instance.getRunDirectory());
+        Files.writeString(run.resolve("included.txt"), "included");
+        Path archive = Files.writeString(run.resolve("archive.zip"), "previous");
+        ModpackExportInfo info = new ModpackExportInfo().setName("example").setVersion("1")
+                .setAuthor("author").setDescription("").setFileApi("");
+
+        new ServerModpackExportTask(instance, info, archive).run();
+
+        try (ZipFile zip = new ZipFile(archive.toFile())) {
+            assertNotNull(zip.getEntry("server-manifest.json"));
+            assertNotNull(zip.getEntry("overrides/included.txt"));
+            assertNull(zip.getEntry("overrides/archive.zip"));
+            assertFalse(zip.stream().anyMatch(entry -> entry.getName().contains(".hmcl-export-")));
         }
     }
 

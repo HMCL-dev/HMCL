@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.construct;
 
+import com.jfoenix.controls.JFXDialog;
 import com.jfoenix.controls.JFXSpinner;
 import javafx.application.Platform;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.ButtonBase;
 import javafx.scene.control.Label;
+import javafx.scene.effect.DropShadow;
+import javafx.scene.effect.Shadow;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.shape.SVGPath;
 import org.jackhuang.hmcl.setting.LauncherSettings;
@@ -48,7 +52,7 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 /// Verifies background task lifetimes and reuse of progress dialogs.
 @NotNullByDefault
 @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
-final class TaskExecutorDialogPaneTest {
+final class TaskDialogPaneTest {
 
     /// Settings replaced temporarily to initialize dialog animation preferences.
     private static @Nullable Object previousSettings;
@@ -73,6 +77,50 @@ final class TaskExecutorDialogPaneTest {
         field.set(null, previousSettings);
     }
 
+    /// Only the background casts a cached task shadow, even after another dialog covers it.
+    @Test
+    void isolatesTaskShadowAcrossStackChanges() throws Exception {
+        onFxThread(() -> {
+            StackPane root = new StackPane();
+            new Scene(root, 800, 500);
+            JFXDialogPane stack = new JFXDialogPane();
+            JFXDialog dialog = new JFXDialog(root, stack, JFXDialog.DialogTransition.NONE, false);
+            TaskDialogPane task = new TaskDialogPane(null);
+            task.setStyle("-fx-background-color: white; -fx-background-radius: 4;");
+            stack.push(task);
+            dialog.show();
+            root.applyCss();
+            root.layout();
+
+            assertNull(stack.getParent().getEffect());
+            assertNull(stack.getEffect());
+            Region shadow = assertInstanceOf(Region.class, stack.getChildren().get(0));
+            assertInstanceOf(Shadow.class, shadow.getEffect());
+            assertTrue(shadow.isCache());
+            assertFalse(shadow.isManaged());
+            assertTrue(shadow.isMouseTransparent());
+            assertNotNull(task.getBackground());
+            assertSame(task.getBackground(), shadow.getBackground());
+            assertEquals(task.getLayoutBounds(), shadow.getLayoutBounds());
+            assertEquals(task.getLayoutX(), shadow.getLayoutX());
+            assertEquals(task.getLayoutY(), shadow.getLayoutY());
+
+            StackPane other = new StackPane();
+            stack.push(other);
+            assertInstanceOf(DropShadow.class, stack.getEffect());
+            assertFalse(shadow.backgroundProperty().isBound());
+            assertNull(shadow.getParent());
+            stack.pop(other);
+            assertNull(stack.getEffect());
+            assertSame(task, stack.peek().orElseThrow());
+            assertInstanceOf(Shadow.class, stack.getChildren().get(0).getEffect());
+            stack.pop(task);
+            assertTrue(stack.getChildren().isEmpty());
+            dialog.close();
+            return true;
+        });
+    }
+
     /// Verifies dialog reuse and the task button's idle, running, and pending presentations.
     @Test
     void restoresThroughMainWindow() throws Exception {
@@ -83,8 +131,8 @@ final class TaskExecutorDialogPaneTest {
             Decorator decorator = new Decorator(new StackPane(), stage -> { });
             new Scene(decorator.getRoot());
             field.set(null, decorator);
-            TaskExecutorDialogPane pane = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
-            TaskExecutorDialogPane second = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+            TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
+            TaskDialogPane second = new TaskDialogPane(TaskCancellationAction.NORMAL);
             try {
                 ButtonBase tasksButton = decorator.getRoot().lookupAll(".jfx-decorator-button").stream()
                         .filter(node -> i18n("task.list").equals(node.getAccessibleText()))
@@ -165,8 +213,8 @@ final class TaskExecutorDialogPaneTest {
     /// Verifies disabled cancellation remains disabled and an enabled action runs only once.
     @Test
     void cancellationHonorsActionAndWaitsForCompletion() throws Exception {
-        TaskExecutorDialogPane pane = onFxThread(() -> {
-            TaskExecutorDialogPane dialog = new TaskExecutorDialogPane(TaskCancellationAction.NO_CANCEL);
+        TaskDialogPane pane = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NO_CANCEL);
             ControlledExecutor executor = new ControlledExecutor();
             dialog.setExecutor(executor, false);
             executor.start();
@@ -206,8 +254,8 @@ final class TaskExecutorDialogPaneTest {
             entered.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS));
         }).executor();
-        TaskExecutorDialogPane pane = onFxThread(() -> {
-            TaskExecutorDialogPane dialog = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+        TaskDialogPane pane = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NORMAL);
             dialog.setExecutor(executor);
             executor.addTaskListener(new TaskListener() {
                 /// Signals after the pane's completion callback has been queued.
@@ -284,8 +332,8 @@ final class TaskExecutorDialogPaneTest {
                 Decorator decorator = new Decorator(new StackPane(), stage -> { });
                 new Scene(decorator.getRoot());
                 field.set(null, decorator);
-                TaskExecutorDialogPane first = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
-                TaskExecutorDialogPane second = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+                TaskDialogPane first = new TaskDialogPane(TaskCancellationAction.NORMAL);
+                TaskDialogPane second = new TaskDialogPane(TaskCancellationAction.NORMAL);
                 try {
                     first.setExecutor(Task.runAsync(() -> assertTrue(release.await(10, TimeUnit.SECONDS))).executor());
                     Controllers.dialog(first);
@@ -328,8 +376,8 @@ final class TaskExecutorDialogPaneTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void completionRemovesHiddenTask(boolean success) throws Exception {
-        TaskExecutorDialogPane pane = onFxThread(() -> {
-            TaskExecutorDialogPane dialog = new TaskExecutorDialogPane(TaskCancellationAction.NO_CANCEL);
+        TaskDialogPane pane = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NO_CANCEL);
             ControlledExecutor executor = new ControlledExecutor();
             dialog.setExecutor(executor, false);
             executor.start();
@@ -360,8 +408,8 @@ final class TaskExecutorDialogPaneTest {
             new Scene(result, 600, 400);
             return result;
         });
-        TaskExecutorDialogPane pane = onFxThread(() -> {
-            TaskExecutorDialogPane dialog = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+        TaskDialogPane pane = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NORMAL);
             dialog.setTitle("Example modpack");
             ControlledExecutor executor = new ControlledExecutor();
             dialog.setExecutor(executor);
@@ -410,8 +458,8 @@ final class TaskExecutorDialogPaneTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void foregroundCompletionRunsImmediately(boolean restore) throws Exception {
-        TaskExecutorDialogPane pane = onFxThread(() -> {
-            TaskExecutorDialogPane dialog = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+        TaskDialogPane pane = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NORMAL);
             ControlledExecutor executor = new ControlledExecutor();
             dialog.setExecutor(executor);
             StackPane container = new StackPane();
@@ -441,8 +489,8 @@ final class TaskExecutorDialogPaneTest {
     @ValueSource(booleans = {true, false})
     void unsuccessfulCompletionDiscardsPendingAction(boolean detach) throws Exception {
         AtomicInteger installations = new AtomicInteger();
-        TaskExecutorDialogPane pane = onFxThread(() -> {
-            TaskExecutorDialogPane dialog = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+        TaskDialogPane pane = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NORMAL);
             ControlledExecutor executor = new ControlledExecutor();
             dialog.setExecutor(executor);
             StackPane container = new StackPane();
@@ -469,8 +517,8 @@ final class TaskExecutorDialogPaneTest {
     /// Verifies late completion from a detached executor cannot remove its replacement.
     @Test
     void staleCompletionDoesNotRemoveReplacement() throws Exception {
-        TaskExecutorDialogPane pane = onFxThread(() -> {
-            TaskExecutorDialogPane dialog = new TaskExecutorDialogPane(null);
+        TaskDialogPane pane = onFxThread(() -> {
+            TaskDialogPane dialog = new TaskDialogPane(null);
             ControlledExecutor previous = new ControlledExecutor();
             dialog.setExecutor(previous, false);
             previous.start();

@@ -40,7 +40,7 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 /// Restoring a hidden dialog preserves its task list and does not restart its executor.
 /// Background tasks may retain a completion action in the task list for explicit activation.
 @NotNullByDefault
-public class TaskExecutorDialogPane extends BorderPane implements DialogAware {
+public class TaskDialogPane extends BorderPane implements DialogAware {
 
     /// The executor whose progress is displayed, or `null` if detached.
     private @Nullable TaskExecutor executor;
@@ -77,7 +77,7 @@ public class TaskExecutorDialogPane extends BorderPane implements DialogAware {
     ///
     /// @param cancel the action invoked after requesting executor cancellation;
     ///               `null` disables cancellation
-    public TaskExecutorDialogPane(@Nullable TaskCancellationAction cancel) {
+    public TaskDialogPane(@Nullable TaskCancellationAction cancel) {
         this.getStyleClass().add("task-executor-dialog-layout");
 
         FXUtils.setLimitWidth(this, 500);
@@ -182,12 +182,12 @@ public class TaskExecutorDialogPane extends BorderPane implements DialogAware {
                 @Override
                 public void onStart() {
                     runInFX(() -> {
-                        if (TaskExecutorDialogPane.this.executor != executor)
+                        if (TaskDialogPane.this.executor != executor)
                             return;
                         running = true;
                         queued.set(false);
                         lblProgress.setText("");
-                        TaskManager.getInstance().register(TaskExecutorDialogPane.this);
+                        TaskManager.getInstance().register(TaskDialogPane.this);
                         updateButtons();
                     });
                 }
@@ -196,14 +196,14 @@ public class TaskExecutorDialogPane extends BorderPane implements DialogAware {
                 @Override
                 public void onStop(boolean success, TaskExecutor stoppedExecutor) {
                     Platform.runLater(() -> {
-                        if (TaskExecutorDialogPane.this.executor != stoppedExecutor)
+                        if (TaskDialogPane.this.executor != stoppedExecutor)
                             return;
                         running = false;
                         runningInBackground.set(false);
                         if (!success)
                             pendingAction.set(null);
                         if (pendingAction.get() == null)
-                            TaskManager.getInstance().unregister(TaskExecutorDialogPane.this);
+                            TaskManager.getInstance().unregister(TaskDialogPane.this);
                         updateButtons();
                         if (autoClose) {
                             fireEvent(new DialogCloseEvent());
@@ -233,7 +233,7 @@ public class TaskExecutorDialogPane extends BorderPane implements DialogAware {
     /// @param parent the executing parent dialog, or `null` to queue an independent task
     /// @return completion after execution and stop-listener cleanup
     /// @throws IllegalStateException if this dialog has no executor
-    public CompletableFuture<Boolean> startExecutor(@Nullable TaskExecutorDialogPane parent) {
+    public CompletableFuture<Boolean> startExecutor(@Nullable TaskDialogPane parent) {
         FXUtils.checkFxUserThread();
         if (submission != null)
             return submission;
@@ -326,7 +326,7 @@ public class TaskExecutorDialogPane extends BorderPane implements DialogAware {
     ///
     /// @param text the action button label
     /// @param description the status displayed in the task list
-    /// @param action the operation performed by [TaskExecutorDialogPane#runPendingAction()]
+    /// @param action the operation performed by [TaskDialogPane#runPendingAction()]
     @NotNullByDefault
     public record PendingAction(String text, String description, Runnable action) {
     }

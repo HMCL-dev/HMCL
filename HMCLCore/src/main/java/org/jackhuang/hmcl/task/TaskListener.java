@@ -64,6 +64,20 @@ public abstract class TaskListener implements EventListener {
     public void onStop(boolean success, TaskExecutor executor) {
     }
 
-    public void onPropertiesUpdate(Task<?> task) {
+    /// Receives each progress report on the reporting thread. Multiple workers may report
+    /// concurrently for the same task. A retry may reduce the fraction.
+    ///
+    /// @param task the task reporting progress
+    /// @param fraction the reported fraction between zero and one, inclusive
+    public void onTaskProgress(Task<?> task, double fraction) {
+    }
+
+    /// Receives increments to the counts of a task's declared or inherited stage.
+    /// Workers may report concurrently for the same stage. Each increment must be applied once.
+    ///
+    /// @param stage the nearest stage declared by the reporting task or its ancestors
+    /// @param completedDelta the number of additional completed items
+    /// @param totalDelta the number of additional items in the total
+    public void onStageProgress(TaskStage stage, int completedDelta, int totalDelta) {
     }
 }
