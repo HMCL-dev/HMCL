@@ -42,7 +42,7 @@ public final class GameAssetIndexDownloadTask extends Task<Void> {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
         this.forceDownloading = forceDownloading;
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     @Override
