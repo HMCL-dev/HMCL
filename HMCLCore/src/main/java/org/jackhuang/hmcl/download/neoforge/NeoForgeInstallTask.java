@@ -14,6 +14,7 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 
 import java.io.IOException;
@@ -167,7 +168,14 @@ public final class NeoForgeInstallTask extends Task<GameInstancePatch> {
 
         GameInstancePatch patch = manifest.findPatch(GameComponentType.OPTIFINE);
         String version = patch == null ? null : patch.version();
-        if (version != null && version.compareTo("HD_U_K3_pre3") >= 0)
+        if (version == null) {
+            version = manifest.getLibraries().stream()
+                    .filter(library -> library.is("optifine", "OptiFine"))
+                    .map(Library::version)
+                    .findFirst()
+                    .orElse(null);
+        }
+        if (version != null && VersionNumber.asVersion(version).compareTo(VersionNumber.asVersion("HD_U_K3_pre3")) >= 0)
             return;
 
         throw new UnsupportedInstallationException(NEO_FORGE_OPTIFINE_K3_PRE3);
