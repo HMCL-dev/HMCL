@@ -53,6 +53,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.jackhuang.hmcl.setting.SettingsManager.state;
 import static org.jackhuang.hmcl.ui.FXUtils.*;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -336,7 +337,12 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                                 VersionTypeFilter.APRIL_FOOLS,
                                 VersionTypeFilter.OLD
                         );
-                        categoryField.getSelectionModel().select(VersionTypeFilter.RELEASE);
+                        String savedFilter = state().getGameDownloadVersionTypeFilter();
+                        VersionTypeFilter filter = categoryField.getItems().stream()
+                                .filter(type -> type.name().equals(savedFilter))
+                                .findFirst()
+                                .orElse(VersionTypeFilter.RELEASE);
+                        categoryField.getSelectionModel().select(filter);
                     } else {
                         categoryField.getItems().setAll(
                                 VersionTypeFilter.ALL,
@@ -346,7 +352,13 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                         categoryField.getSelectionModel().select(VersionTypeFilter.ALL);
                     }
                     categoryField.setConverter(stringConverter(type -> i18n("instance.game." + type.name().toLowerCase(Locale.ROOT))));
-                    categoryField.getSelectionModel().selectedItemProperty().addListener(o -> updateList());
+                    categoryField.getSelectionModel().selectedItemProperty().addListener(o -> {
+                        VersionTypeFilter filter = categoryField.getSelectionModel().getSelectedItem();
+                        if (control.componentType == GameComponentType.GAME && filter != null) {
+                            state().setGameDownloadVersionTypeFilter(filter.name());
+                        }
+                        updateList();
+                    });
 
                     JFXButton refreshButton = FXUtils.newRaisedButton(i18n("button.refresh"));
                     refreshButton.setOnAction(event -> control.onRefresh());
