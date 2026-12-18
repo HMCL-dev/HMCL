@@ -25,6 +25,7 @@ import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
 import org.jackhuang.hmcl.modpack.server.ServerModpackRemoteInstallTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -49,6 +50,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -701,6 +703,33 @@ public final class DefaultGameInstanceTest {
         assertEquals("previous", Files.readString(archive));
     }
 
+    /// Cancelling a running server export prevents the completed ZIP from replacing the destination.
+    @Test
+    public void testCancelledRunningExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        writeVersionJar(repository.getLayout().getInstanceJarFile(id), "1.20.1");
+        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Path run = Files.createDirectories(instance.getRunDirectory());
+        Files.writeString(run.resolve("included.txt"), "included");
+        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
+        ModpackExportInfo info = new ModpackExportInfo().setName("example").setVersion("1")
+                .setAuthor("author").setDescription("").setFileApi("");
+        Task<?> export = new ServerModpackExportTask(instance, info, archive);
+        export.addTaskListener(new TaskListener() {
+            /// Requests cancellation after the input files have been compressed.
+            @Override
+            public void onTaskProgress(Task<?> task, double fraction) {
+                if (fraction == 1)
+                    export.cancel();
+            }
+        });
+
+        assertFalse(export.test());
+        assertTrue(export.isCancelled());
+        assertEquals("previous", Files.readString(archive));
+    }
+
     /// Cancelling after writing entries discards only the temporary ZIP.
     @Test
     public void testCancelledArchiveWriteDiscardsTemporaryFile(@TempDir Path tempDirectory) throws IOException {
@@ -711,6 +740,7 @@ public final class DefaultGameInstanceTest {
             public @Nullable Void execute(TaskExecutionContext context) throws Exception {
                 ModpackArchive.write(context, archive, (zip, isOutput) -> {
                     zip.putTextFile("partial", "file.txt");
+                    assertEquals("previous", Files.readString(archive));
                     cancel();
                 });
                 return null;
@@ -740,8 +770,8 @@ public final class DefaultGameInstanceTest {
         new ServerModpackExportTask(instance, info, archive).run();
 
         try (ZipFile zip = new ZipFile(archive.toFile())) {
-            assertTrue(zip.getEntry("server-manifest.json") != null);
-            assertTrue(zip.getEntry("overrides/included.txt") != null);
+            assertNotNull(zip.getEntry("server-manifest.json"));
+            assertNotNull(zip.getEntry("overrides/included.txt"));
             assertNull(zip.getEntry("overrides/archive.zip"));
             assertFalse(zip.stream().anyMatch(entry -> entry.getName().contains(".hmcl-export-")));
         }

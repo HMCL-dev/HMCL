@@ -21,13 +21,17 @@ public final class ModpackArchive {
     }
 
     /// Replaces the destination after the writer returns, the ZIP closes, and cancellation is checked.
-    /// The move is atomic when supported. A failure before the move leaves the destination intact.
+    /// If the file system does not support an atomic move, a non-atomic replacement is attempted.
+    /// A failure before the move leaves the destination intact. If cleanup of the temporary file
+    /// also fails, its exception is suppressed on the original failure.
     ///
-    /// @param context the exporting task's context
-    /// @param target the destination archive
+    /// @param context the exporting task's execution context
+    /// @param target the destination archive in an existing directory
     /// @param writer writes entries to the supplied ZIP without closing it. The predicate identifies
-    ///               the temporary and destination paths to exclude when traversing the input tree.
-    /// @throws Exception if writing, closing, or publishing the archive fails
+    ///               the temporary and destination paths by normalized absolute path. The writer
+    ///               must exclude both paths when traversing the input tree.
+    /// @throws java.util.concurrent.CancellationException if cancellation is detected after closing the ZIP
+    /// @throws Exception if creating, writing, closing, or moving the archive fails
     public static void write(TaskExecutionContext context, Path target,
                              ExceptionalBiConsumer<Zipper, Predicate<Path>, ?> writer) throws Exception {
         Path destination = target.toAbsolutePath().normalize();

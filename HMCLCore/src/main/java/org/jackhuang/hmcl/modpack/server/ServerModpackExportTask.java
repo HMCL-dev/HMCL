@@ -52,7 +52,10 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
         this.modpackFile = modpackFile;
     }
 
-    /// {@inheritDoc}
+    /// Replaces the destination only after the archive has closed and cancellation has been checked.
+    ///
+    /// @throws java.util.concurrent.CancellationException if cancellation is detected during export
+    /// @throws Exception if the archive cannot be built or moved into place
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         var instanceId = instance.getId();
@@ -66,10 +69,10 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
             List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
                 context.checkCancellation();
-                if (isOutput.test(runDirectory.resolve(path)))
+                Path file = runDirectory.resolve(path);
+                if (isOutput.test(file))
                     return false;
                 if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
-                    Path file = runDirectory.resolve(path);
                     if (Files.isRegularFile(file)) {
                         String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
                         files.add(new ModpackConfiguration.FileInformation(relativePath, DigestUtils.digestToString("SHA-1", file)));

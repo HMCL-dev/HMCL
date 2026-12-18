@@ -123,7 +123,10 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
         );
     }
 
-    /// {@inheritDoc}
+    /// Replaces the destination only after the archive has closed and cancellation has been checked.
+    ///
+    /// @throws java.util.concurrent.CancellationException if cancellation is detected during export
+    /// @throws Exception if the archive cannot be built or moved into place
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         TaskProgress taskProgress = context.progress();
@@ -157,7 +160,7 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
                 }
 
                 try {
-                    ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
+                    @Nullable ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
                     if (fileEntry != null) {
                         files.add(fileEntry);
                         filesInManifest.add(relativePath);
