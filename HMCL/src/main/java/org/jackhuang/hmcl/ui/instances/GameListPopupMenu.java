@@ -39,7 +39,7 @@ public final class GameListPopupMenu extends StackPane {
 
     public static boolean hideShowing(Node owner) {
         JFXPopup popup = (JFXPopup) owner.getProperties().get(KEY);
-        if (popup != null && popup.isShowing()) {
+        if (popup != null && popup.isPopupShowing()) {
             popup.hide();
             return true;
         } else {
@@ -149,7 +149,8 @@ public final class GameListPopupMenu extends StackPane {
                 @Nullable GameItem item = getItem();
                 if (item != null) {
                     item.getRepository().setSelectedInstance(item.getGameInstance());
-                    if (getScene().getWindow() instanceof JFXPopup popup)
+                    JFXPopup popup = JFXPopup.fromNode(rootPane);
+                    if (popup != null)
                         popup.hide();
                 }
             });

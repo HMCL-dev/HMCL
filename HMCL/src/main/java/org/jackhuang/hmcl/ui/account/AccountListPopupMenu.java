@@ -23,7 +23,7 @@ public final class AccountListPopupMenu extends StackPane {
 
     public static void show(Node owner, JFXPopup.PopupVPosition vAlign, JFXPopup.PopupHPosition hAlign,
                             double initOffsetX, double initOffsetY) {
-        if (owner.getProperties().get(KEY) instanceof JFXPopup showingPopup && showingPopup.isShowing()) {
+        if (owner.getProperties().get(KEY) instanceof JFXPopup showingPopup && showingPopup.isPopupShowing()) {
             showingPopup.hide();
             return;
         }
@@ -55,7 +55,8 @@ public final class AccountListPopupMenu extends StackPane {
                 if (Accounts.getSelectedAccount() == account) item.setActive(true);
                 item.setOnAction(e -> {
                     Accounts.setSelectedAccount(account);
-                    if (getScene().getWindow() instanceof JFXPopup popup)
+                    JFXPopup popup = JFXPopup.fromNode(item);
+                    if (popup != null)
                         popup.hide();
                 });
                 box.add(item);

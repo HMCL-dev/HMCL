@@ -130,7 +130,7 @@ public final class GameListCell extends ListPaneBase.ItemCell<GameListItem> {
                     return;
 
                 JFXPopup popup = getManagementPopup(item);
-                if (popup.isShowing()) {
+                if (popup.isPopupShowing()) {
                     popup.hide();
                     return;
                 }

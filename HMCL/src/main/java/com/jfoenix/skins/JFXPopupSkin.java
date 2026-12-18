@@ -92,7 +92,26 @@ public class JFXPopupSkin implements Skin<JFXPopup> {
         control.setY(control.getY() + (vAlign == PopupVPosition.BOTTOM ? -container.getHeight() + offsetY : offsetY));
     }
 
+    /// Positions the popup node inside an in-scene overlay container and configures the scale pivot.
+    public void resetOverlay(Region ownerRoot, PopupVPosition vAlign, PopupHPosition hAlign,
+                             double anchorX, double anchorY, double offsetX, double offsetY) {
+        double width = container.getWidth();
+        double height = container.getHeight();
+        scale.setPivotX(hAlign == PopupHPosition.RIGHT ? width : 0);
+        scale.setPivotY(vAlign == PopupVPosition.BOTTOM ? height : 0);
+        double x = anchorX + (hAlign == PopupHPosition.RIGHT ? -width + offsetX : offsetX);
+        double y = anchorY + (vAlign == PopupVPosition.BOTTOM ? -height + offsetY : offsetY);
+        double maxX = Math.max(0, ownerRoot.getWidth() - width);
+        double maxY = Math.max(0, ownerRoot.getHeight() - height);
+        root.setLayoutX(Math.max(0, Math.min(x, maxX)));
+        root.setLayoutY(Math.max(0, Math.min(y, maxY)));
+    }
+
+    /// Plays the opening animation if enabled, or shows the popup immediately.
     public final void animate() {
+        if (!control.isPopupShowing()) {
+            return;
+        }
         container.setMouseTransparent(false);
         if (animation != null) {
             if (animation.getStatus() == Status.STOPPED) {

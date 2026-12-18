@@ -111,11 +111,11 @@ public class LineSelectButton<T extends @UnknownNullability Object> extends Line
                 return ripplerContainer;
             }));
 
-            popup.showingProperty().addListener((observable, oldValue, newValue) ->
+            popup.popupShowingProperty().addListener((observable, oldValue, newValue) ->
                     ripplerContainer.setPressFeedbackEnabled(!newValue));
         }
 
-        if (popup.isShowing()) {
+        if (popup.isPopupShowing()) {
             popup.hide();
         } else {
             JFXPopup.PopupVPosition vPosition = determineOptimalPopupPosition(this, popup);
@@ -223,7 +223,7 @@ public class LineSelectButton<T extends @UnknownNullability Object> extends Line
             }
             event.consume();
         } else if (code == KeyCode.ENTER || code == KeyCode.ESCAPE) {
-            if (popup != null && popup.isShowing()) {
+            if (popup != null && popup.isPopupShowing()) {
                 popup.hide();
                 event.consume();
             }
