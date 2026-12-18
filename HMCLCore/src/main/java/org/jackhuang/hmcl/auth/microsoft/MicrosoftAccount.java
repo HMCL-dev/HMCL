@@ -61,6 +61,7 @@ public final class MicrosoftAccount extends OAuthAccount implements FriendContro
 
     @SuppressWarnings("FieldCanBeLocal")
     private ObjectBinding<Optional<CompleteGameProfile>> profilePropertiesBinding;
+
     private void addProfilePropertiesListener() {
         // binding() is thread-safe
         // hold the binding so that it won't be garbage-collected
@@ -86,22 +87,26 @@ public final class MicrosoftAccount extends OAuthAccount implements FriendContro
                     && service.validate(session.notAfter(), session.tokenType(), session.accessToken())) {
                 authenticated = true;
             } else {
-                MicrosoftSession acquiredSession = service.refresh(session);
-                if (!Objects.equals(acquiredSession.profile().id(), session.profile().id())) {
-                    throw new ServerResponseMalformedException("Selected profile changed");
-                }
-                if (!acquiredSession.hasProfileName()) {
-                    throw new ServerResponseMalformedException("Profile name is missing");
-                }
-
-                session = acquiredSession;
-
-                authenticated = true;
-                invalidate();
+                refreshSession();
             }
         }
 
         return session.toAuthInfo();
+    }
+
+    public void refreshSession() throws AuthenticationException {
+        authenticated = false;
+        MicrosoftSession acquiredSession = service.refresh(session);
+        if (!acquiredSession.hasProfileName()) {
+            throw new ServerResponseMalformedException("Profile name is missing");
+        }
+        if (!Objects.equals(acquiredSession.profile().id(), profileID)) {
+            throw new ServerResponseMalformedException("Selected profile changed");
+        }
+
+        session = acquiredSession;
+        authenticated = true;
+        invalidate();
     }
 
     @Override

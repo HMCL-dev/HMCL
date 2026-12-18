@@ -114,7 +114,7 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
                     && (response.getResponseCode() == 401
                     || response.getResponseCode() == 403 && account instanceof MicrosoftAccount
                     && FriendPage.isAuthenticationFailure(response))) {
-                return AccountListItem.refreshAsync(account).thenCompose(Task.supplyAsync(Schedulers.io(), retry));
+                return AccountListItem.refreshRejectedSessionAsync(account).thenCompose(Task.supplyAsync(Schedulers.io(), retry));
             }
             return Task.<T>failed(error);
         }).thenCompose(task -> task);
