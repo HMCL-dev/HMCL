@@ -79,6 +79,27 @@ public final class LaunchManifestNormalizerTest {
         assertEquals(List.of(old, older), normalize(List.of(old, older)));
     }
 
+    /// NeoForge drops OptiFine's LaunchWrapper tweaker while preserving NeoForge arguments.
+    @Test
+    public void testNeoForgeRemovesOptiFineLaunchWrapperTweaker() {
+        var manifest = new GameInstanceManifest(new GameInstanceID("instance"))
+                .withMainClass(GameComponentAnalyzer.NEO_FORGE_BOOTSTRAP_MAIN)
+                .withLibraries(List.of(
+                        new Library("net.neoforged.fancymodloader", "loader", "21.1.1"),
+                        new Library("optifine", "OptiFine", "1.21.1_HD_U_I9")))
+                .withArguments(new Arguments(
+                        List.of(
+                                new StringArgument("--tweakClass"),
+                                new StringArgument("optifine.OptiFineTweaker"),
+                                new StringArgument("--launchTarget"),
+                                new StringArgument("forgeclient")),
+                        null));
+
+        var gameArguments = LaunchManifestNormalizer.repairForLaunch(manifest).arguments().game();
+        assertEquals(List.of("--launchTarget", "forgeclient"),
+                gameArguments.stream().map(Argument::toString).toList());
+    }
+
     /// Resolves versions within each classifier and extension independently.
     @Test
     public void testClassifierAndExtensionHaveIndependentVersions() {

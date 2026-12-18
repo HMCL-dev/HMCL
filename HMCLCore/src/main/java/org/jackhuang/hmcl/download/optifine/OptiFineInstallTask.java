@@ -146,21 +146,21 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
             throw new UnsupportedInstallationException(UnsupportedInstallationException.UNSUPPORTED_LAUNCH_WRAPPER);
         }
 
-        checkNeoForgeCompatibility(manifest, remote.getGameVersion().toString(), installerFile);
-
         List<Library> libraries = new ArrayList<>(4);
         libraries.add(optiFineLibrary);
-
-        Path optiFineInstallerLibraryPath = gameRepository.getLayout().getLibraryFile(manifest.id(), optiFineInstallerLibrary);
-        FileUtils.copyFile(installerFile, optiFineInstallerLibraryPath);
-
-        try (FileSystem fs2 = CompressingUtils.createWritableZipFileSystem(optiFineInstallerLibraryPath)) {
-            Files.deleteIfExists(fs2.getPath("/META-INF/mods.toml"));
-        }
 
         // Install launch wrapper modified by OptiFine
         boolean hasLaunchWrapper = false;
         try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installerFile)) {
+            checkNeoForgeCompatibility(manifest, remote.getGameVersion().toString(), fs);
+
+            Path optiFineInstallerLibraryPath = gameRepository.getLayout().getLibraryFile(manifest.id(), optiFineInstallerLibrary);
+            FileUtils.copyFile(installerFile, optiFineInstallerLibraryPath);
+
+            try (FileSystem fs2 = CompressingUtils.createWritableZipFileSystem(optiFineInstallerLibraryPath)) {
+                Files.deleteIfExists(fs2.getPath("/META-INF/mods.toml"));
+            }
+
             Path optiFineLibraryPath = gameRepository.getLayout().getLibraryFile(manifest.id(), optiFineLibrary);
             if (Files.exists(fs.getPath("optifine/Patcher.class"))) {
                 String[] command = {
@@ -249,32 +249,33 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
     /// @return the task producing the OptiFine patch
     /// @throws IOException              if the installer is malformed or unsupported
     /// @throws VersionMismatchException if the installer targets another Minecraft version
-    /// @throws UnsupportedInstallationException if NeoForge is installed and the OptiFine build
-    ///                                  lacks the module descriptor NeoForge needs
     public static Task<GameInstancePatch> install(
             DefaultDependencyManager dependencyManager,
             GameInstanceManifest manifest,
             String gameVersion,
-            Path installer) throws IOException, VersionMismatchException, UnsupportedInstallationException {
+            Path installer) throws IOException, VersionMismatchException {
         OptiFineRemoteVersion remoteVersion = readInstallerVersion(installer, gameVersion);
-        checkNeoForgeCompatibility(manifest, gameVersion, installer);
         return new GameDownloadTask(dependencyManager, manifest)
                 .thenComposeAsync(minecraftJar -> new OptiFineInstallTask(
                         dependencyManager, manifest, remoteVersion, minecraftJar, installer));
     }
 
+    /// Rejects OptiFine builds that NeoForge cannot load.
+    ///
+    /// @throws UnsupportedInstallationException if the installer lacks NeoForge support
     private static void checkNeoForgeCompatibility(
             GameInstanceManifest manifest,
             String gameVersion,
-            Path installerFile) throws IOException, UnsupportedInstallationException {
-        GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(manifest, GameVersionNumber.asGameVersion(gameVersion));
+            FileSystem installerFs) throws UnsupportedInstallationException {
+        if (GameVersionNumber.asGameVersion(gameVersion).compareTo(GameVersionNumber.asGameVersion("26.3")) < 0)
+            return;
+        GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(
+                manifest.withoutInheritance(), GameVersionNumber.asGameVersion(gameVersion));
         if (!analyzer.has(GameComponentType.NEO_FORGE))
             return;
 
-        try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installerFile)) {
-            if (!Files.exists(fs.getPath(fs.getSeparator(), "srg", "META-INF", "neoforge.mods.toml")))
-                throw new UnsupportedInstallationException(NEO_FORGE_OPTIFINE_K3_PRE3);
-        }
+        if (!Files.exists(installerFs.getPath(installerFs.getSeparator(), "srg", "META-INF", "neoforge.mods.toml")))
+            throw new UnsupportedInstallationException(NEO_FORGE_OPTIFINE_K3_PRE3);
     }
 
     /// Reads the installer's version fields and checks its Minecraft version against the target.

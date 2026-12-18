@@ -435,6 +435,13 @@ public record GameInstanceManifest(
         return builder.toManifest();
     }
 
+    /// Returns a copy with inheritance removed without merging the parent.
+    ///
+    /// @return this manifest if independent, otherwise a copy without `inheritsFrom`
+    public GameInstanceManifest withoutInheritance() {
+        return inheritsFrom == null ? this : withInheritsFrom(null);
+    }
+
     /// Returns a manifest copy with the given parent instance id.
     ///
     /// @param inheritsFrom the parent instance id, or `null` if this manifest is independent
