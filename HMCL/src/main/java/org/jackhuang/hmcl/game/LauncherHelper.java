@@ -43,6 +43,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.net.SocketTimeoutException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -416,6 +417,8 @@ public final class LauncherHelper {
                                     );
 
                                     return;
+                                } else if (ex instanceof CharacterCodingException) {
+                                    message = i18n("launch.failed.character_coding");
                                 } else if (ex instanceof AccessDeniedException) {
                                     message = i18n("exception.access_denied", ((AccessDeniedException) ex).getFile());
                                 } else {
