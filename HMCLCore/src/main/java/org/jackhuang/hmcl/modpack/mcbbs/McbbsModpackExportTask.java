@@ -8,6 +8,7 @@ import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.game.Library;
 import org.jackhuang.hmcl.modpack.ModAdviser;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.modpack.curse.CurseManifest;
 import org.jackhuang.hmcl.modpack.curse.CurseManifestMinecraft;
@@ -16,9 +17,9 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.Zipper;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -31,13 +32,14 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.game.GameComponentType.*;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Exports one registered game instance as an MCBBS modpack archive.
 @NotNullByDefault
-public class McbbsModpackExportTask extends Task<Void> {
+public class McbbsModpackExportTask extends Task<@Nullable Void> {
     /// The fixed instance snapshot exported by this task.
     private final DefaultGameInstance instance;
 
@@ -56,19 +58,12 @@ public class McbbsModpackExportTask extends Task<Void> {
         this.instance = instance;
         this.info = info.validate();
         this.modpackFile = modpackFile;
-
-        onDone().register(event -> {
-            if (event.isFailed()) {
-                try {
-                    Files.deleteIfExists(modpackFile);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete modpack file: " + modpackFile, e);
-                }
-            }
-        });
     }
 
-    /// {@inheritDoc}
+    /// Replaces the destination only after the archive has closed and cancellation has been checked.
+    ///
+    /// @throws CancellationException if cancellation is detected during export
+    /// @throws Exception if the archive cannot be built or moved into place
     @Override
     public void execute() throws Exception {
         var instanceId = instance.getId();
@@ -76,13 +71,17 @@ public class McbbsModpackExportTask extends Task<Void> {
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try (var zip = new Zipper(modpackFile)) {
+        ModpackArchive.write(this::isCancelled, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
 
             List<Path> paths = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
+                if (isCancelled())
+                    throw new CancellationException();
+                Path file = runDirectory.resolve(path);
+                if (isOutput.test(file))
+                    return false;
                 if (Modpack.acceptFile(path, blackList, info.getWhitelist())) {
-                    Path file = runDirectory.resolve(path);
                     if (Files.isRegularFile(file)) {
                         paths.add(file);
                     }
@@ -95,6 +94,8 @@ public class McbbsModpackExportTask extends Task<Void> {
             List<McbbsModpackManifest.File> files = new ArrayList<>();
             long current = 0;
             for (Path file : paths) {
+                if (isCancelled())
+                    throw new CancellationException();
                 String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
                 files.add(new McbbsModpackManifest.AddonFile(true, relativePath, DigestUtils.digestToString("SHA-1", file)));
                 updateProgress(0.5 + 0.5 * ++current / paths.size());
@@ -141,7 +142,7 @@ public class McbbsModpackExportTask extends Task<Void> {
             // OptiFine and LiteLoader are not supported by CurseForge modpack.
             CurseManifest curseManifest = new CurseManifest(CurseManifest.MINECRAFT_MODPACK, 1, info.getName(), info.getVersion(), info.getAuthor(), "overrides", new CurseManifestMinecraft(gameVersion, modLoaders), Collections.emptyList());
             zip.putTextFile(JsonUtils.GSON.toJson(curseManifest), "manifest.json");
-        }
+        });
         updateProgress(1);
     }
 
