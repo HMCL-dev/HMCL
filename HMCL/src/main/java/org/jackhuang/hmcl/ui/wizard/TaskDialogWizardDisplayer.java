@@ -6,11 +6,11 @@ import javafx.beans.property.StringProperty;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.ui.Controllers;
+import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jackhuang.hmcl.util.SettingsMap;
 import org.jackhuang.hmcl.util.StringUtils;
-import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -29,11 +29,19 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
         super(cancelQueue);
     }
 
-    /// Displays the task and reports its terminal outcome.
+    /// Displays a task and releases its optional resources after execution stops.
     @Override
     public void handleTask(SettingsMap settings, Task<?> task) {
-        // Let the task finish releasing its resources before dismissing the dialog.
-        TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
+        @Nullable WizardProvider.TaskCleanup cleanup = settings.remove(WizardProvider.TaskCleanup.KEY);
+        TaskDialogPane pane = new TaskDialogPane(it -> {
+            if (cleanup != null) {
+                // Keep the installation modal until onExecutionFinished has released its repository draft.
+                it.setCancel(null);
+                return;
+            }
+            it.fireEvent(new DialogCloseEvent());
+            onEnd();
+        });
         pane.setOnBackground(this::onEnd);
 
         pane.setTitle(i18n("message.doing"));
@@ -50,21 +58,33 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
                 @Override
                 public void onExecutionFinished(Task<?> finishedTask, boolean success) {
                     @Nullable Throwable failure = success ? null : finishedTask.exceptionNowOrNull();
+                    if (cleanup != null) {
+                        try {
+                            cleanup.cleanup();
+                        } catch (Exception cleanupFailure) {
+                            if (failure == null || failure instanceof CancellationException) {
+                                failure = cleanupFailure;
+                            } else if (failure != cleanupFailure) {
+                                failure.addSuppressed(cleanupFailure);
+                            }
+                        }
+                    }
+                    @Nullable Throwable completedFailure = failure;
                     runInFX(() -> {
-                        if (success) {
+                        if (success && completedFailure == null) {
                             if (settings.get("success_message") instanceof String successMessage)
                                 Controllers.dialog(successMessage, null, MessageType.SUCCESS, () -> onEnd());
                             else if (!settings.containsKey("forbid_success_message"))
                                 Controllers.dialog(i18n("message.success"), null, MessageType.SUCCESS, () -> onEnd());
                         } else {
-                            if (failure == null || failure instanceof CancellationException) {
+                            if (completedFailure == null || completedFailure instanceof CancellationException) {
                                 onEnd();
                                 return;
                             }
 
-                            @Nullable Throwable oom = failure instanceof OutOfMemoryError
-                                    ? failure
-                                    : failure.getCause();
+                            @Nullable Throwable oom = completedFailure instanceof OutOfMemoryError
+                                    ? completedFailure
+                                    : completedFailure.getCause();
                             if (oom instanceof OutOfMemoryError outOfMemoryError) {
                                 try {
                                     Controllers.dialog(StringUtils.getStackTrace(outOfMemoryError), null, MessageType.ERROR, () -> onEnd());
@@ -74,9 +94,9 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
                                 return;
                             }
 
-                            String appendix = StringUtils.getStackTrace(failure);
+                            String appendix = StringUtils.getStackTrace(completedFailure);
                             WizardProvider.@Nullable FailureCallback failureCallback = settings.get(WizardProvider.FailureCallback.KEY);
-                            if (failureCallback != null && failure instanceof Exception exception)
+                            if (failureCallback != null && completedFailure instanceof Exception exception)
                                 failureCallback.onFail(settings, exception, () -> onEnd());
                             else if (settings.get("failure_message") instanceof String failureMessage)
                                 Controllers.dialog(appendix, failureMessage, MessageType.ERROR, () -> onEnd());

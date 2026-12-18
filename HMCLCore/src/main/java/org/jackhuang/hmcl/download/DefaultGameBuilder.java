@@ -5,24 +5,23 @@ package org.jackhuang.hmcl.download;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 
 /// Installs a new game instance or replaces an existing instance in an exclusive
 /// [GameRepositoryDraft], then publishes the completed instance once.
 ///
-/// The build task opens an exclusive draft when it starts. It rejects a changed repository
-/// layout and, for updates, a target that is no longer the exact published instance.
+/// Each builder receives a target already reserved by its dependency manager in an exclusive
+/// draft. An update requires the supplied snapshot-bound instance to remain the exact currently
+/// published object when the manager creates the builder.
 ///
 /// Replacement starts from an empty manifest with the target id and installs only the configured
 /// components. It retains the existing run directory unless isolation is explicitly enabled.
@@ -41,24 +40,38 @@ public class DefaultGameBuilder extends GameBuilder {
     /// Existing instance selecting update mode, or `null` for a new installation.
     private final @Nullable DefaultGameInstance updateTarget;
 
-    /// Layout used to resolve paths by tasks configured alongside this builder.
-    private final DefaultGameRepositoryLayout layout;
+    /// Exclusive repository draft retained until the build task takes ownership or this builder closes.
+    private final DefaultGameRepositoryDraft draft;
 
-    /// Whether this builder has produced a task.
-    private boolean built;
+    /// Empty manifest reserved in the draft for the target instance.
+    private final GameInstanceManifest initialManifest;
+
+    /// Whether ownership of [#draft] has been transferred to the task returned by [#buildAsync()].
+    private boolean draftTransferred;
 
     /// Whether instance isolation was requested for this build.
     protected boolean isolationEnabled;
 
-    /// Configures an installation or replacement without reserving the instance.
+    /// Creates a builder around a target already reserved by its dependency manager.
     ///
-    /// @param updateTarget the expected published instance, or null for a new installation
-    protected DefaultGameBuilder(DefaultDependencyManager dependencyManager, GameInstanceID instanceId,
-                                 @Nullable DefaultGameInstance updateTarget) {
+    /// @param dependencyManager the dependency manager for the target repository
+    /// @param instanceId        the id of the reserved instance and `initialManifest`
+    /// @param updateTarget      the exact update target retained by the draft, or `null` for install
+    /// @param draft             the open draft containing `initialManifest`; it must belong to
+    ///                          `dependencyManager`
+    /// @param initialManifest   the empty target manifest retained by `draft`; its id must equal
+    ///                          `instanceId`
+    protected DefaultGameBuilder(
+            DefaultDependencyManager dependencyManager,
+            GameInstanceID instanceId,
+            @Nullable DefaultGameInstance updateTarget,
+            DefaultGameRepositoryDraft draft,
+            GameInstanceManifest initialManifest) {
         this.dependencyManager = dependencyManager;
         this.instanceId = instanceId;
         this.updateTarget = updateTarget;
-        this.layout = dependencyManager.getGameRepository().getLayout();
+        this.draft = draft;
+        this.initialManifest = initialManifest;
     }
 
     /// Returns the dependency manager used by this builder.
@@ -78,120 +91,121 @@ public class DefaultGameBuilder extends GameBuilder {
     }
 
     /// {@inheritDoc}
-    @Override
-    public Task<DefaultGameInstance> buildAsync() {
-        return buildAsync(List.of());
-    }
-
-    /// Creates a build task that also runs independent file preparation tasks inside the reservation.
-    /// The caller must leave submission of the preparation tasks to this build. Preparation can run
-    /// concurrently with component installation. All admitted tasks finish
-    /// before the draft commits or closes. Aborting removes a newly reserved root, but changes
-    /// to an existing instance's files require a separate backup.
     ///
-    /// @param preparation tasks to run after reservation, copied in iteration order
-    /// @return a task yielding the published instance
-    /// @throws IllegalStateException if no game version was configured or a task was already created
-    public Task<DefaultGameInstance> buildAsync(List<? extends Task<?>> preparation) {
+    /// Installs the configured game and optional loaders into the draft reserved by this builder,
+    /// resolves the launch view, and commits it with the original patches once. Failure or
+    /// cancellation aborts the transferred draft.
+    ///
+    /// @return the build task
+    /// @throws IllegalStateException if the configured game version is absent, the builder is
+    ///                               closed, or this method has already returned a task
+    @Override
+    public Task<?> buildAsync() {
         checkOpen();
-        @Nullable Object game = components.get(GameComponentType.GAME);
-        if (game == null)
-            throw new IllegalStateException("GameBuilder.gameVersion must be set");
-        String gameVersion = game instanceof ComponentRemoteVersion remote
-                ? remote.getGameVersion().toString() : (String) game;
-        @Unmodifiable List<Task<?>> files = List.copyOf(preparation);
-        var hints = new ArrayList<TaskStage.Hint>();
+        try {
+            @Nullable String gameVersion = (String) components.get(GameComponentType.GAME);
+            if (gameVersion == null)
+                throw new IllegalStateException("GameBuilder.gameVersion must be set");
 
-        components.forEach((componentType, version) -> {
-            String componentVersion = version instanceof ComponentRemoteVersion remoteVersion
-                    ? remoteVersion.getSelfVersion()
-                    : (String) version;
-            hints.add(new TaskStage.Hint(new InstallStage.Component(componentType, componentVersion)));
+            var hints = new ArrayList<TaskStage.Hint>();
 
-            if (componentType == GameComponentType.GAME) {
-                hints.add(new TaskStage.Hint(InstallStage.LIBRARIES));
-                hints.add(new TaskStage.Hint(InstallStage.ASSETS));
-            }
-        });
+            components.forEach((componentType, version) -> {
+                String componentVersion = version instanceof ComponentRemoteVersion remoteVersion
+                        ? remoteVersion.getSelfVersion()
+                        : (String) version;
+                hints.add(new TaskStage.Hint(new InstallStage.Component(componentType, componentVersion)));
 
-        @Unmodifiable List<TaskStage.Hint> stageHints = List.copyOf(hints);
-        built = true;
-        return new Task<DefaultGameInstance>() {
-            /// Declares the component, library, and asset rows for this build.
-            @Override
-            public @Unmodifiable List<TaskStage.Hint> getStageHints() {
-                return stageHints;
-            }
+                if (componentType == GameComponentType.GAME) {
+                    hints.add(new TaskStage.Hint(InstallStage.LIBRARIES));
+                    hints.add(new TaskStage.Hint(InstallStage.ASSETS));
+                }
+            });
 
-            /// Reserves the target before any file writes and closes the draft on every exit.
-            @Override
-            public DefaultGameInstance execute(TaskExecutionContext context) throws Exception {
-                try (DefaultGameRepositoryDraft draft = dependencyManager.getGameRepository().openDraft()) {
-                    GameInstanceManifest initial = reserve(draft);
-                    Task<GameInstanceManifest> install = installComponents(initial, gameVersion);
-                    GameInstanceManifest manifest;
-                    if (files.isEmpty()) {
-                        manifest = context.run(install);
-                    } else {
-                        List<Task<?>> tasks = new ArrayList<>(files.size() + 1);
-                        tasks.add(install);
-                        tasks.addAll(files);
-                        context.runAll(tasks);
-                        manifest = install.resultNow();
-                    }
+            DefaultGameRepository repository = dependencyManager.getGameRepository();
+            Path runDirectory = isolationEnabled
+                    ? repository.getLayout().getInstanceRoot(instanceId)
+                    : updateTarget != null
+                            ? updateTarget.getRunDirectory()
+                            : repository.getBaseDirectory();
+            Path modsDirectory = runDirectory.resolve("mods");
 
-                    GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
-                    Path minecraftJar = context.run(new GameDownloadTask(dependencyManager, resolved)
-                            .withStage(new InstallStage.Component(GameComponentType.GAME, gameVersion)));
-                    draft.put(resolved.withPatches(manifest.patches()));
-                    draft.putPrimaryJar(instanceId, minecraftJar);
-                    context.checkCancellation();
-                    DefaultGameInstance instance = draft.commit().getInstance(instanceId);
-                    onInstanceCommitted(instance);
-                    return instance;
+            Task<GameInstanceManifest> libraryTask = dependencyManager.installUnpublishedComponentAsync(
+                    initialManifest, modsDirectory, gameVersion, GameComponentType.GAME, gameVersion);
+
+            for (Map.Entry<GameComponentType, Object> entry : components.entrySet()) {
+                GameComponentType componentType = entry.getKey();
+                if (componentType == GameComponentType.GAME)
+                    continue;
+
+                if (entry.getValue() instanceof ComponentRemoteVersion remoteVersion) {
+                    libraryTask = libraryTask.thenComposeAsync(manifest ->
+                            dependencyManager.installUnpublishedComponentAsync(
+                                    manifest, modsDirectory, remoteVersion));
+                } else if (entry.getValue() instanceof String version) {
+                    libraryTask = libraryTask.thenComposeAsync(manifest ->
+                            dependencyManager.installUnpublishedComponentAsync(
+                                    manifest, modsDirectory, gameVersion, componentType, version));
+                } else {
+                    throw new AssertionError("Unexpected version type: " + entry.getValue().getClass());
                 }
             }
-        }.setSignificance(Task.Significance.MODERATE);
+
+            Task<?> buildTask = libraryTask.thenComposeAsync(manifest -> {
+                        GameInstanceManifest resolved = draft.getBaseSnapshot().resolve(manifest);
+                        return new GameDownloadTask(dependencyManager, resolved)
+                                .withStage(new InstallStage.Component(GameComponentType.GAME, gameVersion))
+                                .thenApplyAsync(minecraftJar -> {
+                                    draft.put(resolved.withPatches(manifest.patches()));
+                                    draft.putPrimaryJar(instanceId, minecraftJar);
+                                    DefaultGameInstance instance = draft.commit().getInstance(instanceId);
+                                    onInstanceCommitted(instance);
+                                    return instance;
+                                });
+                    })
+                    .whenCompleteAsync((ignored, exception) -> {
+                        if (draft.isOpen()) {
+                            draft.abort();
+                        }
+                    })
+                    .withStageHints(hints);
+            draftTransferred = true;
+            return buildTask;
+        } catch (RuntimeException | Error failure) {
+            DefaultDependencyManager.abortDraftAfterFailure(draft, failure);
+            throw failure;
+        }
     }
 
-    /// Validates the target against the draft's snapshot and reserves its root for new installations.
-    private GameInstanceManifest reserve(DefaultGameRepositoryDraft draft) throws IOException {
-        DefaultGameRepositorySnapshot snapshot = draft.getBaseSnapshot();
-        if (snapshot.getLayout() != layout)
-            throw new IllegalStateException("Game directory has changed");
-        @Nullable DefaultGameInstance current = snapshot.findInstance(instanceId);
-        if (updateTarget == null) {
-            if (current != null)
-                throw new IllegalStateException("Game instance already exists: " + instanceId);
-        } else if (current == null) {
-            throw new IllegalStateException("Game instance no longer exists: " + instanceId);
-        } else if (current != updateTarget) {
-            throw new IllegalStateException("Game instance has changed: " + instanceId);
+    /// {@inheritDoc}
+    ///
+    /// @throws UncheckedIOException if reserved instance files cannot be cleaned up
+    @Override
+    public void close() {
+        if (draftTransferred || !draft.isOpen()) {
+            return;
         }
-        GameInstanceManifest initial = new GameInstanceManifest(instanceId);
-        draft.put(initial);
-        return initial;
+
+        try {
+            draft.abort();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot abort game builder draft", e);
+        }
     }
 
-    /// Creates the component chain in patch order, starting with the base game.
-    private Task<GameInstanceManifest> installComponents(GameInstanceManifest initial, String gameVersion) {
-        Path runDirectory = isolationEnabled
-                ? layout.getInstanceRoot(instanceId)
-                : updateTarget != null ? updateTarget.getRunDirectory() : layout.getBaseDirectory();
-        Path modsDirectory = runDirectory.resolve("mods");
-        Task<GameInstanceManifest> install = components.get(GameComponentType.GAME) instanceof ComponentRemoteVersion remote
-                ? dependencyManager.installUnpublishedComponentAsync(initial, modsDirectory, remote)
-                : dependencyManager.installUnpublishedComponentAsync(initial, modsDirectory, gameVersion, GameComponentType.GAME, gameVersion);
-        for (Map.Entry<GameComponentType, Object> entry : components.entrySet()) {
-            GameComponentType type = entry.getKey();
-            if (type == GameComponentType.GAME)
-                continue;
-            Object version = entry.getValue();
-            install = install.thenComposeAsync(manifest -> version instanceof ComponentRemoteVersion remote
-                    ? dependencyManager.installUnpublishedComponentAsync(manifest, modsDirectory, remote)
-                    : dependencyManager.installUnpublishedComponentAsync(manifest, modsDirectory, gameVersion, type, (String) version));
+    /// Aborts this builder's open draft, including after ownership has passed to its build task.
+    ///
+    /// If [#buildAsync()] has returned a task, the caller must ensure its executor has stopped
+    /// before invoking this method. This operation does not cancel or wait for task execution.
+    /// It has no effect if the draft has already committed or aborted, and does not undo a
+    /// committed installation. Subsequent calls have no effect after cleanup has completed or
+    /// failed. Shared download caches are retained.
+    ///
+    /// @throws IOException if reserved instance files cannot be removed; draft exclusivity is
+    ///                     released even in this case
+    public void abort() throws IOException {
+        if (draft.isOpen()) {
+            draft.abort();
         }
-        return install;
     }
 
     /// Performs repository-specific initialization after an instance is committed.
@@ -207,7 +221,12 @@ public class DefaultGameBuilder extends GameBuilder {
     /// {@inheritDoc}
     @Override
     protected final void checkOpen() {
-        if (built)
+        if (draftTransferred) {
             throw new IllegalStateException("GameBuilder has already created its build task");
+        }
+        if (!draft.isOpen()) {
+            throw new IllegalStateException("GameBuilder is closed");
+        }
     }
+
 }

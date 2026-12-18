@@ -2,15 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack;
 
-import org.jackhuang.hmcl.game.DefaultGameInstance;
-import org.jackhuang.hmcl.game.DefaultGameRepositoryDraft;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.Unzipper;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -47,23 +44,6 @@ public class ModpackInstallTask<T> extends Task<@Nullable Void> {
             overrides = Collections.emptyList();
         else
             overrides = oldConfiguration.getOverrides();
-    }
-
-    /// Rolls back a new installation whose post-installation work failed. Leaves a replacement
-    /// instance untouched and attaches cleanup failures to the original failure.
-    ///
-    /// @param installed the exact instance published by the installation
-    /// @param failure the failure that triggered rollback
-    public static void removeFailedInstallation(DefaultGameInstance installed, Throwable failure) {
-        try (DefaultGameRepositoryDraft draft = installed.getRepository().openDraft()) {
-            if (draft.getBaseSnapshot().findInstance(installed.getId()) == installed) {
-                draft.remove(installed.getId());
-                draft.commit();
-            }
-        } catch (IOException | RuntimeException cleanupFailure) {
-            if (cleanupFailure != failure)
-                failure.addSuppressed(cleanupFailure);
-        }
     }
 
     /// Extracts overrides and removes files that are absent from the new archive.

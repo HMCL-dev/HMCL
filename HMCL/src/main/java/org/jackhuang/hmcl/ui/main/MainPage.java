@@ -359,10 +359,12 @@ public final class MainPage extends StackPane implements DecoratorPage {
                     String gameVersion = version.getGameVersion().toString();
                     GameInstanceID instanceId = new GameInstanceID(gameVersion);
 
-                    return dependency.newGameBuilder(instanceId)
-                            .component(GameComponentType.GAME, gameVersion)
-                            .buildAsync()
-                            .thenApplyAsync(ignored -> repository.getInstance(instanceId));
+                    try (HMCLGameBuilder builder = dependency.newGameBuilder(instanceId)) {
+                        return builder
+                                .component(GameComponentType.GAME, gameVersion)
+                                .buildAsync()
+                                .thenApplyAsync(ignored -> repository.getInstance(instanceId));
+                    }
                 })
                 .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                     if (exception == null) {

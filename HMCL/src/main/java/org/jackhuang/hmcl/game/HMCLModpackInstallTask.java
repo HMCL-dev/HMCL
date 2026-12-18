@@ -3,7 +3,8 @@
 package org.jackhuang.hmcl.game;
 
 import com.google.gson.JsonParseException;
-import org.jackhuang.hmcl.download.DefaultGameBuilder;
+import org.jackhuang.hmcl.download.DefaultDependencyManager;
+import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
@@ -30,12 +31,16 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
     private final Path zipFile;
     /// Target id used to normalize the legacy manifest.
     private final GameInstanceID instanceId;
-    /// Builder bound to the selected layout, without an open draft.
-    private final DefaultGameBuilder builder;
+    /// Existing instance selecting update mode, or `null` for a new installation.
+    private final @Nullable DefaultGameInstance updateTarget;
+    /// Target HMCL game repository.
+    private final HMCLGameRepository repository;
+    /// Dependency manager used to create the game builder.
+    private final DefaultDependencyManager dependency;
     /// Metadata for the selected pack.
     private final Modpack modpack;
-    /// Override and configuration writers run after reservation.
-    private final @Unmodifiable List<Task<?>> preparation;
+    /// Override and configuration writers run before component installation.
+    private final @Unmodifiable List<Task<?>> dependents;
 
     /// Creates a task that installs a new HMCL modpack instance.
     ///
@@ -82,12 +87,15 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
             Modpack modpack,
             GameInstanceID instanceId,
             @Nullable DefaultGameInstance updateTarget) {
+        this.repository = repository;
+        this.dependency = repository.getDependency();
         this.zipFile = zipFile;
         this.instanceId = instanceId;
+        this.updateTarget = updateTarget;
         this.modpack = modpack;
-        builder = updateTarget == null
-                ? repository.getDependency().newGameBuilder(instanceId)
-                : repository.getDependency().newGameBuilder(updateTarget);
+        if (this.updateTarget != null) {
+            dependency.validateGameInstance(this.updateTarget);
+        }
 
         Path run = repository.getLayout().getInstanceRoot(instanceId);
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
@@ -105,45 +113,60 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
         } catch (JsonParseException | IOException ignore) {
         }
 
-        preparation = List.of(
+        dependents = List.of(
                 new ModpackInstallTask<>(zipFile, run, List.of("/minecraft"), it -> !"pack.json".equals(it), config),
                 new MinecraftInstanceTask<>(zipFile, List.of("/minecraft"), modpack, HMCLModpackProvider.INSTANCE,
                         modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK));
     }
 
-    /// Reads the legacy pack manifest and schedules one builder for all recognized components.
+    /// Extracts overrides, reads the legacy pack manifest, and installs all recognized components.
     ///
     /// The pack manifest is used only for component detection. The builder creates a new
     /// patch-structured manifest instead of attempting to mutate the legacy flattened manifest.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        String json = CompressingUtils.readTextZipEntry(zipFile, "minecraft/pack.json");
-        GameInstanceManifest originalManifest = JsonUtils.fromNonNullJson(json, GameInstanceManifest.class)
-                .withId(instanceId)
-                .withJar(null);
-        GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(originalManifest, null);
+        try {
+            context.runAll(dependents);
 
-        builder.enableIsolation();
+            String json = CompressingUtils.readTextZipEntry(zipFile, "minecraft/pack.json");
+            GameInstanceManifest originalManifest = JsonUtils.fromNonNullJson(json, GameInstanceManifest.class)
+                    .withId(instanceId)
+                    .withJar(null);
+            GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(originalManifest, null);
 
-        String gameVersion = modpack.getGameVersion();
-        builder.component(GameComponentType.GAME, gameVersion);
-        for (GameComponentAnalyzer.Mark mark : analyzer) {
-            if (mark.componentType() == GameComponentType.GAME) {
-                continue;
-            }
+            Task<?> buildTask;
+            try (GameBuilder builder = updateTarget == null
+                    ? dependency.newGameBuilder(instanceId)
+                    : dependency.newGameBuilder(updateTarget)) {
+                builder.enableIsolation();
 
-            @Nullable String componentVersion = mark.version();
-            if (componentVersion != null) {
-                if (mark.componentType() == GameComponentType.OPTIFINE) {
-                    Matcher matcher = GameComponentAnalyzer.OPTIFINE_VERSION_PATTERN.matcher(componentVersion);
-                    if (matcher.matches()) {
-                        componentVersion = matcher.group("optifine");
+                String gameVersion = modpack.getGameVersion();
+                builder.component(GameComponentType.GAME, gameVersion);
+                for (GameComponentAnalyzer.Mark mark : analyzer) {
+                    if (mark.componentType() == GameComponentType.GAME) {
+                        continue;
+                    }
+
+                    @Nullable String componentVersion = mark.version();
+                    if (componentVersion != null) {
+                        if (mark.componentType() == GameComponentType.OPTIFINE) {
+                            Matcher matcher = GameComponentAnalyzer.OPTIFINE_VERSION_PATTERN.matcher(componentVersion);
+                            if (matcher.matches()) {
+                                componentVersion = matcher.group("optifine");
+                            }
+                        }
+                        builder.component(mark.componentType(), componentVersion);
                     }
                 }
-                builder.component(mark.componentType(), componentVersion);
+                buildTask = builder.buildAsync();
             }
+            context.run(buildTask);
+            return null;
+        } catch (Throwable failure) {
+            if (updateTarget == null) {
+                repository.removeInstanceFromDisk(instanceId);
+            }
+            throw failure;
         }
-        context.run(builder.buildAsync(preparation));
-        return null;
     }
 }
