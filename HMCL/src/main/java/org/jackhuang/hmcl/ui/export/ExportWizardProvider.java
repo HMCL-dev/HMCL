@@ -6,6 +6,7 @@ import javafx.scene.Node;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.modpack.ModAdviser;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackExportTask;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthModpackExportTask;
@@ -20,92 +21,76 @@ import org.jackhuang.hmcl.ui.wizard.WizardProvider;
 import org.jackhuang.hmcl.util.SettingsMap;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.JarUtils;
-import org.jackhuang.hmcl.util.io.Zipper;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
 import static org.jackhuang.hmcl.setting.SettingsManager.settings;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Collects export settings and creates a modpack, optionally bundled with the launcher.
+@NotNullByDefault
 public final class ExportWizardProvider implements WizardProvider {
+    /// The instance selected when the wizard opened.
     private final HMCLGameInstance gameInstance;
 
+    /// Creates an export wizard for the selected instance.
     public ExportWizardProvider(HMCLGameInstance gameInstance) {
         this.gameInstance = gameInstance;
     }
 
+    /// {@inheritDoc}
     @Override
     public void start(SettingsMap settings) {
     }
 
+    /// {@inheritDoc}
     @Override
     public Object finish(SettingsMap settings) {
-        List<String> whitelist = settings.get(ModpackFileSelectionPage.MODPACK_FILE_SELECTION);
-        Path modpackFile = settings.get(ModpackFileSelectionPage.MODPACK_FILE);
+        List<String> whitelist = Objects.requireNonNull(settings.get(ModpackFileSelectionPage.MODPACK_FILE_SELECTION));
+        Path modpackFile = Objects.requireNonNull(settings.get(ModpackFileSelectionPage.MODPACK_FILE));
         ModpackExportInfo exportInfo = Objects.requireNonNull(settings.get(ModpackInfoPage.MODPACK_INFO));
         exportInfo.setWhitelist(whitelist);
-        String modpackType = settings.get(ModpackTypeSelectionPage.MODPACK_TYPE);
+        String modpackType = Objects.requireNonNull(settings.get(ModpackTypeSelectionPage.MODPACK_TYPE));
 
         settings.put("title", i18n("install.modpack.export", exportInfo.getName()));
         return exportWithLauncher(modpackType, exportInfo, modpackFile);
     }
 
+    /// Writes a standalone pack or wraps the completed pack in a launcher archive.
     private Task<?> exportWithLauncher(String modpackType, ModpackExportInfo exportInfo, Path modpackFile) {
         @Nullable Path launcherJar = JarUtils.thisJarPath();
-        boolean packWithLauncher = exportInfo.isPackWithLauncher() && launcherJar != null;
-        return new Task<>() {
-            @Nullable Path tempModpack;
-            @Nullable Task<?> exportTask;
+        if (!exportInfo.isPackWithLauncher() || launcherJar == null)
+            return Task.composeAsync(() -> createExportTask(resolveCurrentGameInstance(), modpackType, exportInfo, modpackFile));
 
+        Task<Path> tempModpack = Task.supplyAsync(() -> Files.createTempFile("hmcl", ".zip"));
+        Task<?> export = tempModpack.thenComposeAsync(path -> {
+            HMCLGameInstance instance = resolveCurrentGameInstance();
+            excludeBundle(instance.getRunDirectory(), modpackFile, exportInfo.getWhitelist());
+            return createExportTask(instance, modpackType, exportInfo, path);
+        });
+        return new Task<@Nullable Void>() {
             {
                 setSignificance(Task.Significance.MODERATE);
             }
 
+            /// Exports the inner pack before opening the launcher archive.
             @Override
-            public boolean doPreExecute() {
-                return true;
+            public @Unmodifiable List<Task<?>> getDependents() {
+                return List.of(export);
             }
 
-            @Override
-            public void preExecute() throws Exception {
-                Path dest;
-                if (packWithLauncher) {
-                    dest = tempModpack = Files.createTempFile("hmcl", ".zip");
-                } else {
-                    dest = modpackFile;
-                }
-
-                switch (modpackType) {
-                    case ModpackTypeSelectionPage.MODPACK_TYPE_MCBBS:
-                        exportTask = exportAsMcbbs(exportInfo, dest);
-                        break;
-                    case ModpackTypeSelectionPage.MODPACK_TYPE_SERVER:
-                        exportTask = exportAsServer(exportInfo, dest);
-                        break;
-                    case ModpackTypeSelectionPage.MODPACK_TYPE_MODRINTH:
-                        exportTask = exportAsModrinth(exportInfo, dest);
-                        break;
-                    default:
-                        throw new IllegalStateException("Unrecognized modpack type " + modpackType);
-                }
-
-            }
-
-            @Override
-            public Collection<Task<?>> getDependents() {
-                return Collections.singleton(exportTask);
-            }
-
+            /// Bundles the exported pack with the launcher, selected settings, and fonts.
             @Override
             public void execute() throws Exception {
-                if (!packWithLauncher) return;
-                try (Zipper zip = new Zipper(modpackFile)) {
+                ModpackArchive.write(this::isCancelled, modpackFile, (zip, ignored) -> {
                     LauncherSettings exported = new LauncherSettings();
                     LauncherSettings current = settings();
 
@@ -124,7 +109,7 @@ public final class ExportWizardProvider implements WizardProvider {
                     String packageName = ModpackTypeSelectionPage.MODPACK_TYPE_MODRINTH.equals(modpackType)
                             ? "modpack.mrpack"
                             : "modpack.zip";
-                    zip.putFile(tempModpack, ".hmcl/" + Metadata.BUNDLED_MODPACK_DIRECTORY_NAME + "/" + packageName);
+                    zip.putFile(tempModpack.getResult(), ".hmcl/" + Metadata.BUNDLED_MODPACK_DIRECTORY_NAME + "/" + packageName);
 
                     for (String extension : FontManager.FONT_EXTENSIONS) {
                         String fileName = "font." + extension;
@@ -136,79 +121,40 @@ public final class ExportWizardProvider implements WizardProvider {
                     }
 
                     zip.putFile(launcherJar, launcherJar.getFileName().toString());
-                } finally {
-                    if (tempModpack != null) {
-                        try {
-                            Files.deleteIfExists(tempModpack);
-                        } catch (Exception ignored) {
-                        }
-                    }
+                });
+            }
+        }.whenComplete((ignored, failure) -> {
+            @Nullable Path path = tempModpack.getResult();
+            if (path != null) {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException e) {
+                    LOG.warning("Failed to delete temporary modpack " + path, e);
                 }
             }
-        };
+        });
     }
 
-    private Task<?> exportAsMcbbs(ModpackExportInfo exportInfo, Path modpackFile) {
-        return new Task<Void>() {
-            @Nullable Task<?> dependency;
-
-            {
-                setSignificance(Task.Significance.MODERATE);
-            }
-
-            @Override
-            public void execute() {
-                dependency = new McbbsModpackExportTask(resolveCurrentGameInstance(), exportInfo, modpackFile);
-            }
-
-            @Override
-            public Collection<Task<?>> getDependencies() {
-                return Collections.singleton(dependency);
-            }
-        };
+    /// Removes the outer archive from the inner pack's selection if it lies in the input tree.
+    private static void excludeBundle(Path runDirectory, Path bundle, List<String> selection) {
+        Path root = runDirectory.toAbsolutePath().normalize();
+        Path output = bundle.toAbsolutePath().normalize();
+        if (output.startsWith(root)) {
+            selection.removeIf(name -> root.resolve(name).equals(output));
+            // An empty whitelist accepts all files. Keep only the root if no entries remain.
+            if (selection.isEmpty())
+                selection.add("");
+        }
     }
 
-    private Task<?> exportAsServer(ModpackExportInfo exportInfo, Path modpackFile) {
-        return new Task<Void>() {
-            @Nullable Task<?> dependency;
-
-            {
-                setSignificance(Task.Significance.MODERATE);
-            }
-
-            @Override
-            public void execute() {
-                dependency = new ServerModpackExportTask(resolveCurrentGameInstance(), exportInfo, modpackFile);
-            }
-
-            @Override
-            public Collection<Task<?>> getDependencies() {
-                return Collections.singleton(dependency);
-            }
-        };
-    }
-
-    private Task<?> exportAsModrinth(ModpackExportInfo exportInfo, Path modpackFile) {
-        return new Task<Void>() {
-            @Nullable Task<?> dependency;
-
-            {
-                setSignificance(Task.Significance.MODERATE);
-            }
-
-            @Override
-            public void execute() {
-                dependency = new ModrinthModpackExportTask(
-                        resolveCurrentGameInstance(),
-                        exportInfo,
-                        modpackFile
-                );
-            }
-
-            @Override
-            public Collection<Task<?>> getDependencies() {
-                return Collections.singleton(dependency);
-            }
+    /// Selects the exporter for the instance snapshot resolved at execution time.
+    private static Task<@Nullable Void> createExportTask(HMCLGameInstance instance, String modpackType,
+                                                        ModpackExportInfo exportInfo, Path destination) {
+        return switch (modpackType) {
+            case ModpackTypeSelectionPage.MODPACK_TYPE_MCBBS -> new McbbsModpackExportTask(instance, exportInfo, destination);
+            case ModpackTypeSelectionPage.MODPACK_TYPE_SERVER -> new ServerModpackExportTask(instance, exportInfo, destination);
+            case ModpackTypeSelectionPage.MODPACK_TYPE_MODRINTH -> new ModrinthModpackExportTask(instance, exportInfo, destination);
+            default -> throw new IllegalStateException("Unrecognized modpack type " + modpackType);
         };
     }
 
@@ -219,6 +165,7 @@ public final class ExportWizardProvider implements WizardProvider {
         return gameInstance.getRepository().getInstance(gameInstance.getId());
     }
 
+    /// {@inheritDoc}
     @Override
     public Node createPage(WizardController controller, int step, SettingsMap settings) {
         return switch (step) {
@@ -229,6 +176,7 @@ public final class ExportWizardProvider implements WizardProvider {
         };
     }
 
+    /// {@inheritDoc}
     @Override
     public boolean cancel() {
         return true;
