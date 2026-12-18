@@ -903,7 +903,7 @@ public class DefaultLauncher extends Launcher {
                 throw new CommandTooLongException();
             }
 
-            if (SystemInfo.NATIVE_CHARSET != StandardCharsets.UTF_8 && SystemInfo.NATIVE_CHARSET.newEncoder().canEncode(command)) {
+            if (SystemInfo.NATIVE_CHARSET != StandardCharsets.UTF_8 && !SystemInfo.NATIVE_CHARSET.newEncoder().canEncode(command)) {
                 throw new CharacterCodingException();
             }
         }
