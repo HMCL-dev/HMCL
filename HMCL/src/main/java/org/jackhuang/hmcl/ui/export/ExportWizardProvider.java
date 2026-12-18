@@ -6,6 +6,7 @@ import javafx.scene.Node;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.modpack.ModAdviser;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackExportTask;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthModpackExportTask;
@@ -21,7 +22,6 @@ import org.jackhuang.hmcl.ui.wizard.WizardProvider;
 import org.jackhuang.hmcl.util.SettingsMap;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.JarUtils;
-import org.jackhuang.hmcl.util.io.Zipper;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
@@ -85,7 +85,7 @@ public final class ExportWizardProvider implements WizardProvider {
                     if (!packWithLauncher)
                         return null;
 
-                    try (Zipper zip = new Zipper(modpackFile)) {
+                    ModpackArchive.write(context, modpackFile, (zip, ignored) -> {
                         LauncherSettings exported = new LauncherSettings();
                         LauncherSettings current = settings();
 
@@ -104,7 +104,7 @@ public final class ExportWizardProvider implements WizardProvider {
                         String packageName = ModpackTypeSelectionPage.MODPACK_TYPE_MODRINTH.equals(modpackType)
                                 ? "modpack.mrpack"
                                 : "modpack.zip";
-                        zip.putFile(tempModpack, ".hmcl/" + Metadata.BUNDLED_MODPACK_DIRECTORY_NAME + "/" + packageName);
+                        zip.putFile(dest, ".hmcl/" + Metadata.BUNDLED_MODPACK_DIRECTORY_NAME + "/" + packageName);
 
                         for (String extension : FontManager.FONT_EXTENSIONS) {
                             String fileName = "font." + extension;
@@ -116,7 +116,7 @@ public final class ExportWizardProvider implements WizardProvider {
                         }
 
                         zip.putFile(launcherJar, launcherJar.getFileName().toString());
-                    }
+                    });
                     return null;
                 } finally {
                     if (tempModpack != null) {

@@ -57,30 +57,19 @@ public interface DependencyManager {
 
     /// Creates a builder for installing a new game instance and optional components.
     ///
-    /// This operation opens an exclusive repository draft and reserves the target id immediately.
-    /// The returned builder must be closed if it is abandoned before [GameBuilder#buildAsync()]. A
-    /// synchronous failure from that method aborts the draft itself.
+    /// The build task reserves the id when it runs. It fails if the id is already registered,
+    /// the target directory exists, or another draft is open.
     ///
     /// @param instanceId the id of the new instance
-    /// @return a new game builder
-    /// @throws IllegalStateException if the id is already registered, its root cannot be reserved,
-    ///                               or another repository draft is open
     GameBuilder newGameBuilder(GameInstanceID instanceId);
 
     /// Creates a builder for replacing the components of an existing game instance.
     ///
-    /// This operation opens an exclusive repository draft immediately. `instance` must be the exact
-    /// object in the current published snapshot; an instance invalidated by any intervening
-    /// repository publication is rejected. The returned builder must be closed if it is abandoned
-    /// before [GameBuilder#buildAsync()]; a synchronous failure from that method aborts the draft
-    /// itself. The resulting manifest is rebuilt from the configured components; components that
-    /// are not configured are not retained.
+    /// The build task requires the exact supplied instance to remain published when it opens
+    /// its exclusive draft. It rebuilds the manifest using only the configured components.
     ///
     /// @param instance the existing game instance to update
-    /// @return a game builder targeting the existing instance
-    /// @throws IllegalArgumentException if `instance` belongs to another repository
-    /// @throws IllegalStateException    if `instance` is no longer the exact published instance or
-    ///                                  another repository draft is open
+    /// @throws IllegalArgumentException if the instance belongs to another repository
     GameBuilder newGameBuilder(GameInstance instance);
 
 }

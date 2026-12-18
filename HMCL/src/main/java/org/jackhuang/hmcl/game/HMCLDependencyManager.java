@@ -31,20 +31,13 @@ public class HMCLDependencyManager extends DefaultDependencyManager {
     /// {@inheritDoc}
     @Override
     public HMCLGameBuilder newGameBuilder(GameInstanceID instanceId) {
-        GameInstanceManifest initialManifest = new GameInstanceManifest(instanceId);
-        DefaultGameRepositoryDraft draft = openGameBuilderDraft(initialManifest, null);
-        return new HMCLGameBuilder(this, instanceId, null, draft, initialManifest);
+        return new HMCLGameBuilder(this, instanceId, null);
     }
 
     /// {@inheritDoc}
     @Override
     public HMCLGameBuilder newGameBuilder(GameInstance instance) {
         validateGameInstance(instance);
-        HMCLGameInstance updateTarget = (HMCLGameInstance) instance;
-
-        GameInstanceManifest initialManifest = new GameInstanceManifest(updateTarget.getId());
-        DefaultGameRepositoryDraft draft = openGameBuilderDraft(initialManifest, updateTarget);
-        return new HMCLGameBuilder(
-                this, updateTarget.getId(), updateTarget, draft, initialManifest);
+        return new HMCLGameBuilder(this, instance.getId(), (HMCLGameInstance) instance);
     }
 }

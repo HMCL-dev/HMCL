@@ -5,7 +5,7 @@ package org.jackhuang.hmcl.modpack.server;
 import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.GameBuilder;
+import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
@@ -90,6 +90,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         return InstallStage.MODPACK_DOWNLOAD;
     }
 
+    /// Indexes component versions by their patch ids for comparison.
     private Map<String, String> toMap(Collection<ServerModpackManifest.Addon> addons) {
         return addons.stream().collect(Collectors.toMap(ServerModpackManifest.Addon::getId, ServerModpackManifest.Addon::getVersion));
     }
@@ -110,18 +111,6 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
         List<Task<?>> dependencies = new ArrayList<>();
         Map<String, String> oldAddons = toMap(manifest.getManifest().getAddons());
         Map<String, String> newAddons = toMap(remoteManifest.getAddons());
-        if (!Objects.equals(oldAddons, newAddons)) {
-            try (GameBuilder builder = dependencyManager.newGameBuilder(instance)) {
-                for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
-                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                    if (componentType != null)
-                        builder.component(componentType, addon.getVersion());
-                }
-
-                dependencies.add(builder.buildAsync());
-            }
-        }
-
         Path rootPath = instance.getInstanceRoot().toAbsolutePath().normalize();
         Map<String, ModpackConfiguration.FileInformation> files = manifest.getManifest().getFiles().stream()
                 .collect(Collectors.toMap(ModpackConfiguration.FileInformation::getPath,
@@ -173,15 +162,25 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             }
         }
 
-        // If old modpack have this entry, and new modpack deleted it. Delete this file.
+        context.addStageItems(dependencies.size());
+        if (!Objects.equals(oldAddons, newAddons)) {
+            DefaultGameBuilder builder = dependencyManager.newGameBuilder(instance);
+            for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
+                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                if (componentType != null)
+                    builder.component(componentType, addon.getVersion());
+            }
+            context.run(builder.buildAsync(dependencies));
+        } else {
+            context.runAll(dependencies);
+        }
+
+        // Remove obsolete files only after any component update has validated its target.
         for (ModpackConfiguration.FileInformation file : manifest.getManifest().getFiles()) {
             Path actualPath = rootPath.resolve(file.getPath());
             if (Files.exists(actualPath) && !remoteFiles.contains(file.getPath()))
                 Files.deleteIfExists(actualPath);
         }
-
-        context.addStageItems(dependencies.size());
-        context.runAll(dependencies);
 
         Files.createDirectories(configurationFile.getParent());
         JsonUtils.writeToJsonFile(configurationFile, new ModpackConfiguration<>(remoteManifest, this.manifest.getType(), this.manifest.getName(), this.manifest.getVersion(), remoteManifest.getFiles()));

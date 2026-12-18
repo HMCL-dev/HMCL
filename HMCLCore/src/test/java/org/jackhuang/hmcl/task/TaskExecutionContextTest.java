@@ -378,10 +378,16 @@ final class TaskExecutionContextTest {
     @Test
     void interruptedTaskPreservesCause() {
         InterruptedException interrupted = new InterruptedException();
-        Task<?> task = Task.runAsync(() -> { throw interrupted; });
+        IOException cleanupFailure = new IOException("Cleanup failed");
+        Task<?> task = Task.runAsync(() -> {
+            try (AutoCloseable resource = () -> { throw cleanupFailure; }) {
+                throw interrupted;
+            }
+        });
 
         CancellationException cancellation = assertThrows(CancellationException.class, task::run);
         assertSame(interrupted, cancellation.getCause());
+        assertArrayEquals(new Throwable[]{cleanupFailure}, interrupted.getSuppressed());
     }
 
     /// A cancelled task must not leave its worker interrupted for the next local submission.
@@ -1784,94 +1790,6 @@ final class TaskExecutionContextTest {
                 () -> Task.completed(0).withFakeProgress(new TaskName.Simple("fake"), () -> true, scale));
     }
 
-    /// A non-cancellation cleanup failure from onFinished takes precedence over cancellation.
-    @Test
-    void cleanupFailureOverridesCancellation() {
-        IOException cleanupFailure = new IOException("Restore failed");
-        Task<@Nullable Void> task = new Task<>() {
-            /// Cancels the root right before returning so cancellation triggers post-body cleanup.
-            @Override
-            public @Nullable Void execute(TaskExecutionContext context) {
-                cancel();
-                return null;
-            }
-
-            /// Reports a cleanup failure after cancellation.
-            @Override
-            protected void onFinished(@Nullable Throwable failure) throws IOException {
-                assertInstanceOf(CancellationException.class, failure);
-                throw cleanupFailure;
-            }
-        };
-
-        assertFalse(task.test());
-        assertEquals(Task.State.FAILED, task.getState());
-        assertSame(cleanupFailure, task.exceptionNow());
-        assertEquals(1, cleanupFailure.getSuppressed().length);
-        assertInstanceOf(CancellationException.class, cleanupFailure.getSuppressed()[0]);
-    }
-
-    /// Pre-execution cancellation propagates an onFinished cleanup failure on the first run(), including through decorators.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void preExecutionCancellationPropagatesCleanupFailureOnFirstRun(boolean decorated) {
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        try {
-            TaskStage sourceStage = new TaskStage.Simple("pre.cancel.source");
-            IOException cleanupFailure = new IOException("cleanup failed");
-            Task<@Nullable Void> base = new Task<>() {
-                /// Targets a distinct executor so submission reaches Context.submit().
-                @Override
-                protected Executor getExecutor() {
-                    return worker;
-                }
-
-                /// Declares a stage so the decorated variant can cancel after preparation but before submit.
-                @Override
-                public @Nullable TaskStage getStage() {
-                    return decorated ? sourceStage : null;
-                }
-
-                /// {@inheritDoc}
-                @Override
-                public @Nullable Void execute(TaskExecutionContext context) {
-                    throw new AssertionError("Cancelled task body should not run");
-                }
-
-                /// Fails cleanup when cancelled before body execution.
-                @Override
-                protected void onFinished(@Nullable Throwable failure) throws IOException {
-                    assertInstanceOf(CancellationException.class, failure);
-                    throw cleanupFailure;
-                }
-            };
-            Task<@Nullable Void> root = decorated ? base.withStage(new TaskStage.Simple("pre.cancel.outer")) : base;
-            if (decorated) {
-                root.addTaskListener(new TaskListener() {
-                    /// Cancels once the inner source has been prepared so Context.submit() rejects the prepared decorator.
-                    @Override
-                    public void onStageStarted(TaskStage.Scope scope) {
-                        if (scope.stage().equals(sourceStage)) {
-                            root.cancel();
-                        }
-                    }
-                });
-            } else {
-                root.cancel();
-            }
-
-            IOException first = assertThrows(IOException.class, root::run);
-            assertSame(cleanupFailure, first);
-            assertEquals(Task.State.FAILED, root.getState());
-            assertSame(cleanupFailure, root.exceptionNow());
-            assertSame(cleanupFailure, assertThrows(IOException.class, root::run));
-            assertEquals(1, cleanupFailure.getSuppressed().length);
-            assertInstanceOf(CancellationException.class, cleanupFailure.getSuppressed()[0]);
-        } finally {
-            worker.shutdownNow();
-        }
-    }
-
     /// VirtualMachineError propagates out of tryRun and tryRunAll instead of being swallowed.
     @Test
     void tryRunPropagatesVirtualMachineError() {
@@ -1900,19 +1818,7 @@ final class TaskExecutionContextTest {
     void isolatesChildInterruptStatusFromCompletionCallbacks() throws Exception {
         ExecutorService worker = Executors.newSingleThreadExecutor();
         try {
-            Task<@Nullable Void> child = new Task<>() {
-                /// {@inheritDoc}
-                @Override
-                public @Nullable Void execute(TaskExecutionContext context) {
-                    return null;
-                }
-
-                /// Sets the thread interrupt flag during cleanup.
-                @Override
-                protected void onFinished(@Nullable Throwable failure) {
-                    Thread.currentThread().interrupt();
-                }
-            };
+            Task<@Nullable Void> child = Task.completed(null);
             Task<Integer> sibling = Task.completed(42);
             Task<Integer> root = task(worker, context -> {
                 context.run(child);
@@ -1920,7 +1826,7 @@ final class TaskExecutionContextTest {
                 return context.run(sibling);
             });
             root.addTaskListener(new TaskListener() {
-                /// Also sets interrupt during task completion notification.
+                /// Sets interrupt during task completion notification.
                 @Override
                 public void onTaskFinished(Task<?> finishedTask, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
                     if (finishedTask == child)
@@ -1951,7 +1857,7 @@ final class TaskExecutionContextTest {
         assertEquals(Task.State.CANCELLED, cancelled.getState());
     }
 
-    /// Interrupts set by non-root cleanup or listeners on prepare failure, rejection, or decorators do not leak.
+    /// Interrupts set by non-root listeners on prepare failure, rejection, or decorators do not leak.
     @Test
     void isolatesInterruptsFromPrepareFailureRejectionAndDecorators() throws Exception {
         ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -1959,7 +1865,6 @@ final class TaskExecutionContextTest {
             throw new RejectedExecutionException("rejected");
         };
         try {
-            // 1. Prepare failure with interrupt in onFinished.
             Task<@Nullable Void> failingPrepare = new Task<>() {
                 /// Fails during preparation.
                 @Override
@@ -1972,47 +1877,9 @@ final class TaskExecutionContextTest {
                 public @Nullable Void execute(TaskExecutionContext context) {
                     return null;
                 }
-
-                /// Sets interrupt during failure cleanup.
-                @Override
-                protected void onFinished(@Nullable Throwable failure) {
-                    Thread.currentThread().interrupt();
-                }
             };
-            // 2. Rejected submission with interrupt in onFinished.
-            Task<@Nullable Void> rejectedChild = new Task<>() {
-                /// Targets a rejecting executor.
-                @Override
-                protected Executor getExecutor() {
-                    return rejecting;
-                }
-
-                /// {@inheritDoc}
-                @Override
-                public @Nullable Void execute(TaskExecutionContext context) {
-                    return null;
-                }
-
-                /// Sets interrupt during rejection cleanup.
-                @Override
-                protected void onFinished(@Nullable Throwable failure) {
-                    Thread.currentThread().interrupt();
-                }
-            };
-            // 3. Decorated child whose source sets interrupt in onFinished.
-            Task<Integer> interruptingSource = new Task<>() {
-                /// {@inheritDoc}
-                @Override
-                public Integer execute(TaskExecutionContext context) {
-                    return 40;
-                }
-
-                /// Sets interrupt after succeeding.
-                @Override
-                protected void onFinished(@Nullable Throwable failure) {
-                    Thread.currentThread().interrupt();
-                }
-            };
+            Task<Integer> rejectedChild = Task.supplyAsync(rejecting, () -> 0);
+            Task<Integer> interruptingSource = Task.completed(40);
             Task<Integer> root = task(worker, context -> {
                 assertThrows(IllegalStateException.class, () -> context.run(failingPrepare));
                 assertFalse(Thread.currentThread().isInterrupted());
@@ -2021,6 +1888,14 @@ final class TaskExecutionContextTest {
                 int decorated = context.run(interruptingSource.withCounter());
                 assertFalse(Thread.currentThread().isInterrupted());
                 return decorated + context.run(Task.completed(2));
+            });
+            root.addTaskListener(new TaskListener() {
+                /// Interrupts the worker after each tested child finishes.
+                @Override
+                public void onTaskFinished(Task<?> child, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                    if (child == failingPrepare || child == rejectedChild || child == interruptingSource)
+                        Thread.currentThread().interrupt();
+                }
             });
             assertEquals(42, root.run());
         } finally {

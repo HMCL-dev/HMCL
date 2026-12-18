@@ -5,8 +5,8 @@ package org.jackhuang.hmcl.modpack.modrinth;
 import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
+import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.*;
@@ -18,6 +18,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -26,34 +27,31 @@ import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Installs or updates a Modrinth modpack from an archive.
 public class ModrinthInstallTask extends Task<@Nullable Void> {
 
+    /// Supplies component and mod downloads.
     private final DefaultDependencyManager dependencyManager;
-    private final DefaultGameRepository repository;
-    private final Path zipFile;
-    private final Modpack modpack;
+    /// Modpack manifest used for completion.
     private final ModrinthManifest manifest;
-    private final GameInstanceID instanceId;
 
     /// Existing instance selecting update mode, or `null` for a new installation.
     private final @Nullable DefaultGameInstance updateTarget;
-
-    /// Optional remote icon URL supplied by the install source.
-    private final @Nullable String iconUrl;
-    private final Path run;
 
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<ModrinthManifest> config;
 
     /// Keys of optional files the user chose not to install; `null` or empty means install all.
-    private final @Nullable Set<String> excludedFiles;
+    private final @Nullable @Unmodifiable Set<String> excludedFiles;
 
     /// Validated extension of the scheduled icon download, or `null` when no icon is scheduled.
     private @Nullable String iconExt;
 
     /// Scheduled icon download corresponding to [#iconExt], or `null` when absent.
     private @Nullable Task<@Nullable Path> downloadIconTask;
-    private final List<Task<?>> dependents = new ArrayList<>(4);
+
+    /// Reserves the instance and completes the initial installation before publication.
+    private final Task<DefaultGameInstance> buildTask;
 
     /// Creates a task that installs a new Modrinth modpack instance.
     ///
@@ -65,8 +63,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
     /// @param iconUrl           the optional icon URL, or `null`
     /// @param excludedFiles   keys of optional files the user chose not to install; `null` or empty means
     ///                          install all files. When non-null, must not contain `null` elements.
-    /// @throws IllegalStateException if the manifest declares an unsupported mod loader, the target
-    ///                               cannot be reserved, or another repository draft is open
+    /// @throws IllegalStateException if the manifest declares an unsupported mod loader
     public ModrinthInstallTask(
             DefaultDependencyManager dependencyManager,
             Path zipFile,
@@ -90,9 +87,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
     ///                          install all files. When non-null, must not contain `null` elements.
     /// @throws IllegalArgumentException if `instance` belongs to another repository, has no
     ///                                  modpack configuration, or records another provider type
-    /// @throws IllegalStateException    if the manifest declares an unsupported mod loader,
-    ///                                  `instance` is not the exact currently published object, or
-    ///                                  another repository draft is open
+    /// @throws IllegalStateException if the manifest declares an unsupported mod loader
     public ModrinthInstallTask(
             DefaultDependencyManager dependencyManager,
             Path zipFile,
@@ -116,9 +111,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
     /// @param excludedFiles   keys of optional files the user chose not to install; `null` or empty means
     ///                          install all files. When non-null, must not contain `null` elements.
     /// @throws IllegalArgumentException if an update target has no compatible configuration
-    /// @throws IllegalStateException    if the manifest declares an unsupported mod loader, the
-    ///                                  target cannot be reserved, an update target is not the exact
-    ///                                  published object, or another draft is open
+    /// @throws IllegalStateException if the manifest declares an unsupported mod loader
     private ModrinthInstallTask(
             DefaultDependencyManager dependencyManager,
             Path zipFile,
@@ -129,23 +122,19 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
             @Nullable String iconUrl,
             @Nullable Set<String> excludedFiles) {
         this.dependencyManager = dependencyManager;
-        this.zipFile = zipFile;
-        this.modpack = modpack;
         this.manifest = manifest;
-        this.instanceId = instanceId;
         this.updateTarget = updateTarget;
-        this.iconUrl = iconUrl;
         this.excludedFiles = excludedFiles == null ? null : Set.copyOf(excludedFiles);
-        this.repository = dependencyManager.getGameRepository();
-        this.run = repository.getLayout().getInstanceRoot(instanceId);
+        DefaultGameRepository repository = dependencyManager.getGameRepository();
+        Path run = repository.getLayout().getInstanceRoot(instanceId);
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
-        if (this.updateTarget != null && Files.notExists(json))
+        if (updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Modrinth modpack. Cannot update this instance.");
 
         @Nullable ModpackConfiguration<ModrinthManifest> config = null;
         try {
-            if (this.updateTarget != null && Files.exists(json)) {
+            if (updateTarget != null && Files.exists(json)) {
                 config = JsonUtils.fromJsonFile(json, ModpackConfiguration.typeOf(ModrinthManifest.class));
 
                 if (config == null || !ModrinthModpackProvider.INSTANCE.getName().equals(config.getType()))
@@ -156,8 +145,9 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
         this.config = config;
 
         List<String> subDirectories = Arrays.asList("/client-overrides", "/overrides");
-        dependents.add(new ModpackInstallTask<>(zipFile, run, subDirectories, any -> true, config).withStage(InstallStage.MODPACK));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.getName(), manifest.getVersionId(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage(InstallStage.MODPACK));
+        List<Task<?>> preparation = new ArrayList<>();
+        preparation.add(new ModpackInstallTask<>(zipFile, run, subDirectories, any -> true, config).withStage(InstallStage.MODPACK));
+        preparation.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.getName(), manifest.getVersionId(), json).withStage(InstallStage.MODPACK));
 
         @Nullable WebURL iconUri = NetworkUtils.toWebURLOrNull(iconUrl);
         if (iconUri != null) {
@@ -166,49 +156,64 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
                 iconExt = ext;
 
                 DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
-                dependents.add(downloadIconTask = new CacheFileTask(downloadProvider.getDownloadCandidates(iconUrl)));
+                preparation.add(downloadIconTask = new CacheFileTask(downloadProvider.getDownloadCandidates(iconUrl)));
             }
         }
 
-        try (GameBuilder builder = this.updateTarget == null
+        DefaultGameBuilder builder = updateTarget == null
                 ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(this.updateTarget)) {
-            builder.enableIsolation();
-            builder.component(GameComponentType.GAME, manifest.getGameVersion());
-            for (Map.Entry<String, String> modLoader : manifest.getDependencies().entrySet()) {
-                switch (modLoader.getKey()) {
-                    case "minecraft":
-                        break;
-                    case "forge":
-                        builder.component(GameComponentType.FORGE, modLoader.getValue());
-                        break;
-                    case "neoforge":
-                    // https://github.com/HMCL-dev/HMCL/pull/5170
-                    case "neo-forge":
-                        builder.component(GameComponentType.NEO_FORGE, modLoader.getValue());
-                        break;
-                    case "fabric-loader":
-                        builder.component(GameComponentType.FABRIC, modLoader.getValue());
-                        break;
-                    case "quilt-loader":
-                        builder.component(GameComponentType.QUILT, modLoader.getValue());
-                        break;
-                    default:
-                        throw new IllegalStateException("Unsupported mod loader " + modLoader.getKey());
-                }
+                : dependencyManager.newGameBuilder(updateTarget);
+        builder.enableIsolation();
+        builder.component(GameComponentType.GAME, manifest.getGameVersion());
+        for (Map.Entry<String, String> modLoader : manifest.getDependencies().entrySet()) {
+            switch (modLoader.getKey()) {
+                case "minecraft":
+                    break;
+                case "forge":
+                    builder.component(GameComponentType.FORGE, modLoader.getValue());
+                    break;
+                case "neoforge":
+                // https://github.com/HMCL-dev/HMCL/pull/5170
+                case "neo-forge":
+                    builder.component(GameComponentType.NEO_FORGE, modLoader.getValue());
+                    break;
+                case "fabric-loader":
+                    builder.component(GameComponentType.FABRIC, modLoader.getValue());
+                    break;
+                case "quilt-loader":
+                    builder.component(GameComponentType.QUILT, modLoader.getValue());
+                    break;
+                default:
+                    throw new IllegalStateException("Unsupported mod loader " + modLoader.getKey());
             }
-            dependents.add(0, builder.buildAsync());
+        }
+        buildTask = builder.buildAsync(preparation);
+    }
+
+    /// Completes the published instance, rolling back a failed new installation.
+    @Override
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        DefaultGameInstance installed = context.run(buildTask);
+        try {
+            complete(context, installed);
+            return null;
+        } catch (ModpackCompletionException recoverable) {
+            // Missing downloads can be retried on the next launch.
+            throw recoverable;
+        } catch (Throwable failure) {
+            if (updateTarget == null)
+                ModpackInstallTask.removeFailedInstallation(installed, failure);
+            throw failure;
         }
     }
 
-    @Override
-    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        context.runAll(dependents);
-
+    /// Updates the pack metadata and downloads missing files for the committed instance.
+    private void complete(TaskExecutionContext context, DefaultGameInstance installed) throws Exception {
+        Path root = installed.getInstanceRoot();
         if (config != null) {
             // For update, remove mods not listed in new manifest
             for (ModrinthManifest.File oldManifestFile : config.getManifest().getFiles()) {
-                Path oldFile = run.resolve(oldManifestFile.path());
+                Path oldFile = root.resolve(oldManifestFile.path());
                 if (!Files.exists(oldFile)) continue;
                 if (manifest.getFiles().stream().noneMatch(oldManifestFile::equals)) {
                     Files.deleteIfExists(oldFile);
@@ -216,7 +221,6 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
             }
         }
 
-        Path root = repository.getLayout().getInstanceRoot(instanceId);
         Files.createDirectories(root);
         JsonUtils.writeToJsonFile(root.resolve("modrinth.index.json"), manifest);
 
@@ -235,18 +239,6 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
             }
         }
 
-        // The game builder runs as a dependent and registers the instance before this phase.
-        context.run(new ModrinthCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
-        return null;
-    }
-
-    /// Removes the newly created instance directory if installation fails, preserving recoverable completion failures.
-    @Override
-    protected void onFinished(@Nullable Throwable failure) {
-        if (this.updateTarget == null && failure != null) {
-            if (!(failure instanceof ModpackCompletionException)) {
-                repository.removeInstanceFromDisk(instanceId);
-            }
-        }
+        context.run(new ModrinthCompletionTask(dependencyManager, installed, manifest, excludedFiles));
     }
 }

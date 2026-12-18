@@ -348,7 +348,7 @@ final class TaskExecution {
             work.submit();
         } catch (Throwable failure) {
             if (root.getState() == Task.State.READY) {
-                failure = Objects.requireNonNull(finishTask(root, null, null, failure));
+                finishTask(root, null, null, failure);
                 notifyExecutionFinished(root);
             }
             throw Task.rethrow(failure);
@@ -435,9 +435,10 @@ final class TaskExecution {
             return root.completedOutcome();
         } catch (Throwable failure) {
             if (root.getState() == Task.State.READY) {
-                failure = context != null
-                        ? context.fail(failure)
-                        : Objects.requireNonNull(finishTask(root, null, null, failure));
+                if (context != null)
+                    context.fail(failure);
+                else
+                    finishTask(root, null, null, failure);
             }
             throw Task.rethrow(failure);
         }
@@ -576,12 +577,11 @@ final class TaskExecution {
             }
             return Objects.requireNonNull(prepared);
         } catch (Throwable failure) {
-            Throwable effective = failure;
             for (int i = frames.size() - 1; i >= 0; i--) {
                 PreparedFrame<T> frame = frames.get(i);
-                effective = Objects.requireNonNull(finishTask(frame.task, frame.scope, null, effective));
+                finishTask(frame.task, frame.scope, null, failure);
             }
-            throw Task.rethrow(effective);
+            throw Task.rethrow(failure);
         } finally {
             for (int i = frames.size() - 1; i >= 0; i--) {
                 PreparedFrame<T> frame = frames.get(i);
@@ -614,7 +614,8 @@ final class TaskExecution {
             @Nullable Executor executor = task.getExecutor();
             return new Context<>(task, executor != null ? executor : inheritedExecutor, scope, null);
         } catch (Throwable failure) {
-            throw Task.rethrow(Objects.requireNonNull(finishTask(task, scope, null, failure)));
+            finishTask(task, scope, null, failure);
+            throw Task.rethrow(failure);
         } finally {
             binding.leave();
             if (anchor != null)
@@ -651,42 +652,23 @@ final class TaskExecution {
         return false;
     }
 
-    /// Releases task resources, publishes the outcome, notifies listeners, then closes the task's stage.
-    ///
-    /// @return the published terminal failure, or `null` on success
-    private <T extends @Nullable Object> @Nullable Throwable finishTask(Task<T> task, TaskStage.@Nullable Scope scope,
-                                                                        @Nullable T result, @Nullable Throwable failure) {
+    /// Publishes the outcome, notifies listeners, then closes the task's stage.
+    private <T extends @Nullable Object> void finishTask(Task<T> task, TaskStage.@Nullable Scope scope,
+                                                         @Nullable T result, @Nullable Throwable failure) {
         Binding binding = task.binding();
         @Nullable Work<?> previous = CURRENT_WORK.get();
         @Nullable Work<?> anchor = null;
         if (previous == null || previous.owner() != TaskExecution.this || binding.dispatch.work != previous) {
-            // Expose a helping anchor across cleanup and completion notifications outside an active work.
+            // Expose a helping anchor for completion notifications outside an active work.
             anchor = installAnchor(binding.dispatch, previous);
         }
         boolean isolateInterrupt = !binding.isRoot();
         boolean interruptedBefore = isolateInterrupt && Thread.interrupted();
         try {
-            try {
-                task.onFinished(failure);
-            } catch (Throwable cleanupFailure) {
-                if (failure == null) {
-                    failure = cleanupFailure;
-                    result = null;
-                } else if (failure instanceof CancellationException && !(cleanupFailure instanceof CancellationException)) {
-                    if (cleanupFailure != failure)
-                        cleanupFailure.addSuppressed(failure);
-                    failure = cleanupFailure;
-                    result = null;
-                } else if (cleanupFailure != failure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
-            @Nullable Throwable finalFailure = failure;
-            task.finish(result, finalFailure);
-            notifyListeners(listener -> listener.onTaskFinished(task, scope, finalFailure));
+            task.finish(result, failure);
+            notifyListeners(listener -> listener.onTaskFinished(task, scope, failure));
             if (scope != null && scope.task() == task)
-                notifyListeners(listener -> listener.onStageFinished(scope, finalFailure));
-            return finalFailure;
+                notifyListeners(listener -> listener.onStageFinished(scope, failure));
         } finally {
             if (isolateInterrupt) {
                 if (interruptedBefore)
@@ -804,7 +786,8 @@ final class TaskExecution {
                 work.submit();
             } catch (Throwable failure) {
                 if (task.getState() == Task.State.READY) {
-                    work.reject(fail(failure));
+                    fail(failure);
+                    work.reject(failure);
                 }
             } finally {
                 binding.leave();
@@ -850,7 +833,8 @@ final class TaskExecution {
                     try {
                         current.startBody();
                     } catch (Throwable failure) {
-                        chainFailure = current.fail(normalizeFailure(binding, failure));
+                        chainFailure = normalizeFailure(binding, failure);
+                        current.fail(chainFailure);
                         entered.pop();
                         binding.leave();
                         break;
@@ -865,11 +849,11 @@ final class TaskExecution {
                                 result = current.task.execute(current);
                             }
                             current.checkCancellation();
-                            chainFailure = finishTask(current.task, current.stageScope, result, null);
-                            if (chainFailure == null)
-                                current.logTaskFinished();
+                            finishTask(current.task, current.stageScope, result, null);
+                            current.logTaskFinished();
                         } catch (Throwable failure) {
-                            chainFailure = current.fail(normalizeFailure(binding, failure));
+                            chainFailure = normalizeFailure(binding, failure);
+                            current.fail(chainFailure);
                         } finally {
                             entered.pop();
                             binding.leave();
@@ -886,8 +870,7 @@ final class TaskExecution {
                         if (outer.preparedSource != null)
                             outer.resultExecutor = outer.preparedSource.resultExecutor;
                         if (chainFailure != null) {
-                            chainFailure = Objects.requireNonNull(
-                                    finishTask(outer.task, outer.stageScope, null, chainFailure));
+                            finishTask(outer.task, outer.stageScope, null, chainFailure);
                             continue;
                         }
                         Task.Decorator<R> decorator = (Task.Decorator<R>) outer.task;
@@ -895,12 +878,11 @@ final class TaskExecution {
                             R result = decorator.source.completedOutcome();
                             decorator.onSourceSuccess(outer);
                             outer.checkCancellation();
-                            chainFailure = finishTask(outer.task, outer.stageScope, result, null);
-                            if (chainFailure == null)
-                                outer.logTaskFinished();
+                            finishTask(outer.task, outer.stageScope, result, null);
+                            outer.logTaskFinished();
                         } catch (Throwable failure) {
-                            chainFailure = Objects.requireNonNull(
-                                    finishTask(outer.task, outer.stageScope, null, normalizeFailure(binding, failure)));
+                            chainFailure = normalizeFailure(binding, failure);
+                            finishTask(outer.task, outer.stageScope, null, chainFailure);
                         }
                     } finally {
                         binding.leave();
@@ -916,7 +898,7 @@ final class TaskExecution {
             }
         }
 
-        /// Normalizes a thrown failure, isolating child interruption before cleanup runs.
+        /// Normalizes a thrown failure, isolating child interruption before notifying listeners.
         private static Throwable normalizeFailure(Binding binding, Throwable failure) {
             Throwable cause = Lang.resolveException(failure);
             if (!binding.dispatch.isRoot())
@@ -968,7 +950,7 @@ final class TaskExecution {
         }
 
         /// Closes any prepared sources whose bodies were skipped before reporting this task's failure.
-        private Throwable fail(Throwable cause) {
+        private void fail(Throwable cause) {
             @Nullable ArrayDeque<Context<R>> readySources = null;
             for (@Nullable Context<R> source = preparedSource;
                  source != null && source.task.getState() == Task.State.READY;
@@ -977,14 +959,13 @@ final class TaskExecution {
                     readySources = new ArrayDeque<>();
                 readySources.push(source);
             }
-            Throwable effective = cause;
             if (readySources != null) {
                 while (!readySources.isEmpty()) {
                     Context<R> source = readySources.pop();
-                    effective = Objects.requireNonNull(finishTask(source.task, source.stageScope, null, effective));
+                    finishTask(source.task, source.stageScope, null, cause);
                 }
             }
-            return Objects.requireNonNull(finishTask(task, stageScope, null, effective));
+            finishTask(task, stageScope, null, cause);
         }
 
         /// {@inheritDoc}

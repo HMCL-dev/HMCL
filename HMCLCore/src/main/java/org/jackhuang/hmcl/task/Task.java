@@ -141,17 +141,10 @@ public abstract class Task<T extends @Nullable Object> {
     }
 
     /// Computes the result. Use [TaskExecutionContext#run(Task)] to run a child with its own lifecycle.
+    /// Acquire resources in the body and release them before returning or throwing. Cancellation
+    /// or dispatch failure may prevent the body from running. Cancellation may also be observed
+    /// after the body returns, so check it before committing irreversible changes.
     public abstract T execute(TaskExecutionContext context) throws Exception;
-
-    /// Releases task-owned resources before the terminal outcome is published, including when this
-    /// task is cancelled or rejected before [#execute(TaskExecutionContext)] starts.
-    /// A non-cancellation failure thrown here takes precedence over cancellation.
-    ///
-    /// @param failure the recorded failure or cancellation, or `null` on success
-    /// @throws Exception if cleanup fails
-    /// @implSpec The default implementation does nothing.
-    protected void onFinished(@Nullable Throwable failure) throws Exception {
-    }
 
     /// Starts this task if necessary and returns the shared result or rethrows its failure.
     /// If interrupted while waiting on another worker,

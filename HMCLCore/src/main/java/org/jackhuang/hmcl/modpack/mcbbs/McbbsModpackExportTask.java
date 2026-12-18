@@ -8,6 +8,7 @@ import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.game.Library;
 import org.jackhuang.hmcl.modpack.ModAdviser;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.modpack.curse.CurseManifest;
 import org.jackhuang.hmcl.modpack.curse.CurseManifestMinecraft;
@@ -18,7 +19,6 @@ import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.Zipper;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -70,11 +70,14 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try (var zip = new Zipper(modpackFile)) {
+        ModpackArchive.write(context, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
 
             List<Path> paths = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
+                context.checkCancellation();
+                if (isOutput.test(runDirectory.resolve(path)))
+                    return false;
                 if (Modpack.acceptFile(path, blackList, info.getWhitelist())) {
                     Path file = runDirectory.resolve(path);
                     if (Files.isRegularFile(file)) {
@@ -89,6 +92,7 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
             List<McbbsModpackManifest.File> files = new ArrayList<>();
             long current = 0;
             for (Path file : paths) {
+                context.checkCancellation();
                 String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
                 files.add(new McbbsModpackManifest.AddonFile(true, relativePath, DigestUtils.digestToString("SHA-1", file)));
                 taskProgress.update(0.5 + 0.5 * ++current / paths.size());
@@ -135,21 +139,9 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
             // OptiFine and LiteLoader are not supported by CurseForge modpack.
             CurseManifest curseManifest = new CurseManifest(CurseManifest.MINECRAFT_MODPACK, 1, info.getName(), info.getVersion(), info.getAuthor(), "overrides", new CurseManifestMinecraft(gameVersion, modLoaders), Collections.emptyList());
             zip.putTextFile(JsonUtils.GSON.toJson(curseManifest), "manifest.json");
-        }
+        });
         taskProgress.update(1);
         return null;
-    }
-
-    /// Removes the destination archive if export fails.
-    @Override
-    protected void onFinished(@Nullable Throwable failure) {
-        if (failure != null) {
-            try {
-                Files.deleteIfExists(modpackFile);
-            } catch (IOException e) {
-                LOG.warning("Failed to delete modpack file: " + modpackFile, e);
-            }
-        }
     }
 
     /// Export options supported by the MCBBS format.

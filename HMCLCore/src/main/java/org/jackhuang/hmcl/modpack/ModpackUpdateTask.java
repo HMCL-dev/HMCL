@@ -23,9 +23,6 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
     /// The task that applies the modpack update after the backup is created.
     private final Task<?> updateTask;
 
-    /// A randomly named backup directory that was unused when this task was created.
-    private final Path backupFolder;
-
     /// Creates an update task that backs up and restores a registered instance as one operation.
     ///
     /// @param instance   the registered instance to update
@@ -33,36 +30,49 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
     public ModpackUpdateTask(DefaultGameInstance instance, Task<?> updateTask) {
         this.instance = instance;
         this.updateTask = updateTask;
-
-        Path backup = instance.getLayout().getBaseDirectory().resolve("backup");
-        while (true) {
-            int num = (int) (Math.random() * 10000000);
-            Path candidate = backup.resolve(instance.getId() + "-" + num);
-            if (!Files.exists(candidate)) {
-                backupFolder = candidate;
-                break;
-            }
-        }
     }
 
     /// Copies the instance directory into the backup directory, runs the update task,
     /// and restores the backup if the update fails.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
+        checkTarget();
+        Path backup = Files.createDirectories(instance.getLayout().getBaseDirectory().resolve("backup"));
+        Path backupFolder = Files.createTempDirectory(backup, instance.getId() + "-");
+        try {
+            FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
+            context.checkCancellation();
+            checkTarget();
+        } catch (Throwable failure) {
+            try {
+                FileUtils.deleteDirectory(backupFolder);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+
         try {
             context.run(updateTask);
             // Keep backup game version for further repair.
             return null;
         } catch (Throwable failure) {
-            // Restore backup
-            if (!instance.getRepository().removeInstanceFromDisk(instance.getId())) {
-                throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
+            try {
+                if (!instance.getRepository().removeInstanceFromDisk(instance.getId()))
+                    throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
+                FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
+                instance.getRepository().refresh();
+            } catch (IOException | RuntimeException rollbackFailure) {
+                rollbackFailure.addSuppressed(failure);
+                throw rollbackFailure;
             }
-
-            FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
-            instance.getRepository().refresh();
             throw failure;
         }
+    }
+
+    /// Rejects an update queued for a removed or replaced instance before entering rollback scope.
+    private void checkTarget() {
+        if (instance.getRepository().getSnapshot().findInstance(instance.getId()) != instance)
+            throw new IllegalStateException("Game instance has changed: " + instance.getId());
     }
 }

@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.game.GameComponentAnalyzer;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.modpack.ModAdviser;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
@@ -15,7 +16,6 @@ import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.Zipper;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -60,11 +60,14 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try (Zipper zip = new Zipper(modpackFile)) {
+        ModpackArchive.write(context, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
             TaskProgress taskProgress = context.progress();
             List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
+                context.checkCancellation();
+                if (isOutput.test(runDirectory.resolve(path)))
+                    return false;
                 if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
                     Path file = runDirectory.resolve(path);
                     if (Files.isRegularFile(file)) {
@@ -94,20 +97,8 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
 
             ServerModpackManifest manifest = new ServerModpackManifest(exportInfo.getName(), exportInfo.getAuthor(), exportInfo.getVersion(), exportInfo.getDescription(), StringUtils.removeSuffix(exportInfo.getFileApi(), "/"), files, addons);
             zip.putTextFile(JsonUtils.GSON.toJson(manifest), "server-manifest.json");
-        }
+        });
         return null;
-    }
-
-    /// Removes the destination archive if export fails.
-    @Override
-    protected void onFinished(@Nullable Throwable failure) {
-        if (failure != null) {
-            try {
-                Files.deleteIfExists(modpackFile);
-            } catch (IOException e) {
-                LOG.warning("Failed to delete modpack file: " + modpackFile, e);
-            }
-        }
     }
 
     /// Export options supported by the server modpack format.
