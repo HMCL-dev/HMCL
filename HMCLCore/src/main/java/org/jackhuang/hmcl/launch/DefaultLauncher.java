@@ -24,6 +24,7 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.*;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -900,6 +901,10 @@ public class DefaultLauncher extends Launcher {
             // https://learn.microsoft.com/troubleshoot/windows-client/shell-experience/command-line-string-limitation
             if (command.length() > 32767) {
                 throw new CommandTooLongException();
+            }
+
+            if (SystemInfo.NATIVE_CHARSET != StandardCharsets.UTF_8 && !SystemInfo.NATIVE_CHARSET.newEncoder().canEncode(command)) {
+                throw new CharacterCodingException();
             }
         }
 

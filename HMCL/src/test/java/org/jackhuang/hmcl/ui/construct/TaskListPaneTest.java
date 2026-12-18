@@ -2,11 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.construct;
 
+import com.jfoenix.controls.JFXListView;
+import com.jfoenix.controls.JFXProgressBar;
 import javafx.application.Platform;
 import javafx.collections.ListChangeListener;
+import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.scene.effect.DropShadow;
+import javafx.scene.layout.Region;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Rectangle;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.Task;
@@ -19,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -31,6 +39,56 @@ import static org.junit.jupiter.api.Assertions.*;
 @NotNullByDefault
 @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
 final class TaskListPaneTest {
+    /// Reused progress bars paint a themed segment within the track without a clip.
+    @Test
+    void sizesFillAfterProgressAndLayoutChanges() throws Exception {
+        onFxThread(() -> {
+            JFXProgressBar progress = new JFXProgressBar(0.25);
+            progress.setStyle("-monet-primary: #234567; -monet-secondary-container: #ddd;");
+            Scene scene = new Scene(progress, 200, 4);
+            scene.getStylesheets().add(Objects.requireNonNull(
+                    TaskListPaneTest.class.getResource("/assets/css/root.css")).toExternalForm());
+            progress.applyCss();
+            progress.layout();
+            Region track = assertInstanceOf(Region.class, progress.lookup(".track"));
+            Rectangle fill = assertInstanceOf(Rectangle.class, progress.lookup(".bar"));
+            assertNull(fill.getClip());
+            assertEquals(Color.web("#234567"), fill.getFill());
+            assertEquals(50, fill.getWidth());
+            assertEquals(track.getHeight(), fill.getHeight());
+            progress.setProgress(0);
+            assertEquals(0, fill.getWidth());
+            progress.setProgress(-1);
+            progress.setProgress(1);
+            assertEquals(0, fill.getTranslateX());
+            assertEquals(track.getWidth(), fill.getWidth());
+            progress.resize(2, 4);
+            progress.layout();
+            progress.setProgress(0.01);
+            assertEquals(2, fill.getWidth());
+            return true;
+        });
+    }
+
+    /// A flat task list does not render its cells through a transparent shadow.
+    @Test
+    void clearsVirtualFlowEffectAtZeroDepth() throws Exception {
+        onFxThread(() -> {
+            TaskListPane pane = new TaskListPane();
+            new Scene(pane, 500, 200);
+            pane.applyCss();
+            JFXListView<?> list = (JFXListView<?>) pane.getChildren().get(0);
+            @Nullable Node flow = list.lookup(".virtual-flow");
+            assertNotNull(flow);
+            assertNull(flow.getEffect());
+            list.setDepth(2);
+            assertInstanceOf(DropShadow.class, flow.getEffect());
+            list.setDepth(0);
+            assertNull(flow.getEffect());
+            return true;
+        });
+    }
+
     /// Grouped downloads and independently constructed component stages reuse their declared rows.
     @Test
     void groupsDownloadsAndMatchesComponentHints() throws Exception {

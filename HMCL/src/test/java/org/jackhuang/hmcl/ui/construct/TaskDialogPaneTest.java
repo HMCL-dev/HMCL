@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.construct;
 
+import com.jfoenix.controls.JFXDialog;
 import com.jfoenix.controls.JFXSpinner;
 import javafx.application.Platform;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.ButtonBase;
 import javafx.scene.control.Label;
+import javafx.scene.effect.DropShadow;
+import javafx.scene.effect.Shadow;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.shape.SVGPath;
 import org.jackhuang.hmcl.setting.LauncherSettings;
@@ -73,6 +77,50 @@ final class TaskDialogPaneTest {
         Field field = SettingsManager.class.getDeclaredField("launcherSettings");
         field.setAccessible(true);
         field.set(null, previousSettings);
+    }
+
+    /// Only the background casts a cached task shadow, even after another dialog covers it.
+    @Test
+    void isolatesTaskShadowAcrossStackChanges() throws Exception {
+        onFxThread(() -> {
+            StackPane root = new StackPane();
+            new Scene(root, 800, 500);
+            JFXDialogPane stack = new JFXDialogPane();
+            JFXDialog dialog = new JFXDialog(root, stack, JFXDialog.DialogTransition.NONE, false);
+            TaskDialogPane task = new TaskDialogPane(null);
+            task.setStyle("-fx-background-color: white; -fx-background-radius: 4;");
+            stack.push(task);
+            dialog.show();
+            root.applyCss();
+            root.layout();
+
+            assertNull(stack.getParent().getEffect());
+            assertNull(stack.getEffect());
+            Region shadow = assertInstanceOf(Region.class, stack.getChildren().get(0));
+            assertInstanceOf(Shadow.class, shadow.getEffect());
+            assertTrue(shadow.isCache());
+            assertFalse(shadow.isManaged());
+            assertTrue(shadow.isMouseTransparent());
+            assertNotNull(task.getBackground());
+            assertSame(task.getBackground(), shadow.getBackground());
+            assertEquals(task.getLayoutBounds(), shadow.getLayoutBounds());
+            assertEquals(task.getLayoutX(), shadow.getLayoutX());
+            assertEquals(task.getLayoutY(), shadow.getLayoutY());
+
+            StackPane other = new StackPane();
+            stack.push(other);
+            assertInstanceOf(DropShadow.class, stack.getEffect());
+            assertFalse(shadow.backgroundProperty().isBound());
+            assertNull(shadow.getParent());
+            stack.pop(other);
+            assertNull(stack.getEffect());
+            assertSame(task, stack.peek().orElseThrow());
+            assertInstanceOf(Shadow.class, stack.getChildren().get(0).getEffect());
+            stack.pop(task);
+            assertTrue(stack.getChildren().isEmpty());
+            dialog.close();
+            return true;
+        });
     }
 
     /// Verifies dialog reuse and the task button's idle, running, and pending presentations.
