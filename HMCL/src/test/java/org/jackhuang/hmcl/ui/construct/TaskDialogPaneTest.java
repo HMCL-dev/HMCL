@@ -604,15 +604,15 @@ final class TaskDialogPaneTest {
         try {
             previous.startAndAwait();
             onFxThread(() -> {
-                // Finish previous while occupying the FX thread so its queued completion runs after setExecutor(replacement.executor).
+                // Register the replacement synchronously before the queued stop callback can run.
                 previous.finish(true);
+                pane.setExecutor(replacement.executor, false);
+                replacement.startExecution();
+                assertTrue(TaskManager.getInstance().getTasks().contains(pane));
                 pane.setExecutor(replacement.executor, false);
                 return true;
             });
-            replacement.startAndAwait();
             onFxThread(() -> {
-                pane.setExecutor(replacement.executor, false);
-                assertTrue(TaskManager.getInstance().getTasks().contains(pane));
                 assertEquals(1, TaskManager.getInstance().getTasks().stream().filter(it -> it == pane).count());
                 pane.setExecutor(null);
                 assertFalse(TaskManager.getInstance().getTasks().contains(pane));
@@ -657,7 +657,7 @@ final class TaskDialogPaneTest {
 
         /// The execution shared by the dialog and the test's lifecycle controls.
         private final TaskExecutor executor = executor();
-        /// The number of times the task body has started.
+        /// The number of start notifications delivered by the executor.
         private final AtomicInteger starts = new AtomicInteger();
         /// Signaled once the task body has entered after start listeners ran.
         private final CountDownLatch entered = new CountDownLatch(1);
@@ -671,7 +671,6 @@ final class TaskDialogPaneTest {
         /// Waits for release even if interrupted, restoring the interrupt status before exiting.
         @Override
         public void execute() throws Exception {
-            starts.incrementAndGet();
             entered.countDown();
             boolean interrupted = false;
             try {
@@ -695,9 +694,15 @@ final class TaskDialogPaneTest {
                 throw new IOException("Expected failure");
         }
 
-        /// Starts execution and waits until start notifications have been queued.
-        private void startAndAwait() throws Exception {
+        /// Starts the attached executor after installing the test listener last.
+        private void startExecution() {
             executor.addTaskListener(new TaskListener() {
+                /// Counts starts synchronously, even if the worker has not yet entered the task body.
+                @Override
+                public void onStart() {
+                    starts.incrementAndGet();
+                }
+
                 /// Signals after previously registered completion listeners have queued their FX callbacks.
                 @Override
                 public void onStop(boolean success, TaskExecutor completed) {
@@ -705,6 +710,11 @@ final class TaskDialogPaneTest {
                 }
             });
             executor.start();
+        }
+
+        /// Starts execution and waits for the task body to enter.
+        private void startAndAwait() throws Exception {
+            startExecution();
             assertTrue(entered.await(10, TimeUnit.SECONDS));
         }
 
