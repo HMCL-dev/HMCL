@@ -73,7 +73,6 @@ jobs:
 
           # GitHub Release Note
           cat GH_RELEASE_NOTE >> RELEASE_NOTE
-          echo "" >> RELEASE_NOTE
           echo "**[Changelog](https://docs.hmcl.net/changelog/${{ matrix.channel }}.html#HMCL-$HMCL_VERSION)** (Chinese)" >> RELEASE_NOTE
           echo "" >> RELEASE_NOTE
           echo "| File | SHA-256 Checksum |"  >> RELEASE_NOTE
