@@ -453,11 +453,8 @@ public class DownloadPage extends Control implements DecoratorPage {
 
             {
                 HBox descPane = new HBox(8);
-                if (subItem) {
-                    VBox.setMargin(descPane, new Insets(0, 16, 0, 16));
-                } else {
-                    descPane.setPadding(new Insets(0, 8, 0, 8));
-                }
+                descPane.setPadding(new Insets(0, 8, 0, 8));
+                if (subItem) VBox.setMargin(descPane, new Insets(0, 16, 0, 16));
                 descPane.setAlignment(Pos.CENTER_LEFT);
                 descPane.setPickOnBounds(false);
 
