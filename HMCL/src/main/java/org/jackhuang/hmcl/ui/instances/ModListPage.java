@@ -36,10 +36,7 @@ import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.AddonProjectInfoRegistry;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
-import org.jackhuang.hmcl.addon.mod.LocalModFile;
-import org.jackhuang.hmcl.addon.mod.ModLoaderType;
-import org.jackhuang.hmcl.addon.mod.ModManager;
-import org.jackhuang.hmcl.addon.mod.ModProjectInfo;
+import org.jackhuang.hmcl.addon.mod.*;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.update.AddonCheckUpdatesTask;
@@ -342,7 +339,13 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             lock.lock();
             try {
                 modManager.refresh();
-                return modManager.getLocalFiles().stream().map(ModInfoObject::new).toList();
+                boolean supportsJsonLanguageFiles = GameVersionNumber.asGameVersion(modManager.getGameVersion())
+                        .isAtLeast("1.13", "18w02a");
+                List<Locale> candidateLocales = supportsJsonLanguageFiles
+                        ? I18n.getLocale().getCandidateLocales() : List.of();
+                return modManager.getLocalFiles().stream()
+                        .map(file -> new ModInfoObject(file, readLocalization(file, candidateLocales)))
+                        .toList();
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             } finally {
@@ -367,6 +370,18 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 setLoading(false);
             }
         }, Schedulers.javafx());
+    }
+
+    private static ModLocalization readLocalization(LocalModFile file, List<Locale> candidateLocales) {
+        if (candidateLocales.isEmpty() || file.getModLoaderType() == ModLoaderType.UNKNOWN || StringUtils.isBlank(file.getId())) {
+            return ModLocalization.EMPTY;
+        }
+        try {
+            return file.readArchive(tree -> ModLocalization.read(tree, file.getId(), candidateLocales));
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("Failed to read localization for mod " + file.getFile(), e);
+            return ModLocalization.EMPTY;
+        }
     }
 
     public void add() {
@@ -524,7 +539,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
     /// Shows the requested toolbar and focuses the search input when appropriate.
     private void changeToolbar(HBox newToolbar) {
-        Node oldToolbar = toolbarPane.getCurrentNode();
+        @Nullable Node oldToolbar = toolbarPane.getCurrentNode();
         if (newToolbar != oldToolbar) {
             toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
             if (newToolbar == searchBar) {
@@ -537,7 +552,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     private void search() {
         isSearching.set(true);
 
-        String queryString = searchField.getText();
+        @Nullable String queryString = searchField.getText();
         if (StringUtils.isBlank(queryString)) {
             filteredItems.setPredicate(null);
         } else {
@@ -552,7 +567,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             filteredItems.setPredicate(item -> {
                 LocalModFile modInfo = item.getModInfo();
-                return predicate.test(modInfo.getFileName())
+                String localizedName = item.localization.name();
+                return (!localizedName.isEmpty() && predicate.test(localizedName))
+                        || predicate.test(modInfo.getFileName())
                         || predicate.test(modInfo.getName())
                         || predicate.test(modInfo.getVersion())
                         || predicate.test(modInfo.getGameVersion())
@@ -563,20 +580,34 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         }
     }
 
+    /// Holds the local mod, its display metadata, and its cached icon.
     public static final class ModInfoObject {
+        /// The mod file represented by this list item.
         private final LocalModFile localModFile;
+        /// Localized metadata read from the mod archive.
+        private final ModLocalization localization;
+        /// Abbreviation of the matched project, or an empty string when unavailable.
+        private final String abbreviation;
         /// Matching project metadata, or null if the local mod cannot be identified.
         private final @Nullable ModProjectInfo projectInfo;
 
+        /// Loads and caches the mod icon for the list row and the details dialog.
         private final ItemPropertyAsyncCache<Image, ModInfoObject> iconCache;
 
-        ModInfoObject(LocalModFile localModFile) {
+        /// Resolves project metadata and prepares the icon cache for the mod file.
+        ModInfoObject(LocalModFile localModFile, ModLocalization localization) {
             this.localModFile = localModFile;
             this.projectInfo = AddonProjectInfoRegistry.MOD.getInfo(localModFile.getId(), localModFile.getName());
+            this.abbreviation = projectInfo != null && StringUtils.isNotBlank(projectInfo.abbrName())
+                    ? projectInfo.abbrName()
+                    : "";
+
+            this.localization = localization;
 
             this.iconCache = new ItemPropertyAsyncCache.Soft<>(this, this::loadIcon, this::getDefaultIcon);
         }
 
+        /// Returns the mod file represented by this list item.
         public LocalModFile getModInfo() {
             return localModFile;
         }
@@ -586,13 +617,37 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             return projectInfo;
         }
 
+        /// Prefers the mod archive's localized name, then the Chinese project name when applicable.
+        private String getDisplayName() {
+            String displayName = localModFile.getName();
+            if (StringUtils.isBlank(displayName) && projectInfo != null && StringUtils.isNotBlank(projectInfo.subName()))
+                displayName = projectInfo.subName();
+            if (StringUtils.isBlank(displayName))
+                displayName = localModFile.getFileName();
+            boolean useChinese = I18n.isUseChinese();
+            String localizedName = localization.name().trim();
+            if (!localizedName.isEmpty()) {
+                String prefix = useChinese && !abbreviation.isEmpty() ? "[" + abbreviation.trim() + "] " : "";
+                String originalName = displayName.equalsIgnoreCase(localizedName) ? "" : " (" + displayName + ")";
+                return prefix + localizedName + originalName;
+            }
+            if (projectInfo != null && useChinese) {
+                String chineseName = projectInfo.mainName();
+                if (StringUtils.containsChinese(chineseName) && StringUtils.isNotBlank(chineseName)
+                        && !displayName.equalsIgnoreCase(chineseName))
+                    return chineseName + " (" + displayName + ")";
+            }
+            return displayName;
+        }
+
+        /// Returns the default icon for the mod loader.
         private Image getDefaultIcon() {
             return GameInstanceIconType.getIconType(this.localModFile.getModLoaderType()).getIcon();
         }
 
         /// Loads the icon, using the default icon if it is absent or invalid.
         private Image loadIcon() {
-            Image icon = localModFile.loadIcon(ImageLoaders.DEFAULT);
+            @Nullable Image icon = localModFile.loadIcon(ImageLoaders.DEFAULT);
             return FXUtils.isValidIcon(icon) ? icon : getDefaultIcon();
         }
     }
@@ -613,15 +668,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             titleContainer.setAlignment(Pos.CENTER_LEFT);
             modInfo.iconCache.attachValue(imageContainer.imageProperty(), null);
 
-            String displayName = modInfo.getModInfo().getName();
-            if (modInfo.getProjectInfo() != null && I18n.isUseChinese()) {
-                String chineseName = modInfo.getProjectInfo().mainName();
-                if (StringUtils.containsChinese(chineseName)) {
-                    if (StringUtils.isNotBlank(chineseName) && !displayName.equalsIgnoreCase(chineseName))
-                        displayName = chineseName + " (" + displayName + ")";
-                }
-            }
-            Text titleText = new Text(displayName);
+            Text titleText = new Text(modInfo.getDisplayName());
             TextFlow title = new TextFlow(titleText);
             title.getStyleClass().add("title");
 
@@ -647,7 +694,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             titleContainer.getChildren().setAll(imageContainer, details);
             setHeading(titleContainer);
 
-            Label description = new Label(modInfo.getModInfo().getDescription().toString());
+            Label description = new Label(!modInfo.localization.description().isEmpty()
+                    ? modInfo.localization.description() : modInfo.getModInfo().getDescription().toString());
             description.setWrapText(true);
             FXUtils.copyOnDoubleClick(description);
 
@@ -827,21 +875,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             var tags = new ArrayList<Tag>(2);
 
             LocalModFile modInfo = dataItem.getModInfo();
-            @Nullable ModProjectInfo projectInfo = dataItem.getProjectInfo();
-
             ModLoaderType modLoaderType = modInfo.getModLoaderType();
 
             dataItem.iconCache.attachValue(imageContainer.imageProperty(), new WeakReference<>(itemProperty()));
 
-            String displayName = modInfo.getName();
-            if (projectInfo != null && I18n.isUseChinese()) {
-                String chineseName = projectInfo.mainName();
-                if (StringUtils.containsChinese(chineseName)) {
-                    if (StringUtils.isNotBlank(chineseName) && !displayName.equalsIgnoreCase(chineseName))
-                        displayName = chineseName + " (" + displayName + ")";
-                }
-            }
-            content.setTitle(displayName);
+            content.setTitle(dataItem.getDisplayName());
 
             StringJoiner joiner = new StringJoiner(" | ");
             if (modLoaderType != ModLoaderType.UNKNOWN && StringUtils.isNotBlank(modInfo.getId()))
