@@ -5,11 +5,11 @@ package org.jackhuang.hmcl.ui;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXListView;
 import com.jfoenix.controls.JFXSpinner;
+import com.jfoenix.controls.JFXTooltip;
 import javafx.geometry.Insets;
 import javafx.scene.Cursor;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
-import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.Priority;
@@ -68,8 +68,8 @@ public final class TaskListPage extends StackPane {
         /// Restores progress or invokes the pending completion action.
         private final JFXButton actionButton = FXUtils.newToggleButton4(SVG.ARROW_FORWARD);
 
-        /// Describes the current row action.
-        private final Tooltip actionTooltip = new Tooltip();
+        /// Displays a Material Design tooltip for the current row action.
+        private final JFXTooltip actionTooltip = new JFXTooltip();
 
         /// Creates a row that activates the current task through its body or trailing action.
         private TaskCell() {
