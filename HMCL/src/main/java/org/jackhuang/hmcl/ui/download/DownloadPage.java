@@ -21,6 +21,7 @@ import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
@@ -311,12 +312,12 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         }
 
         /// Captures the installation selections and defers reserving the instance until execution.
-        /// Registers cleanup for the eventual builder, including cancellation before its build task
-        /// starts. Successful completion selects the installed instance in the original repository.
+        /// Successful completion selects the installed instance in the original repository.
         ///
         /// @param settings the installer selections and target instance id
+        /// @param builderReference a reference to the builder, used by the installation cleanup
         /// @return a deferred build task retaining the builder task's stage hints
-        private Task<?> finishVersionDownloadingAsync(SettingsMap settings) {
+        private Task<?> finishVersionDownloadingAsync(SettingsMap settings, AtomicReference<@Nullable HMCLGameBuilder> builderReference) {
             @Nullable GameInstanceID instanceId = settings.get(AbstractInstallersPage.INSTANCE_ID);
             if (instanceId == null) {
                 throw new IllegalStateException("Instance ID is not set");
@@ -333,13 +334,6 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
             boolean modded = GameComponentType.MOD_LOADERS.stream()
                     .anyMatch(componentType -> settings.get(componentType.getPatchId()) instanceof ComponentRemoteVersion);
             boolean isolated = repository.shouldIsolateNewInstance(modded);
-
-            AtomicReference<@Nullable HMCLGameBuilder> builderReference = new AtomicReference<>();
-            settings.put(TaskCleanup.KEY, () -> {
-                @Nullable HMCLGameBuilder builder = builderReference.get();
-                if (builder != null)
-                    builder.abort();
-            });
 
             return Task.composeAsync(() -> {
                 try (HMCLGameBuilder builder = dependencyManager.newGameBuilder(instanceId)) {
@@ -367,7 +361,53 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
             settings.put("success_message", i18n("install.success"));
             settings.put(FailureCallback.KEY, (settings1, exception, next) -> UpdateInstallerWizardProvider.alertFailureMessage(exception, next));
 
-            return finishVersionDownloadingAsync(settings);
+            AtomicReference<@Nullable HMCLGameBuilder> builderReference = new AtomicReference<>();
+
+            settings.put(TaskCleanup.KEY, () -> {
+                @Nullable HMCLGameBuilder builder = builderReference.get();
+                if (builder != null) {
+                    builder.abort();
+                }
+            });
+
+            boolean autoInstallFabricApi = Boolean.TRUE.equals(settings.get(AbstractInstallersPage.INSTALL_FABRIC_API_KEY));
+            boolean hasFabric = settings.get(GameComponentType.FABRIC.getPatchId()) instanceof ComponentRemoteVersion;
+            boolean hasFabricApi = settings.get(GameComponentType.FABRIC_API.getPatchId()) instanceof ComponentRemoteVersion;
+
+            if (autoInstallFabricApi && hasFabric && !hasFabricApi) {
+                TaskStage fetchStage = new TaskStage.Simple("install.installer.fabric-api.fetch");
+                TaskStage skipStage = new TaskStage.Simple("install.installer.fabric-api.skip");
+                TaskStage autoChooseStage = new TaskStage.Simple("install.installer.fabric-api.auto_choose");
+
+                return downloadProvider.getVersionsAsync(
+                    GameComponentType.FABRIC_API,
+                    gameVersion.getGameVersion(),
+                    false
+                ).withStage(fetchStage)
+                    .thenComposeAsync(versions -> {
+                        if (versions.isEmpty()) {
+                            return Task.<ComponentRemoteVersionList<?>>completed(versions)
+                                .withStage(skipStage)
+                                .withStageHints(skipStage);
+                        }
+
+                        return Task.<ComponentRemoteVersionList<?>>supplyAsync(() -> {
+                            ComponentRemoteVersion selectedVersion = versions.stream()
+                                .filter(version -> version.getVersionType() == ComponentRemoteVersion.Type.RELEASE)
+                                .map(version -> (ComponentRemoteVersion)version)
+                                .findFirst()
+                                .orElseGet(() -> versions.get(0));
+
+                            settings.put(GameComponentType.FABRIC_API.getPatchId(), selectedVersion);
+                            return versions;
+                        }).withStage(autoChooseStage)
+                            .withStageHints(autoChooseStage);
+                    })
+                    .thenComposeAsync(versions -> finishVersionDownloadingAsync(settings, builderReference))
+                    .withStageHints(fetchStage);
+            }
+
+            return finishVersionDownloadingAsync(settings, builderReference);
         }
 
         @Override
