@@ -46,6 +46,17 @@ public final class GameInstanceManifestTest {
         assertSame(modded, modded.withBaseGamePatch("1.21.1"));
     }
 
+    /// Non-root manifests retain their base fields, but top-level inheritance still precludes reconstruction.
+    @Test
+    public void testNonRootPatchReconstruction() {
+        GameInstanceManifest independent = manifest("example", "example.Main", null, null,
+                List.of(patch(GameComponentType.GAME.getPatchId(), GameComponentAnalyzer.VANILLA_MAIN)));
+        assertSame(independent, independent.reconstructByPatches());
+
+        GameInstanceManifest inherited = independent.withInheritsFrom(new GameInstanceID("parent"));
+        assertThrows(IllegalArgumentException.class, inherited::reconstructByPatches);
+    }
+
     /// Base patch conversion leaves unsupported manifests unchanged and is idempotent.
     @Test
     public void testBaseGamePatchConversionBoundaries() {
