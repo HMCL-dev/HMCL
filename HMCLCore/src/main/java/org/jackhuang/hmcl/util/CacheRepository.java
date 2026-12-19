@@ -351,8 +351,8 @@ public class CacheRepository {
     public void saveETagIndex() throws IOException {
         try (FileChannel channel = FileChannel.open(indexFile, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
              @SuppressWarnings("unused") FileLock lock = channel.lock()) {
-            FileTime lastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
-            if (indexFileLastModified == null || indexFileLastModified.compareTo(lastModified) < 0) {
+            @Nullable FileTime lastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
+            if (lastModified == null || indexFileLastModified == null || indexFileLastModified.compareTo(lastModified) < 0) {
                 try {
                     ETagIndex indexOnDisk = GSON.fromJson(
                             // Should not be closed
