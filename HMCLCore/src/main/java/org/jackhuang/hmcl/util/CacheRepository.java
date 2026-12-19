@@ -191,7 +191,7 @@ public class CacheRepository {
         }
     }
 
-    /// Returns immutable conditional request headers for the URL's cached ETag, or an empty map.
+    /// Returns immutable conditional request headers for the URL's cached validator, or an empty map.
     public @NotNull @Unmodifiable Map<String, String> injectConnection(WebURL url) {
         try {
             url = NetworkUtils.dropQuery(url);
@@ -207,33 +207,16 @@ public class CacheRepository {
             lock.readLock().unlock();
         }
         if (eTagItem == null) return Map.of();
-        if (eTagItem.eTag != null)
+        if (!StringUtils.isBlank(eTagItem.eTag))
             return Map.of("if-none-match", eTagItem.eTag);
-        // if (eTagItem.getRemoteLastModified() != null)
-        //     conn.setRequestProperty("If-Modified-Since", eTagItem.getRemoteLastModified());
+        if (!StringUtils.isBlank(eTagItem.remoteLastModified))
+            return Map.of("if-modified-since", eTagItem.remoteLastModified);
         return Map.of();
     }
 
-    /// Adds a conditional request header if the URL has a cached ETag.
+    /// Adds a conditional request header for the URL's cached validator.
     public void injectConnection(WebURL url, HttpRequest.Builder requestBuilder) {
-        try {
-            url = NetworkUtils.dropQuery(url);
-        } catch (IllegalArgumentException e) {
-            return;
-        }
-
-        @Nullable ETagItem eTagItem;
-        lock.readLock().lock();
-        try {
-            eTagItem = index.get(url);
-        } finally {
-            lock.readLock().unlock();
-        }
-        if (eTagItem == null) return;
-        if (eTagItem.eTag != null)
-            requestBuilder.header("if-none-match", eTagItem.eTag);
-        // if (eTagItem.getRemoteLastModified() != null)
-        //     conn.setRequestProperty("If-Modified-Since", eTagItem.getRemoteLastModified());
+        injectConnection(url).forEach(requestBuilder::header);
     }
 
     public Path cacheRemoteFile(UrlResponseInfo info, Path downloaded) throws IOException {
@@ -262,9 +245,10 @@ public class CacheRepository {
 
     private Path cacheData(UrlResponseInfo info, ExceptionalSupplier<CacheResult, IOException> cacheSupplier) throws IOException {
         String eTag = info.headers().firstValue("etag").orElse(null);
-        if (StringUtils.isBlank(eTag)) return null;
+        String lastModified = info.headers().firstValue("last-modified").orElse(null);
         WebURL url = NetworkUtils.dropQuery(info.url());
         long expires = 0L;
+        boolean freshByMaxAge = false;
 
         expires:
         try {
@@ -277,6 +261,7 @@ public class CacheRepository {
                 if (matcher.find()) {
                     long seconds = Long.parseLong(matcher.group("time"));
                     expires = Instant.now().plusSeconds(seconds).toEpochMilli();
+                    freshByMaxAge = seconds > 0 && matcher.group(1).equals("max-age") && !cacheControl.contains("no-cache");
                     break expires;
                 }
             }
@@ -290,7 +275,8 @@ public class CacheRepository {
             LOG.warning("Failed to parse expires time", e);
         }
 
-        String lastModified = info.headers().firstValue("last-modified").orElse(null);
+        if (!freshByMaxAge && StringUtils.isBlank(eTag) && StringUtils.isBlank(lastModified))
+            return null;
 
         CacheResult cacheResult = cacheSupplier.get();
         ETagItem eTagItem = new ETagItem(url.toString(),
@@ -358,7 +344,7 @@ public class CacheRepository {
         try (FileChannel channel = FileChannel.open(indexFile, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
              @SuppressWarnings("unused") FileLock lock = channel.lock()) {
             FileTime lastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
-            if (indexFileLastModified == null || lastModified == null || indexFileLastModified.compareTo(lastModified) < 0) {
+            if (indexFileLastModified == null || indexFileLastModified.compareTo(lastModified) < 0) {
                 try {
                     ETagIndex indexOnDisk = GSON.fromJson(
                             // Should not be closed
