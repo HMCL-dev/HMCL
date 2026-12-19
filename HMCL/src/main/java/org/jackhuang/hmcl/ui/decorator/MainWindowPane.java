@@ -20,14 +20,14 @@ import javafx.scene.shape.SVGPath;
 import javafx.util.Duration;
 import org.glavo.monetfx.ColorRole;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.setting.LauncherSettings;
+import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.theme.Themes;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.wizard.Navigation;
 import org.jackhuang.hmcl.util.TaskManager;
-import org.jackhuang.hmcl.util.platform.OperatingSystem;
-import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -38,11 +38,6 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 /// Renders the clipped background, title bar, and navigation content owned by a [Decorator].
 @NotNullByDefault
 final class MainWindowPane extends StackPane {
-    /// The diameter, in pixels, of the rounded window corners.
-    private static final double ARC = SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS
-            ? 8.0
-            : 32.0;
-
     /// Selects the title-bar colors used over the launcher background.
     private static final PseudoClass TRANSPARENT = PseudoClass.getPseudoClass("transparent");
 
@@ -51,6 +46,9 @@ final class MainWindowPane extends StackPane {
 
     /// The content clip, rounded only for normal windows with custom decoration.
     private final Rectangle clip = new Rectangle();
+
+    /// Whether custom decoration currently uses rounded content corners.
+    private boolean windowCornersRounded;
 
     /// The frame containing the title bar and current navigation page.
     private final BorderPane frame;
@@ -76,9 +74,9 @@ final class MainWindowPane extends StackPane {
 
         clip.widthProperty().bind(widthProperty());
         clip.heightProperty().bind(heightProperty());
-        clip.setArcWidth(ARC);
-        clip.setArcHeight(ARC);
         setClip(clip);
+        holder.onWeakChangeAndOperate(SettingsManager.settings().windowCornerRadiusProperty(),
+                ignored -> setWindowCornersRounded(windowCornersRounded));
 
         backgroundProperty().bind(Bindings.createObjectBinding(
                 () -> Themes.windowTransparentProperty().get()
@@ -142,7 +140,12 @@ final class MainWindowPane extends StackPane {
     ///
     /// @param rounded whether to round the content corners
     void setWindowCornersRounded(boolean rounded) {
-        double arc = rounded ? ARC : 0.0;
+        windowCornersRounded = rounded;
+        double arc = rounded
+                ? Math.max(0, Math.min(
+                SettingsManager.settings().windowCornerRadiusProperty().get(),
+                LauncherSettings.MAX_WINDOW_CORNER_RADIUS))
+                : 0.0;
         clip.setArcWidth(arc);
         clip.setArcHeight(arc);
     }

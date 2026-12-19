@@ -30,6 +30,8 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.*;
 import org.jackhuang.hmcl.util.i18n.SupportedLocale;
+import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -81,6 +83,9 @@ public final class LauncherSettings extends ObservableSetting implements JsonSch
 
     /// Theme appearance override key for background opacity.
     public static final String THEME_APPEARANCE_BACKGROUND_OPACITY = "backgroundOpacity";
+
+    /// Maximum configurable window-corner arc size, in pixels.
+    public static final int MAX_WINDOW_CORNER_RADIUS = 64;
 
     /// Gson instance used for launcher settings and related settings objects that depend on JavaFX properties.
     public static final Gson SETTINGS_GSON = new GsonBuilder()
@@ -332,6 +337,16 @@ public final class LauncherSettings extends ObservableSetting implements JsonSch
     /// Returns the window transparency property.
     public BooleanProperty windowTransparentProperty() {
         return windowTransparent;
+    }
+
+    /// The diameter, in pixels, of the rounded window corners.
+    @SerializedName("windowCornerRadius")
+    private final IntegerProperty windowCornerRadius = new SimpleIntegerProperty(
+            SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS ? 8 : 32);
+
+    /// Returns the configured window-corner size property.
+    public IntegerProperty windowCornerRadiusProperty() {
+        return windowCornerRadius;
     }
 
     // Background source

@@ -1145,6 +1145,42 @@ public class PersonalizationPage extends StackPane {
                 });
         themeAppearanceList.getContent().add(windowTransparentButton);
 
+        LinePane windowCornerRadiusPane = new LinePane();
+        windowCornerRadiusPane.setTitle(i18n("settings.launcher.window_corner_radius"));
+
+        JFXSlider windowCornerRadiusSlider = new JFXSlider(
+                0,
+                LauncherSettings.MAX_WINDOW_CORNER_RADIUS,
+                Math.max(0, Math.min(
+                        settings().windowCornerRadiusProperty().get(),
+                        LauncherSettings.MAX_WINDOW_CORNER_RADIUS)));
+        windowCornerRadiusSlider.setPrefWidth(220);
+        windowCornerRadiusSlider.setShowTickMarks(true);
+        windowCornerRadiusSlider.setMajorTickUnit(8);
+        windowCornerRadiusSlider.setMinorTickCount(7);
+        windowCornerRadiusSlider.setBlockIncrement(1);
+        windowCornerRadiusSlider.setSnapToTicks(true);
+
+        HBox windowCornerRadiusBox = new HBox(8);
+        windowCornerRadiusBox.setAlignment(Pos.CENTER);
+        HBox.setHgrow(windowCornerRadiusSlider, Priority.ALWAYS);
+        Label windowCornerRadiusValue = new Label();
+        FXUtils.setLimitWidth(windowCornerRadiusValue, 50);
+        windowCornerRadiusValue.setAlignment(Pos.CENTER);
+        StringBinding windowCornerRadiusBinding = Bindings.createStringBinding(
+                () -> ((int) windowCornerRadiusSlider.getValue()) + " px",
+                windowCornerRadiusSlider.valueProperty());
+        windowCornerRadiusValue.textProperty().bind(windowCornerRadiusBinding);
+        windowCornerRadiusSlider.setValueFactory(slider -> windowCornerRadiusBinding);
+        windowCornerRadiusBox.getChildren().setAll(windowCornerRadiusSlider, windowCornerRadiusValue);
+
+        windowCornerRadiusSlider.valueProperty().addListener((observable, oldValue, newValue) ->
+                settings().windowCornerRadiusProperty().set((int) Math.round(newValue.doubleValue())));
+        settings().windowCornerRadiusProperty().addListener((observable, oldValue, newValue) ->
+                windowCornerRadiusSlider.setValue(newValue.doubleValue()));
+        windowCornerRadiusPane.setRight(windowCornerRadiusBox);
+        themeAppearanceList.getContent().add(windowCornerRadiusPane);
+
         content.getChildren().addAll(
                 ComponentList.createComponentListTitle(i18n("settings.launcher.appearance")),
                 themeAppearanceList,
