@@ -284,15 +284,13 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                                 && "optifine".equals(library.groupId())
                                 && GameLibrariesTask.shouldDownloadLibrary(repository, manifest, library, integrityCheck));
 
-                if (needsReInstallation) {
-                    Library installer = new Library("optifine", "OptiFine", fullVersion, "installer");
-                    if (GameLibrariesTask.shouldDownloadLibrary(repository, manifest, installer, integrityCheck)) {
+                Library installer = new Library("optifine", "OptiFine", fullVersion, "installer");
+                boolean installerNeedsDownload = GameLibrariesTask.shouldDownloadLibrary(repository, manifest, installer, integrityCheck);
+                if (needsReInstallation || (installerNeedsDownload && instance.getAnalyzer().has(GameComponentType.NEO_FORGE))) {
+                    if (installerNeedsDownload) {
                         tasks.add(installComponentRemoteAsync(instance, original, gameVersion, GameComponentType.OPTIFINE, patchVersion));
                     } else {
-                        tasks.add(OptiFineInstallTask.install(
-                                this,
-                                original,
-                                gameVersion,
+                        tasks.add(OptiFineInstallTask.install(this, original.withoutInheritance(), gameVersion,
                                 repository.getLayout().getLibraryFile(manifest.id(), installer)));
                     }
                 }
