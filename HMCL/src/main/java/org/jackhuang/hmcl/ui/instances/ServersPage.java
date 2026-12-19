@@ -21,6 +21,8 @@ import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.effect.BoxBlur;
 import javafx.scene.image.Image;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
 import javafx.util.Duration;
@@ -57,7 +59,7 @@ import static org.jackhuang.hmcl.util.StringUtils.parseColorEscapes;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
+public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> implements SearchablePage {
     /// Switches between toolbar modes.
     private final TransitionPane toolbarPane = new TransitionPane();
     /// Actions available while browsing.
@@ -147,14 +149,8 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
                 }
             });
 
-            JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, () -> {
-                changeToolbar(toolbarNormal);
-                searchField.clear();
-                searchPause.stop();
-                isSearching.set(false);
-                filteredItems.setPredicate(null);
-            });
-            onEscPressed(searchField, closeSearchBar::fire);
+            JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, this::closeSearch);
+            onEscPressed(searchField, this::closeSearch);
             searchBar.getChildren().setAll(
                     createCheckBox(box -> {
                         box.setText(i18n("server.manage.show_all"));
@@ -185,6 +181,19 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
                     changeToolbar(isSearching.get() ? searchBar : toolbarNormal);
                 } else {
                     changeToolbar(toolbarSelecting);
+                }
+            });
+
+            addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+                if (e.getCode() != KeyCode.ESCAPE) {
+                    return;
+                }
+                if (isSearchBarVisible()) {
+                    closeSearch();
+                    e.consume();
+                } else if (listView.getSelectionModel().getSelectedItem() != null) {
+                    listView.getSelectionModel().clearSelection();
+                    e.consume();
                 }
             });
         }
@@ -934,6 +943,25 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
         return box;
     }
 
+    @Override
+    public void openSearch() {
+        changeToolbar(searchBar);
+    }
+
+    @Override
+    public boolean isSearchBarVisible() {
+        return toolbarPane.getCurrentNode() == searchBar;
+    }
+
+    @Override
+    public void closeSearch() {
+        searchPause.stop();
+        isSearching.set(false);
+        searchField.clear();
+        SearchablePage.restoreSelectionAfterFilterReset(getListView(), () -> filteredItems.setPredicate(null));
+        changeToolbar(getListView().getSelectionModel().getSelectedItem() == null ? toolbarNormal : toolbarSelecting);
+    }
+
     /// Shows the requested toolbar and focuses the search input when appropriate.
     private void changeToolbar(HBox newToolbar) {
         Node oldToolbar = toolbarPane.getCurrentNode();
@@ -942,6 +970,8 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
             if (newToolbar == searchBar) {
                 Platform.runLater(searchField::requestFocus);
             }
+        } else if (newToolbar == searchBar) {
+            Platform.runLater(searchField::requestFocus);
         }
     }
 

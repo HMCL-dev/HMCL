@@ -63,7 +63,7 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 @NotNullByDefault
-public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPackInfoObject> implements WorldManagePage.WorldRefreshable {
+public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPackInfoObject> implements WorldManagePage.WorldRefreshable, SearchablePage {
     /// Switches between toolbar modes.
     private final TransitionPane toolbarPane = new TransitionPane();
     /// Actions available while browsing.
@@ -157,25 +157,20 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
                     searchPause.playFromStart();
                 }
             });
-            JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE,
-                    () -> {
-                        changeToolbar(normalToolbar);
-
-                        searchField.clear();
-                        searchPause.stop();
-
-                        isSearching.set(false);
-                        filteredItems.setPredicate(null);
-                    });
-            FXUtils.onEscPressed(searchField, closeSearchBar::fire);
+            JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, this::closeSearch);
+            FXUtils.onEscPressed(searchField, this::closeSearch);
             searchBar.getChildren().addAll(searchField, closeSearchBar);
 
             addEventHandler(KeyEvent.KEY_PRESSED, e -> {
-                if (e.getCode() == KeyCode.ESCAPE) {
-                    if (listView.getSelectionModel().getSelectedItem() != null) {
-                        listView.getSelectionModel().clearSelection();
-                        e.consume();
-                    }
+                if (e.getCode() != KeyCode.ESCAPE) {
+                    return;
+                }
+                if (isSearchBarVisible()) {
+                    closeSearch();
+                    e.consume();
+                } else if (listView.getSelectionModel().getSelectedItem() != null) {
+                    listView.getSelectionModel().clearSelection();
+                    e.consume();
                 }
             });
 
@@ -309,6 +304,26 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
         }
     }
 
+    @Override
+    public void openSearch() {
+        changeToolbar(searchBar);
+    }
+
+    @Override
+    public boolean isSearchBarVisible() {
+        return toolbarPane.getCurrentNode() == searchBar;
+    }
+
+    @Override
+    public void closeSearch() {
+        searchPause.stop();
+        isSearching.set(false);
+        searchField.clear();
+        SearchablePage.restoreSelectionAfterFilterReset(getListView(), () -> filteredItems.setPredicate(null));
+
+        changeToolbar(getListView().getSelectionModel().getSelectedItem() == null ? normalToolbar : selectingToolbar);
+    }
+
     /// Shows the requested toolbar and focuses the search input when appropriate.
     private void changeToolbar(HBox newToolbar) {
         @Nullable Node oldToolbar = toolbarPane.getCurrentNode();
@@ -319,6 +334,8 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
                 // Defer focus request to next pulse avoids this conflict.
                 Platform.runLater(searchField::requestFocus);
             }
+        } else if (newToolbar == searchBar) {
+            Platform.runLater(searchField::requestFocus);
         }
     }
 

@@ -62,7 +62,7 @@ import static org.jackhuang.hmcl.util.Pair.pair;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPage.ResourcePackInfoObject> {
+public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPage.ResourcePackInfoObject> implements SearchablePage {
     /// Switches between toolbar modes.
     private final TransitionPane toolbarPane = new TransitionPane();
     /// Actions available while browsing.
@@ -173,18 +173,9 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                 }
             });
 
-            JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE,
-                    () -> {
-                        changeToolbar(toolbarNormal);
+            JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, this::closeSearch);
 
-                        searchField.clear();
-                        searchPause.stop();
-
-                        isSearching.set(false);
-                        filteredItems.setPredicate(null);
-                    });
-
-            onEscPressed(searchField, closeSearchBar::fire);
+            onEscPressed(searchField, this::closeSearch);
 
             searchBar.getChildren().setAll(searchField, closeSearchBar);
 
@@ -212,13 +203,16 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             FXUtils.setOverflowHidden(toolbarPane, 8);
             setToolbar(toolbarPane);
 
-            // Clear selection when pressing ESC
             addEventHandler(KeyEvent.KEY_PRESSED, e -> {
-                if (e.getCode() == KeyCode.ESCAPE) {
-                    if (listView.getSelectionModel().getSelectedItem() != null) {
-                        listView.getSelectionModel().clearSelection();
-                        e.consume();
-                    }
+                if (e.getCode() != KeyCode.ESCAPE) {
+                    return;
+                }
+                if (isSearchBarVisible()) {
+                    closeSearch();
+                    e.consume();
+                } else if (listView.getSelectionModel().getSelectedItem() != null) {
+                    listView.getSelectionModel().clearSelection();
+                    e.consume();
                 }
             });
         }
@@ -435,6 +429,26 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
         }
     }
 
+    @Override
+    public void openSearch() {
+        changeToolbar(searchBar);
+    }
+
+    @Override
+    public boolean isSearchBarVisible() {
+        return toolbarPane.getCurrentNode() == searchBar;
+    }
+
+    @Override
+    public void closeSearch() {
+        searchPause.stop();
+        isSearching.set(false);
+        searchField.clear();
+        SearchablePage.restoreSelectionAfterFilterReset(getListView(), () -> filteredItems.setPredicate(null));
+
+        changeToolbar(getListView().getSelectionModel().getSelectedItem() == null ? toolbarNormal : toolbarSelecting);
+    }
+
     /// Shows the requested toolbar and focuses the search input when appropriate.
     private void changeToolbar(HBox newToolbar) {
         Node oldToolbar = toolbarPane.getCurrentNode();
@@ -443,6 +457,8 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             if (newToolbar == searchBar) {
                 Platform.runLater(searchField::requestFocus);
             }
+        } else if (newToolbar == searchBar) {
+            Platform.runLater(searchField::requestFocus);
         }
     }
 

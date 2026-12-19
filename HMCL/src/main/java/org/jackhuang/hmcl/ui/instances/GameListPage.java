@@ -6,6 +6,7 @@ import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXPopup;
 import com.jfoenix.controls.JFXTextField;
 import javafx.animation.PauseTransition;
+import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
@@ -19,6 +20,8 @@ import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.*;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
@@ -94,6 +97,19 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
 
         addEventHandler(Navigator.NavigationEvent.NAVIGATED, e -> gameList.scrollToSelected());
 
+        addEventFilter(KeyEvent.KEY_PRESSED, e -> {
+            if (SearchablePage.SEARCH_SHORTCUT.match(e)) {
+                gameList.openSearch();
+                e.consume();
+            }
+        });
+        addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+            if (e.getCode() == KeyCode.ESCAPE && gameList.isSearchBarVisible()) {
+                gameList.closeSearch();
+                e.consume();
+            }
+        });
+
         FXUtils.applyDragListener(this, file -> ModpackHelper.isFileModpackByExtension(file) || "json".equalsIgnoreCase(FileUtils.getNameWithoutExtension(file)), files -> {
             Path file = files.get(0);
 
@@ -114,7 +130,7 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         return state.getReadOnlyProperty();
     }
 
-    private static class GameList extends ListPaneBase<GameListItem> {
+    private static class GameList extends ListPaneBase<GameListItem> implements SearchablePage {
         /// Switches between toolbar modes.
         private final TransitionPane toolbarPane = new TransitionPane();
         /// Actions available while browsing.
@@ -125,6 +141,8 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         private final JFXTextField searchField = new JFXTextField();
         /// Whether the search mechanism is currently active.
         private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
+        /// Debounces filter updates while the user is typing.
+        private final PauseTransition searchPause = new PauseTransition(Duration.millis(100));
 
         private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
 
@@ -157,25 +175,17 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                 searchBar.setPadding(new Insets(0, 5, 0, 5));
                 searchField.setPromptText(i18n("search"));
                 HBox.setHgrow(searchField, Priority.ALWAYS);
-                PauseTransition pause = new PauseTransition(Duration.millis(100));
-                pause.setOnFinished(e -> filteredList.setPredicate(createPredicate(searchField.getText())));
+                searchPause.setOnFinished(e -> filteredList.setPredicate(createPredicate(searchField.getText())));
                 searchField.textProperty().addListener((observable, oldValue, newValue) -> {
                     if (isSearching.get() || !StringUtils.isBlank(newValue)) {
-                        pause.setRate(1);
-                        pause.playFromStart();
+                        searchPause.setRate(1);
+                        searchPause.playFromStart();
                     }
                 });
 
-                JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, () -> {
-                    changeToolbar(toolbarNormal);
-                    searchField.clear();
+                JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, this::closeSearch);
 
-                    pause.stop();
-                    filteredList.setPredicate(null);
-                    isSearching.set(false);
-                });
-
-                onEscPressed(searchField, closeSearchBar::fire);
+                onEscPressed(searchField, this::closeSearch);
 
                 searchBar.getChildren().setAll(searchField, closeSearchBar);
 
@@ -259,11 +269,34 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
             if (newToolbar != oldToolbar) {
                 toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
                 if (newToolbar == searchBar) {
-                    runInFX(searchField::requestFocus);
+                    Platform.runLater(searchField::requestFocus);
 
                     isSearching.set(true);
                 }
+            } else if (newToolbar == searchBar) {
+                Platform.runLater(searchField::requestFocus);
             }
+        }
+
+        /// Opens the search bar and focuses the input field.
+        @Override
+        public void openSearch() {
+            changeToolbar(searchBar);
+        }
+
+        @Override
+        public boolean isSearchBarVisible() {
+            return toolbarPane.getCurrentNode() == searchBar;
+        }
+
+        /// Closes the search bar, stops the debounce timer, and resets the filter.
+        @Override
+        public void closeSearch() {
+            searchPause.stop();
+            isSearching.set(false);
+            searchField.clear();
+            filteredList.setPredicate(null);
+            changeToolbar(toolbarNormal);
         }
     }
 }

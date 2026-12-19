@@ -9,6 +9,7 @@ import javafx.beans.property.*;
 import javafx.beans.value.ChangeListener;
 import javafx.event.Event;
 import javafx.event.EventType;
+import javafx.scene.input.KeyEvent;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
@@ -110,6 +111,20 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
             if (current != null) {
                 // Re-resolve so subscribed tabs reload from the current snapshot.
                 this.instance.set(current.refreshed());
+            }
+        });
+
+        addEventFilter(KeyEvent.KEY_PRESSED, e -> {
+            TabItem<?> selected = tabController.getSelectedTab();
+            if (selected != null && selected.isInitialized()) {
+                SearchablePage.tryOpenSearch(selected.getNode(), e);
+            }
+        });
+
+        addEventHandler(KeyEvent.KEY_PRESSED, e -> {
+            TabItem<?> selected = tabController.getSelectedTab();
+            if (selected != null && selected.isInitialized()) {
+                SearchablePage.tryCloseSearch(selected.getNode(), e);
             }
         });
 
