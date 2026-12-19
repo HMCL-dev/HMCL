@@ -63,8 +63,17 @@ jobs:
       - name: Generate release note
         if: ${{ env.continue == 'true' }}
         run: |
+          gh api "repos/${{ github.repository }}/releases/generate-notes" \
+            -f tag_name="$HMCL_TAG_NAME" \
+            -f target_commitish="$HMCL_COMMIT_SHA" \
+            --jq .body > GH_RELEASE_NOTE
+
+          # GitHub's compare link only makes sense on GitHub itself.
+          sed -i '/Full Changelog/d' GH_RELEASE_NOTE
+
           # GitHub Release Note
-          echo "&nbsp;**[Changelog](https://docs.hmcl.net/changelog/${{ matrix.channel }}.html#HMCL-$HMCL_VERSION)** (Chinese)" >> RELEASE_NOTE
+          cat GH_RELEASE_NOTE >> RELEASE_NOTE
+          echo "**[Changelog](https://docs.hmcl.net/changelog/${{ matrix.channel }}.html#HMCL-$HMCL_VERSION)** (Chinese)" >> RELEASE_NOTE
           echo "" >> RELEASE_NOTE
           echo "| File | SHA-256 Checksum |"  >> RELEASE_NOTE
           echo "| ---  | --- |" >> RELEASE_NOTE
@@ -74,6 +83,11 @@ jobs:
           echo "| [HMCL-$HMCL_VERSION.deb]($GH_DOWNLOAD_BASE_URL/v$HMCL_VERSION/HMCL-$HMCL_VERSION.deb) | \`$(cat HMCL-$HMCL_VERSION.deb.sha256)\` |"  >> RELEASE_NOTE
           
           # CNB Release Note
+          sed -e "s|^## What's Changed|## 更新内容|" \
+              -e 's|^## New Contributors|## 新贡献者|' \
+              GH_RELEASE_NOTE >> CNB_RELEASE_NOTE
+          echo "" >> CNB_RELEASE_NOTE
+
           echo "[更新日志](https://docs.hmcl.net/changelog/${{ matrix.channel }}.html#HMCL-$HMCL_VERSION)" >> CNB_RELEASE_NOTE
           echo "" >> CNB_RELEASE_NOTE
           echo "| 文件 | SHA-256 校验码 |"  >> CNB_RELEASE_NOTE
@@ -84,6 +98,7 @@ jobs:
           echo "| [HMCL-$HMCL_VERSION.deb]($CNB_DOWNLOAD_BASE_URL/v$HMCL_VERSION/HMCL-$HMCL_VERSION.deb) | \`$(cat HMCL-$HMCL_VERSION.deb.sha256)\` |"  >> CNB_RELEASE_NOTE
 
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_DOWNLOAD_BASE_URL: https://github.com/${{ github.repository }}/releases/download
           CNB_DOWNLOAD_BASE_URL: https://cnb.cool/HMCL-dev/HMCL/-/releases/download
       - name: Create GitHub release
