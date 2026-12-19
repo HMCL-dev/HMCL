@@ -1,31 +1,18 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon.repository;
 
 import com.google.gson.reflect.TypeToken;
 import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
+import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.util.Immutable;
 import org.jackhuang.hmcl.util.MurmurHash2;
+import org.jackhuang.hmcl.util.SimpleMultimap;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -41,12 +28,15 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Semaphore;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.Checksum;
 
 import static org.jackhuang.hmcl.util.Lang.mapOf;
+import static org.jackhuang.hmcl.util.Lang.requireNonNullElse;
 import static org.jackhuang.hmcl.util.Pair.pair;
 import static org.jackhuang.hmcl.util.gson.JsonUtils.listTypeOf;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -56,8 +46,10 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
 
     private static final String PREFIX = "https://api.curseforge.com";
     private static final String BASE = "https://www.curseforge.com";
-    private static final Semaphore SEMAPHORE = new Semaphore(16);
+    private static final Semaphore SEMAPHORE = new Semaphore(32);
     private static final int DEFAULT_RETRY_COUNT = 3;
+    public static final int FINGERPRINT_BATCH_SIZE = 50;
+    private static final long IGNORED_FINGERPRINT = 811513880;
 
     public static final String API_KEY = System.getProperty("hmcl.curseforge.apikey", JarUtils.getAttribute("hmcl.curseforge.apikey", ""));
 
@@ -72,24 +64,7 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
         return !API_KEY.isEmpty();
     }
 
-    private final @Nullable RemoteAddon.Type type;
-    private final int section;
-
     public CurseForgeRemoteAddonRepository() {
-        this.type = null;
-        this.section = -1;
-    }
-
-    public CurseForgeRemoteAddonRepository(int section) {
-        this.type = toAddonType(section);
-        if (type == null) throw new IllegalArgumentException("Unsupported CurseForge section id: " + section);
-        this.section = section;
-    }
-
-    @Override
-    public RemoteAddon.Type getType() {
-        if (type == null) throw new UnsupportedOperationException();
-        return type;
     }
 
     @Override
@@ -131,8 +106,9 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     /// @throws NoCandidatesException         if no response is obtained and no I/O failure was recorded
     /// @throws IOException                   if all candidate requests fail with I/O errors
     @Override
-    public SearchResult search(DownloadProvider downloadProvider, String gameVersion, @Nullable RemoteAddonRepository.Category category, int pageOffset, int pageSize, String searchFilter, SortType sortType, SortOrder sortOrder) throws IOException {
-        if (type == null) throw new UnsupportedOperationException();
+    public SearchResult search(DownloadProvider downloadProvider, RemoteAddon.Type type, String gameVersion, @Nullable RemoteAddonRepository.Category category, int pageOffset, int pageSize, String searchFilter, SortType sortType, SortOrder sortOrder) throws IOException {
+        int section = toSectionId(type);
+        if (section < 0) return SearchResult.empty();
         SEMAPHORE.acquireUninterruptibly();
         try {
             int categoryId = 0;
@@ -244,22 +220,77 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     @Override
     public Optional<RemoteAddon.Version> getRemoteVersionByLocalFile(Path file) throws IOException {
         long hash = calculateFingerprint(file);
-        if (hash == 811513880) { // Workaround for https://github.com/HMCL-dev/HMCL/issues/4597
+        if (hash == IGNORED_FINGERPRINT) { // Workaround for https://github.com/HMCL-dev/HMCL/issues/4597
             return Optional.empty();
         }
+        var matches = matchFingerprints(List.of(hash)).exactMatches();
+        if (matches.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(matches.get(0).file().toVersion());
+    }
 
+    public static Map<Path, Optional<RemoteAddon.Version>> getRemoteVersionsByLocalFiles(Collection<Path> files) {
+        return getRemoteVersionsByLocalFiles(files, () -> false);
+    }
+
+    public static Map<Path, Optional<RemoteAddon.Version>> getRemoteVersionsByLocalFiles(
+            Collection<Path> files, BooleanSupplier cancelled) {
+        SimpleMultimap<Long, Path, List<Path>> filesByFingerprint = new SimpleMultimap<>(LinkedHashMap::new, ArrayList::new);
+        Map<Path, Optional<RemoteAddon.Version>> versions = new HashMap<>();
+        for (Path file : new LinkedHashSet<>(files)) {
+            if (cancelled.getAsBoolean()) throw new CancellationException();
+            try {
+                long hash = calculateFingerprint(file);
+                if (hash == IGNORED_FINGERPRINT) {
+                    versions.put(file, Optional.empty());
+                } else {
+                    filesByFingerprint.put(hash, file);
+                }
+            } catch (IOException ignored) {
+            }
+        }
+
+        List<Long> hashes = new ArrayList<>(filesByFingerprint.keys());
+        for (int start = 0; start < hashes.size(); start += FINGERPRINT_BATCH_SIZE) {
+            if (cancelled.getAsBoolean()) throw new CancellationException();
+            var batch = hashes.subList(start, Math.min(start + FINGERPRINT_BATCH_SIZE, hashes.size()));
+            try {
+                var result = matchFingerprints(batch, cancelled);
+                var matches = result.exactMatches().stream()
+                        .map(FingerprintMatch::file)
+                        .collect(Collectors.toMap(CurseAddon.LatestFile::fileFingerprint,
+                                CurseAddon.LatestFile::toVersion, (first, second) -> first));
+                for (long hash : batch) {
+                    var match = Optional.ofNullable(matches.get(hash));
+                    if (match.isPresent() || (result.exactFingerprints() != null && !result.exactFingerprints().contains(hash))) {
+                        for (Path file : filesByFingerprint.get(hash)) {
+                            versions.put(file, match);
+                        }
+                    }
+                }
+            } catch (CancellationException e) {
+                throw e;
+            } catch (IOException | RuntimeException e) {
+                LOG.warning("Failed to match a batch of CurseForge fingerprints", e);
+            }
+        }
+
+        return Map.copyOf(versions);
+    }
+
+    private static FingerprintMatchesResult matchFingerprints(Collection<Long> hashes) throws IOException {
+        return matchFingerprints(hashes, () -> false);
+    }
+
+    private static FingerprintMatchesResult matchFingerprints(Collection<Long> hashes, BooleanSupplier cancelled) throws IOException {
         SEMAPHORE.acquireUninterruptibly();
         try {
-            Response<FingerprintMatchesResult> response = withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
-                    .json(mapOf(pair("fingerprints", Collections.singletonList(hash))))
+            if (cancelled.getAsBoolean()) throw new CancellationException();
+            return withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
+                    .json(mapOf(pair("fingerprints", hashes)))
                     .retry(DEFAULT_RETRY_COUNT)
-                    .getJson(Response.typeOf(FingerprintMatchesResult.class));
-
-            if (response.data().exactMatches() == null || response.data().exactMatches().isEmpty()) {
-                return Optional.empty();
-            }
-
-            return Optional.of(response.data().exactMatches().get(0).file().toVersion());
+                    .getJson(Response.typeOf(FingerprintMatchesResult.class)).data();
         } finally {
             SEMAPHORE.release();
         }
@@ -306,15 +337,46 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
 
     @Override
     public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id) throws IOException {
+        return getRemoteVersions(id, Map.of("pageSize", "10000"));
+    }
+
+    @Override
+    public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id, String gameVersion) throws IOException {
+        return getRemoteVersionsById(id, gameVersion, ModLoaderType.UNKNOWN);
+    }
+
+    public static Stream<RemoteAddon.Version> getRemoteVersionsById(String id, String gameVersion, ModLoaderType loader) throws IOException {
+        int loaderId = switch (loader) {
+            case FORGE -> 1;
+            case LITE_LOADER -> 3;
+            case FABRIC -> 4;
+            case QUILT -> 5;
+            case NEO_FORGE -> 6;
+            default -> 0;
+        };
+        var query = mapOf(pair("pageSize", "10000"), pair("gameVersion", gameVersion));
+        if (loaderId != 0)
+            query.put("modLoaderType", Integer.toString(loaderId));
+        return getRemoteVersions(id, query)
+                .filter(version -> version.gameVersions().contains(gameVersion));
+    }
+
+    private static Stream<RemoteAddon.Version> getRemoteVersions(String id, Map<String, String> query) throws IOException {
         SEMAPHORE.acquireUninterruptibly();
         try {
-            Response<List<CurseAddon.LatestFile>> response = withApiKey(HttpRequest.GET(PREFIX + "/v1/mods/" + id + "/files",
-                    pair("pageSize", "10000")))
+            String url = NetworkUtils.withQuery(PREFIX + "/v1/mods/" + id + "/files", query);
+            Response<List<CurseAddon.LatestFile>> response = withApiKey(HttpRequest.GET(url))
                     .retry(DEFAULT_RETRY_COUNT)
                     .getJson(Response.typeOf(listTypeOf(CurseAddon.LatestFile.class)));
             return response.data().stream().map(CurseAddon.LatestFile::toVersion);
         } finally {
             SEMAPHORE.release();
+        }
+    }
+
+    public record FileListQuery(String projectId, String gameVersion, ModLoaderType loader) {
+        public Stream<RemoteAddon.Version> fetch() throws IOException {
+            return getRemoteVersionsById(projectId, gameVersion, loader);
         }
     }
 
@@ -360,11 +422,13 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     }
 
     @Override
-    public Stream<RemoteAddonRepository.Category> getCategories() throws IOException {
-        if (type == null) throw new UnsupportedOperationException();
+    public Stream<RemoteAddonRepository.Category> getCategories(RemoteAddon.Type type) throws IOException {
+        int section = toSectionId(type);
+        if (section < 0) return Stream.empty();
         SEMAPHORE.acquireUninterruptibly();
         try {
-            Response<List<Category>> categories = withApiKey(HttpRequest.GET(PREFIX + "/v1/categories", pair("gameId", "432")))
+            Response<List<Category>> categories = withApiKey(HttpRequest.GET(PREFIX + "/v1/categories",
+                    pair("gameId", "432"), pair("classId", Integer.toString(section))))
                     .retry(DEFAULT_RETRY_COUNT)
                     .getJson(Response.typeOf(listTypeOf(Category.class)));
             return reorganizeCategories(categories.data(), section).stream().map(Category::toCategory);
@@ -408,13 +472,11 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     public static final int SECTION_UNKNOWN2 = 4979;
     public static final int SECTION_UNKNOWN3 = 4984;
 
-    public static final CurseForgeRemoteAddonRepository COMMON = new CurseForgeRemoteAddonRepository();
-    public static final CurseForgeRemoteAddonRepository MODS = new CurseForgeRemoteAddonRepository(SECTION_MOD);
-    public static final CurseForgeRemoteAddonRepository MODPACKS = new CurseForgeRemoteAddonRepository(SECTION_MODPACK);
-    public static final CurseForgeRemoteAddonRepository RESOURCE_PACKS = new CurseForgeRemoteAddonRepository(SECTION_RESOURCE_PACK);
-    public static final CurseForgeRemoteAddonRepository WORLDS = new CurseForgeRemoteAddonRepository(SECTION_WORLD);
-    public static final CurseForgeRemoteAddonRepository CUSTOMIZATIONS = new CurseForgeRemoteAddonRepository(SECTION_CUSTOMIZATION);
-    public static final CurseForgeRemoteAddonRepository SHADERS = new CurseForgeRemoteAddonRepository(SECTION_SHADER);
+    private static final CurseForgeRemoteAddonRepository INSTANCE = new CurseForgeRemoteAddonRepository();
+
+    public static CurseForgeRemoteAddonRepository getInstance() {
+        return INSTANCE;
+    }
 
     @Nullable
     private static RemoteAddon.Type toAddonType(int classId) {
@@ -426,6 +488,18 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
             case SECTION_SHADER -> RemoteAddon.Type.SHADER_PACK;
             case SECTION_MOD -> RemoteAddon.Type.MOD;
             default -> null;
+        };
+    }
+
+    private static int toSectionId(RemoteAddon.Type type) {
+        return switch (type) {
+            case MOD -> SECTION_MOD;
+            case MODPACK -> SECTION_MODPACK;
+            case RESOURCE_PACK -> SECTION_RESOURCE_PACK;
+            case SHADER_PACK -> SECTION_SHADER;
+            case WORLD -> SECTION_WORLD;
+            case CUSTOMIZATION -> SECTION_CUSTOMIZATION;
+            default -> -1;
         };
     }
 
@@ -449,14 +523,16 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     /**
      * @see <a href="https://docs.curseforge.com/rest-api/#tocS_FingerprintsMatchesResult">Schema</a>
      */
-    private record FingerprintMatchesResult(boolean isCacheBuilt, List<FingerprintMatch> exactMatches,
-                                            List<Long> exactFingerprints) {
+    private record FingerprintMatchesResult(List<FingerprintMatch> exactMatches, List<Long> exactFingerprints) {
+        private FingerprintMatchesResult {
+            exactMatches = requireNonNullElse(exactMatches, List.of());
+        }
     }
 
     /**
      * @see <a href="https://docs.curseforge.com/rest-api/#tocS_FingerprintMatch">Schema</a>
      */
-    private record FingerprintMatch(int id, CurseAddon.LatestFile file, List<CurseAddon.LatestFile> latestFiles) {
+    private record FingerprintMatch(CurseAddon.LatestFile file) {
     }
 
     @Immutable
@@ -473,9 +549,9 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
                 pair(1, RemoteAddon.DependencyType.EMBEDDED),
                 pair(2, RemoteAddon.DependencyType.OPTIONAL),
                 pair(3, RemoteAddon.DependencyType.REQUIRED),
-                pair(4, RemoteAddon.DependencyType.TOOL),
+                pair(4, RemoteAddon.DependencyType.OPTIONAL), // CF name: TOOL
                 pair(5, RemoteAddon.DependencyType.INCOMPATIBLE),
-                pair(6, RemoteAddon.DependencyType.INCLUDE)
+                pair(6, RemoteAddon.DependencyType.EMBEDDED) // CF name: INCLUDE, should never appear because CF hides this
         );
 
         @Override
@@ -559,7 +635,7 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
                                  int releaseType, int fileStatus, List<LatestFileHash> hashes, Instant fileDate,
                                  int fileLength, int downloadCount, String downloadUrl, List<String> gameVersions,
                                  List<Dependency> dependencies, int alternateFileId, boolean isServerPack,
-                                 long fileFingerprint) implements RemoteAddon.IVersion {
+                                 long fileFingerprint) {
 
             @Override
             public String downloadUrl() {
@@ -569,11 +645,6 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
                     return String.format("https://edge.forgecdn.net/files/%d/%d/%s", id / 1000, id % 1000, fileName);
                 }
                 return downloadUrl;
-            }
-
-            @Override
-            public RemoteAddon.Source getSource() {
-                return RemoteAddon.Source.CURSEFORGE;
             }
 
             public RemoteAddon.Version toVersion() {
@@ -601,7 +672,7 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
                 }
 
                 return new RemoteAddon.Version(
-                        this,
+                        RemoteAddon.Source.CURSEFORGE,
                         Integer.toString(id()),
                         Integer.toString(modId()),
                         displayName(),

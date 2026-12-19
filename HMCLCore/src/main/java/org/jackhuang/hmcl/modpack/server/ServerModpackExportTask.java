@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack.server;
 
 import org.jackhuang.hmcl.game.DefaultGameInstance;
@@ -22,15 +7,16 @@ import org.jackhuang.hmcl.game.GameComponentAnalyzer;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.modpack.ModAdviser;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.Zipper;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -38,12 +24,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Exports one registered game instance as an HMCL server modpack archive.
 @NotNullByDefault
-public class ServerModpackExportTask extends Task<Void> {
+public class ServerModpackExportTask extends Task<@Nullable Void> {
     /// The fixed instance snapshot exported by this task.
     private final DefaultGameInstance instance;
 
@@ -62,19 +49,12 @@ public class ServerModpackExportTask extends Task<Void> {
         this.instance = instance;
         this.exportInfo = exportInfo.validate();
         this.modpackFile = modpackFile;
-
-        onDone().register(event -> {
-            if (event.isFailed()) {
-                try {
-                    Files.deleteIfExists(modpackFile);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete modpack file: " + modpackFile, e);
-                }
-            }
-        });
     }
 
-    /// {@inheritDoc}
+    /// Replaces the destination only after the archive has closed and cancellation has been checked.
+    ///
+    /// @throws CancellationException if cancellation is detected during export
+    /// @throws Exception if the archive cannot be built or moved into place
     @Override
     public void execute() throws Exception {
         var instanceId = instance.getId();
@@ -82,12 +62,16 @@ public class ServerModpackExportTask extends Task<Void> {
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try (Zipper zip = new Zipper(modpackFile)) {
+        ModpackArchive.write(this::isCancelled, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
             List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
-            zip.putDirectory(runDirectory, "overrides", path -> {
+            zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
+                if (isCancelled())
+                    throw new CancellationException();
+                Path file = runDirectory.resolve(path);
+                if (isOutput.test(file))
+                    return false;
                 if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
-                    Path file = runDirectory.resolve(path);
                     if (Files.isRegularFile(file)) {
                         String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
                         files.add(new ModpackConfiguration.FileInformation(relativePath, DigestUtils.digestToString("SHA-1", file)));
@@ -96,7 +80,7 @@ public class ServerModpackExportTask extends Task<Void> {
                 } else {
                     return false;
                 }
-            });
+            }, this::updateProgress);
 
             GameVersionNumber version = instance.getVersion();
             if (version == GameVersionNumber.unknown()) {
@@ -115,7 +99,7 @@ public class ServerModpackExportTask extends Task<Void> {
 
             ServerModpackManifest manifest = new ServerModpackManifest(exportInfo.getName(), exportInfo.getAuthor(), exportInfo.getVersion(), exportInfo.getDescription(), StringUtils.removeSuffix(exportInfo.getFileApi(), "/"), files, addons);
             zip.putTextFile(JsonUtils.GSON.toJson(manifest), "server-manifest.json");
-        }
+        });
     }
 
     /// Export options supported by the server modpack format.

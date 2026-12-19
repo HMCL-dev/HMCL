@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
@@ -24,18 +9,24 @@ import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameVerificationFixTask;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
+import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.modpack.curse.CurseCompletionTask;
 import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthCompletionTask;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCInstanceConfiguration;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
+import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutor;
+import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -48,12 +39,16 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -90,6 +85,25 @@ public final class DefaultGameInstanceTest {
 
         assertFalse(Files.exists(transformerFile));
         assertEquals(repaired, LaunchManifestNormalizer.repairForLaunch(repaired));
+    }
+
+    /// Loader libraries precede vanilla libraries while preserving their declared order.
+    @Test
+    public void testPatchLibraryOrder(@TempDir Path tempDirectory) {
+        Library vanilla = new Library("oshi-project", "oshi-core", "1.1");
+        Library ffm = new Library("com.github.oshi", "oshi-core-ffm", "7.3.2");
+        Library common = new Library("com.github.oshi", "oshi-common", "7.3.2");
+        GameInstancePatch game = new GameInstancePatch("game", "1.12.2", GameInstancePatch.PRIORITY_MC,
+                null, null, List.of(vanilla));
+        GameInstancePatch loader = new GameInstancePatch("cleanroom", "0.6.13-alpha", GameInstancePatch.PRIORITY_LOADER,
+                null, null, List.of(ffm, common));
+        GameInstanceManifest manifest = new GameInstanceManifest(new GameInstanceID("instance"));
+        @Unmodifiable List<Library> expected = List.of(ffm, common, vanilla);
+
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceManifest resolved = repository.getSnapshot().resolve(manifest.withPatches(List.of(loader, game)));
+        assertEquals(expected, resolved.getLibraries());
+        assertEquals(expected, manifest.withPatches(List.of(game, loader)).reconstructByPatches().getLibraries());
     }
 
     /// Repairs a missing patch-installed OptiFine library using the patch's self version.
@@ -316,12 +330,7 @@ public final class DefaultGameInstanceTest {
                 new GameInstanceManifest(new GameInstanceID("instance")),
                 minecraftJar,
                 "forge-test",
-                installer) {
-            @Override
-            protected void updateProgressImmediately(double progress) {
-                // Avoid JavaFX toolkit initialization in this isolated processor test.
-            }
-        };
+                installer);
 
         var executor = task.executor();
         assertTrue(executor.test(), () -> String.valueOf(executor.getException()));
@@ -354,12 +363,7 @@ public final class DefaultGameInstanceTest {
                 new GameInstanceManifest(new GameInstanceID("instance")),
                 minecraftJar,
                 "forge-test",
-                installer) {
-            @Override
-            protected void updateProgressImmediately(double progress) {
-                // Avoid JavaFX toolkit initialization in this isolated processor test.
-            }
-        };
+                installer);
 
         assertFalse(task.executor().test());
         assertEquals("client", Files.readString(minecraftJar));
@@ -535,6 +539,68 @@ public final class DefaultGameInstanceTest {
         }
     }
 
+    /// Cancellation as the export starts leaves a previously exported archive untouched.
+    @Test
+    public void testCancelledExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
+        Files.createDirectories(instance.getRunDirectory());
+        TaskExecutor executor = new ServerModpackExportTask(instance, new ModpackExportInfo(), archive).executor();
+        executor.addTaskListener(new TaskListener() {
+            /// Cancels after the executor has admitted the task.
+            @Override
+            public void onRunning(Task<?> task) {
+                executor.cancel();
+            }
+        });
+
+        assertFalse(executor.test());
+        assertInstanceOf(CancellationException.class, executor.getException());
+        assertEquals("previous", Files.readString(archive));
+    }
+
+    /// Cancelling after writing entries discards only the temporary ZIP.
+    @Test
+    public void testCancelledArchiveWriteDiscardsTemporaryFile(@TempDir Path tempDirectory) throws IOException {
+        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
+        AtomicBoolean cancelled = new AtomicBoolean();
+        assertThrows(CancellationException.class, () -> ModpackArchive.write(cancelled::get, archive, (zip, isOutput) -> {
+            zip.putTextFile("partial", "file.txt");
+            assertEquals("previous", Files.readString(archive));
+            cancelled.set(true);
+        }));
+
+        assertEquals("previous", Files.readString(archive));
+        try (var files = Files.list(tempDirectory)) {
+            assertEquals(List.of(archive), files.toList());
+        }
+    }
+
+    /// Exporting into the input tree excludes both the old destination and the temporary archive.
+    @Test
+    public void testServerExportReplacesDestinationAfterClose(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        writeVersionJar(repository.getLayout().getInstanceJarFile(id), "1.20.1");
+        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Path run = Files.createDirectories(instance.getRunDirectory());
+        Files.writeString(run.resolve("included.txt"), "included");
+        Path archive = Files.writeString(run.resolve("archive.zip"), "previous");
+        ModpackExportInfo info = new ModpackExportInfo().setName("example").setVersion("1")
+                .setAuthor("author").setDescription("").setFileApi("");
+
+        new ServerModpackExportTask(instance, info, archive).run();
+
+        try (ZipFile zip = new ZipFile(archive.toFile())) {
+            assertNotNull(zip.getEntry("server-manifest.json"));
+            assertNotNull(zip.getEntry("overrides/included.txt"));
+            assertNull(zip.getEntry("overrides/archive.zip"));
+            assertFalse(zip.stream().anyMatch(entry -> entry.getName().contains(".hmcl-export-")));
+        }
+    }
+
     /// A MultiMC task declared as a new installation rejects an existing id without deleting it.
     @Test
     public void testMultiMCInstallTaskDoesNotInferUpdateFromExistingInstance(
@@ -596,7 +662,7 @@ public final class DefaultGameInstanceTest {
         assertEquals(folderId, instance.getManifest().id());
     }
 
-    /// Writes a minimal jar containing the version metadata consumed by [GameVersion].
+    /// Writes a minimal jar containing the version metadata consumed by [GameVersionNumber#detectFromJar(Path)].
     ///
     /// @param jar     the jar path
     /// @param version the Minecraft version stored in `version.json`
@@ -711,7 +777,7 @@ public final class DefaultGameInstanceTest {
     /// @param manifest the MultiMC configuration
     /// @return the test modpack metadata
     private static Modpack createMultiMCModpack(MultiMCInstanceConfiguration manifest) {
-        return new Modpack("Test", "", "", manifest.getGameVersion(), "", StandardCharsets.UTF_8, manifest) {
+        return new Modpack("Test", "", "", manifest.getGameVersion(), "", manifest) {
             /// This test invokes the concrete installation task directly.
             @Override
             public Task<?> getInstallTask(

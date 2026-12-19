@@ -1,35 +1,42 @@
 name: 新功能 | Feature Request
 description: 为 HMCL 提出新功能。| Suggest a new feature or enhancement for HMCL.
 title: "[Feature] "
-labels: enhancement
+labels: [enhancement]
 body:
-- type: markdown
-  attributes:
-    value: |
-      请确认 Issues 列表无重复的项目。
-      Please make sure that no duplicate issues have already been submitted.
-- type: textarea
-  id: summary
-  attributes:
-    label: 概述 | Summary
-    description: |
-      请介绍你想加入的新功能。
-      Please describe the new feature.
-  validations:
-    required: true
-- type: textarea
-  id: reason
-  attributes:
-    label: 原因 | Reason
-    description: |
-      请描述该功能带来的好处及原因。
-      Please describe why you want to add the feature or enhancement to HMCL.
-  validations:
-    required: true
-- type: textarea
-  id: description
-  attributes:
-    label: 详情 | Description
-    description: |
-      在这里可以补充描述该功能的具体实现方式或建议。（可选）
-      Describe implementation details or suggestions here. (Optional)
+  - type: checkboxes
+    id: check-list
+    attributes:
+      label: 请确认 | Please Confirm
+      description: |
+        请认真检查并逐项确认以下内容。与实际情况不符的 Issue 可能会被关闭。
+        Please carefully review and confirm each of the following items. Issues that do not match the actual situation may be closed.
+      options:
+        - label: |
+            我已经在 Issues 列表中搜索并确认此问题没有与已有项目重复。
+            I have searched the existing issues and confirmed that this is not a duplicate.
+          required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: 概述 | Summary
+      description: |
+        请介绍你想加入的新功能。
+        Please describe the new feature.
+    validations:
+      required: true
+  - type: textarea
+    id: reason
+    attributes:
+      label: 原因 | Reason
+      description: |
+        请描述该功能带来的好处及原因。
+        Please describe why you want to add the feature or enhancement to HMCL.
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 详情 | Description
+      description: |
+        在这里可以补充描述该功能的具体实现方式或建议。（可选）
+        Describe implementation details or suggestions here. (Optional)

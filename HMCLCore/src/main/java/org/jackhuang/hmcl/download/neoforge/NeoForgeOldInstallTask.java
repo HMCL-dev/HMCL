@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.neoforge;
 
 import org.jackhuang.hmcl.download.ArtifactMalformedException;
@@ -67,7 +52,7 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
         public ProcessorTask(@NotNull Processor processor, @NotNull Map<String, String> vars) {
             this.processor = processor;
             this.vars = vars;
-            setSignificance(TaskSignificance.MODERATE);
+            setSignificance(Task.Significance.MODERATE);
         }
 
         @Override
@@ -208,7 +193,7 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
         this.installer = installer;
         this.selfVersion = selfVersion;
 
-        setSignificance(TaskSignificance.MAJOR);
+        setSignificance(Task.Significance.MAJOR);
     }
 
     private static String replaceTokens(Map<String, String> tokens, String value) {
@@ -422,7 +407,7 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
                         .toArray(Task<?>[]::new));
 
         dependencies.add(
-                processorsTask.thenComposeAsync(
+                processorsTask.thenCompose(
                         dependencyManager.checkComponentCompletionAsync(neoForgeVersion, true)));
 
         setResult(GameInstancePatch.fromManifest(

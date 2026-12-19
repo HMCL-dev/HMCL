@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.auth.offline;
 
 import com.google.gson.JsonObject;
@@ -184,46 +169,41 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
         return new Skin(type, cslApi, "slim".equals(textureModel) ? TextureModel.SLIM : TextureModel.WIDE, localSkinPath, localCapePath);
     }
 
+    /// Downloads texture data as a stream owned by the consumer.
     private static class FetchBytesTask extends FetchTask<InputStream> {
 
+        /// Creates a request for a single texture URL.
         public FetchBytesTask(String url) {
             super(DownloadCandidates.of(url));
         }
 
+        /// {@inheritDoc}
         @Override
-        protected void useCachedResult(Path cachedFile) throws IOException {
-            setResult(Files.newInputStream(cachedFile));
+        protected InputStream useCachedResult(Path cachedFile) throws IOException {
+            return Files.newInputStream(cachedFile);
         }
 
+        /// {@inheritDoc}
         @Override
-        protected EnumCheckETag shouldCheckETag() {
-            return EnumCheckETag.CHECK_E_TAG;
-        }
+        protected Context<InputStream> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
+            return new Context<>() {
+                /// Accumulates texture bytes until the response is complete.
+                private final ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
-        @Override
-        protected Context getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-            return new Context() {
-                final ByteArrayOutputStream baos = new ByteArrayOutputStream();
-
-                @Override
-                public void reset() throws IOException {
-                    baos.reset();
-                }
-
+                /// {@inheritDoc}
                 @Override
                 public void write(byte[] buffer, int offset, int len) {
                     baos.write(buffer, offset, len);
                 }
 
+                /// {@inheritDoc}
                 @Override
-                public void close() throws IOException {
-                    if (!isSuccess()) return;
-
-                    setResult(new ByteArrayInputStream(baos.toByteArray()));
-
+                public InputStream finish() throws IOException {
+                    byte[] bytes = baos.toByteArray();
                     if (checkETag) {
-                        repository.cacheBytes(response, baos.toByteArray());
+                        repository.cacheBytes(Objects.requireNonNull(response), bytes);
                     }
+                    return new ByteArrayInputStream(bytes);
                 }
             };
         }
