@@ -443,6 +443,9 @@ tasks.register<SyncTranslations>("syncTranslations") {
 }
 
 tasks.register<CheckSyncTranslations>("checkSyncTranslations") {
+    group = "localization"
+    description = "Checks that translation files are synchronized with I18N.properties."
+
     val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
     sourceFile.set(dir.file("I18N.properties"))
     translationFiles.from(fileTree(dir) { include("I18N_*.properties") })
