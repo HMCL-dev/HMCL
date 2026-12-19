@@ -5,13 +5,17 @@ package org.jackhuang.hmcl.auth.microsoft;
 import com.google.gson.JsonObject;
 import javafx.beans.binding.ObjectBinding;
 import org.jackhuang.hmcl.auth.*;
+import org.jackhuang.hmcl.auth.Account.FriendControl;
 import org.jackhuang.hmcl.auth.yggdrasil.CompleteGameProfile;
 import org.jackhuang.hmcl.auth.yggdrasil.Texture;
 import org.jackhuang.hmcl.auth.yggdrasil.TextureType;
 import org.jackhuang.hmcl.auth.yggdrasil.YggdrasilService;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.javafx.BindingMapping;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Objects;
@@ -21,7 +25,7 @@ import java.util.UUID;
 import static java.util.Objects.requireNonNull;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-public final class MicrosoftAccount extends OAuthAccount {
+public final class MicrosoftAccount extends OAuthAccount implements FriendControl {
 
     protected final MicrosoftService service;
     protected final UUID profileID;
@@ -57,6 +61,7 @@ public final class MicrosoftAccount extends OAuthAccount {
 
     @SuppressWarnings("FieldCanBeLocal")
     private ObjectBinding<Optional<CompleteGameProfile>> profilePropertiesBinding;
+
     private void addProfilePropertiesListener() {
         // binding() is thread-safe
         // hold the binding so that it won't be garbage-collected
@@ -82,22 +87,26 @@ public final class MicrosoftAccount extends OAuthAccount {
                     && service.validate(session.notAfter(), session.tokenType(), session.accessToken())) {
                 authenticated = true;
             } else {
-                MicrosoftSession acquiredSession = service.refresh(session);
-                if (!Objects.equals(acquiredSession.profile().id(), session.profile().id())) {
-                    throw new ServerResponseMalformedException("Selected profile changed");
-                }
-                if (!acquiredSession.hasProfileName()) {
-                    throw new ServerResponseMalformedException("Profile name is missing");
-                }
-
-                session = acquiredSession;
-
-                authenticated = true;
-                invalidate();
+                refreshSession();
             }
         }
 
         return session.toAuthInfo();
+    }
+
+    public void refreshSession() throws AuthenticationException {
+        authenticated = false;
+        MicrosoftSession acquiredSession = service.refresh(session);
+        if (!acquiredSession.hasProfileName()) {
+            throw new ServerResponseMalformedException("Profile name is missing");
+        }
+        if (!Objects.equals(acquiredSession.profile().id(), profileID)) {
+            throw new ServerResponseMalformedException("Selected profile changed");
+        }
+
+        session = acquiredSession;
+        authenticated = true;
+        invalidate();
     }
 
     @Override
@@ -156,7 +165,7 @@ public final class MicrosoftAccount extends OAuthAccount {
     }
 
     @Override
-    public ObjectBinding<Optional<Map<TextureType, Texture>>> getTextures() {
+    public @NotNull ObjectBinding<Optional<Map<TextureType, Texture>>> getTextures() {
         return BindingMapping.of(service.getProfileRepository().binding(getProfileID()))
                 .map(profile -> profile.flatMap(it -> {
                     try {
@@ -172,6 +181,18 @@ public final class MicrosoftAccount extends OAuthAccount {
     public void clearCache() {
         authenticated = false;
         service.getProfileRepository().invalidate(profileID);
+    }
+
+    /// Fetches friends and pending requests using the current session.
+    @Override
+    public FriendResponse getFriendList() throws IOException {
+        return service.getFriendList(session.accessToken());
+    }
+
+    /// Updates a friendship using the current session and the supplied player identifier.
+    @Override
+    public FriendResponse updateFriend(@Nullable String name, @Nullable UUID uuid, @NotNull FriendUpdateType updateType) throws IOException {
+        return service.updateFriend(session.accessToken(), name, uuid, updateType);
     }
 
     @Override

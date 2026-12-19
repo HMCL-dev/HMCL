@@ -18,6 +18,7 @@ import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorServer;
 import org.jackhuang.hmcl.setting.Accounts;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.ui.*;
+import org.jackhuang.hmcl.ui.account.friend.FriendPage;
 import org.jackhuang.hmcl.ui.construct.AdvancedListItem;
 import org.jackhuang.hmcl.ui.decorator.DecoratorAnimatedPage;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
@@ -93,6 +94,13 @@ public final class AccountListPage extends DecoratorAnimatedPage implements Deco
             getSidebar().clear();
 
             getSidebar()
+                    .addNavigationDrawerItem(i18n("account.friend"), SVG.GROUP, null, item -> {
+                        item.setOnMouseEntered(event -> item.setPrepareAction(FriendPage::prepareSelectedAccount));
+                        item.setOnAction(event -> {
+                            item.setPrepareAction(null);
+                            Controllers.navigate(new FriendPage());
+                        });
+                    })
                     .startCategory(i18n("account.create").toUpperCase(Locale.ROOT))
                     .add(microsoftItem);
 

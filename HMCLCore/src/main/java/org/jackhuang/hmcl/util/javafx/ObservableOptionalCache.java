@@ -5,9 +5,9 @@ package org.jackhuang.hmcl.util.javafx;
 import java.util.Optional;
 import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
-
 import javafx.beans.binding.ObjectBinding;
 
 /**
@@ -19,6 +19,11 @@ public final class ObservableOptionalCache<K, V, E extends Exception> {
 
     public ObservableOptionalCache(ExceptionalFunction<K, Optional<V>, E> source, BiConsumer<K, Throwable> exceptionHandler, Executor executor) {
         backed = new ObservableCache<>(source, exceptionHandler, Optional.empty(), executor);
+    }
+
+    public ObservableOptionalCache(ExceptionalFunction<K, Optional<V>, E> source, BiConsumer<K, Throwable> exceptionHandler,
+                                   Executor executor, Function<K, Optional<V>> restore) {
+        backed = new ObservableCache<>(source, exceptionHandler, Optional.empty(), executor, key -> restore.apply(key).map(Optional::of));
     }
 
     public Optional<V> getImmediately(K key) {
