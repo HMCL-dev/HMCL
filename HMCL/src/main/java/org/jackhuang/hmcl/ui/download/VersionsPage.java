@@ -4,7 +4,10 @@ package org.jackhuang.hmcl.ui.download;
 
 import com.jfoenix.controls.*;
 import javafx.beans.InvalidationListener;
+import javafx.beans.binding.Bindings;
+import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -291,8 +294,10 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
         private final TransitionPane transitionPane;
         private final JFXSpinner spinner;
 
-        private final JFXTextField nameField;
+        private final JFXTextField searchField;
         private final JFXComboBox<VersionTypeFilter> categoryField = new JFXComboBox<>();
+
+        private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
 
         /// Creates the searchable version list with viewport-constrained cells and loading states.
         VersionsPageSkin(VersionsPage control) {
@@ -325,9 +330,9 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                 int rowIndex = 0;
 
                 {
-                    nameField = new JFXTextField();
-                    nameField.setPromptText(i18n("instance.search.prompt"));
-                    nameField.textProperty().addListener(o -> updateList());
+                    searchField = new JFXTextField();
+                    searchField.setPromptText(i18n("instance.search.prompt"));
+                    searchField.textProperty().addListener(o -> updateList());
 
                     if (control.componentType == GameComponentType.GAME) {
                         categoryField.getItems().setAll(
@@ -365,13 +370,13 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
 
                     if (control.downloadProvider.hasType(control.componentType)) {
                         searchPane.addRow(rowIndex++,
-                                new Label(i18n("instance.search")), nameField,
+                                new Label(i18n("instance.search")), searchField,
                                 new Label(i18n("instance.game.type")), categoryField,
                                 refreshButton
                         );
                     } else {
                         searchPane.addRow(rowIndex++,
-                                new Label(i18n("instance.search")), nameField,
+                                new Label(i18n("instance.search")), searchField,
                                 refreshButton
                         );
                     }
@@ -441,6 +446,15 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     emptyPane.getChildren().setAll(label);
                 }
 
+                StackPane placeholderContainer = new StackPane();
+                placeholderContainer.getStyleClass().add("notice-pane");
+                Label placeholderLabel = new Label();
+                placeholderLabel.textProperty().bind(
+                    Bindings.when(isSearching).then(i18n("search.no_results_found")).otherwise("")
+                );
+                placeholderContainer.getChildren().add(placeholderLabel);
+                list.setPlaceholder(placeholderContainer);
+
                 FXUtils.onChangeAndOperate(control.status, status -> {
                     TransitionPane.setCacheAllowed(control, status != Status.LOADING);
                     if (status == Status.LOADING) {
@@ -481,8 +495,9 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     };
                 });
 
-            String nameQuery = nameField.getText();
-            if (!StringUtils.isBlank(nameQuery)) {
+            String nameQuery = searchField.getText();
+            boolean hasSearchQuery = !StringUtils.isBlank(nameQuery);
+            if (hasSearchQuery) {
                 if (nameQuery.startsWith("regex:")) {
                     try {
                         Pattern pattern = Pattern.compile(nameQuery.substring("regex:".length()));
@@ -495,6 +510,8 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     versions = versions.filter(it -> it.getSelfVersion().toLowerCase(Locale.ROOT).contains(lowerQueryString));
                 }
             }
+
+            isSearching.set(hasSearchQuery);
 
             //noinspection DataFlowIssue
             list.getItems().setAll(versions.toList());
