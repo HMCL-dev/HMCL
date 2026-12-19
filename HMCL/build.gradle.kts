@@ -8,11 +8,9 @@ import org.jackhuang.hmcl.gradle.pack.CreateDeb
 import org.jackhuang.hmcl.gradle.pack.ReleaseType
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigUpgradeTask
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigValidateTask
-import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.resolveArtifactFile
-import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.attachSignature
-import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.createChecksum
-import org.jackhuang.hmcl.gradle.utils.PropertiesUtils
+import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.*
 import org.jackhuang.hmcl.gradle.utils.OfficialBuildValueSource
+import org.jackhuang.hmcl.gradle.utils.PropertiesUtils
 import java.util.zip.ZipFile
 
 plugins {
@@ -423,6 +421,8 @@ val validateTerracottaConfig = tasks.register<TerracottaConfigValidateTask>("val
 // Check Translations
 
 tasks.register<CheckTranslations>("checkTranslations") {
+    group = "localization"
+
     val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
 
     englishFile.set(dir.file("I18N.properties"))
