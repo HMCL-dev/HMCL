@@ -495,18 +495,18 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     };
                 });
 
-            String nameQuery = searchField.getText();
-            boolean hasSearchQuery = !StringUtils.isBlank(nameQuery);
+            String searchQuery = searchField.getText();
+            boolean hasSearchQuery = !StringUtils.isBlank(searchQuery);
             if (hasSearchQuery) {
-                if (nameQuery.startsWith("regex:")) {
+                if (searchQuery.startsWith("regex:")) {
                     try {
-                        Pattern pattern = Pattern.compile(nameQuery.substring("regex:".length()));
+                        Pattern pattern = Pattern.compile(searchQuery.substring("regex:".length()));
                         versions = versions.filter(it -> pattern.matcher(it.getSelfVersion()).find());
                     } catch (Throwable e) {
-                        LOG.warning("Illegal regular expression: " + nameQuery, e);
+                        LOG.warning("Illegal regular expression: " + searchQuery, e);
                     }
                 } else {
-                    String lowerQueryString = nameQuery.toLowerCase(Locale.ROOT);
+                    String lowerQueryString = searchQuery.toLowerCase(Locale.ROOT);
                     versions = versions.filter(it -> it.getSelfVersion().toLowerCase(Locale.ROOT).contains(lowerQueryString));
                 }
             }
