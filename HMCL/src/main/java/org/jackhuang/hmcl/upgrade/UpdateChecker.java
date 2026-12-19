@@ -8,6 +8,7 @@ import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.*;
 import javafx.beans.value.ObservableBooleanValue;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.PackageInfo;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.Nullable;
@@ -23,10 +24,12 @@ public final class UpdateChecker {
     private UpdateChecker() {
     }
 
-    private static final ObjectProperty<RemoteVersion> latestVersion = new SimpleObjectProperty<>();
+    /// Holds the most recently fetched remote version, or `null` before a successful check.
+    private static final ObjectProperty<@Nullable RemoteVersion> latestVersion = new SimpleObjectProperty<>();
+    /// Tracks whether [#latestVersion] represents an actionable update over [Metadata#VERSION].
     private static final BooleanBinding outdated = Bindings.createBooleanBinding(
             () -> {
-                RemoteVersion latest = latestVersion.get();
+                @Nullable RemoteVersion latest = latestVersion.get();
                 if (latest == null || isDevelopmentVersion(Metadata.VERSION)) {
                     return false;
                 } else if (latest.force()
@@ -42,15 +45,40 @@ public final class UpdateChecker {
     private static final ReadOnlyBooleanWrapper checkingUpdate = new ReadOnlyBooleanWrapper(false);
     private static final ReadOnlyObjectWrapper<@Nullable Throwable> error = new ReadOnlyObjectWrapper<>();
 
-    public static void init() {
-        requestCheckUpdate(UpdateChannel.getChannel(), settings().acceptPreviewUpdateProperty().get());
+    /// Returns whether background update checking is enabled under the active packaging policy.
+    public static boolean isCheckEnabled() {
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+        return packageInfo == null || packageInfo.update().check();
     }
 
-    public static RemoteVersion getLatestVersion() {
+    /// Returns whether startup update bubbles and automatic update dialogs are allowed.
+    public static boolean isAutoPromptEnabled() {
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+        return packageInfo == null || packageInfo.update().autoPrompt();
+    }
+
+    /// Returns whether switching update channels is locked by the active packaging policy.
+    public static boolean isChannelLocked() {
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+        return packageInfo != null && packageInfo.channelLocked();
+    }
+
+    /// Triggers the initial update check when permitted by the active packaging policy.
+    public static void init() {
+        if (!isCheckEnabled()) {
+            return;
+        }
+        boolean preview = !isChannelLocked() && settings().acceptPreviewUpdateProperty().get();
+        requestCheckUpdate(UpdateChannel.getChannel(), preview);
+    }
+
+    /// Returns the most recently fetched remote version, or `null` if none is available.
+    public static @Nullable RemoteVersion getLatestVersion() {
         return latestVersion.get();
     }
 
-    public static ReadOnlyObjectProperty<RemoteVersion> latestVersionProperty() {
+    /// Returns the observable property holding the latest fetched remote version.
+    public static ReadOnlyObjectProperty<@Nullable RemoteVersion> latestVersionProperty() {
         return latestVersion;
     }
 
@@ -92,7 +120,17 @@ public final class UpdateChecker {
                 version.contains("SNAPSHOT"); // eg. 3.5.SNAPSHOT
     }
 
+    /// Asynchronously checks for updates on `channel` when update checking is enabled.
+    ///
+    /// When [#isChannelLocked()] is `true`, the build's own channel is enforced and preview builds
+    /// are excluded regardless of the supplied arguments.
     public static void requestCheckUpdate(UpdateChannel channel, boolean preview) {
+        if (!isCheckEnabled()) {
+            return;
+        }
+        UpdateChannel effectiveChannel = isChannelLocked() ? UpdateChannel.getChannel() : channel;
+        boolean effectivePreview = !isChannelLocked() && preview;
+
         Platform.runLater(() -> {
             if (isCheckingUpdate() || error.get() instanceof SelfVerificationException)
                 return;
@@ -106,18 +144,18 @@ public final class UpdateChecker {
             checkingUpdate.set(true);
 
             thread(() -> {
-                RemoteVersion result = null;
-                Throwable t = null;
+                @Nullable RemoteVersion result = null;
+                @Nullable Throwable t = null;
                 try {
-                    result = checkUpdate(channel, preview);
-                    LOG.info("Latest version (" + channel + ", preview=" + preview + ") is " + result);
+                    result = checkUpdate(effectiveChannel, effectivePreview);
+                    LOG.info("Latest version (" + effectiveChannel + ", preview=" + effectivePreview + ") is " + result);
                 } catch (Throwable e) {
                     t = e;
                     LOG.warning("Failed to check for update", e);
                 }
-                Throwable throwable = t;
+                @Nullable Throwable throwable = t;
 
-                RemoteVersion finalResult = result;
+                @Nullable RemoteVersion finalResult = result;
                 Platform.runLater(() -> {
                     if (throwable != null) {
                         latestVersion.set(null);

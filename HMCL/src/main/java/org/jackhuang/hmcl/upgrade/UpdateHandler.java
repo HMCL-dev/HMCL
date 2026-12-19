@@ -8,12 +8,15 @@ import javafx.application.Platform;
 import org.jackhuang.hmcl.EntryPoint;
 import org.jackhuang.hmcl.Main;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.PackageInfo;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.ui.Controllers;
+import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.UpgradeDialog;
+import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.util.FileSaver;
 import org.jackhuang.hmcl.util.StringUtils;
@@ -85,10 +88,20 @@ public final class UpdateHandler {
         return false;
     }
 
-    /// Prompts for an update, then downloads and hands it off while holding one business-task slot.
-    /// Must be invoked on the JavaFX thread; a successful handoff exits this launcher process.
+    /// Prompts for an update according to the active packaging policy.
+    ///
+    /// For standalone installations, downloads the replacement JAR and hands off in-place replacement
+    /// while holding one business-task slot (exiting this process on success). For packaged builds,
+    /// redirects to an external download page or displays package-manager instructions instead of
+    /// overwriting the installed binary. Must be invoked on the JavaFX thread.
     public static void updateFrom(RemoteVersion version) {
         checkFxUserThread();
+
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+        if (packageInfo != null) {
+            handlePackagedUpdate(packageInfo, version);
+            return;
+        }
 
         if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS && !SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7)) {
             Controllers.dialog(i18n("fatal.apply_update_need_win7", Metadata.PUBLISH_URL), i18n("message.error"), MessageType.ERROR);
@@ -144,8 +157,53 @@ public final class UpdateHandler {
         }));
     }
 
+    /// Presents external download or package-manager guidance without overwriting a packaged binary.
+    private static void handlePackagedUpdate(PackageInfo packageInfo, RemoteVersion version) {
+        PackageInfo.UpdatePolicy policy = packageInfo.update();
+        switch (policy.mode()) {
+            case DISABLED -> {
+            }
+            case MANUAL -> {
+                String downloadUrl = policy.resolveDownloadUrl();
+                Controllers.dialog(new UpgradeDialog(
+                        version,
+                        i18n("update.manual_download"),
+                        true,
+                        () -> FXUtils.openLink(downloadUrl)
+                ));
+            }
+            case MANAGED -> {
+                String baseMessage = packageInfo.distributor() != null && !packageInfo.isFallback()
+                        ? i18n("update.managed.distributor", packageInfo.distributor())
+                        : i18n("update.managed");
+                @Nullable String command = policy.command();
+                String message = command != null
+                        ? baseMessage + "\n" + i18n("update.managed.command", command)
+                        : baseMessage;
+
+                var builder = new MessageDialogPane.Builder(message, i18n("update"), MessageType.INFO);
+                if (command != null) {
+                    builder.addAction(i18n("button.copy"), () -> FXUtils.copyText(command));
+                    builder.addCancel(null);
+                } else if (policy.downloadUrl() != null) {
+                    String downloadUrl = policy.downloadUrl();
+                    builder.addAction(i18n("update.manual_download"), () -> FXUtils.openLink(downloadUrl));
+                    builder.addCancel(null);
+                } else {
+                    builder.ok(null);
+                }
+                Controllers.dialog(builder.build());
+            }
+        }
+    }
+
+    /// Copies the verified update binary over `target`, preserving any executable header, and restarts it.
     private static void applyUpdate(Path target) throws IOException {
         LOG.info("Applying update to " + target);
+
+        if (PackageInfo.getCurrent() != null || PackageInfo.findAdjacentFile(target) != null) {
+            throw new IOException("Refusing to overwrite packaged installation in place: " + target);
+        }
 
         Path self = getCurrentLocation();
         if (!IntegrityChecker.DISABLE_SELF_INTEGRITY_CHECK && !IntegrityChecker.isSelfVerified()) {

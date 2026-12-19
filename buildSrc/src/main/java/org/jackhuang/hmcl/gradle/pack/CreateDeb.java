@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.gradle.pack;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
 import kala.compress.archivers.ar.ArArchiveEntry;
 import kala.compress.archivers.ar.ArArchiveOutputStream;
 import kala.compress.archivers.tar.TarArchiveEntry;
@@ -30,9 +33,10 @@ import java.util.zip.GZIPOutputStream;
 ///
 /// ## Package layout
 ///
-/// The generated `data.tar.gz` contains four installed artifacts:
+/// The generated `data.tar.gz` contains five installed artifacts:
 ///
-/// - the bundled HMCL shell launcher under `/usr/share/java/hmcl/`
+/// - the bundled HMCL shell launcher under `/usr/share/java/hmcl/<channel>/`
+/// - a `package-info.json` descriptor under `/usr/share/java/hmcl/<channel>/.hmcl/config/`
 /// - a channel-specific command under `/usr/bin/`
 /// - a desktop entry under `/usr/share/applications/`
 /// - the HMCL icon under `/usr/share/icons/hicolor/256x256/apps/`
@@ -52,6 +56,12 @@ public abstract class CreateDeb extends DefaultTask {
     private static final int DIRECTORY_MODE = 0755;
     private static final int EXECUTABLE_MODE = 0755;
     private static final int REGULAR_FILE_MODE = 0644;
+    /// JSON schema URL written to the bundled `package-info.json` descriptor.
+    private static final String PACKAGE_INFO_SCHEMA = "https://schemas.glavo.site/hmcl/package-info/1.0.0";
+    /// Official download page opened when manually updating a standalone Debian package.
+    private static final String DOWNLOAD_URL = "https://hmcl.huangyuhui.net/download/";
+    /// Pretty-printing Gson serializer used to emit `package-info.json`.
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     /// Debian version written into the `control` file and output filename.
     @Input
@@ -89,8 +99,19 @@ public abstract class CreateDeb extends DefaultTask {
         return "/usr/bin/hmcl-" + getCurrentTypeName();
     }
 
+    /// Returns the channel-isolated installation directory under `/usr/share/java/hmcl/`.
+    private String getTargetDirectory() {
+        return "/usr/share/java/hmcl/" + getCurrentTypeName();
+    }
+
+    /// Returns the installed path of the bundled HMCL shell launcher inside [#getTargetDirectory()].
     private String getTargetPath() {
-        return "/usr/share/java/hmcl/" + getAppShFile().getAsFile().get().getName();
+        return getTargetDirectory() + "/" + getAppShFile().getAsFile().get().getName();
+    }
+
+    /// Returns the installed path of the `package-info.json` file for this Debian package channel.
+    private String getPackageInfoTargetPath() {
+        return getTargetDirectory() + "/.hmcl/config/package-info.json";
     }
 
     private String getDesktopFilePath() {
@@ -159,6 +180,7 @@ public abstract class CreateDeb extends DefaultTask {
 
         byte[] launcherScriptBytes = getLauncherScript().getBytes(StandardCharsets.UTF_8);
         byte[] desktopInfoBytes = getDesktopInfo().getBytes(StandardCharsets.UTF_8);
+        byte[] packageInfoBytes = getPackageInfoJson().getBytes(StandardCharsets.UTF_8);
 
         LOGGER.lifecycle("Creating control.tar.gz");
         var controlData = new ByteArrayOutputStream();
@@ -166,7 +188,7 @@ public abstract class CreateDeb extends DefaultTask {
             output.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU);
 
             Set<String> directories = new HashSet<>();
-            putEntry(directories, output, "./control", getControl(appShBytes.length, launcherScriptBytes.length, desktopInfoBytes.length, iconBytes.length), REGULAR_FILE_MODE);
+            putEntry(directories, output, "./control", getControl(appShBytes.length, packageInfoBytes.length, launcherScriptBytes.length, desktopInfoBytes.length, iconBytes.length), REGULAR_FILE_MODE);
             putEntry(directories, output, "./postinst", getPostinst(), EXECUTABLE_MODE);
             putEntry(directories, output, "./prerm", getPrerm(), EXECUTABLE_MODE);
         }
@@ -181,6 +203,7 @@ public abstract class CreateDeb extends DefaultTask {
 
             Set<String> directories = new HashSet<>();
             putEntry(directories, output, "." + getTargetPath(), appShBytes, EXECUTABLE_MODE);
+            putEntry(directories, output, "." + getPackageInfoTargetPath(), packageInfoBytes, REGULAR_FILE_MODE);
             putEntry(directories, output, "." + getLauncherPath(), launcherScriptBytes, EXECUTABLE_MODE);
             putEntry(directories, output, "." + getDesktopFilePath(), desktopInfoBytes, REGULAR_FILE_MODE);
             putEntry(directories, output, "." + getIconTargetPath(), iconBytes, REGULAR_FILE_MODE);
@@ -207,8 +230,8 @@ public abstract class CreateDeb extends DefaultTask {
     ///
     /// `Depends` is deliberately omitted so the package stays policy-light and
     /// leaves runtime dependency resolution to the target environment.
-    private String getControl(long appSize, long launcherScriptSize, long desktopInfoSize, long iconSize) {
-        long installedSize = (appSize + launcherScriptSize + desktopInfoSize + iconSize + 1023) / 1024;
+    private String getControl(long appSize, long packageInfoSize, long launcherScriptSize, long desktopInfoSize, long iconSize) {
+        long installedSize = (appSize + packageInfoSize + launcherScriptSize + desktopInfoSize + iconSize + 1023) / 1024;
 
         return """
                 Package: %s
@@ -269,6 +292,24 @@ public abstract class CreateDeb extends DefaultTask {
                 fi
                 exec %s "$@"
                 """.formatted(getCurrentTypeName(), getTargetPath());
+    }
+
+    /// Generates the `package-info.json` payload identifying this Debian package and its manual update policy.
+    private String getPackageInfoJson() {
+        JsonObject root = new JsonObject();
+        root.addProperty("$schema", PACKAGE_INFO_SCHEMA);
+        root.addProperty("format", "deb");
+        root.addProperty("packageName", getCurrentType().getPackageName());
+        root.addProperty("packageVersion", getVersion().get());
+        root.addProperty("distributor", "HMCL");
+        root.addProperty("channelLocked", true);
+
+        JsonObject update = new JsonObject();
+        update.addProperty("mode", "manual");
+        update.addProperty("downloadUrl", DOWNLOAD_URL);
+        root.add("update", update);
+
+        return GSON.toJson(root) + "\n";
     }
 
     /// Generates the desktop entry that points to the channel-specific launcher command.

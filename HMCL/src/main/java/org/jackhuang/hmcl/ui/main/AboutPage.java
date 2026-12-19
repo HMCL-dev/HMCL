@@ -7,6 +7,7 @@ import javafx.scene.control.ScrollPane;
 import javafx.scene.image.Image;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.PackageInfo;
 import org.jackhuang.hmcl.theme.Themes;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
@@ -56,7 +57,23 @@ public final class AboutPage extends SpinnerPane {
             launcher.setLargeTitle(true);
             launcher.setLeading(FXUtils.newBuiltinImage("/assets/img/icon.png"));
             launcher.setTitle("Hello Minecraft! Launcher");
-            launcher.setSubtitle(Metadata.VERSION);
+
+            @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+            if (packageInfo != null && !packageInfo.isFallback()) {
+                @Nullable String packageVersion = packageInfo.packageVersion();
+                String versionText = packageVersion != null && !packageVersion.equals(Metadata.VERSION)
+                        ? Metadata.VERSION + " (" + packageVersion + ")"
+                        : Metadata.VERSION;
+                launcher.setSubtitle(versionText);
+                launcher.getTags().add(new Tag(packageInfo.format()));
+
+                @Nullable String distributor = packageInfo.distributor();
+                if (distributor != null && !Metadata.NAME.equalsIgnoreCase(distributor)) {
+                    launcher.getTags().add(new Tag(distributor));
+                }
+            } else {
+                launcher.setSubtitle(Metadata.VERSION);
+            }
 
             about.getContent().setAll(launcher);
         }

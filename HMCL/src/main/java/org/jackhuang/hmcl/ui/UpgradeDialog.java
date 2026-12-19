@@ -32,9 +32,21 @@ import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Displays the changelog for a newer launcher version and offers an update or download action.
 public final class UpgradeDialog extends JFXDialogLayout {
 
+    /// Creates an upgrade changelog dialog with the default in-place update action label.
     public UpgradeDialog(RemoteVersion remoteVersion, Runnable updateRunnable) {
+        this(remoteVersion, i18n("update.accept"), false, updateRunnable);
+    }
+
+    /// Creates an upgrade changelog dialog with a custom primary action button.
+    ///
+    /// @param remoteVersion the target version whose changelog should be displayed
+    /// @param acceptText the label displayed on the primary confirmation button
+    /// @param closeOnAccept whether clicking the confirmation button closes this dialog first
+    /// @param updateRunnable the callback executed when the confirmation button is activated
+    public UpgradeDialog(RemoteVersion remoteVersion, String acceptText, boolean closeOnAccept, Runnable updateRunnable) {
         Label heading = new Label(i18n("update.changelog"));
         heading.setPadding(new Insets(0, 0, 8, 0));
         setHeading(heading);
@@ -112,9 +124,14 @@ public final class UpgradeDialog extends JFXDialogLayout {
         JFXHyperlink openInBrowser = new JFXHyperlink(i18n("web.view_in_browser"));
         openInBrowser.setExternalLink(url);
 
-        JFXButton updateButton = new JFXButton(i18n("update.accept"));
+        JFXButton updateButton = new JFXButton(acceptText);
         updateButton.getStyleClass().add("dialog-accept");
-        updateButton.setOnAction(e -> updateRunnable.run());
+        updateButton.setOnAction(e -> {
+            if (closeOnAccept) {
+                fireEvent(new DialogCloseEvent());
+            }
+            updateRunnable.run();
+        });
 
         JFXButton cancelButton = new JFXButton(i18n("button.cancel"));
         cancelButton.getStyleClass().add("dialog-cancel");
