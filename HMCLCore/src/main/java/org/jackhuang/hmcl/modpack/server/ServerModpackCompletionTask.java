@@ -14,6 +14,7 @@ import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
@@ -32,7 +33,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Synchronizes an installed server modpack with its remote manifest.
 @NotNullByDefault
-public class ServerModpackCompletionTask extends Task<Void> {
+public class ServerModpackCompletionTask extends Task<@Nullable Void> {
 
     /// The dependency manager used for downloads and game-component updates.
     private final DefaultDependencyManager dependencyManager;
@@ -45,15 +46,6 @@ public class ServerModpackCompletionTask extends Task<Void> {
 
     /// The installed configuration supplied by the caller or loaded from disk.
     private @Nullable ModpackConfiguration<ServerModpackManifest> manifest;
-
-    /// The remote-manifest request created during [#preExecute()].
-    private @Nullable GetTask dependent;
-
-    /// The remote manifest parsed during [#execute()].
-    private @Nullable ServerModpackManifest remoteManifest;
-
-    /// Download and game-builder tasks produced during [#execute()].
-    private final List<Task<?>> dependencies = new ArrayList<>();
 
     /// Creates a task that loads the installed configuration from disk.
     ///
@@ -98,41 +90,25 @@ public class ServerModpackCompletionTask extends Task<Void> {
         return InstallStage.MODPACK_DOWNLOAD;
     }
 
-    @Override
-    public boolean doPreExecute() {
-        return true;
-    }
-
-    @Override
-    public void preExecute() throws Exception {
-        if (manifest == null || StringUtils.isBlank(manifest.getManifest().getFileApi())) return;
-        dependent = new GetTask(WebURL.parse(manifest.getManifest().getFileApi() + "/server-manifest.json"));
-    }
-
-    @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public Collection<Task<?>> getDependents() {
-        return dependent == null ? Collections.emptySet() : Collections.singleton(dependent);
-    }
-
+    /// Indexes component versions by their patch ids for comparison.
     private Map<String, String> toMap(Collection<ServerModpackManifest.Addon> addons) {
         return addons.stream().collect(Collectors.toMap(ServerModpackManifest.Addon::getId, ServerModpackManifest.Addon::getVersion));
     }
 
+    /// Synchronizes the installed server modpack files and components with the remote manifest.
     @Override
-    public void execute() throws Exception {
-        if (manifest == null || StringUtils.isBlank(manifest.getManifest().getFileApi())) return;
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        if (manifest == null || StringUtils.isBlank(manifest.getManifest().getFileApi())) return null;
 
+        String remoteManifestJson = context.run(new GetTask(WebURL.parse(manifest.getManifest().getFileApi() + "/server-manifest.json")));
+        ServerModpackManifest remoteManifest;
         try {
-            remoteManifest = JsonUtils.fromNonNullJson(dependent.getResult(), ServerModpackManifest.class);
+            remoteManifest = JsonUtils.fromNonNullJson(remoteManifestJson, ServerModpackManifest.class);
         } catch (JsonParseException e) {
             throw new IOException(e);
         }
 
+        List<Task<?>> dependencies = new ArrayList<>();
         Map<String, String> oldAddons = toMap(manifest.getManifest().getAddons());
         Map<String, String> newAddons = toMap(remoteManifest.getAddons());
         if (!Objects.equals(oldAddons, newAddons)) {
@@ -158,7 +134,6 @@ public class ServerModpackCompletionTask extends Task<Void> {
         Path runDirectory = instance.getRunDirectory().toAbsolutePath().normalize();
         Path modsDirectory = runDirectory.resolve("mods");
 
-        int total = 0;
         // for files in new modpack
         for (ModpackConfiguration.FileInformation file : remoteManifest.getFiles()) {
             Path actualPath = rootPath.resolve(file.getPath()).toAbsolutePath().normalize();
@@ -191,7 +166,6 @@ public class ServerModpackCompletionTask extends Task<Void> {
             }
 
             if (download) {
-                total++;
                 dependencies.add(new FileDownloadTask(
                         remoteManifest.getFileApi() + "/overrides/" + file.getPath(),
                         actualPath,
@@ -207,19 +181,12 @@ public class ServerModpackCompletionTask extends Task<Void> {
                 Files.deleteIfExists(actualPath);
         }
 
-        addStageItems(dependencies.size());
-    }
+        context.addStageItems(dependencies.size());
+        context.runAll(dependencies);
 
-    @Override
-    public boolean doPostExecute() {
-        return true;
-    }
-
-    @Override
-    public void postExecute() throws Exception {
-        if (manifest == null || StringUtils.isBlank(manifest.getManifest().getFileApi())) return;
         Files.createDirectories(configurationFile.getParent());
         JsonUtils.writeToJsonFile(configurationFile, new ModpackConfiguration<>(remoteManifest, this.manifest.getType(), this.manifest.getName(), this.manifest.getVersion(), remoteManifest.getFiles()));
+        return null;
     }
 
     /// Returns the digest algorithm of `hash` based on its length: SHA-512, SHA-256 or SHA-1.

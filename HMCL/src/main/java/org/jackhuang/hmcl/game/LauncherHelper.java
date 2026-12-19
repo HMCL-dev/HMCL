@@ -157,7 +157,7 @@ public final class LauncherHelper {
         // Resolve already deduplicated libraries; apply loader-specific argument repairs for this launch.
         context.launchManifest = LaunchManifestNormalizer.repairForLaunch(gameInstance.getResolvedManifest());
 
-        TaskExecutor executor = checkGameState(gameInstance, setting, context.launchManifest)
+        Task<?> task = checkGameState(gameInstance, setting, context.launchManifest)
                 .thenComposeAsync(java -> {
                     context.javaRuntime = Objects.requireNonNull(java);
                     context.javaExecutable = java.getBinary();
@@ -335,20 +335,19 @@ public final class LauncherHelper {
                         new TaskStage.Hint(LaunchStage.DEPENDENCIES,
                                 List.of(InstallStage.ASSETS, InstallStage.LIBRARIES, InstallStage.MODPACK_DOWNLOAD)),
                         new TaskStage.Hint(LaunchStage.LOGIN),
-                        new TaskStage.Hint(LaunchStage.LAUNCH))
-                .executor();
-        launchingStepsPane.setExecutor(executor, false);
-        executor.addTaskListener(new TaskListener() {
+                        new TaskStage.Hint(LaunchStage.LAUNCH));
+        launchingStepsPane.setTask(task, false);
+        task.addTaskListener(new TaskListener() {
 
             @Override
-            public void onStop(boolean success, TaskExecutor executor) {
+            public void onExecutionFinished(Task<?> root, boolean success) {
                 runLater(() -> {
                     // Check if the application has stopped
-                    // because onStop will be invoked if tasks fail when the executor service shut down.
+                    // because onExecutionFinished will be invoked if tasks fail when the executor service shut down.
                     if (!Controllers.isStopped()) {
                         launchingStepsPane.fireEvent(new DialogCloseEvent());
                         if (!success) {
-                            Exception ex = executor.getException();
+                            Throwable ex = root.exceptionNowOrNull();
                             if (ex != null && !(ex instanceof CancellationException)) {
                                 String message;
                                 if (ex instanceof ModpackCompletionException) {
@@ -430,12 +429,12 @@ public final class LauncherHelper {
                             }
                         }
                     }
-                    launchingStepsPane.setExecutor(null);
+                    launchingStepsPane.setTask(null);
                 });
             }
         });
 
-        launchingStepsPane.startExecutor();
+        launchingStepsPane.startTask();
     }
 
     /// Checks launch requirements, allowing required Java downloads to share this launch's execution slot.

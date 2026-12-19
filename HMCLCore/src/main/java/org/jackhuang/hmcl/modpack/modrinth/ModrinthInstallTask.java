@@ -12,11 +12,13 @@ import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.*;
 import org.jackhuang.hmcl.task.CacheFileTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -25,35 +27,35 @@ import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-public class ModrinthInstallTask extends Task<Void> {
+/// Installs or updates a Modrinth modpack from an archive.
+public class ModrinthInstallTask extends Task<@Nullable Void> {
 
+    /// Supplies component and mod downloads.
     private final DefaultDependencyManager dependencyManager;
+    /// Target game repository.
     private final DefaultGameRepository repository;
-    private final Path zipFile;
-    private final Modpack modpack;
+    /// Modpack manifest used for completion.
     private final ModrinthManifest manifest;
+    /// Target instance id.
     private final GameInstanceID instanceId;
 
     /// Existing instance selecting update mode, or `null` for a new installation.
     private final @Nullable DefaultGameInstance updateTarget;
 
-    /// Optional remote icon URL supplied by the install source.
-    private final @Nullable String iconUrl;
-    private final Path run;
-
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<ModrinthManifest> config;
 
     /// Keys of optional files the user chose not to install; `null` or empty means install all.
-    private final @Nullable Set<String> excludedFiles;
+    private final @Nullable @Unmodifiable Set<String> excludedFiles;
 
     /// Validated extension of the scheduled icon download, or `null` when no icon is scheduled.
     private @Nullable String iconExt;
 
     /// Scheduled icon download corresponding to [#iconExt], or `null` when absent.
-    private @Nullable Task<Path> downloadIconTask;
+    private @Nullable Task<@Nullable Path> downloadIconTask;
+
+    /// Component build, override extraction, metadata, and icon tasks run before completion.
     private final List<Task<?>> dependents = new ArrayList<>(4);
-    private final List<Task<?>> dependencies = new ArrayList<>(1);
 
     /// Creates a task that installs a new Modrinth modpack instance.
     ///
@@ -129,23 +131,20 @@ public class ModrinthInstallTask extends Task<Void> {
             @Nullable String iconUrl,
             @Nullable Set<String> excludedFiles) {
         this.dependencyManager = dependencyManager;
-        this.zipFile = zipFile;
-        this.modpack = modpack;
         this.manifest = manifest;
         this.instanceId = instanceId;
         this.updateTarget = updateTarget;
-        this.iconUrl = iconUrl;
         this.excludedFiles = excludedFiles == null ? null : Set.copyOf(excludedFiles);
         this.repository = dependencyManager.getGameRepository();
-        this.run = repository.getLayout().getInstanceRoot(instanceId);
+        Path run = repository.getLayout().getInstanceRoot(instanceId);
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
-        if (this.updateTarget != null && Files.notExists(json))
+        if (updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Modrinth modpack. Cannot update this instance.");
 
         @Nullable ModpackConfiguration<ModrinthManifest> config = null;
         try {
-            if (this.updateTarget != null && Files.exists(json)) {
+            if (updateTarget != null && Files.exists(json)) {
                 config = JsonUtils.fromJsonFile(json, ModpackConfiguration.typeOf(ModrinthManifest.class));
 
                 if (config == null || !ModrinthModpackProvider.INSTANCE.getName().equals(config.getType()))
@@ -155,18 +154,9 @@ public class ModrinthInstallTask extends Task<Void> {
         }
         this.config = config;
 
-        onDone().register(event -> {
-            @Nullable Exception ex = event.getTask().getException();
-            if (this.updateTarget == null && event.isFailed()) {
-                if (!(ex instanceof ModpackCompletionException)) {
-                    repository.removeInstanceFromDisk(instanceId);
-                }
-            }
-        });
-
         List<String> subDirectories = Arrays.asList("/client-overrides", "/overrides");
         dependents.add(new ModpackInstallTask<>(zipFile, run, subDirectories, any -> true, config).withStage(InstallStage.MODPACK));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.getName(), manifest.getVersionId(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage(InstallStage.MODPACK));
+        dependents.add(new MinecraftInstanceTask<>(zipFile, subDirectories, manifest, ModrinthModpackProvider.INSTANCE, manifest.getName(), manifest.getVersionId(), json).withStage(InstallStage.MODPACK));
 
         @Nullable WebURL iconUri = NetworkUtils.toWebURLOrNull(iconUrl);
         if (iconUri != null) {
@@ -179,9 +169,9 @@ public class ModrinthInstallTask extends Task<Void> {
             }
         }
 
-        try (GameBuilder builder = this.updateTarget == null
+        try (GameBuilder builder = updateTarget == null
                 ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(this.updateTarget)) {
+                : dependencyManager.newGameBuilder(updateTarget)) {
             builder.enableIsolation();
             builder.component(GameComponentType.GAME, manifest.getGameVersion());
             for (Map.Entry<String, String> modLoader : manifest.getDependencies().entrySet()) {
@@ -210,46 +200,50 @@ public class ModrinthInstallTask extends Task<Void> {
         }
     }
 
+    /// Installs the configured components, reconciles metadata, and downloads missing Modrinth files.
     @Override
-    public Collection<Task<?>> getDependents() {
-        return dependents;
-    }
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        try {
+            context.runAll(dependents);
 
-    @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public void execute() throws Exception {
-        if (config != null) {
-            // For update, remove mods not listed in new manifest
-            for (ModrinthManifest.File oldManifestFile : config.getManifest().getFiles()) {
-                Path oldFile = run.resolve(oldManifestFile.path());
-                if (!Files.exists(oldFile)) continue;
-                if (manifest.getFiles().stream().noneMatch(oldManifestFile::equals)) {
-                    Files.deleteIfExists(oldFile);
+            Path root = repository.getLayout().getInstanceRoot(instanceId);
+            if (config != null) {
+                // For update, remove mods not listed in new manifest
+                for (ModrinthManifest.File oldManifestFile : config.getManifest().getFiles()) {
+                    Path oldFile = root.resolve(oldManifestFile.path());
+                    if (!Files.exists(oldFile)) continue;
+                    if (manifest.getFiles().stream().noneMatch(oldManifestFile::equals)) {
+                        Files.deleteIfExists(oldFile);
+                    }
                 }
             }
-        }
 
-        Path root = repository.getLayout().getInstanceRoot(instanceId);
-        Files.createDirectories(root);
-        JsonUtils.writeToJsonFile(root.resolve("modrinth.index.json"), manifest);
+            Files.createDirectories(root);
+            JsonUtils.writeToJsonFile(root.resolve("modrinth.index.json"), manifest);
 
-        @Nullable String iconExtension = iconExt;
-        @Nullable Task<Path> iconTask = downloadIconTask;
-        if (iconExtension != null
-                && iconTask != null
-                && Modpack.SUPPORTED_ICON_NAMES.stream().map(root::resolve).allMatch(Files::notExists)) {
-            try {
-                Files.copy(iconTask.getResult(), root.resolve("icon." + iconExtension));
-            } catch (Exception e) {
-                LOG.warning("Failed to copy modpack icon", e);
+            @Nullable String iconExtension = iconExt;
+            @Nullable Task<@Nullable Path> iconTask = downloadIconTask;
+            if (iconExtension != null
+                    && iconTask != null
+                    && Modpack.SUPPORTED_ICON_NAMES.stream().map(root::resolve).allMatch(Files::notExists)) {
+                try {
+                    @Nullable Path iconFile = iconTask.resultNowOrNull();
+                    if (iconFile != null) {
+                        Files.copy(iconFile, root.resolve("icon." + iconExtension));
+                    }
+                } catch (Exception e) {
+                    LOG.warning("Failed to copy modpack icon", e);
+                }
             }
-        }
 
-        // The game builder runs as a dependent and registers the instance before this phase.
-        dependencies.add(new ModrinthCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
+            // The game builder runs as a dependent and registers the instance before this phase.
+            context.run(new ModrinthCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
+            return null;
+        } catch (Throwable failure) {
+            if (updateTarget == null && !(failure instanceof ModpackCompletionException)) {
+                repository.removeInstanceFromDisk(instanceId);
+            }
+            throw failure;
+        }
     }
 }

@@ -19,7 +19,7 @@ import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -36,18 +36,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -141,7 +137,7 @@ public final class DefaultGameInstanceTest {
                 LaunchManifestNormalizer.repairForLaunch(instance.getResolvedManifest()),
                 true);
 
-        assertTrue(repair.executor().test());
+        assertTrue(repair.test());
         assertEquals(gameVersion, dependencyManager.requestedGameVersion);
         assertEquals(optiFineVersion, dependencyManager.requestedComponentVersion);
     }
@@ -267,7 +263,7 @@ public final class DefaultGameInstanceTest {
         var task = new GameDownloadTask(dependencyManager, manifest)
                 .thenAcceptAsync(cachedJar -> Files.copy(cachedJar, destination));
 
-        assertTrue(task.executor().test());
+        assertTrue(task.test());
         assertEquals("client", Files.readString(destination));
         assertEquals("client", Files.readString(cached));
     }
@@ -294,8 +290,8 @@ public final class DefaultGameInstanceTest {
 
         GameDownloadTask task = new GameDownloadTask(dependencyManager, manifest);
 
-        assertTrue(task.executor().test());
-        assertEquals(cached, task.getResult());
+        assertTrue(task.test());
+        assertEquals(cached, task.resultNow());
         assertFalse(Files.exists(cacheDirectory.resolve("jars")));
         assertFalse(cached.startsWith(repository.getLayout().getInstanceRoot(manifest.id())));
     }
@@ -332,8 +328,7 @@ public final class DefaultGameInstanceTest {
                 "forge-test",
                 installer);
 
-        var executor = task.executor();
-        assertTrue(executor.test(), () -> String.valueOf(executor.getException()));
+        assertTrue(task.test(), () -> String.valueOf(task.exceptionNowOrNull()));
         assertTrue(Files.isRegularFile(minecraftJar));
     }
 
@@ -365,13 +360,13 @@ public final class DefaultGameInstanceTest {
                 "forge-test",
                 installer);
 
-        assertFalse(task.executor().test());
+        assertFalse(task.test());
         assertEquals("client", Files.readString(minecraftJar));
     }
 
     /// Legacy verification fixes the captured instance jar rather than a newer same-id snapshot.
     @Test
-    public void testVerificationFixKeepsCapturedInstance(@TempDir Path tempDirectory) throws IOException {
+    public void testVerificationFixKeepsCapturedInstance(@TempDir Path tempDirectory) throws Exception {
         TestRepository repository = new TestRepository(tempDirectory);
         GameInstanceID instanceId = new GameInstanceID("instance");
         GameInstanceManifest manifest = new GameInstanceManifest(instanceId).withLibraries(List.of(
@@ -389,7 +384,7 @@ public final class DefaultGameInstanceTest {
                 tempDirectory.resolve("versions/instance/current.json"));
         writeSignedJar(current.getInstanceJarFile());
 
-        new GameVerificationFixTask(captured, GameVersionNumber.asGameVersion("1.5.2"), manifest).execute();
+        new GameVerificationFixTask(captured, GameVersionNumber.asGameVersion("1.5.2"), manifest).run();
 
         assertFalse(hasZipEntry(captured.getInstanceJarFile(), "META-INF/MOJANG_C.DSA"));
         assertFalse(hasZipEntry(captured.getInstanceJarFile(), "META-INF/MOJANG_C.SF"));
@@ -539,25 +534,44 @@ public final class DefaultGameInstanceTest {
         }
     }
 
-    /// Cancellation as the export starts leaves a previously exported archive untouched.
+    /// Cancellation before execution leaves a previously exported archive untouched.
     @Test
     public void testCancelledExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         GameInstanceID id = new GameInstanceID("instance");
         TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
         Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
-        Files.createDirectories(instance.getRunDirectory());
-        TaskExecutor executor = new ServerModpackExportTask(instance, new ModpackExportInfo(), archive).executor();
-        executor.addTaskListener(new TaskListener() {
-            /// Cancels after the executor has admitted the task.
+        Task<?> export = new ServerModpackExportTask(instance, new ModpackExportInfo(), archive);
+        export.cancel();
+        assertFalse(export.test());
+        assertTrue(export.isCancelled());
+        assertEquals("previous", Files.readString(archive));
+    }
+
+    /// Cancelling a running server export prevents the completed ZIP from replacing the destination.
+    @Test
+    public void testCancelledRunningExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        writeVersionJar(repository.getLayout().getInstanceJarFile(id), "1.20.1");
+        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Path run = Files.createDirectories(instance.getRunDirectory());
+        Files.writeString(run.resolve("included.txt"), "included");
+        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
+        ModpackExportInfo info = new ModpackExportInfo().setName("example").setVersion("1")
+                .setAuthor("author").setDescription("").setFileApi("");
+        Task<?> export = new ServerModpackExportTask(instance, info, archive);
+        export.addTaskListener(new TaskListener() {
+            /// Requests cancellation after the input files have been compressed.
             @Override
-            public void onRunning(Task<?> task) {
-                executor.cancel();
+            public void onTaskProgress(Task<?> task, double fraction) {
+                if (fraction == 1)
+                    export.cancel();
             }
         });
 
-        assertFalse(executor.test());
-        assertInstanceOf(CancellationException.class, executor.getException());
+        assertFalse(export.test());
+        assertTrue(export.isCancelled());
         assertEquals("previous", Files.readString(archive));
     }
 
@@ -565,13 +579,20 @@ public final class DefaultGameInstanceTest {
     @Test
     public void testCancelledArchiveWriteDiscardsTemporaryFile(@TempDir Path tempDirectory) throws IOException {
         Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
-        AtomicBoolean cancelled = new AtomicBoolean();
-        assertThrows(CancellationException.class, () -> ModpackArchive.write(cancelled::get, archive, (zip, isOutput) -> {
-            zip.putTextFile("partial", "file.txt");
-            assertEquals("previous", Files.readString(archive));
-            cancelled.set(true);
-        }));
-
+        Task<?> export = new Task<@Nullable Void>() {
+            /// Requests cancellation just before publication.
+            @Override
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                ModpackArchive.write(context, archive, (zip, isOutput) -> {
+                    zip.putTextFile("partial", "file.txt");
+                    assertEquals("previous", Files.readString(archive));
+                    cancel();
+                });
+                return null;
+            }
+        };
+        assertFalse(export.test());
+        assertTrue(export.isCancelled());
         assertEquals("previous", Files.readString(archive));
         try (var files = Files.list(tempDirectory)) {
             assertEquals(List.of(archive), files.toList());
@@ -627,11 +648,11 @@ public final class DefaultGameInstanceTest {
                 manifest,
                 instanceId);
 
-        assertFalse(task.executor().test());
+        assertFalse(task.test());
 
         assertEquals(
                 "Game instance already exists: instance",
-                Objects.requireNonNull(task.getException()).getMessage());
+                task.exceptionNow().getMessage());
         assertSame(instance, repository.getInstance(instanceId));
         assertEquals("existing", Files.readString(marker));
         try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
@@ -844,7 +865,7 @@ public final class DefaultGameInstanceTest {
             return instance;
         }
 
-        /// Publishes an empty snapshot to simulate removal before builder construction.
+        /// Publishes an empty snapshot to simulate removal before build execution.
         private void publishEmpty() {
             publishSnapshot(newSnapshot());
         }

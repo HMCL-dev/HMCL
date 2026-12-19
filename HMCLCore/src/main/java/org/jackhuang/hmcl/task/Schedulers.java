@@ -80,14 +80,17 @@ public final class Schedulers {
 
     /// Executes task bodies on virtual threads when available, or on a private fork/join
     /// pool that can compensate for workers waiting on child tasks.
-    public static Executor defaultScheduler() {
+    static Executor tasks() {
         return Holder.TASK_EXECUTOR;
     }
 
     /// Dispatches work to the JavaFX application thread.
     public static Executor javafx() {
-        return Platform::runLater;
+        return JAVAFX_EXECUTOR;
     }
+
+    /// The shared executor identity used when a JavaFX callback waits for a task.
+    private static final Executor JAVAFX_EXECUTOR = Platform::runLater;
 
     /// Logs the application shutdown request.
     public static void shutdown() {

@@ -17,7 +17,7 @@ import javafx.scene.shape.Rectangle;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -92,11 +92,12 @@ final class TaskListPaneTest {
     /// Grouped downloads and independently constructed component stages reuse their declared rows.
     @Test
     void groupsDownloadsAndMatchesComponentHints() throws Exception {
-        TaskExecutor executor = new Task<@Nullable Void>() {
+        Task<?> root = new Task<@Nullable Void>() {
             /// Adds a total to the grouped row before the counter credits the item.
             @Override
-            public void execute() {
-                addStageItems(2);
+            public @Nullable Void execute(TaskExecutionContext context) {
+                context.addStageItems(2);
+                return null;
             }
         }.withCounter()
                 .withStage(InstallStage.ASSETS)
@@ -105,14 +106,13 @@ final class TaskListPaneTest {
                 .withStage(new InstallStage.Component(GameComponentType.FORGE, "build:2"))
                 .withStageHints(
                         new TaskStage.Hint(InstallStage.MODPACK_DOWNLOAD, List.of(InstallStage.ASSETS)),
-                        new TaskStage.Hint(new InstallStage.Component(GameComponentType.FORGE, "build:1")))
-                .executor();
+                        new TaskStage.Hint(new InstallStage.Component(GameComponentType.FORGE, "build:1")));
         TaskListPane pane = onFxThread(() -> {
             TaskListPane view = new TaskListPane();
-            view.setExecutor(executor);
+            view.setTask(root);
             return view;
         });
-        assertTrue(executor.test());
+        assertTrue(root.test());
 
         onFxThread(() -> {
             new Scene(pane, 600, 300);
@@ -136,24 +136,25 @@ final class TaskListPaneTest {
     @Test
     void skipsRowsForAlreadyCompletedTasks() throws Exception {
         AtomicInteger additions = new AtomicInteger();
-        TaskExecutor executor = new Task<@Nullable Void>() {
+        Task<?> task = new Task<@Nullable Void>() {
             /// Reports several values before the UI can render the task.
             @Override
-            public void execute() {
-                updateProgress(0.25);
-                updateProgress(0.75);
+            public @Nullable Void execute(TaskExecutionContext context) {
+                context.progress().update(0.25);
+                context.progress().update(0.75);
+                return null;
             }
-        }.executor();
+        };
         onFxThread(() -> {
             TaskListPane pane = new TaskListPane();
-            pane.setExecutor(executor);
+            pane.setTask(task);
             ListView<?> list = (ListView<?>) pane.getChildren().get(0);
             list.getItems().addListener((ListChangeListener<Object>) change -> {
                 while (change.next())
                     additions.addAndGet(change.getAddedSize());
             });
             // The task uses only background workers, keeping all queued row updates pending.
-            assertTrue(executor.test());
+            assertTrue(task.test());
             return true;
         });
         assertEquals(0, onFxThread(additions::get));

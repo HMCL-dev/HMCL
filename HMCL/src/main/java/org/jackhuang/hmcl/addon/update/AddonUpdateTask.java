@@ -9,8 +9,10 @@ import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -21,7 +23,7 @@ import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-public class AddonUpdateTask extends Task<Void> {
+public class AddonUpdateTask extends Task<@Nullable Void> {
     /// Installing selected addon updates.
     private static final TaskStage STAGE = new TaskStage.Simple("addon.check_update.confirm");
 
@@ -88,29 +90,9 @@ public class AddonUpdateTask extends Task<Void> {
     }
 
     @Override
-    public Collection<Task<?>> getDependents() {
-        return dependents;
-    }
-
-    @Override
-    public boolean doPreExecute() {
-        return true;
-    }
-
-    /// Announces the item total before the executor runs the counted tasks.
-    @Override
-    public void preExecute() {
-        addStageItems(dependents.size());
-    }
-
-    @Override
-    public boolean isRelyingOnDependents() {
-        return false;
-    }
-
-    @Override
-    public void execute() throws Exception {
-        if (!isDependentsSucceeded())
-            throw getException();
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        context.addStageItems(dependents.size());
+        context.runAll(dependents);
+        return null;
     }
 }

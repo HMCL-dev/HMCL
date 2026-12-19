@@ -7,17 +7,20 @@ import org.jackhuang.hmcl.download.AbstractDependencyManager;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -26,15 +29,14 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
  *
  * @author huangyuhui
  */
-public final class GameAssetDownloadTask extends Task<Void> {
+public final class GameAssetDownloadTask extends Task<@Nullable Void> {
 
     private final AbstractDependencyManager dependencyManager;
     private final GameInstanceManifest manifest;
     private final AssetIndexInfo assetIndexInfo;
     private final Path assetIndexFile;
+    private final boolean forceDownloadingIndex;
     private final boolean integrityCheck;
-    private final List<Task<?>> dependents = new ArrayList<>(1);
-    private final List<Task<?>> dependencies = new ArrayList<>();
 
     /// Constructor.
     ///
@@ -47,9 +49,8 @@ public final class GameAssetDownloadTask extends Task<Void> {
         GameRepository gameRepository = dependencyManager.getGameRepository();
         String assetId = assetIndexInfo.getId();
         this.assetIndexFile = gameRepository.getLayout().getAssetIndexFile(assetId);
+        this.forceDownloadingIndex = forceDownloadingIndex;
         this.integrityCheck = integrityCheck;
-
-        dependents.add(new GameAssetIndexDownloadTask(dependencyManager, this.manifest, forceDownloadingIndex));
     }
 
     /// Returns the stage shared by this task and its counted items.
@@ -58,18 +59,11 @@ public final class GameAssetDownloadTask extends Task<Void> {
         return InstallStage.ASSETS;
     }
 
+    /// Obtains the asset index, verifies existing assets and downloads the missing or invalid files in parallel.
     @Override
-    public Collection<Task<?>> getDependents() {
-        return dependents;
-    }
-
-    @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        context.run(new GameAssetIndexDownloadTask(dependencyManager, this.manifest, forceDownloadingIndex));
+        List<Task<?>> dependencies = new ArrayList<>();
         AssetIndex index;
         try {
             index = JsonUtils.fromNonNullJson(Files.readString(assetIndexFile), AssetIndex.class);
@@ -77,9 +71,10 @@ public final class GameAssetDownloadTask extends Task<Void> {
             throw new GameAssetIndexDownloadTask.GameAssetIndexMalformedException();
         }
 
-        int progress = 0;
+        TaskProgress progress = context.progress();
+        int completed = 0;
         for (AssetObject assetObject : index.getObjects().values()) {
-            if (isCancelled())
+            if (context.isCancelled())
                 throw new InterruptedException();
 
             GameRepository gameRepository = dependencyManager.getGameRepository();
@@ -104,10 +99,12 @@ public final class GameAssetDownloadTask extends Task<Void> {
                 dependencyManager.getCacheRepository().tryCacheFile(file, CacheRepository.SHA1, assetObject.hash());
             }
 
-            updateProgress(++progress, index.getObjects().size());
+            progress.update(++completed, index.getObjects().size());
         }
 
-        addStageItems(dependencies.size());
+        context.addStageItems(dependencies.size());
+        context.runAll(dependencies, FetchTask.getDownloadExecutorConcurrency());
+        return null;
     }
 
     public static final boolean DOWNLOAD_INDEX_FORCIBLY = true;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack;
 
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.function.ExceptionalBiConsumer;
 import org.jackhuang.hmcl.util.io.Zipper;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -10,8 +11,6 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.concurrent.CancellationException;
-import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /// Writes modpack archives to temporary files beside their destinations.
@@ -26,14 +25,14 @@ public final class ModpackArchive {
     /// A failure before the move leaves the destination intact. If cleanup of the temporary file
     /// also fails, its exception is suppressed on the original failure.
     ///
-    /// @param cancelled returns whether cancellation has been requested
+    /// @param context the exporting task's execution context
     /// @param target the destination archive in an existing directory
     /// @param writer writes entries to the supplied ZIP without closing it. The predicate identifies
     ///               the temporary and destination paths by normalized absolute path. The writer
     ///               must exclude both paths when traversing the input tree.
-    /// @throws CancellationException if cancellation is detected after closing the ZIP
+    /// @throws java.util.concurrent.CancellationException if cancellation is detected after closing the ZIP
     /// @throws Exception if creating, writing, closing, or moving the archive fails
-    public static void write(BooleanSupplier cancelled, Path target,
+    public static void write(TaskExecutionContext context, Path target,
                              ExceptionalBiConsumer<Zipper, Predicate<Path>, ?> writer) throws Exception {
         Path destination = target.toAbsolutePath().normalize();
         Path staged = Files.createTempFile(destination.getParent(), ".hmcl-export-", ".tmp");
@@ -44,8 +43,7 @@ public final class ModpackArchive {
                     return input.equals(staged) || input.equals(destination);
                 });
             }
-            if (cancelled.getAsBoolean())
-                throw new CancellationException();
+            context.checkCancellation();
             try {
                 Files.move(staged, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException e) {

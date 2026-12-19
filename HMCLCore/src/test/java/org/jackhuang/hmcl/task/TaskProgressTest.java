@@ -23,8 +23,8 @@ final class TaskProgressTest {
         Task<?> child = new Task<@Nullable Void>() {
             /// Reports partial work from a worker and a retry from the task body.
             @Override
-            public void execute() throws Exception {
-                TaskProgress reporter = progress();
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                TaskProgress reporter = context.progress();
                 Schedulers.io().submit(() -> {
                     reportingThread.set(Thread.currentThread());
                     reporter.update(1, 4);
@@ -32,13 +32,14 @@ final class TaskProgressTest {
                     reporter.update(0.5);
                 }).get();
                 reportingThread.set(Thread.currentThread());
-                updateProgress(0);
-                updateProgress(3, 2);
-                updateProgress(0, 0);
+                reporter.update(0);
+                reporter.update(3, 2);
+                reporter.update(0, 0);
+                return null;
             }
         };
         List<Double> reports = new CopyOnWriteArrayList<>();
-        TaskExecutor executor = Task.allOf(child).executor(new TaskListener() {
+        Task<?> root = Task.allOf(child).addTaskListener(new TaskListener() {
             /// Records the source and value of each report before the task finishes.
             @Override
             public void onTaskProgress(Task<?> task, double fraction) {
@@ -47,7 +48,7 @@ final class TaskProgressTest {
                 reports.add(fraction);
             }
         });
-        assertTrue(executor.test());
+        assertTrue(root.test());
         assertEquals(List.of(0.25, 0.5, 0.5, 0.0, 1.0, 1.0), reports);
     }
 
@@ -56,9 +57,9 @@ final class TaskProgressTest {
     void fakeProgressStaysInRangeUntilCompletion() {
         AtomicInteger polls = new AtomicInteger();
         Task<Integer> task = Task.supplyAsync(() -> 42)
-                .withFakeProgress(null, () -> polls.incrementAndGet() > 2, 3.0);
+                .withFakeProgress(new TaskName.Simple("Waiting"), () -> polls.incrementAndGet() > 2, 3.0);
         List<Double> reports = new CopyOnWriteArrayList<>();
-        TaskExecutor executor = task.executor(new TaskListener() {
+        task.addTaskListener(new TaskListener() {
             /// Records the estimates and final completion in delivery order.
             @Override
             public void onTaskProgress(Task<?> source, double fraction) {
@@ -67,8 +68,8 @@ final class TaskProgressTest {
             }
         });
 
-        assertTrue(executor.test(), () -> String.valueOf(executor.getException()));
-        assertEquals(42, task.getResult());
+        assertTrue(task.test(), () -> String.valueOf(task.exceptionNowOrNull()));
+        assertEquals(42, task.resultNow());
         assertEquals(3, reports.size());
         assertEquals(0.0, reports.get(0));
         assertTrue(reports.get(1) >= 0.0 && reports.get(1) < 1.0);
@@ -81,13 +82,14 @@ final class TaskProgressTest {
         new Task<@Nullable Void>() {
             /// Checks both reporting overloads.
             @Override
-            public void execute() {
-                TaskProgress reporter = progress();
+            public @Nullable Void execute(TaskExecutionContext context) {
+                TaskProgress reporter = context.progress();
                 assertThrows(IllegalArgumentException.class, () -> reporter.update(Double.NaN));
                 assertThrows(IllegalArgumentException.class, () -> reporter.update(1.5));
                 assertThrows(IllegalArgumentException.class, () -> reporter.update(-0.1));
                 assertThrows(IllegalArgumentException.class, () -> reporter.update(-1, 1));
                 assertThrows(IllegalArgumentException.class, () -> reporter.update(1, -1));
+                return null;
             }
         }.run();
     }

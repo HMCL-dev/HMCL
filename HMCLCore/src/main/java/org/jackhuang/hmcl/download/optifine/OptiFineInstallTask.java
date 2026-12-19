@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.ASMUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -41,9 +42,6 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
     /// Vanilla client JAR used as patcher input.
     private final Path minecraftJar;
     private final @Nullable Path installer;
-    private final List<Task<?>> dependents = new ArrayList<>(0);
-    private final List<Task<?>> dependencies = new ArrayList<>(1);
-    private @Nullable Path dest;
 
     private final Library optiFineLibrary;
     private final Library optiFineInstallerLibrary;
@@ -95,15 +93,8 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
     }
 
     @Override
-    public boolean doPreExecute() {
-        return true;
-    }
-
-    @Override
-    public void preExecute() throws Exception {
+    public GameInstancePatch execute(TaskExecutionContext context) throws Exception {
         Path installerFile = Files.createTempFile("optifine-installer", ".jar");
-        dest = installerFile;
-
         if (installer == null) {
             DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
             var task = new FileDownloadTask(
@@ -111,33 +102,14 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
                     installerFile, null);
             task.setCacheRepository(dependencyManager.getCacheRepository());
             task.setCaching(true);
-            dependents.add(task);
+            context.run(task);
         } else {
             FileUtils.copyFile(installer, installerFile);
         }
-    }
 
-    @Override
-    public Collection<Task<?>> getDependents() {
-        return dependents;
-    }
-
-    @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public boolean isRelyingOnDependencies() {
-        return false;
-    }
-
-    @Override
-    public void execute() throws Exception {
         if (!Files.isRegularFile(minecraftJar)) {
             throw new IOException("Minecraft client JAR not found: " + minecraftJar);
         }
-        Path installerFile = Objects.requireNonNull(dest);
         String originalMainClass = manifest.mainClass();
         if (!GameComponentAnalyzer.FORGE_OPTIFINE_MAIN.contains(originalMainClass))
             throw new UnsupportedInstallationException(UnsupportedInstallationException.UNSUPPORTED_LAUNCH_WRAPPER);
@@ -222,16 +194,17 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
             libraries.add(new Library(new Artifact("net.minecraft", "launchwrapper", "1.12")));
         }
 
-        setResult(new GameInstancePatch(
+        GameInstancePatch patch = new GameInstancePatch(
                 GameComponentType.OPTIFINE.getPatchId(),
                 remote.getSelfVersion(),
                 10000,
                 new Arguments().addGameArguments("--tweakClass", "optifine.OptiFineTweaker"),
                 GameComponentAnalyzer.LAUNCH_WRAPPER_MAIN,
                 libraries
-        ));
+        );
 
-        dependencies.add(new org.jackhuang.hmcl.download.game.GameLibrariesTask(dependencyManager, manifest, true, getResult().getLibraries()));
+        context.tryRun(new org.jackhuang.hmcl.download.game.GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
+        return patch;
     }
 
     /// Creates a task that installs OptiFine from a local installer JAR.

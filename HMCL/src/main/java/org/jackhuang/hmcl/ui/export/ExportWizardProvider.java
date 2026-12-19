@@ -16,6 +16,7 @@ import org.jackhuang.hmcl.setting.FontManager;
 import org.jackhuang.hmcl.setting.LauncherSettings;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.ui.wizard.WizardController;
 import org.jackhuang.hmcl.ui.wizard.WizardProvider;
 import org.jackhuang.hmcl.util.SettingsMap;
@@ -23,7 +24,6 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.JarUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -70,69 +70,61 @@ public final class ExportWizardProvider implements WizardProvider {
         if (!exportInfo.isPackWithLauncher() || launcherJar == null)
             return Task.composeAsync(() -> createExportTask(resolveCurrentGameInstance(), modpackType, exportInfo, modpackFile));
 
-        Task<Path> tempModpack = Task.supplyAsync(() -> Files.createTempFile("hmcl", ".zip"));
-        Task<?> export = tempModpack.thenComposeAsync(path -> {
-            HMCLGameInstance instance = resolveCurrentGameInstance();
-            excludeBundle(instance.getRunDirectory(), modpackFile, exportInfo.getWhitelist());
-            return createExportTask(instance, modpackType, exportInfo, path);
-        });
         return new Task<@Nullable Void>() {
             {
                 setSignificance(Task.Significance.MODERATE);
             }
 
-            /// Exports the inner pack before opening the launcher archive.
+            /// Exports the inner pack and bundles it with the launcher, settings, and fonts.
             @Override
-            public @Unmodifiable List<Task<?>> getDependents() {
-                return List.of(export);
-            }
-
-            /// Bundles the exported pack with the launcher, selected settings, and fonts.
-            @Override
-            public void execute() throws Exception {
-                ModpackArchive.write(this::isCancelled, modpackFile, (zip, ignored) -> {
-                    LauncherSettings exported = new LauncherSettings();
-                    LauncherSettings current = settings();
-
-                    exported.versionListSourceProperty().set(current.versionListSourceProperty().get());
-                    exported.fileDownloadSourceProperty().set(current.fileDownloadSourceProperty().get());
-                    exported.preferredLoginTypeProperty().set(current.preferredLoginTypeProperty().get());
-
-                    zip.putTextFile(exported.toJson(), ".hmcl/config/launcher-settings.json");
-                    AuthlibInjectorServerList exportedServers = new AuthlibInjectorServerList();
-                    exportedServers.getServers().setAll(SettingsManager.getAuthlibInjectorServers());
-                    zip.putTextFile(
-                            JsonUtils.GSON.toJson(exportedServers, AuthlibInjectorServerList.class),
-                            ".hmcl/config/authlib-injector-servers.json");
-
-                    // Bundled package under .hmcl/modpack/ (not the process workdir).
-                    String packageName = ModpackTypeSelectionPage.MODPACK_TYPE_MODRINTH.equals(modpackType)
-                            ? "modpack.mrpack"
-                            : "modpack.zip";
-                    zip.putFile(tempModpack.getResult(), ".hmcl/" + Metadata.BUNDLED_MODPACK_DIRECTORY_NAME + "/" + packageName);
-
-                    for (String extension : FontManager.FONT_EXTENSIONS) {
-                        String fileName = "font." + extension;
-                        Path font = Metadata.HMCL_LOCAL_HOME.resolve(fileName);
-                        if (!Files.isRegularFile(font))
-                            font = Metadata.CURRENT_DIRECTORY.resolve(fileName);
-                        if (Files.isRegularFile(font))
-                            zip.putFile(font, ".hmcl/" + fileName);
-                    }
-
-                    zip.putFile(launcherJar, launcherJar.getFileName().toString());
-                });
-            }
-        }.whenComplete((ignored, failure) -> {
-            @Nullable Path path = tempModpack.getResult();
-            if (path != null) {
+            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+                HMCLGameInstance instance = resolveCurrentGameInstance();
+                excludeBundle(instance.getRunDirectory(), modpackFile, exportInfo.getWhitelist());
+                Path tempModpack = Files.createTempFile("hmcl", ".zip");
                 try {
-                    Files.deleteIfExists(path);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete temporary modpack " + path, e);
+                    context.run(createExportTask(instance, modpackType, exportInfo, tempModpack));
+                    ModpackArchive.write(context, modpackFile, (zip, ignored) -> {
+                        LauncherSettings exported = new LauncherSettings();
+                        LauncherSettings current = settings();
+
+                        exported.versionListSourceProperty().set(current.versionListSourceProperty().get());
+                        exported.fileDownloadSourceProperty().set(current.fileDownloadSourceProperty().get());
+                        exported.preferredLoginTypeProperty().set(current.preferredLoginTypeProperty().get());
+
+                        zip.putTextFile(exported.toJson(), ".hmcl/config/launcher-settings.json");
+                        AuthlibInjectorServerList exportedServers = new AuthlibInjectorServerList();
+                        exportedServers.getServers().setAll(SettingsManager.getAuthlibInjectorServers());
+                        zip.putTextFile(
+                                JsonUtils.GSON.toJson(exportedServers, AuthlibInjectorServerList.class),
+                                ".hmcl/config/authlib-injector-servers.json");
+
+                        // Bundled package under .hmcl/modpack/ (not the process workdir).
+                        String packageName = ModpackTypeSelectionPage.MODPACK_TYPE_MODRINTH.equals(modpackType)
+                                ? "modpack.mrpack"
+                                : "modpack.zip";
+                        zip.putFile(tempModpack, ".hmcl/" + Metadata.BUNDLED_MODPACK_DIRECTORY_NAME + "/" + packageName);
+
+                        for (String extension : FontManager.FONT_EXTENSIONS) {
+                            String fileName = "font." + extension;
+                            Path font = Metadata.HMCL_LOCAL_HOME.resolve(fileName);
+                            if (!Files.isRegularFile(font))
+                                font = Metadata.CURRENT_DIRECTORY.resolve(fileName);
+                            if (Files.isRegularFile(font))
+                                zip.putFile(font, ".hmcl/" + fileName);
+                        }
+
+                        zip.putFile(launcherJar, launcherJar.getFileName().toString());
+                    });
+                    return null;
+                } finally {
+                    try {
+                        Files.deleteIfExists(tempModpack);
+                    } catch (IOException e) {
+                        LOG.warning("Failed to delete temporary modpack " + tempModpack, e);
+                    }
                 }
             }
-        });
+        };
     }
 
     /// Removes the outer archive from the inner pack's selection if it lies in the input tree.
