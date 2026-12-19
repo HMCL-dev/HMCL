@@ -14,7 +14,9 @@ import javafx.scene.shape.SVGPath;
 import javafx.stage.FileChooser;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.game.GameInstanceID;
+import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.ModpackHelper;
+import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.GetTask;
@@ -27,9 +29,12 @@ import org.jackhuang.hmcl.ui.construct.URLValidator;
 import org.jackhuang.hmcl.ui.wizard.WizardController;
 import org.jackhuang.hmcl.ui.wizard.WizardPage;
 import org.jackhuang.hmcl.util.SettingsMap;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -37,6 +42,7 @@ import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_FILE;
 import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_NAME;
 import static org.jackhuang.hmcl.ui.download.RemoteModpackPage.MODPACK_SERVER_MANIFEST;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public final class ModpackSelectionPage extends VBox implements WizardPage {
     private final WizardController controller;
@@ -149,8 +155,22 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
     }
 
     public void onChooseRepository() {
-        String modPackName = controller.getSettings().get(MODPACK_NAME);
-        DownloadPage downloadPage = new DownloadPage(modPackName != null ? new GameInstanceID(modPackName) : null);
+        @Nullable String modPackName = controller.getSettings().get(MODPACK_NAME);
+        @Nullable GameInstanceID updateInstanceId = modPackName != null ? new GameInstanceID(modPackName) : null;
+        @Nullable String initialModpackSearch = modPackName;
+        if (updateInstanceId != null) {
+            HMCLGameRepository repository = controller.getSettings().get(ModpackPage.REPOSITORY);
+            try {
+                @Nullable ModpackConfiguration<?> configuration = ModpackHelper.readModpackConfiguration(
+                        repository.getLayout().getModpackConfigurationFile(updateInstanceId));
+                if (configuration != null && StringUtils.isNotBlank(configuration.getName())) {
+                    initialModpackSearch = configuration.getName();
+                }
+            } catch (IOException e) {
+                LOG.warning("Failed to read modpack configuration for " + updateInstanceId + ", falling back to instance ID", e);
+            }
+        }
+        DownloadPage downloadPage = new DownloadPage(updateInstanceId, initialModpackSearch);
         downloadPage.showModpackDownloads();
         Controllers.navigate(downloadPage);
     }

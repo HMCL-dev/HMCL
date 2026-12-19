@@ -89,11 +89,11 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
     /// Creates the download tabs and fills the shared navigation sidebar.
     public DownloadPage() {
-        this(null);
+        this(null, null);
     }
 
-    /// Creates download navigation, optionally targeting an existing instance for modpack installation.
-    public DownloadPage(@Nullable GameInstanceID uploadInstance) {
+    /// Creates download navigation, optionally targeting an existing instance and applying an initial modpack search.
+    public DownloadPage(@Nullable GameInstanceID uploadInstance, @Nullable String initialModpackSearch) {
         this.newGameTab = new TabItem<>(() -> new VersionsPage(
                 versionPageNavigator,
                 i18n("install.installer.choose", i18n("install.installer.game")),
@@ -104,6 +104,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
             DownloadListPage page = HMCLLocalizedDownloadListPage.ofModPack((downloadProvider, repository, __, modpack, file) -> {
                 Instances.downloadModpackImpl(downloadProvider, repository, uploadInstance, modpack, file);
             }, false);
+            page.setInitialSearchFilter(initialModpackSearch);
 
             JFXButton installLocalModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
             installLocalModpackButton.setOnAction(e -> Instances.importModpack());
