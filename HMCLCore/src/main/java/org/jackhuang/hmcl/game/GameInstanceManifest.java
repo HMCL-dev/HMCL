@@ -670,16 +670,24 @@ public record GameInstanceManifest(
         return json;
     }
 
+    /// Removes the matching component patch from the stored manifest.
+    ///
+    /// Standalone legacy manifests retain their own launch metadata; root manifests
+    /// rebuild the metadata derived from their patches.
     public GameInstanceManifest removeComponent(GameComponentType type) {
         @Nullable GameInstancePatch patch = findPatch(type);
         if (patch == null) {
             return this;
         }
 
-        return this.withPatches(getPatches()
+        GameInstanceManifest withoutComponent = withPatches(getPatches()
                 .stream()
                 .filter(it -> it != patch)
-                .toList()).reconstructByPatches();
+                .toList());
+        if (inheritsFrom() == null && !isRoot()) {
+            return withoutComponent;
+        }
+        return withoutComponent.reconstructByPatches();
     }
 
     public GameInstanceManifest reconstructByPatches() {
