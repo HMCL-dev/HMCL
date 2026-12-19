@@ -444,11 +444,12 @@ public class DownloadPage extends Control implements DecoratorPage {
 
         /// Creates a version summary, optionally enabling navigation to its details.
         AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive) {
-            VBox pane = new VBox(8);
+            HBox pane = new HBox(8);
             pane.setPadding(new Insets(8, 0, 8, 0));
 
             {
                 HBox descPane = new HBox(8);
+                HBox.setHgrow(descPane, Priority.ALWAYS);
                 descPane.setPadding(new Insets(0, 8, 0, 8));
                 descPane.setAlignment(Pos.CENTER_LEFT);
                 descPane.setPickOnBounds(false);
@@ -503,6 +504,25 @@ public class DownloadPage extends Control implements DecoratorPage {
                 pane.getChildren().add(descPane);
             }
 
+            if (!interactive) {
+                JFXButton changelogButton = FXUtils.newToggleButton4(SVG.INFO);
+                FXUtils.installFastTooltip(changelogButton, i18n("addon.changelog"));
+                changelogButton.setOnAction(__ -> Controllers.dialog(new AddonChangelog(dataItem, selfPage.repository, selfPage.page.getDownloadProvider())));
+
+                JFXButton versionPageButton = FXUtils.newToggleButton4(SVG.OPEN_IN_NEW);
+                FXUtils.installFastTooltip(versionPageButton, i18n("mods.url"));
+                versionPageButton.setDisable(true);
+                loadVersionPageUrl(dataItem, selfPage.repository, versionPageButton);
+
+                HBox actions = new HBox(8);
+                HBox.setMargin(actions, new Insets(0, 8, 0, 0));
+                actions.getChildren().addAll(changelogButton, versionPageButton);
+                actions.setAlignment(Pos.CENTER);
+                actions.setPickOnBounds(false);
+
+                pane.getChildren().add(actions);
+            }
+
             RipplerContainer container = new RipplerContainer(pane);
             container.setPressFeedbackEnabled(interactive);
             if (interactive)
@@ -511,6 +531,19 @@ public class DownloadPage extends Control implements DecoratorPage {
 
             // Workaround for https://github.com/HMCL-dev/HMCL/issues/2129
             this.setMinHeight(50);
+        }
+
+        private void loadVersionPageUrl(RemoteAddon.Version version, RemoteAddonRepository repo, JFXButton button) {
+            Task.supplyAsync(() -> repo.getVersionPageUrl(version))
+                    .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
+                        if (exception == null && StringUtils.isNotBlank(result)) {
+                            button.setOnAction(__ -> FXUtils.openLink(result));
+                            button.setDisable(false);
+                        } else {
+                            LOG.warning("Failed to load addon version page url", exception);
+                        }
+                    })
+                    .start();
         }
     }
 
@@ -535,16 +568,6 @@ public class DownloadPage extends Control implements DecoratorPage {
             box.setPadding(new Insets(8));
             var addonItem = new AddonItem(mod, version, selfPage, false);
             box.getChildren().setAll(addonItem);
-
-            JFXHyperlink changelogButton = new JFXHyperlink(i18n("addon.changelog"));
-            changelogButton.setOnAction(__ -> Controllers.dialog(new AddonChangelog(version, selfPage.repository, selfPage.page.getDownloadProvider())));
-
-            JFXHyperlink versionPageBtn = new JFXHyperlink(i18n("mods.url"));
-            versionPageBtn.setDisable(true);
-            loadVersionPageUrl(version, selfPage.repository, versionPageBtn);
-
-            HBox additionalBox = new HBox(changelogButton, versionPageBtn);
-            box.getChildren().add(additionalBox);
 
             SpinnerPane spinnerPane = new SpinnerPane();
             ScrollPane scrollPane = new ScrollPane();
@@ -664,19 +687,6 @@ public class DownloadPage extends Control implements DecoratorPage {
                 }
                 spinnerPane.setLoading(false);
             }).start();
-        }
-
-        private void loadVersionPageUrl(RemoteAddon.Version version, RemoteAddonRepository repo, JFXHyperlink button) {
-            Task.supplyAsync(() -> repo.getVersionPageUrl(version))
-                    .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-                        if (exception == null && StringUtils.isNotBlank(result)) {
-                            button.setExternalLink(result);
-                            button.setDisable(false);
-                        } else {
-                            LOG.warning("Failed to load addon version page url", exception);
-                        }
-                    })
-                    .start();
         }
     }
 
