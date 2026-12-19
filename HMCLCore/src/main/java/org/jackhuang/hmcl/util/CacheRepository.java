@@ -8,7 +8,6 @@ import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
-import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -154,7 +153,7 @@ public class CacheRepository {
         return cache;
     }
 
-    /// Returns an existing cache file for the URL, ignoring its query and fragment.
+    /// Returns an existing cache file for the URL, ignoring its fragment.
     ///
     /// @param url the remote URL
     /// @param checkExpires whether to reject expired entries
@@ -163,7 +162,7 @@ public class CacheRepository {
         lock.readLock().lock();
         @Nullable ETagItem eTagItem;
         try {
-            eTagItem = index.get(NetworkUtils.dropQuery(url));
+            eTagItem = index.get(remoteCacheKey(url));
         } finally {
             lock.readLock().unlock();
         }
@@ -181,11 +180,11 @@ public class CacheRepository {
         return file;
     }
 
-    /// Removes the URL's index entry, ignoring its query and fragment; the cache file is retained.
+    /// Removes the URL's index entry, ignoring its fragment; the cache file is retained.
     public void removeRemoteEntry(WebURL url) {
         lock.writeLock().lock();
         try {
-            index.remove(NetworkUtils.dropQuery(url));
+            index.remove(remoteCacheKey(url));
         } finally {
             lock.writeLock().unlock();
         }
@@ -194,7 +193,7 @@ public class CacheRepository {
     /// Returns immutable conditional request headers for the URL's cached validator, or an empty map.
     public @NotNull @Unmodifiable Map<String, String> injectConnection(WebURL url) {
         try {
-            url = NetworkUtils.dropQuery(url);
+            url = remoteCacheKey(url);
         } catch (IllegalArgumentException e) {
             return Map.of();
         }
@@ -241,27 +240,36 @@ public class CacheRepository {
         });
     }
 
+    private static WebURL remoteCacheKey(WebURL url) {
+        return url.getRawFragment() == null ? url : WebURL.newBuilder(url).setRawFragment(null).build();
+    }
+
+    private static final Pattern NO_CACHE = Pattern.compile("(?i)(?:^|,)\\s*no-cache\\s*(?:[=,]|$)");
+
     private static final Pattern MAX_AGE = Pattern.compile("(s-maxage|max-age)=(?<time>[0-9]+)");
 
     private Path cacheData(UrlResponseInfo info, ExceptionalSupplier<CacheResult, IOException> cacheSupplier) throws IOException {
         String eTag = info.headers().firstValue("etag").orElse(null);
         String lastModified = info.headers().firstValue("last-modified").orElse(null);
-        WebURL url = NetworkUtils.dropQuery(info.url());
+        WebURL url = remoteCacheKey(info.url());
         long expires = 0L;
         boolean freshByMaxAge = false;
 
         expires:
         try {
-            String cacheControl = info.headers().firstValue("cache-control").orElse(null);
+            String cacheControl = String.join(",", info.headers().allValues("cache-control"));
             if (StringUtils.isNotBlank(cacheControl)) {
                 if (cacheControl.contains("no-store"))
                     return null;
+
+                if (NO_CACHE.matcher(cacheControl).find())
+                    break expires;
 
                 Matcher matcher = MAX_AGE.matcher(cacheControl);
                 if (matcher.find()) {
                     long seconds = Long.parseLong(matcher.group("time"));
                     expires = Instant.now().plusSeconds(seconds).toEpochMilli();
-                    freshByMaxAge = seconds > 0 && matcher.group(1).equals("max-age") && !cacheControl.contains("no-cache");
+                    freshByMaxAge = seconds > 0 && matcher.group(1).equals("max-age");
                     break expires;
                 }
             }

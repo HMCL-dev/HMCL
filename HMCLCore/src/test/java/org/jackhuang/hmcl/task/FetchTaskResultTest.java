@@ -52,6 +52,7 @@ class FetchTaskResultTest {
                     conditionalRequests.incrementAndGet();
                     exchange.sendResponseHeaders(304, -1);
                 } else {
+                    exchange.getResponseHeaders().set("Cache-Control", "no-cache, max-age=3600");
                     if (hasLastModified)
                         exchange.getResponseHeaders().set("Last-Modified", timestamp);
                     exchange.sendResponseHeaders(200, body.length);
@@ -88,16 +89,21 @@ class FetchTaskResultTest {
         });
         server.start();
         try {
-            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/?distribution=temurin");
             var repository = new CacheRepository();
             repository.changeDirectory(directory);
             assertEquals("1", runWithCache(new GetTask(url), repository));
             assertEquals("1", runWithCache(new GetTask(url), repository));
             assertEquals(1, requests.get());
 
-            Thread.sleep(2100);
-            assertEquals("2", runWithCache(new GetTask(url), repository));
+            WebURL other = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/?distribution=zulu");
+            assertEquals("2", runWithCache(new GetTask(other), repository));
+            assertEquals("1", runWithCache(new GetTask(url), repository));
             assertEquals(2, requests.get());
+
+            Thread.sleep(2100);
+            assertEquals("3", runWithCache(new GetTask(url), repository));
+            assertEquals(3, requests.get());
         } finally {
             server.stop(0);
         }
