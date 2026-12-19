@@ -10,6 +10,7 @@ import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyEvent;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.List;
 
@@ -32,7 +33,7 @@ public interface SearchablePage {
     /// Clearing a {@code FilteredList} predicate otherwise replaces the backing list and drops the selection.
     static <T> void restoreSelectionAfterFilterReset(ListView<T> listView, Runnable restoreFilter) {
         MultipleSelectionModel<T> selectionModel = listView.getSelectionModel();
-        List<T> selected = List.copyOf(selectionModel.getSelectedItems());
+        @Unmodifiable List<T> selected = List.copyOf(selectionModel.getSelectedItems());
         restoreFilter.run();
         if (selected.isEmpty()) {
             return;
