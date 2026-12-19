@@ -9,24 +9,24 @@ import org.jackhuang.hmcl.gradle.pack.CreateRpm
 import org.jackhuang.hmcl.gradle.pack.ReleaseType
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigUpgradeTask
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigValidateTask
-import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.resolveArtifactFile
-import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.attachSignature
-import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.createChecksum
-import org.jackhuang.hmcl.gradle.utils.PropertiesUtils
+import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.*
 import org.jackhuang.hmcl.gradle.utils.OfficialBuildValueSource
+import org.jackhuang.hmcl.gradle.utils.PropertiesUtils
 import java.util.zip.ZipFile
 
 plugins {
     alias(libs.plugins.shadow)
 }
 
-val projectConfig = PropertiesUtils.load(providers.fileContents(rootProject.layout.projectDirectory.file("config/project.properties")))
+val projectConfig =
+    PropertiesUtils.load(providers.fileContents(rootProject.layout.projectDirectory.file("config/project.properties")))
 val minimumJavaVersion = projectConfig.getProperty("minimumJavaVersion").toInt()
 
 val isOfficial = JenkinsUtils.IS_ON_CI || GitHubActionUtils.IS_ON_OFFICIAL_REPO
 
 val versionType = providers.environmentVariable("VERSION_TYPE").getOrElse(if (isOfficial) "nightly" else "unofficial")
-val versionRoot = providers.environmentVariable("VERSION_ROOT").getOrElse(projectConfig.getProperty("versionRoot") ?: "3")
+val versionRoot =
+    providers.environmentVariable("VERSION_ROOT").getOrElse(projectConfig.getProperty("versionRoot") ?: "3")
 
 val microsoftAuthId = providers.environmentVariable("MICROSOFT_AUTH_ID").getOrElse("")
 val curseForgeApiKey = providers.environmentVariable("CURSEFORGE_API_KEY").getOrElse("")
@@ -166,7 +166,7 @@ tasks.jar {
     dependsOn(tasks.shadowJar)
 }
 
-val jarProvider : Provider<File> = tasks.jar.map { it.archiveFile.get().asFile }
+val jarProvider: Provider<File> = tasks.jar.map { it.archiveFile.get().asFile }
 
 tasks.shadowJar {
     dependsOn(createPropertiesFile)
@@ -248,7 +248,7 @@ val makeExecutables = tasks.register("makeExecutables") {
     dependsOn(tasks.jar)
 
     inputs.file(jarProvider)
-    outputs.files(extensions.map { ext -> jarProvider.map { resolveArtifactFile(it, ext) }})
+    outputs.files(extensions.map { ext -> jarProvider.map { resolveArtifactFile(it, ext) } })
 
     val jarFileProvider = jarProvider
 
@@ -410,7 +410,11 @@ tasks.register<JavaExec>("run") {
     if (hmclJavaHome != null) {
         executable(
             file(hmclJavaHome).resolve("bin")
-                .resolve(if (providers.systemProperty("os.name").orNull?.lowercase()?.startsWith("windows") ?: false) "java.exe" else "java")
+                .resolve(
+                    if (providers.systemProperty("os.name").orNull?.lowercase()?.startsWith("windows")
+                            ?: false
+                    ) "java.exe" else "java"
+                )
         )
     }
     val javaHomeProvider = providers.systemProperty("java.home")
@@ -436,7 +440,8 @@ val upgradeTerracottaConfig = tasks.register<TerracottaConfigUpgradeTask>("upgra
         "freebsd-x86_64"
     )
 
-    downloadURL = $$"https://github.com/burningtnt/Terracotta/releases/download/v${version}/terracotta-${version}-${classifier}-pkg.tar.gz"
+    downloadURL =
+        $$"https://github.com/burningtnt/Terracotta/releases/download/v${version}/terracotta-${version}-${classifier}-pkg.tar.gz"
 
     templateFile = layout.projectDirectory.file("terracotta-template.json")
 }
@@ -450,6 +455,8 @@ val validateTerracottaConfig = tasks.register<TerracottaConfigValidateTask>("val
 // Check Translations
 
 tasks.register<CheckTranslations>("checkTranslations") {
+    group = "localization"
+
     val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
 
     englishFile.set(dir.file("I18N.properties"))
@@ -472,23 +479,30 @@ tasks.register<SyncTranslations>("syncTranslations") {
 val generatedDir = layout.buildDirectory.dir("generated")
 
 val upsideDownTranslate = tasks.register<UpsideDownTranslate>("upsideDownTranslate") {
+    group = "localization"
+
     inputFile.set(layout.projectDirectory.file("src/main/resources/assets/lang/I18N.properties"))
     outputFile.set(generatedDir.map { it.file("generated/i18n/I18N_en_Qabs.properties") })
 }
 
 val createLanguageList = tasks.register<CreateLanguageList>("createLanguageList") {
+    group = "localization"
+
     resourceBundleDir.set(layout.projectDirectory.dir("src/main/resources/assets/lang"))
     resourceBundleBaseName.set("I18N")
     additionalLanguages.set(listOf("en-Qabs"))
     outputFile.set(generatedDir.map { it.file("languages.json") })
 }
 
-val createLocaleNamesResourceBundle = tasks.register<CreateLocaleNamesResourceBundle>("createLocaleNamesResourceBundle") {
-    dependsOn(createLanguageList)
+val createLocaleNamesResourceBundle =
+    tasks.register<CreateLocaleNamesResourceBundle>("createLocaleNamesResourceBundle") {
+        group = "localization"
 
-    languagesFile.set(createLanguageList.flatMap { it.outputFile })
-    outputDirectory.set(generatedDir.map { it.dir("generated/LocaleNames") })
-}
+        dependsOn(createLanguageList)
+
+        languagesFile.set(createLanguageList.flatMap { it.outputFile })
+        outputDirectory.set(generatedDir.map { it.dir("generated/LocaleNames") })
+    }
 
 // mcmod data
 
