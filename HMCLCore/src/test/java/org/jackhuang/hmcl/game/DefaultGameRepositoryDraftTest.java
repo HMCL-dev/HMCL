@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
@@ -408,6 +410,46 @@ public final class DefaultGameRepositoryDraftTest {
         assertEquals("custom client", Files.readString(target));
     }
 
+    /// Removing a patch from a non-root manifest preserves its base metadata and the remaining patches.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testRemoveOptiFineFromNonRootManifest(boolean explicitRoot, @TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory);
+        JsonObject json = JsonParser.parseString("""
+                {
+                    "id": "PvPack",
+                    "libraries": [{"name": "example:base:1"}],
+                    "custom": "preserved",
+                    "patches": [
+                        {"id": "game", "version": "1.8.9", "mainClass": "net.minecraft.client.main.Main"},
+                        {"id": "forge", "version": "11.15.1.2318", "inheritsFrom": "1.8.9",
+                         "mainClass": "net.minecraft.launchwrapper.Launch"},
+                        {"id": "optifine", "version": "HD_U_M5", "priority": 10000,
+                         "minecraftArguments": "--tweakClass optifine.OptiFineTweaker", "libraries": []}
+                    ]
+                }
+                """).getAsJsonObject();
+        if (explicitRoot) {
+            json.addProperty("root", false);
+        }
+        GameInstanceManifest manifest = GameInstanceManifest.fromJson(json, true);
+        GameInstanceID id = manifest.id();
+        repository.save(manifest);
+        assertEquals("HD_U_M5", repository.getInstance(id).getComponentVersion(GameComponentType.OPTIFINE));
+
+        DefaultDependencyManager manager = createDependencyManager(repository);
+        assertTrue(manager.updateInstanceAsync(id, instance ->
+                manager.removeComponentAsync(instance, GameComponentType.OPTIFINE)).executor().test());
+
+        json.getAsJsonArray("patches").remove(2);
+        assertEquals(json, JsonParser.parseString(Files.readString(repository.getLayout().getInstanceJson(id))));
+        DefaultGameInstance updated = repository.getInstance(id);
+        assertFalse(updated.getAnalyzer().has(GameComponentType.OPTIFINE));
+        assertEquals("11.15.1.2318", updated.getComponentVersion(GameComponentType.FORGE));
+        assertEquals(manifest.getLibraries(), updated.getResolvedManifest().getLibraries());
+        assertEquals(GameComponentAnalyzer.LAUNCH_WRAPPER_MAIN, updated.getResolvedManifest().mainClass());
+    }
+
     /// A version change replaces an existing client JAR with the file selected by the new manifest.
     @Test
     public void testUpdateInstanceAsyncReplacesClientJar(@TempDir Path tempDirectory) throws Exception {
@@ -441,10 +483,11 @@ public final class DefaultGameRepositoryDraftTest {
     }
 
     /// Game installation takes ownership of the new client; loader installation retains the shared client.
+    /// A missing root flag here selects an unpatched vanilla instance.
     @ParameterizedTest
-    @CsvSource({"GAME,false", "GAME,true", "FABRIC,false", "FABRIC,true"})
+    @CsvSource({"GAME,", "GAME,true", "GAME,false", "FABRIC,", "FABRIC,true", "FABRIC,false"})
     public void testComponentInstallationUpdatesJarOwnership(
-            GameComponentType componentType, boolean hasGamePatch, @TempDir Path tempDirectory) throws Exception {
+            GameComponentType componentType, @Nullable Boolean root, @TempDir Path tempDirectory) throws Exception {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         GameInstanceID id = new GameInstanceID("instance");
         GameInstanceID sharedId = new GameInstanceID("1.21.1");
@@ -458,7 +501,7 @@ public final class DefaultGameRepositoryDraftTest {
                 .withJar(sharedId)
                 .withDownloads(Map.of(DownloadType.CLIENT,
                         new DownloadInfo("https://example.invalid/old.jar", oldSha1)));
-        repository.save(hasGamePatch ? original.withBaseGamePatch("1.21.1") : original);
+        repository.save(root == null ? original : original.withBaseGamePatch("1.21.1").withRoot(root));
         Path target = repository.getLayout().getInstanceJarFile(id);
         DefaultDependencyManager manager = createDependencyManager(repository);
         Path source = tempDirectory.resolve("new-client.jar");
@@ -496,6 +539,8 @@ public final class DefaultGameRepositoryDraftTest {
 
         repository.refresh();
         DefaultGameInstance updated = repository.getInstance(id);
+        assertEquals(root == null || root, updated.getManifest().isRoot());
+        assertEquals(patch.version(), updated.getComponentVersion(componentType));
         assertEquals(installGame ? id : sharedId, updated.getManifest().jar());
         assertEquals(installGame ? target : sharedJar, updated.getInstanceJarFile());
         assertEquals(GameVersionNumber.asGameVersion(installGame ? "1.21.2" : "1.21.1"), updated.getVersion());

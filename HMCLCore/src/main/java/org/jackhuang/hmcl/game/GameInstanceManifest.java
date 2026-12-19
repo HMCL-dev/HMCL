@@ -670,6 +670,12 @@ public record GameInstanceManifest(
         return json;
     }
 
+    /// Removes the patch found by [#findPatch] and updates the manifest as described by
+    /// [#reconstructByPatches()].
+    ///
+    /// @param type the component to remove
+    /// @return the updated manifest, or this manifest if the component has no patch
+    /// @throws IllegalArgumentException if a matching patch exists and this manifest inherits from another
     public GameInstanceManifest removeComponent(GameComponentType type) {
         @Nullable GameInstancePatch patch = findPatch(type);
         if (patch == null) {
@@ -682,12 +688,19 @@ public record GameInstanceManifest(
                 .toList()).reconstructByPatches();
     }
 
+    /// Rebuilds a root manifest's launch metadata from its patches in list order.
+    ///
+    /// In a non-root manifest, the top-level fields form the base to which patches are
+    /// applied during resolution. Editing the patches must preserve that base.
+    ///
+    /// @return the rebuilt manifest, or this manifest if it is non-root or has no patches
+    /// @throws IllegalArgumentException if this manifest inherits from another
     public GameInstanceManifest reconstructByPatches() {
-        if (inheritsFrom() != null || !isRoot()) {
-            throw new IllegalArgumentException("Cannot reconstruct a manifest that inherits from another or is not root");
+        if (inheritsFrom() != null) {
+            throw new IllegalArgumentException("Cannot reconstruct a manifest that inherits from another");
         }
 
-        if (patches() == null || patches().isEmpty()) {
+        if (!isRoot() || patches() == null || patches().isEmpty()) {
             return this;
         }
 
