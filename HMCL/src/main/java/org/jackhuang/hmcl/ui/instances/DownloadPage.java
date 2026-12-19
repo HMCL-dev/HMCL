@@ -330,7 +330,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                             int to = Math.min(from + PAGE_SIZE, versions.size());
                             ArrayList<Node> items = new ArrayList<>(to - from + 1);
                             for (int i = from; i < to; i++) {
-                                items.add(new AddonItem(control.addon, versions.get(i), control));
+                                items.add(new AddonItem(control.addon, versions.get(i), control, true, true));
                             }
 
                             if (to < versions.size()) {
@@ -439,17 +439,25 @@ public class DownloadPage extends Control implements DecoratorPage {
 
         /// Creates a version summary that opens its details when clicked.
         AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage) {
-            this(mod, dataItem, selfPage, true);
+            this(mod, dataItem, selfPage, true, false);
+        }
+
+        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive) {
+            this(mod, dataItem, selfPage, interactive, false);
         }
 
         /// Creates a version summary, optionally enabling navigation to its details.
-        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive) {
+        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive, boolean subItem) {
             VBox pane = new VBox(8);
             pane.setPadding(new Insets(8, 0, 8, 0));
 
             {
                 HBox descPane = new HBox(8);
-                descPane.setPadding(new Insets(0, 8, 0, 8));
+                if (subItem) {
+                    VBox.setMargin(descPane, new Insets(0, 16, 0, 16));
+                } else {
+                    descPane.setPadding(new Insets(0, 8, 0, 8));
+                }
                 descPane.setAlignment(Pos.CENTER_LEFT);
                 descPane.setPickOnBounds(false);
 
