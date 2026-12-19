@@ -442,6 +442,12 @@ tasks.register<SyncTranslations>("syncTranslations") {
     translationFiles.from(fileTree(dir) { include("I18N_*.properties") })
 }
 
+tasks.register<CheckSyncTranslations>("checkSyncTranslations") {
+    val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
+    sourceFile.set(dir.file("I18N.properties"))
+    translationFiles.from(fileTree(dir) { include("I18N_*.properties") })
+}
+
 val generatedDir = layout.buildDirectory.dir("generated")
 
 val upsideDownTranslate = tasks.register<UpsideDownTranslate>("upsideDownTranslate") {
