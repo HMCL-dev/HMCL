@@ -90,6 +90,7 @@ jobs:
         path: HMCL/build/libs/HMCL-*.deb
         archive: false
     - name: Upload RPM
+      if: matrix.upload-artifacts
       uses: actions/upload-artifact@v7
       with:
         name: HMCL-${{ env.SHORT_SHA }}-rpm
