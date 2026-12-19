@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.util;
 
 import javafx.application.Platform;
 import org.jackhuang.hmcl.countly.CrashReport;
+import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.ui.CrashWindow;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -23,7 +24,7 @@ public final class CrashReporter implements Thread.UncaughtExceptionHandler {
         LOG.error("Uncaught exception in thread " + t.getName(), e);
 
         try {
-            CrashReport report = new CrashReport(t, e, StringUtils.getStackTrace(e));
+            CrashReport report = new CrashReport(t, e);
             if (!report.shouldBeReport())
                 return;
 
@@ -37,6 +38,8 @@ public final class CrashReporter implements Thread.UncaughtExceptionHandler {
             });
         } catch (Throwable handlingException) {
             LOG.error("Unable to handle uncaught exception", handlingException);
+            SettingsManager.shutdown();
+            LOG.shutdown();
         }
     }
 }

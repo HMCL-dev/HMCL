@@ -18,6 +18,7 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
@@ -26,6 +27,7 @@ import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.upgrade.*;
 import org.jackhuang.hmcl.util.Lang;
+import org.jackhuang.hmcl.util.LauncherLogExporter;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.i18n.SupportedLocale;
@@ -205,7 +207,7 @@ public final class SettingsPage extends ScrollPane {
                     exportLogPane.setContent(logButton);
                     logButton.setOnAction(e -> {
                         exportLogPane.showSpinner();
-                        onExportLogs().whenCompleteAsync((result, exception) -> {
+                        Task.supplyAsync(Schedulers.io(), LauncherLogExporter::exportLogsAsZip).whenCompleteAsync(Schedulers.javafx(),(result, exception) -> {
                             exportLogPane.hideSpinner();
                             if (exception == null) {
                                 Controllers.dialog(i18n("settings.launcher.launcher_log.export.success", result));
@@ -218,7 +220,7 @@ public final class SettingsPage extends ScrollPane {
                                         MessageType.ERROR
                                 );
                             }
-                        }, Schedulers.javafx());
+                        });
                     });
 
                     HBox buttonBox = new HBox();
@@ -294,81 +296,6 @@ public final class SettingsPage extends ScrollPane {
             }
             output.closeEntry();
         }
-    }
-
-    private CompletableFuture<Path> onExportLogs() {
-        return CompletableFuture.supplyAsync(Lang.wrap(() -> {
-            String nameBase = "hmcl-exported-logs-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH-mm-ss"));
-            List<Path> recentLogFiles = LOG.findRecentLogFiles(5);
-
-            Path outputFile;
-            if (recentLogFiles.isEmpty()) {
-                outputFile = Metadata.CURRENT_DIRECTORY.resolve(nameBase + ".log");
-
-                LOG.info("Exporting latest logs to " + outputFile);
-                try (OutputStream output = Files.newOutputStream(outputFile)) {
-                    LOG.exportLogs(output);
-                }
-            } else {
-                outputFile = Metadata.CURRENT_DIRECTORY.resolve(nameBase + ".zip");
-
-                LOG.info("Exporting latest logs to " + outputFile);
-
-                byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
-                try (var os = Files.newOutputStream(outputFile);
-                     var zos = new ZipOutputStream(os)) {
-
-                    Set<String> entryNames = new HashSet<>();
-
-                    for (Path path : recentLogFiles) {
-                        String fileName = FileUtils.getName(path);
-                        String extension = StringUtils.substringAfterLast(fileName, '.');
-
-                        if ("gz".equals(extension) || "xz".equals(extension)) {
-                            // If an exception occurs while decompressing the input file, we should
-                            // ensure the input file and the current zip entry are closed,
-                            // then copy the compressed file content as-is into a new entry in the zip file.
-
-                            InputStream input = null;
-                            try {
-                                input = Files.newInputStream(path);
-                                input = "gz".equals(extension)
-                                        ? new GZIPInputStream(input)
-                                        : new XZInputStream(input);
-                            } catch (Throwable ex) {
-                                LOG.warning("Failed to open log file " + path, ex);
-                                IOUtils.closeQuietly(input, ex);
-                                input = null;
-                            }
-
-                            String entryName = getEntryName(entryNames, StringUtils.substringBeforeLast(fileName, "."));
-                            if (input != null && exportLogFile(zos, path, entryName, input, buffer))
-                                continue;
-                        }
-
-                        // Copy the log file content as-is into a new entry in the zip file.
-                        // If an exception occurs while decompressing the input file, we should
-                        // ensure the input file and the current zip entry are closed.
-
-                        InputStream input;
-                        try {
-                            input = Files.newInputStream(path);
-                        } catch (Throwable ex) {
-                            LOG.warning("Failed to open log file " + path, ex);
-                            continue;
-                        }
-
-                        exportLogFile(zos, path, getEntryName(entryNames, fileName), input, buffer);
-                    }
-
-                    zos.putNextEntry(new ZipEntry(getEntryName(entryNames, "hmcl-latest.log")));
-                    LOG.exportLogs(zos);
-                    zos.closeEntry();
-                }
-            }
-
-            return outputFile;
-        }), Schedulers.io());
     }
 
     /// Combines an independent update action with the channel selector's existing trailing content.

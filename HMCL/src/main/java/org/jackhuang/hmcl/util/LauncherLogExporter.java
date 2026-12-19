@@ -20,6 +20,7 @@ package org.jackhuang.hmcl.util;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.IOUtils;
+import org.jetbrains.annotations.NotNull;
 import org.tukaani.xz.XZInputStream;
 
 import java.io.IOException;
@@ -43,6 +44,7 @@ public final class LauncherLogExporter {
         throw new AssertionError();
     }
 
+    @NotNull
     public static Path exportLogsAsZip() throws IOException {
         String nameBase = "hmcl-exported-logs-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH-mm-ss"));
         List<Path> recentLogFiles = LOG.findRecentLogFiles(5);

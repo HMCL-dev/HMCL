@@ -12,6 +12,8 @@ import javafx.scene.layout.StackPane;
 import javafx.stage.Stage;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.countly.CrashReport;
+import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.upgrade.UpdateChecker;
 import org.jackhuang.hmcl.util.LauncherLogExporter;
 import org.jackhuang.hmcl.util.Lazy;
@@ -19,6 +21,7 @@ import org.jackhuang.hmcl.util.StringUtils;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -54,20 +57,20 @@ public final class CrashWindow extends Stage {
         btnExport.setText(i18n("settings.launcher.launcher_log.export"));
         btnExport.setOnAction(event -> {
             exportPane.getChildren().setAll(progressIndicator);
-            try {
-                Path path = LauncherLogExporter.exportLogsAsZip();
-                FXUtils.showFileInExplorer(path);
-                Alert alert = new Alert(Alert.AlertType.INFORMATION, i18n("settings.launcher.launcher_log.export.success", path));
-                alert.setTitle(i18n("settings.launcher.launcher_log.export"));
-                alert.showAndWait();
-            } catch (IOException e) {
-                LOG.warning("Failed to export launcher logs", e);
-                Alert alert = new Alert(Alert.AlertType.WARNING, i18n("settings.launcher.launcher_log.export.failed") + "\n" + StringUtils.getStackTrace(e));
-                alert.setTitle(i18n("message.error"));
-                alert.setContentText(StringUtils.getStackTrace(e));
-                alert.showAndWait();
-            }
-            exportPane.getChildren().setAll(btnExport);
+            Task.supplyAsync(LauncherLogExporter::exportLogsAsZip).whenCompleteAsync(Schedulers.javafx(), (path, e) -> {
+                if (e == null) {
+                    FXUtils.showFileInExplorer(path);
+                    Alert alert = new Alert(Alert.AlertType.INFORMATION, i18n("settings.launcher.launcher_log.export.success", path));
+                    alert.setTitle(i18n("settings.launcher.launcher_log.export"));
+                    alert.showAndWait();
+                } else {
+                    Alert alert = new Alert(Alert.AlertType.WARNING, i18n("settings.launcher.launcher_log.export.failed") + "\n" + StringUtils.getStackTrace(e));
+                    alert.setTitle(i18n("message.error"));
+                    alert.setContentText(StringUtils.getStackTrace(e));
+                    alert.showAndWait();
+                }
+                exportPane.getChildren().setAll(btnExport);
+            }).start();
         });
 
         Button btnContact = new Button();
