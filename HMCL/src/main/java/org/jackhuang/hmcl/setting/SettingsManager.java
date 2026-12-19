@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.setting;
 
 import com.google.gson.JsonParseException;
@@ -32,6 +17,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.UnknownNullability;
@@ -1634,7 +1620,7 @@ public final class SettingsManager {
         }
 
         try {
-            if (OperatingSystem.CURRENT_OS != OperatingSystem.WINDOWS
+            if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS
                     && "root".equals(System.getProperty("user.name"))
                     && !"root".equals(Files.getOwner(location).getName())) {
                 ownerChanged = true;
@@ -1647,7 +1633,7 @@ public final class SettingsManager {
     /// Checks that the given config path is writable.
     private static void checkWritable(Path location) throws IOException {
         if (!Files.isWritable(location)) {
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS
+            if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS
                     && location.getFileSystem() == FileSystems.getDefault()
                     && location.toFile().canWrite()) {
                 LOG.warning("Launcher config path " + location + " is not writable, but it seems to be a Samba share or OpenJDK bug");

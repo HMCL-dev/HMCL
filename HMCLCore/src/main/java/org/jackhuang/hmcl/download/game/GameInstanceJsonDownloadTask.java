@@ -1,25 +1,8 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.game;
 
-import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.ComponentRemoteVersion;
-import org.jackhuang.hmcl.download.ComponentVersionList;
+import org.jackhuang.hmcl.download.*;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
@@ -36,18 +19,17 @@ import java.util.List;
 public final class GameInstanceJsonDownloadTask extends Task<String> {
     private final String gameVersion;
     private final DefaultDependencyManager dependencyManager;
-    private final List<Task<?>> dependents = new ArrayList<>(1);
+    private final Task<ComponentRemoteVersionList<?>> getGameVersionsTask;
     private final List<Task<?>> dependencies = new ArrayList<>(1);
-    private final ComponentVersionList<?> gameVersionList;
 
     public GameInstanceJsonDownloadTask(String gameVersion, DefaultDependencyManager dependencyManager) {
         this.gameVersion = gameVersion;
         this.dependencyManager = dependencyManager;
-        this.gameVersionList = dependencyManager.getVersionList(GameComponentType.GAME);
 
-        dependents.add(gameVersionList.loadAsync(gameVersion));
+        getGameVersionsTask = dependencyManager.getDownloadProvider()
+                .getVersionsAsync(GameComponentType.GAME, null, false);
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     @Override
@@ -57,13 +39,15 @@ public final class GameInstanceJsonDownloadTask extends Task<String> {
 
     @Override
     public Collection<Task<?>> getDependents() {
-        return dependents;
+        return List.of(getGameVersionsTask);
     }
 
     @Override
     public void execute() throws IOException {
-        ComponentRemoteVersion remoteVersion = gameVersionList.getVersion(gameVersion, gameVersion)
-                .orElseThrow(() -> new IOException("Cannot find specific version " + gameVersion + " in remote repository"));
-        dependencies.add(new GetTask(dependencyManager.getDownloadProvider().injectURLsWithCandidates(remoteVersion.getUrls())).storeTo(this::setResult));
+        ComponentRemoteVersion remoteVersion = getGameVersionsTask.getResult().getRemoteVersion(gameVersion);
+        if (remoteVersion == null)
+            throw new IOException(new IOException("Cannot find specific version " + gameVersion + " in remote repository"));
+        DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
+        dependencies.add(new GetTask(downloadProvider.getDownloadCandidates(remoteVersion)).storeTo(this::setResult));
     }
 }

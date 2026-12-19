@@ -1,26 +1,12 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack.multimc;
 
+import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.game.GameComponentType;
-import org.jackhuang.hmcl.util.io.NetworkUtils;
+import org.jackhuang.hmcl.util.Base64Utils;
+import org.jetbrains.annotations.Nullable;
 
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,7 +26,7 @@ public final class MultiMCComponents {
         // Check whether MultiMCComponents is 'org.jackhuang.hmcl.mod.multimc.MultiMCComponents'.
         // We use a base64-encoded value here to prevent string literals from being replaced by IDE if users trigger the 'Refactor' feature.
         if (new String(
-                Base64.getDecoder().decode("b3JnLmphY2todWFuZy5obWNsLm1vZC5tdWx0aW1jLk11bHRpTUNDb21wb25lbnRz"),
+                Base64Utils.decode("b3JnLmphY2todWFuZy5obWNsLm1vZC5tdWx0aW1jLk11bHRpTUNDb21wb25lbnRz"),
                 StandardCharsets.UTF_8
         ).equals(MultiMCComponents.class.getName())) {
             INSTALLER_PROFILE.put("Implementation", "Probably vanilla. Class location is not modified (org.jackhuang.hmcl.mod.multimc.MultiMCComponents).");
@@ -100,7 +86,8 @@ public final class MultiMCComponents {
         return PAIRS;
     }
 
-    public static URI getMetaURL(String componentID, String version, String mcVersion) {
+    /// Returns the component metadata URL, selecting the known LWJGL or Minecraft version fallback when absent.
+    public static WebURL getMetaURL(String componentID, @Nullable String version, String mcVersion) {
         if (version == null) {
             switch (componentID) {
                 case "org.lwjgl": {
@@ -119,6 +106,6 @@ public final class MultiMCComponents {
             }
         }
 
-        return NetworkUtils.toURI(String.format("https://meta.multimc.org/v1/%s/%s.json", componentID, version));
+        return WebURL.parse(String.format("https://meta.multimc.org/v1/%s/%s.json", componentID, version));
     }
 }

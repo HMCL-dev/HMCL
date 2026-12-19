@@ -1,23 +1,9 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.game;
 
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
+import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.DownloadInfo;
 import org.jackhuang.hmcl.game.GameInstanceManifest;
 import org.jackhuang.hmcl.task.CacheFileTask;
@@ -55,7 +41,7 @@ public final class GameDownloadTask extends Task<Path> {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns the cache operation created by [#execute()], if execution has started.
@@ -71,14 +57,17 @@ public final class GameDownloadTask extends Task<Path> {
     public void execute() {
         DownloadInfo downloadInfo = manifest.getDownloadInfo();
         @Nullable String sha1 = downloadInfo.getSha1();
-        CacheFileTask cacheTask = sha1 != null
-                ? new CacheFileTask(
-                        dependencyManager.getDownloadProvider()
-                                .injectURLWithCandidates(downloadInfo.getUrl()),
-                        sha1)
-                : new CacheFileTask(
-                        dependencyManager.getDownloadProvider()
-                                .injectURLWithCandidates(downloadInfo.getUrl()));
+        CacheFileTask cacheTask;
+        if (sha1 != null) {
+            cacheTask = new CacheFileTask(
+                    dependencyManager.getDownloadProvider()
+                            .getDownloadCandidates(downloadInfo.getUrl()),
+                    sha1);
+        } else {
+            DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
+            cacheTask = new CacheFileTask(
+                    downloadProvider.getDownloadCandidates(downloadInfo.getUrl()));
+        }
         cacheTask.setCacheRepository(dependencyManager.getCacheRepository());
         cacheTask.storeTo(this::setResult);
         dependencies.add(cacheTask);

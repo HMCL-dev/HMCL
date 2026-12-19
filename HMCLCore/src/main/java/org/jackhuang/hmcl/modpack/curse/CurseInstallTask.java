@@ -1,25 +1,13 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack.curse;
 
 import com.google.gson.JsonParseException;
+import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
+import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.GameBuilder;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.*;
 import org.jackhuang.hmcl.task.CacheFileTask;
@@ -32,7 +20,6 @@ import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -61,6 +48,9 @@ public final class CurseInstallTask extends Task<Void> {
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<CurseManifest> config;
 
+    /// Keys of optional files the user chose not to install; `null` or empty means install all.
+    private final @Nullable Set<String> excludedFiles;
+
     /// Validated extension of the scheduled icon download, or `null` when no icon is scheduled.
     private @Nullable String iconExt;
 
@@ -77,6 +67,8 @@ public final class CurseInstallTask extends Task<Void> {
     /// @param manifest          the CurseForge manifest
     /// @param instanceId        the id of the new instance
     /// @param iconUrl           the optional icon URL, or `null`
+    /// @param excludedFiles   keys of optional files the user chose not to install; `null` or empty means
+    ///                          install all files. When non-null, must not contain `null` elements.
     /// @throws IllegalStateException if the target cannot be reserved or another repository draft
     ///                               is open
     public CurseInstallTask(
@@ -85,8 +77,9 @@ public final class CurseInstallTask extends Task<Void> {
             Modpack modpack,
             CurseManifest manifest,
             GameInstanceID instanceId,
-            @Nullable String iconUrl) {
-        this(dependencyManager, zipFile, modpack, manifest, instanceId, null, iconUrl);
+            @Nullable String iconUrl,
+            @Nullable Set<String> excludedFiles) {
+        this(dependencyManager, zipFile, modpack, manifest, instanceId, null, iconUrl, excludedFiles);
     }
 
     /// Creates a task that updates an existing CurseForge modpack instance.
@@ -97,6 +90,8 @@ public final class CurseInstallTask extends Task<Void> {
     /// @param manifest          the CurseForge manifest
     /// @param instance          the existing instance to update
     /// @param iconUrl           the optional icon URL, or `null`
+    /// @param excludedFiles   keys of optional files the user chose not to install; `null` or empty means
+    ///                          install all files. When non-null, must not contain `null` elements.
     /// @throws IllegalArgumentException if `instance` belongs to another repository, has no
     ///                                  modpack configuration, or records another provider type
     /// @throws IllegalStateException    if `instance` is not the exact currently published object
@@ -107,8 +102,9 @@ public final class CurseInstallTask extends Task<Void> {
             Modpack modpack,
             CurseManifest manifest,
             DefaultGameInstance instance,
-            @Nullable String iconUrl) {
-        this(dependencyManager, zipFile, modpack, manifest, instance.getId(), instance, iconUrl);
+            @Nullable String iconUrl,
+            @Nullable Set<String> excludedFiles) {
+        this(dependencyManager, zipFile, modpack, manifest, instance.getId(), instance, iconUrl, excludedFiles);
     }
 
     /// Creates a CurseForge installation task in the mode selected by `updateTarget`.
@@ -120,6 +116,8 @@ public final class CurseInstallTask extends Task<Void> {
     /// @param instanceId        the target instance id
     /// @param updateTarget      the existing instance selecting update mode, or `null` for install
     /// @param iconUrl           the optional icon URL, or `null`
+    /// @param excludedFiles   keys of optional files the user chose not to install; `null` or empty means
+    ///                          install all files. When non-null, must not contain `null` elements.
     /// @throws IllegalArgumentException if an update target has no compatible configuration
     /// @throws IllegalStateException    if the target cannot be reserved, an update target is not
     ///                                  the exact published object, or another draft is open
@@ -130,7 +128,8 @@ public final class CurseInstallTask extends Task<Void> {
             CurseManifest manifest,
             GameInstanceID instanceId,
             @Nullable DefaultGameInstance updateTarget,
-            @Nullable String iconUrl) {
+            @Nullable String iconUrl,
+            @Nullable Set<String> excludedFiles) {
         this.dependencyManager = dependencyManager;
         this.zipFile = zipFile;
         this.modpack = modpack;
@@ -138,6 +137,7 @@ public final class CurseInstallTask extends Task<Void> {
         this.instanceId = instanceId;
         this.updateTarget = updateTarget;
         this.iconUrl = iconUrl;
+        this.excludedFiles = excludedFiles == null ? null : Set.copyOf(excludedFiles);
         this.repository = dependencyManager.getGameRepository();
 
         this.run = repository.getLayout().getInstanceRoot(instanceId);
@@ -167,15 +167,16 @@ public final class CurseInstallTask extends Task<Void> {
             }
         });
 
-        dependents.add(new ModpackInstallTask<>(zipFile, run, modpack.getEncoding(), Collections.singletonList(manifest.overrides()), any -> true, config).withStage("hmcl.modpack"));
-        dependents.add(new MinecraftInstanceTask<>(zipFile, modpack.getEncoding(), Collections.singletonList(manifest.overrides()), manifest, CurseModpackProvider.INSTANCE, manifest.name(), manifest.version(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage("hmcl.modpack"));
+        dependents.add(new ModpackInstallTask<>(zipFile, run, Collections.singletonList(manifest.overrides()), any -> true, config).withStage(InstallStage.MODPACK));
+        dependents.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList(manifest.overrides()), manifest, CurseModpackProvider.INSTANCE, manifest.name(), manifest.version(), repository.getLayout().getModpackConfigurationFile(instanceId)).withStage(InstallStage.MODPACK));
 
-        @Nullable URI iconUri = NetworkUtils.toURIOrNull(iconUrl);
+        @Nullable WebURL iconUri = NetworkUtils.toWebURLOrNull(iconUrl);
         if (iconUri != null) {
             String ext = FileUtils.getExtension(StringUtils.substringAfter(iconUri.getPath(), '/')).toLowerCase(Locale.ROOT);
             if (Modpack.SUPPORTED_ICON_EXTS.contains(ext)) {
                 iconExt = ext;
-                dependents.add(downloadIconTask = new CacheFileTask(dependencyManager.getDownloadProvider().injectURLWithCandidates(iconUrl)));
+                DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
+                dependents.add(downloadIconTask = new CacheFileTask(downloadProvider.getDownloadCandidates(iconUrl)));
             }
         }
 
@@ -215,7 +216,7 @@ public final class CurseInstallTask extends Task<Void> {
         }
 
         String pathPrefix = StringUtils.addSuffix(FileUtils.normalizePath(overridesDir), "/");
-        try (var reader = CompressingUtils.openZipFileWithPossibleEncoding(zipFile, modpack.getEncoding())) {
+        try (var reader = CompressingUtils.openZipFile(zipFile)) {
             for (var entry : reader.getEntries()) {
                 String normalizedPath = FileUtils.normalizePath(entry.getName());
                 if (!normalizedPath.startsWith(pathPrefix)) {
@@ -282,6 +283,6 @@ public final class CurseInstallTask extends Task<Void> {
         }
 
         // The game builder runs as a dependent and registers the instance before this phase.
-        dependencies.add(new CurseCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest));
+        dependencies.add(new CurseCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
     }
 }

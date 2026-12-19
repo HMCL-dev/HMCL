@@ -1,25 +1,8 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.cleanroom;
 
-import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.UnsupportedInstallationException;
-import org.jackhuang.hmcl.download.VersionMismatchException;
+import org.jackhuang.hmcl.download.*;
 import org.jackhuang.hmcl.download.forge.ForgeNewInstallProfile;
 import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
@@ -38,10 +21,7 @@ import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
 
 import static org.jackhuang.hmcl.download.UnsupportedInstallationException.CLEANROOM_NOT_COMPATIBLE_WITH_FORGE;
 
@@ -50,7 +30,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
     private final DefaultDependencyManager dependencyManager;
     private final GameInstanceManifest manifest;
     /// Minecraft version whose vanilla client JAR is required by the installer processors.
-    private final String gameVersion;
+    private final GameVersionNumber gameVersion;
     private final @Nullable CleanroomRemoteVersion remote;
     private @Nullable Path installer;
     private @Nullable FileDownloadTask dependent;
@@ -71,7 +51,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
         this.gameVersion = remoteVersion.getGameVersion();
         this.remote = remoteVersion;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     /// Creates a Cleanroom task backed by an existing local installer.
@@ -84,7 +64,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
     public CleanroomInstallTask(
             DefaultDependencyManager dependencyManager,
             GameInstanceManifest manifest,
-            String gameVersion,
+            GameVersionNumber gameVersion,
             String selfVersion,
             Path installer) {
         this.dependencyManager = dependencyManager;
@@ -94,7 +74,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
         this.remote = null;
         this.installer = installer;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
     @Override
@@ -108,8 +88,9 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
             installer = Files.createTempFile("cleanroom-installer", ".jar");
 
             CleanroomRemoteVersion remoteVersion = Objects.requireNonNull(remote);
+            DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
             dependent = new FileDownloadTask(
-                    dependencyManager.getDownloadProvider().injectURLsWithCandidates(remoteVersion.getUrls()),
+                    downloadProvider.getDownloadCandidates(remoteVersion),
                     installer, null);
             dependent.setCacheRepository(dependencyManager.getCacheRepository());
             dependent.setCaching(true);
@@ -191,7 +172,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
                 return new CleanroomInstallTask(
                         dependencyManager,
                         manifest,
-                        gameVersion,
+                        GameVersionNumber.asGameVersion(gameVersion),
                         modifyVersion(profile.getVersion()),
                         installer);
             } else {

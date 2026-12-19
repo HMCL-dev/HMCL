@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download;
 
 import org.jackhuang.hmcl.download.cleanroom.CleanroomInstallTask;
@@ -38,6 +23,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.regex.Matcher;
 
 /// Provides downloads and game-component installation for one game repository.
@@ -189,7 +175,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
             try {
                 GameInstance instance = draft.getBaseSnapshot().getInstance(instanceId);
                 return Objects.requireNonNull(updater.apply(instance), "Instance updater returned null")
-                        .thenComposeAsync(manifest -> {
+                        .thenComposeOptionalAsync(manifest -> {
                             if (!instanceId.equals(manifest.id())) {
                                 throw new IllegalArgumentException(
                                         "Instance updater changed id from " + instanceId + " to " + manifest.id());
@@ -206,7 +192,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                             return null;
                         }).thenRunAsync(() -> {
                             draft.commit();
-                        }).whenComplete(exception -> {
+                        }).whenCompleteAsync((ignored, exception) -> {
                             if (draft.isOpen()) {
                                 draft.abort();
                             }
@@ -236,16 +222,16 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
         validateGameInstance(instance);
 
         return Task.allOf(
-                Task.composeAsync(() -> {
+                Task.composeOptionalAsync(() -> {
                     Path instanceJar = instance.getInstanceJarFile();
 
                     return Files.notExists(instanceJar) || FileUtils.size(instanceJar) == 0L
                             ? new GameDownloadTask(this, manifest).thenAcceptAsync(
                             cachedJar -> FileUtils.copyFile(cachedJar, instanceJar))
                             : null;
-                }).thenComposeAsync(checkPatchCompletionAsync(instance, manifest, integrityCheck)),
+                }).thenCompose(checkPatchCompletionAsync(instance, manifest, integrityCheck)),
                 new GameAssetDownloadTask(this, manifest, GameAssetDownloadTask.DOWNLOAD_INDEX_IF_NECESSARY, integrityCheck)
-                        .setSignificance(Task.TaskSignificance.MODERATE),
+                        .setSignificance(Task.Significance.MODERATE),
                 new GameLibrariesTask(this, manifest, integrityCheck)
         );
     }
@@ -262,7 +248,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
             boolean integrityCheck) {
         validateGameInstance(instance);
 
-        return Task.composeAsync(() -> {
+        return Task.composeOptionalAsync(() -> {
             List<Task<?>> tasks = new ArrayList<>(0);
 
             GameVersionNumber detectedVersion = instance.getVersion();
@@ -319,6 +305,10 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
     /// Installs a component into an unpublished working manifest without constructing a
     /// [GameInstance].
     ///
+    /// Installing a game patch selects this instance's own client JAR so that
+    /// [#updateInstanceAsync] can materialize the new client when publishing the update.
+    /// Other component installations retain the existing JAR reference.
+    ///
     /// @param baseManifest     the working manifest for this step
     /// @param modsDirectory    the mods directory to use during installation
     /// @param componentVersion the remote component to install
@@ -331,13 +321,21 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                     GameInstanceManifest manifest = baseManifest.removeComponent(componentVersion.getComponentType());
                     return componentVersion
                             .getInstallTask(this, manifest, modsDirectory)
-                            .thenApplyAsync(patch -> patch == null
-                                    ? manifest
-                                    : manifest.addPatch(patch).reconstructByPatches()
-                            );
+                            .thenApplyAsync(patch -> {
+                                if (patch == null) {
+                                    return manifest;
+                                }
+
+                                GameInstanceManifest updated = manifest
+                                        .withBaseGamePatch(componentVersion.getGameVersion().toString())
+                                        .addPatch(patch).reconstructByPatches();
+                                return componentVersion.getComponentType() == GameComponentType.GAME
+                                        ? updated.withJar(updated.id())
+                                        : updated;
+                            });
                 })
-                .withStage("hmcl.install.%s:%s".formatted(
-                        componentVersion.getComponentType().getPatchId(),
+                .withStage(new InstallStage.Component(
+                        componentVersion.getComponentType(),
                         componentVersion.getSelfVersion()));
     }
 
@@ -355,15 +353,14 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
             String gameVersion,
             GameComponentType componentType,
             String componentVersion) {
-        ComponentVersionList<?> versionList = getVersionList(componentType);
-        return versionList.loadAsync(gameVersion)
-                .thenComposeAsync(() -> installUnpublishedComponentAsync(
+        return downloadProvider.getVersionsAsync(componentType, componentType == GameComponentType.GAME ? null : GameVersionNumber.asGameVersion(gameVersion), false)
+                .thenComposeAsync(versions -> installUnpublishedComponentAsync(
                         baseManifest,
                         modsDirectory,
-                        versionList.getVersion(gameVersion, componentVersion)
+                        Optional.ofNullable(versions.getRemoteVersion(componentVersion))
                                 .orElseThrow(() -> new IOException(
                                         "Remote component " + componentType + " has no version " + componentVersion))))
-                .withStage("hmcl.install.%s:%s".formatted(componentType, componentVersion));
+                .withStage(new InstallStage.Component(componentType, componentVersion));
     }
 
     /// Installs a component using a working manifest that may be ahead of the instance's stored state.
@@ -411,15 +408,14 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
             throw new IllegalArgumentException("baseManifest id does not match instance");
         }
 
-        ComponentVersionList<?> versionList = getVersionList(componentType);
-        return versionList.loadAsync(gameVersion)
-                .thenComposeAsync(() -> installComponentRemoteAsync(
+        return downloadProvider.getVersionsAsync(componentType, componentType == GameComponentType.GAME ? null : GameVersionNumber.asGameVersion(gameVersion), false)
+                .thenComposeAsync(versions -> installComponentRemoteAsync(
                         instance,
                         baseManifest,
-                        versionList.getVersion(gameVersion, componentVersion)
+                        Optional.ofNullable(versions.getRemoteVersion(componentVersion))
                                 .orElseThrow(() -> new IOException(
                                         "Remote component " + componentType + " has no version " + componentVersion))))
-                .withStage("hmcl.install.%s:%s".formatted(componentType, componentVersion));
+                .withStage(new InstallStage.Component(componentType, componentVersion));
     }
 
     /// Installs a component from a local installer jar into a registered instance.
@@ -463,7 +459,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                 })
                 .thenApplyAsync(patch -> patch == null
                         ? baseManifest
-                        : baseManifest.addPatch(patch).reconstructByPatches());
+                        : baseManifest.withBaseGamePatch(gameVersion).addPatch(patch).reconstructByPatches());
     }
 
     /// Indicates that a local library installer is not recognized by any supported installer.
