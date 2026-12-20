@@ -399,19 +399,11 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
             atLabel.setEffect(blur);
             queryLabel.setEffect(blur);
 
-            atLabel.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> {
-                atLabel.setEffect(null);
-            });
-            atLabel.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> {
-                atLabel.setEffect(blur);
-            });
+            atLabel.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> atLabel.setEffect(null));
+            atLabel.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> atLabel.setEffect(blur));
 
-            queryLabel.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> {
-                queryLabel.setEffect(null);
-            });
-            queryLabel.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> {
-                queryLabel.setEffect(blur);
-            });
+            queryLabel.addEventHandler(MouseEvent.MOUSE_PRESSED, e -> queryLabel.setEffect(null));
+            queryLabel.addEventHandler(MouseEvent.MOUSE_RELEASED, e -> queryLabel.setEffect(blur));
         }
 
         public void set(@Nullable String serverIP) {
