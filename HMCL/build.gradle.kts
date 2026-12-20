@@ -8,11 +8,9 @@ import org.jackhuang.hmcl.gradle.pack.CreateDeb
 import org.jackhuang.hmcl.gradle.pack.ReleaseType
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigUpgradeTask
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigValidateTask
-import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.resolveArtifactFile
-import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.attachSignature
-import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.createChecksum
-import org.jackhuang.hmcl.gradle.utils.PropertiesUtils
+import org.jackhuang.hmcl.gradle.utils.ArtifactUtils.*
 import org.jackhuang.hmcl.gradle.utils.OfficialBuildValueSource
+import org.jackhuang.hmcl.gradle.utils.PropertiesUtils
 import java.util.zip.ZipFile
 
 plugins {
@@ -110,6 +108,7 @@ tasks.checkstyleMain {
 val addOpens = listOf(
     "java.base/java.lang",
     "java.base/java.lang.reflect",
+    "java.base/java.lang.foreign",
     "java.base/jdk.internal.loader",
     "java.prefs/java.util.prefs",
     "javafx.base/com.sun.javafx.binding",
