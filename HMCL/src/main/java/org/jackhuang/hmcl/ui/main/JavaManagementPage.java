@@ -93,13 +93,10 @@ public final class JavaManagementPage extends ListPaneBase<JavaRuntime> {
 
         ArrayList<Node> res = new ArrayList<>(4);
 
-        JFXButton refreshButton = createToolbarButton(i18n("button.refresh"), SVG.REFRESH, () -> {
-            if (isLoading()) return;
-
+        JFXButton refreshButton = createRefreshButton(() -> {
             setLoading(true);
             JavaManager.refresh(() -> setLoading(false));
         });
-        refreshButton.disableProperty().bind(loadingProperty());
         res.add(refreshButton);
 
         if (onInstallJava != null) {

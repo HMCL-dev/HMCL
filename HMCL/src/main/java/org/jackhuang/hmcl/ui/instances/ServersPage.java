@@ -56,8 +56,6 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
     private volatile Map<Path, ServersDatFile> serversDatFiles = new HashMap<>();
     private List<ServerListItem> serverListEntries = new ArrayList<>();
 
-    private int refreshCount = 0;
-
     public ServersPage(ObservableValue<? extends HMCLGameInstance.Optional> instanceContext) {
         Objects.requireNonNull(instanceContext, "instanceContext");
 
@@ -86,7 +84,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
 
         setToolbarButtons(List.of(
                 showAllCheckBox,
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createRefreshButton(this::refresh),
                 createToolbarButton(i18n("server.manage.add"), SVG.ADD, this::addServer)
         ));
         enableSearch((item, predicate) ->
@@ -134,11 +132,8 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
         if (gameInstance == null)
             return;
 
-        int currentRefresh = ++refreshCount;
-        HMCLGameInstance gameInstance = this.gameInstance;
-
-        setLoading(true);
-        Task.supplyAsync(Schedulers.io(), () -> {
+        HMCLGameInstance currentInstance = this.gameInstance;
+        refreshAsync(() -> {
             handleLock.lock();
             try {
                 Set<Path> errorPath = new HashSet<>();
@@ -147,7 +142,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
 
                 List<ServerListItem> collectList = new ArrayList<>();
 
-                for (HMCLGameInstance instance : gameInstance.getRepository().getSnapshot().getInstances()) {
+                for (HMCLGameInstance instance : currentInstance.getRepository().getSnapshot().getInstances()) {
                     Path serversDatFilePath = instance.getServersDatFilePath();
                     if (errorPath.contains(serversDatFilePath)) {
                         continue;
@@ -178,21 +173,10 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
             } finally {
                 handleLock.unlock();
             }
-        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-            if (refreshCount != currentRefresh) {
-                // A newer refresh task is running, discard this result
-                return;
-            }
-            setLoading(false);
-
-            if (exception != null) {
-                LOG.warning("Failed to load server list page", exception);
-            } else {
-                serverListEntries = new ArrayList<>(result);
-                updateServerList();
-            }
-
-        }).start();
+        }, result -> {
+            serverListEntries = new ArrayList<>(result);
+            updateServerList();
+        }, exception -> LOG.warning("Failed to load server list page", exception));
     }
 
     public void addServer(Server server) {

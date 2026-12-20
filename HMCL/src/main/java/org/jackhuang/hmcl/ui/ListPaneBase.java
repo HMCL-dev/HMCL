@@ -29,6 +29,8 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.util.Duration;
+import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.ComponentList;
@@ -39,6 +41,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -89,6 +92,8 @@ public abstract class ListPaneBase<T> extends StackPane {
     private boolean selectionToolbarInitialized;
     /// Listener keeping the select-all button disabled state in sync.
     private @Nullable InvalidationListener selectAllListener;
+    /// Monotonically increasing identifier for discarding superseded refresh results.
+    private long refreshRequestId;
 
     /// Creates an empty list that obtains cells from [#createItemCell(ListView)].
     protected ListPaneBase() {
@@ -215,6 +220,52 @@ public abstract class ListPaneBase<T> extends StackPane {
         if (searchButton != null)
             normalToolbar.getChildren().add(searchButton);
         installManagedToolbar();
+    }
+
+    /// Creates a toolbar refresh button that invokes `action` and is disabled while loading.
+    protected final JFXButton createRefreshButton(Runnable action) {
+        return createToolbarButton(i18n("button.refresh"), SVG.REFRESH, () -> {
+            if (!isLoading())
+                action.run();
+        });
+    }
+
+    /// Runs an asynchronous refresh on the I/O scheduler, discarding superseded results and managing [#loadingProperty()].
+    ///
+    /// @param loader  background task producing items; returning `null` clears the list
+    /// @param onError handles exceptions thrown by `loader` on the JavaFX thread when this refresh is still current
+    protected final void refreshAsync(Callable<@Nullable List<T>> loader, Consumer<Throwable> onError) {
+        refreshAsync(loader, items -> {
+            if (items == null)
+                sourceItems.clear();
+            else
+                sourceItems.setAll(items);
+        }, onError);
+    }
+
+    /// Runs an asynchronous refresh on the I/O scheduler, discarding superseded results and managing [#loadingProperty()].
+    ///
+    /// @param loader    background task producing a result on the I/O thread
+    /// @param onSuccess handles the loaded result on the JavaFX thread when this refresh is still current
+    /// @param onError   handles exceptions thrown by `loader` on the JavaFX thread when this refresh is still current
+    protected final <R extends @Nullable Object> void refreshAsync(Callable<R> loader, Consumer<R> onSuccess, Consumer<Throwable> onError) {
+        long requestId = ++refreshRequestId;
+        setLoading(true);
+        Task.supplyAsync(Schedulers.io(), loader::call)
+                .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
+                    if (requestId != refreshRequestId)
+                        return;
+                    try {
+                        if (exception == null) {
+                            onSuccess.accept(result);
+                        } else {
+                            onError.accept(exception);
+                        }
+                    } finally {
+                        setLoading(false);
+                    }
+                })
+                .start();
     }
 
     /// Enables debounced search filtering using the shared query syntax and appends a search button to the normal toolbar.

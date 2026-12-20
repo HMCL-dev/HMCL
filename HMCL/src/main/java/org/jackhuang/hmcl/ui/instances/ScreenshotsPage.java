@@ -20,8 +20,6 @@ import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.setting.BackgroundType;
 import org.jackhuang.hmcl.setting.LauncherSettings;
 import org.jackhuang.hmcl.setting.SettingsManager;
-import org.jackhuang.hmcl.task.Schedulers;
-import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.ImageContainer;
@@ -77,7 +75,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         var listView = getListView();
 
         setToolbarButtons(List.of(
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createRefreshButton(this::refresh),
                 createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::revealFolder),
                 createToolbarButton(i18n("button.clear"), SVG.DELETE_FOREVER, () -> {
                     Controllers.confirm(i18n("screenshots.clear.confirm"), i18n("button.clear"), this::clear, null);
@@ -108,22 +106,16 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
     }
 
     public void refresh() {
-        if (screenshotsDir == null) return;
-        setLoading(true);
-        Task.supplyAsync(Schedulers.io(), () -> {
-            if (screenshotsDir == null) return List.<Screenshot>of();
-            try (Stream<Path> stream = Files.list(screenshotsDir)) {
+        @Nullable Path dir = screenshotsDir;
+        if (dir == null) return;
+        refreshAsync(() -> {
+            try (Stream<Path> stream = Files.list(dir)) {
                 return stream.map(Screenshot::fromFile).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();
             }
-        }).whenCompleteAsync(Schedulers.javafx(), (list, exception) -> {
-            if (exception != null) {
-                LOG.warning("Failed to load screenshots in: " + screenshotsDir, exception);
-                getSourceItems().clear();
-            } else {
-                getSourceItems().setAll(list);
-            }
-            setLoading(false);
-        }).start();
+        }, exception -> {
+            LOG.warning("Failed to load screenshots in: " + dir, exception);
+            getSourceItems().clear();
+        });
     }
 
     private void revealFolder() {

@@ -54,8 +54,6 @@ public final class WorldListPage extends ListPaneBase<World> {
     private @Nullable HMCLGameInstance gameInstance;
     private final BooleanProperty supportQuickPlay = new SimpleBooleanProperty(this, "supportQuickPlay", false);
 
-    private int refreshCount = 0;
-
     /// Creates a world list that reloads when `instanceContext` changes.
     ///
     /// @param instanceContext the parent page's instance property
@@ -81,7 +79,7 @@ public final class WorldListPage extends ListPaneBase<World> {
 
         setToolbarButtons(List.of(
                 chkShowAll,
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createRefreshButton(this::refresh),
                 createToolbarButton(i18n("world.add"), SVG.ADD, this::add),
                 createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::openSavesFolder),
                 createToolbarButton(i18n("world.download"), SVG.DOWNLOAD, this::download)
@@ -121,30 +119,23 @@ public final class WorldListPage extends ListPaneBase<World> {
         if (gameInstance == null || savesDir == null)
             return;
 
-        int currentRefresh = ++refreshCount;
-        HMCLGameInstance gameInstance = this.gameInstance;
-
-        setLoading(true);
-        Task.supplyAsync(Schedulers.io(), () -> {
+        HMCLGameInstance currentInstance = this.gameInstance;
+        Path currentSavesDir = this.savesDir;
+        refreshAsync(() -> {
             // Ensure the game version number is parsed
-            gameInstance.getVersion();
-            return World.getWorlds(savesDir);
-        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-            if (refreshCount != currentRefresh) {
-                // A newer refresh task is running, discard this result
-                return;
-            }
-
-            supportQuickPlay.set(World.supportQuickPlay(gameInstance.getVersion()));
+            currentInstance.getVersion();
+            return World.getWorlds(currentSavesDir);
+        }, result -> {
+            supportQuickPlay.set(World.supportQuickPlay(currentInstance.getVersion()));
 
             worlds = result;
             updateWorldList();
-
-            if (exception != null)
-                LOG.warning("Failed to load world list page", exception);
-
-            setLoading(false);
-        }).start();
+        }, exception -> {
+            supportQuickPlay.set(World.supportQuickPlay(currentInstance.getVersion()));
+            worlds = null;
+            updateWorldList();
+            LOG.warning("Failed to load world list page", exception);
+        });
     }
 
     public void openSavesFolder() {

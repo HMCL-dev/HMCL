@@ -146,7 +146,7 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
         FXUtils.onChangeAndOperate(downloadTarget, t -> btnDownload.setDisable(t == null));
         setToolbarButtons(List.of(
                 btnGoBack,
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createRefreshButton(this::refresh),
                 createToolbarButton(i18n("schematics.add"), SVG.ADD, this::onAddFiles),
                 createToolbarButton(i18n("schematics.create_directory"), SVG.CREATE_NEW_FOLDER, this::onCreateDirectory),
                 createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::onRevealSchematicsFolder),
@@ -229,10 +229,10 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
         HMCLGameInstance currentGameInstance = this.gameInstance;
         if (currentGameInstance == null) return;
 
-        setLoading(true);
+        Path dir = schematicsDirectory;
         DirItem currentDir = currentDirectoryProperty().get();
-        Task.supplyAsync(Schedulers.io(), () -> {
-            DirItem target = loadRoot(schematicsDirectory);
+        refreshAsync(() -> {
+            DirItem target = loadRoot(dir);
             if (currentDir != null) {
                 loop:
                 for (String dirName : currentDir.relativePath) {
@@ -251,16 +251,13 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
                     break;
                 }
             }
+            target.load();
             return target;
-        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-            if (!Objects.equals(currentGameInstance, this.gameInstance)) return;
-            if (exception == null) {
+        }, result -> {
+            if (Objects.equals(currentGameInstance, this.gameInstance)) {
                 navigateTo(result);
-            } else {
-                LOG.warning("Failed to load schematics", exception);
             }
-            setLoading(false);
-        }).start();
+        }, exception -> LOG.warning("Failed to load schematics", exception));
 
         downloadTarget.set(null);
         Task.supplyAsync(Schedulers.io(), () -> {
@@ -374,13 +371,18 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
         if (currentDirectoryProperty().get() == item) return;
         currentDirectoryProperty().set(item);
         isRootProperty().set(item.parent == null);
-        setLoading(true);
-        Task.runAsync(item::load).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
-            if (currentDirectoryProperty().get() == item) {
-                getSourceItems().setAll(item.children);
-                setLoading(false);
-            }
-        }).start();
+        if (item.loaded) {
+            getSourceItems().setAll(item.children);
+        } else {
+            refreshAsync(() -> {
+                item.load();
+                return item.children;
+            }, items -> {
+                if (currentDirectoryProperty().get() == item) {
+                    getSourceItems().setAll(items);
+                }
+            }, exception -> LOG.warning("Failed to load schematics in " + item.path, exception));
+        }
     }
 
     abstract sealed class Item implements Comparable<Item> {

@@ -88,16 +88,16 @@ public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager
 
     /// Reloads installed theme packs from disk.
     private void refreshThemePacks() {
-        iconCache.clear();
-        try {
-            List<ThemePackManager.InstalledThemePack> themePacks = ThemePackManager.listInstalled();
+        refreshAsync(ThemePackManager::listInstalled, themePacks -> {
+            iconCache.clear();
             getSourceItems().setAll(themePacks);
             setFailedReason(themePacks.isEmpty() ? i18n("theme_pack.empty") : null);
-        } catch (IOException | RuntimeException e) {
+        }, e -> {
+            iconCache.clear();
             LOG.warning("Failed to load installed theme packs", e);
             getSourceItems().clear();
             setFailedReason(i18n("theme_pack.load.failed"));
-        }
+        });
     }
 
     /// Opens a theme-pack file and installs it.
@@ -437,7 +437,7 @@ public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager
     /// Initializes toolbar actions and search.
     private void initializeToolbar() {
         setToolbarButtons(List.of(
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refreshThemePacks),
+                createRefreshButton(this::refreshThemePacks),
                 createToolbarButton(i18n("theme_pack.import"), SVG.FILE_OPEN, this::importThemePack),
                 createToolbarButton(i18n("theme_pack.directory"), SVG.FOLDER_OPEN,
                         () -> FXUtils.openFolder(ThemePackManager.THEME_PACKS_DIRECTORY))

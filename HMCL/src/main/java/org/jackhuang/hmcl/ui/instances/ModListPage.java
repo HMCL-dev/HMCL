@@ -62,12 +62,10 @@ import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
@@ -84,8 +82,6 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     private @Nullable HMCLGameInstance gameInstance;
 
     final EnumSet<ModLoaderType> supportedLoaders = EnumSet.noneOf(ModLoaderType.class);
-
-    private long modLoadRequestId;
 
     /// Creates a mod list that reloads when `instanceContext` changes.
     ///
@@ -121,11 +117,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     private void initializeView() {
         getStyleClass().add("notice-pane");
 
-        JFXButton refreshButton = createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh);
-        refreshButton.disableProperty().bind(loadingProperty());
-
         setToolbarButtons(List.of(
-                refreshButton,
+                createRefreshButton(this::refresh),
                 createToolbarButton(i18n("mods.add"), SVG.ADD, this::add),
                 createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::openModFolder),
                 createToolbarButton(i18n("addon.check_update.button"), SVG.UPDATE, () ->
@@ -208,44 +201,29 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     }
 
     private void loadMods(ModManager modManager) {
-        long requestId = ++modLoadRequestId;
-
-        setLoading(true);
-
         if (this.modManager != modManager) {
             getSourceItems().clear();
         }
         this.modManager = modManager;
 
-        CompletableFuture.supplyAsync(() -> {
+        refreshAsync(() -> {
             lock.lock();
             try {
                 modManager.refresh();
                 return modManager.getLocalFiles().stream().map(ModInfoObject::new).toList();
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
             } finally {
                 lock.unlock();
             }
-        }, Schedulers.io()).whenCompleteAsync((list, exception) -> {
-            if (this.modManager != modManager || requestId != modLoadRequestId) {
-                return;
-            }
-
-            try {
-                supportedLoaders.clear();
-                supportedLoaders.addAll(modManager.getSupportedLoaders());
-
-                if (exception == null) {
-                    getSourceItems().setAll(list);
-                } else {
-                    LOG.warning("Failed to load mods", exception);
-                    getSourceItems().clear();
-                }
-            } finally {
-                setLoading(false);
-            }
-        }, Schedulers.javafx());
+        }, list -> {
+            supportedLoaders.clear();
+            supportedLoaders.addAll(modManager.getSupportedLoaders());
+            getSourceItems().setAll(list);
+        }, exception -> {
+            supportedLoaders.clear();
+            supportedLoaders.addAll(modManager.getSupportedLoaders());
+            LOG.warning("Failed to load mods", exception);
+            getSourceItems().clear();
+        });
     }
 
     public void add() {

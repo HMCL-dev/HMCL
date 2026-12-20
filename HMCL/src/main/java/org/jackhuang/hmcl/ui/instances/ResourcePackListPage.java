@@ -101,7 +101,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
         getStyleClass().add("notice-pane");
 
         setToolbarButtons(List.of(
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createRefreshButton(this::refresh),
                 createToolbarButton(i18n("resourcepack.add"), SVG.ADD, this::onAddFiles),
                 createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::onOpenFolder),
                 createToolbarButton(i18n("addon.check_update.button"), SVG.UPDATE, () ->
@@ -153,32 +153,29 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
     public void refresh() {
         if (resourcePackManager == null) return;
         setDisable(false);
-        setLoading(true);
-        Task.supplyAsync(Schedulers.io(), () -> {
+        ResourcePackManager manager = this.resourcePackManager;
+        refreshAsync(() -> {
             lock.lock();
             try {
-                if (!ResourcePackManager.isMcVersionSupported(resourcePackManager.getMinecraftVersion())) return null;
-                resourcePackManager.refresh();
-                return resourcePackManager.arePacksEnabled(resourcePackManager.getLocalFiles().stream())
+                if (!ResourcePackManager.isMcVersionSupported(manager.getMinecraftVersion())) return null;
+                manager.refresh();
+                return manager.arePacksEnabled(manager.getLocalFiles().stream())
                         .map(ResourcePackInfoObject::new)
                         .toList();
             } finally {
                 lock.unlock();
             }
-        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-            if (exception == null) {
-                if (result != null) {
-                    getSourceItems().setAll(result);
-                } else { // Unsupported mc version
-                    getSourceItems().clear();
-                    setDisable(true);
-                }
-            } else {
-                LOG.warning("Failed to load resource packs", exception);
+        }, result -> {
+            if (result != null) {
+                getSourceItems().setAll(result);
+            } else { // Unsupported mc version
                 getSourceItems().clear();
+                setDisable(true);
             }
-            setLoading(false);
-        }).start();
+        }, exception -> {
+            LOG.warning("Failed to load resource packs", exception);
+            getSourceItems().clear();
+        });
     }
 
     public void addFiles(List<Path> files) {

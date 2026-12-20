@@ -12,6 +12,7 @@ import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.ModpackHelper;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
+import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.decorator.DecoratorAnimatedPage;
@@ -113,7 +114,7 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
             getStyleClass().add("notice-pane");
 
             setToolbarButtons(List.of(
-                    createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refreshList),
+                    createRefreshButton(this::refreshList),
                     createToolbarButton(i18n("install.new_game"), SVG.DOWNLOAD, Instances::addNewGame),
                     createToolbarButton(i18n("install.modpack"), SVG.PACKAGE2, Instances::importModpack)
             ));
@@ -153,7 +154,11 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         }
 
         public void refreshList() {
-            GameDirectoryManager.getSelectedRepository().refreshAsync().start();
+            setLoading(true);
+            GameDirectoryManager.getSelectedRepository().refreshAsync()
+                    .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> setLoading(false))
+                    .start();
         }
+
     }
 }

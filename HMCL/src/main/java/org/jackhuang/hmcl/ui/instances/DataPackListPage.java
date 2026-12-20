@@ -21,8 +21,6 @@ import javafx.stage.FileChooser;
 import org.jackhuang.hmcl.addon.datapack.DataPack;
 import org.jackhuang.hmcl.game.World;
 import org.jackhuang.hmcl.image.ImageLoaders;
-import org.jackhuang.hmcl.task.Schedulers;
-import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.ListPaneBase;
@@ -91,7 +89,7 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
         disableButton.disableProperty().bind(readOnly);
 
         setToolbarButtons(List.of(
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createRefreshButton(this::refresh),
                 createToolbarButton(i18n("datapack.add"), SVG.ADD, this::add),
                 createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::openDataPackFolder)
         ));
@@ -116,10 +114,10 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
     }
 
     public void refresh() {
-        setLoading(true);
-        Task.runAsync(dataPack::loadFromDir)
-                .whenCompleteAsync(Schedulers.javafx(), (ignored, failureCause) -> setLoading(false))
-                .start();
+        refreshAsync(() -> {
+            dataPack.loadFromDir();
+            return null;
+        }, ignored -> {}, e -> LOG.warning("Failed to load datapacks", e));
     }
 
     public void add() {

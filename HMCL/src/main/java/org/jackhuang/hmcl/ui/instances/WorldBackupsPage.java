@@ -72,7 +72,7 @@ public final class WorldBackupsPage extends ListPaneBase<WorldBackupsPage.Backup
         createBackup.disableProperty().bind(readOnly);
 
         setToolbarButtons(List.of(
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createRefreshButton(this::refresh),
                 createBackup
         ));
         enableSearch((info, predicate) -> {
@@ -90,8 +90,7 @@ public final class WorldBackupsPage extends ListPaneBase<WorldBackupsPage.Backup
     }
 
     public void refresh() {
-        setLoading(true);
-        Task.supplyAsync(() -> {
+        refreshAsync(() -> {
             if (Files.isDirectory(backupsDir)) {
                 try (Stream<Path> paths = Files.list(backupsDir)) {
                     ArrayList<BackupInfo> result = new ArrayList<>();
@@ -120,16 +119,9 @@ public final class WorldBackupsPage extends ListPaneBase<WorldBackupsPage.Backup
                     return result;
                 }
             } else {
-                return new ArrayList<BackupInfo>();
+                return List.of();
             }
-        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-            this.setLoading(false);
-            if (exception == null) {
-                getSourceItems().setAll(result);
-            } else {
-                LOG.warning("Failed to load backups", exception);
-            }
-        }).start();
+        }, exception -> LOG.warning("Failed to load backups", exception));
     }
 
     void createBackup() {
