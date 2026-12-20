@@ -211,7 +211,7 @@ public final class SettingsPage extends ScrollPane {
                                         MessageType.ERROR
                                 );
                             }
-                        });
+                        }).start();
                     });
 
                     HBox buttonBox = new HBox();
