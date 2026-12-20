@@ -227,14 +227,27 @@ public abstract sealed class GameVersionNumber implements Comparable<GameVersion
 
     public static @Nullable GameVersionNumber getReleaseOfSnapshot(GameVersionNumber gameVersion) {
         if (gameVersion instanceof Release release) {
-            if (release.getEaType() == Release.ReleaseType.GA) {
+            if (release.getEaType() == Release.ReleaseType.GA
+                    || release.getEaType() == Release.ReleaseType.UNKNOWN) {
                 return null;
             }
-            if (release.getPatch() > 0) {
-                return asGameVersion(release.getMajor() + "." + release.getMinor() + "." + release.getPatch());
-            } else {
-                return asGameVersion(release.getMajor() + "." + release.getMinor());
+            String releaseVersion = release.getPatch() > 0
+                    ? release.getMajor() + "." + release.getMinor() + "." + release.getPatch()
+                    : release.getMajor() + "." + release.getMinor();
+            Release candidate = (Release) asGameVersion(releaseVersion);
+            if (candidate.getEaType() == Release.ReleaseType.GA) {
+                return candidate;
             }
+
+            String[] defaultVersions = Versions.DEFAULT_GAME_VERSIONS;
+            for (int i = defaultVersions.length - 1; i >= 0; i--) {
+                Release gaRelease = (Release) asGameVersion(defaultVersions[i]);
+
+                if (gaRelease.compareToRelease(release) > 0) {
+                    return gaRelease;
+                }
+            }
+            return null;
         }
 
         if (gameVersion instanceof LegacySnapshot snapshot) {
@@ -404,7 +417,9 @@ public abstract sealed class GameVersionNumber implements Comparable<GameVersion
             }
 
             if (suffix.isEmpty()) {
-                releaseType = ReleaseType.GA;
+                releaseType = additional == Additional.NONE && Versions.LEGACY_PRE_RELEASES.contains(value)
+                        ? ReleaseType.PRE_RELEASE
+                        : ReleaseType.GA;
                 eaVersion = VersionNumber.ZERO;
             } else if (suffix.startsWith("-snapshot-")) {
                 releaseType = ReleaseType.SNAPSHOT;
@@ -873,6 +888,19 @@ public abstract sealed class GameVersionNumber implements Comparable<GameVersion
 
         static final int[] SNAPSHOT_INTS;
         static final Release[] SNAPSHOT_PREV;
+
+        private static final Set<String> LEGACY_PRE_RELEASES = Set.of(
+                "1.2",
+                "1.3",
+                "1.4",
+                "1.4.1",
+                "1.4.3",
+                "1.5",
+                "1.6",
+                "1.6.3",
+                "1.7",
+                "1.7.1"
+        );
 
         static {
             ArrayDeque<String> defaultGameVersions = new ArrayDeque<>(64);
