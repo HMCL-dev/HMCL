@@ -81,14 +81,14 @@ public final class HMCLGameLauncher extends DefaultLauncher {
         Locale locale = Locale.getDefault();
 
         /*
-         *  1.0         : No language option, do not set for these versions
-         *  1.1  ~ 1.5  : zh_CN works fine, zh_cn will crash (the last two letters must be uppercase, otherwise it will cause an NPE crash)
-         *  1.6  ~ 1.10 : zh_CN works fine, zh_cn will automatically switch to English
-         *  1.11 ~ 1.12 : zh_cn works fine, zh_CN will display Chinese but the language setting will incorrectly show English as selected
-         *  1.13+       : zh_cn works fine, zh_CN will automatically switch to English
+         *  1.0 ~ 1.4.1  : No language option, do not set for these versions
+         *  1.4.2  ~ 1.5 : zh_CN works fine, zh_cn will crash (the last two letters must be uppercase, otherwise it will cause an NPE crash)
+         *  1.6  ~ 1.10  : zh_CN works fine, zh_cn will automatically switch to English
+         *  1.11 ~ 1.12  : zh_cn works fine, zh_CN will display Chinese but the language setting will incorrectly show English as selected
+         *  1.13+        : zh_cn works fine, zh_CN will automatically switch to English
          */
         GameVersionNumber gameVersion = instance.getVersion();
-        if (gameVersion == GameVersionNumber.unknown() || gameVersion.compareTo("1.1") < 0)
+        if (gameVersion == GameVersionNumber.unknown() || gameVersion.compareTo("1.4.2") < 0)
             return;
 
         // These snapshots lack the external language resources needed for non-English locales.
