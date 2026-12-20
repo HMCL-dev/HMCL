@@ -479,9 +479,9 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
             getChildren().setAll(rootLayout);
 
             rootLayout.setHeading(new Label(switch (type) {
-                   case EDIT -> i18n("server.manage.edit.head");
-                   case ADD -> i18n("server.manage.add.head");
-            }));
+                    case EDIT -> i18n("server.manage.edit.head");
+                    case ADD -> i18n("server.manage.add.head");
+                }));
 
             VBox bodyVbox = new VBox();
             bodyVbox.setSpacing(8);
