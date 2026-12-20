@@ -7,6 +7,11 @@ import com.sun.jna.Native;
 import com.sun.jna.Platform;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.Map;
 
@@ -72,6 +77,16 @@ public final class NativeUtils {
                     return true;
                 }
 
+                if (Platform.isLinux()) {
+                    if (isMusl()) {
+                        return false;
+                    }
+
+                    Native.getDefaultStringEncoding();
+
+                    return true;
+                }
+
                 return false;
             } catch (Throwable ignored) {
                 return false;
@@ -84,6 +99,25 @@ public final class NativeUtils {
             return false;
         else
             throw new Error("Unsupported native backend: " + backend);
+    }
+
+    private static boolean isMusl() {
+        Path maps = Paths.get("/proc/self/maps");
+        if (Files.isReadable(maps)) {
+            try (BufferedReader reader = Files.newBufferedReader(maps)) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.contains("ld-musl-")
+                            || line.contains("libc.musl-")
+                            || line.endsWith("/libc.so")
+                            || line.contains("/libc.so ")) {
+                        return true;
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return false;
     }
 
     private NativeUtils() {

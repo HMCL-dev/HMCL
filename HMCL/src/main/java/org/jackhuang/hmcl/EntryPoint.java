@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl;
 
+import com.sun.jna.Native;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.util.FileSaver;
 import org.jackhuang.hmcl.util.SelfDependencyPatcher;
@@ -11,17 +12,15 @@ import org.jackhuang.hmcl.util.io.JarUtils;
 import org.jackhuang.hmcl.util.io.TLSSecurity;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
+import org.jackhuang.hmcl.util.platform.linux.CLibrary;
 
 import javax.swing.*;
 import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.lang.reflect.Array;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Optional;
 import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
@@ -209,62 +208,23 @@ public final class EntryPoint {
 
             if (envs.contains("GTK_USE_PORTAL") || envs.contains("GDK_DEBUG")) return;
 
-            setNativeEnv("GTK_USE_PORTAL", "1");
-            setNativeEnv("GDK_DEBUG", "portals");
-        }
-    }
-
-    private static void setNativeEnv(String name, String value) {
-        try {
-            Class<?> linkerClass = Class.forName("java.lang.foreign.Linker");
-            Class<?> symbolLookupClass = Class.forName("java.lang.foreign.SymbolLookup");
-            Class<?> memorySegmentClass = Class.forName("java.lang.foreign.MemorySegment");
-            Class<?> functionDescriptorClass = Class.forName("java.lang.foreign.FunctionDescriptor");
-            Class<?> memoryLayoutClass = Class.forName("java.lang.foreign.MemoryLayout");
-            Class<?> valueLayoutClass = Class.forName("java.lang.foreign.ValueLayout");
-            Class<?> linkerOptionClass = Class.forName("java.lang.foreign.Linker$Option");
-            Class<?> arenaClass = Class.forName("java.lang.foreign.Arena");
-
-            Object linker = linkerClass.getMethod("nativeLinker").invoke(null);
-            Object stdlib = linkerClass.getMethod("defaultLookup").invoke(linker);
-
-            Optional<?> found = (Optional<?>) symbolLookupClass
-                    .getMethod("find", String.class)
-                    .invoke(stdlib, "setenv");
-            Object setenvAddr = found.orElse(null);
-            if (setenvAddr == null) {
-                return;
-            }
-
-            Object javaInt = valueLayoutClass.getField("JAVA_INT").get(null);
-            Object address = valueLayoutClass.getField("ADDRESS").get(null);
-
-            Object argLayouts = Array.newInstance(memoryLayoutClass, 3);
-            Array.set(argLayouts, 0, address);
-            Array.set(argLayouts, 1, address);
-            Array.set(argLayouts, 2, javaInt);
-
-            Object descriptor = functionDescriptorClass
-                    .getMethod("of", memoryLayoutClass, argLayouts.getClass())
-                    .invoke(null, javaInt, argLayouts);
-
-            // int setenv(const char *name, const char *value, int overwrite);
-            Object emptyOptions = Array.newInstance(linkerOptionClass, 0);
-            MethodHandle setenv = (MethodHandle) linkerClass
-                    .getMethod("downcallHandle", memorySegmentClass, functionDescriptorClass, emptyOptions.getClass())
-                    .invoke(linker, setenvAddr, descriptor, emptyOptions);
-
-            Method allocateFromMethod = arenaClass.getMethod("allocateFrom", String.class);
-            try (AutoCloseable arena = (AutoCloseable) arenaClass.getMethod("ofConfined").invoke(null)) {
-                Object cName = allocateFromMethod.invoke(arena, name);
-                Object cValue = allocateFromMethod.invoke(arena, value);
-                int rc = (int) setenv.invoke(cName, cValue, 1);
+            try {
+                int rc = CLibrary.INSTANCE.setenv("GTK_USE_PORTAL", "1", 1);
                 if (rc != 0) {
-                    throw new IOException("setenv failed with code: " + rc);
+                    throw new IOException("setenv failed with code: " + rc + ", errno: " + Native.getLastError());
                 }
+            } catch (Throwable t) {
+                LOG.warning("Failed to set GTK_USE_PORTAL=1", t);
             }
-        } catch (Throwable t) {
-            LOG.warning("Failed to enable gtk portals", t);
+
+            try {
+                int rc = CLibrary.INSTANCE.setenv("GDK_DEBUG", "portals", 1);
+                if (rc != 0) {
+                    throw new IOException("setenv failed with code: " + rc + ", errno: " + Native.getLastError());
+                }
+            } catch (Throwable t) {
+                LOG.warning("Failed to set GDK_DEBUG=portals", t);
+            }
         }
     }
 
