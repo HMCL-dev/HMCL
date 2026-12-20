@@ -42,4 +42,4 @@ Fill in each section below its heading; HTML comments serve as hints and will no
 
 - [ ] 我已阅读贡献指南，标题与提交信息符合其中格式；使用 AI 时已在标题末尾标注模型。 | I have read the guide; the title and commits conform to its format, with a model tag if AI was used.
 - [ ] 我能够解释并已核实全部改动；未提交未经核实的生成内容或伪造的日志、测试结果与基准数据。 | I can explain and have verified every change; no unverified generated content or fabricated evidence is included.
-- [ ] 我已在本机运行 `./gradlew checkstyle checkTranslations`。 | I ran `./gradlew checkstyle checkTranslations` locally.
+- [ ] 我已在本机运行代码风格和翻译检查。 | I ran style and translation check locally.
