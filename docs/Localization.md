@@ -24,6 +24,7 @@ Currently, HMCL supports the following languages:
 | Russian               | `ru`         | `ru`                       | `_ru`                              | `ru_ru`                                                  | Secondary      | [3gf8jv4dv](https://github.com/3gf8jv4dv) |
 | Ukrainian             | `uk`         | `uk`                       | `_uk`                              | `uk_ua`                                                  | Secondary      |                                           |
 | German                | `de`         | `de`                       | `_de`                              | `de_de`                                                  | Secondary      | [BANSAFAn](https://github.com/BANSAFAn)   |
+| Portuguese (Brazil)   | `pt-BR`      | `pt-BR`                    | `_pt_BR`                           | `pt_br`                                                  | Secondary      |                                           |
 
 <details>
 <summary>About Language Tags</summary>
