@@ -37,7 +37,6 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 /// @author Glavo
 public final class GameListPopupMenu extends StackPane {
     private static final PseudoClass ACTIVE = PseudoClass.getPseudoClass("active");
-    private static final double ITEM_HEIGHT = 52;
 
     private static final String KEY = GameListPopupMenu.class.getName() + ".popup";
 
@@ -103,10 +102,10 @@ public final class GameListPopupMenu extends StackPane {
 
         listView.setCellFactory(Cell::new);
 
-        listView.setFixedCellSize(ITEM_HEIGHT);
+        listView.setFixedCellSize(50);
         listView.setPrefWidth(300);
 
-        listView.prefHeightProperty().bind(Bindings.size(getItems()).multiply(ITEM_HEIGHT).add(2));
+        listView.prefHeightProperty().bind(Bindings.size(getItems()).multiply(50).add(2));
 
         Label placeholder = new Label(i18n("instance.empty"));
         placeholder.setStyle("-fx-padding: 10px; -fx-text-fill: -monet-on-surface-variant; -fx-font-style: italic;");
@@ -125,7 +124,6 @@ public final class GameListPopupMenu extends StackPane {
 
         private final ImageContainer imageView;
         private final TwoLineListItem content;
-        private final StackPane rootPane;
 
         private final StringProperty tag = new SimpleStringProperty();
 
