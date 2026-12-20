@@ -22,20 +22,6 @@ Fill in each section below its heading; HTML comments serve as hints and will no
      Link the related issue with Closes #1234. -->
 
 
-### 验证方式 | Verification
-
-<!-- 请说明构建、运行与测试方式，以及所覆盖的场景。
-
-     Describe how the change was built, run and tested, and which scenarios were covered. -->
-
-
-### AI 使用情况 | AI Usage
-
-<!-- 若使用生成式 AI，请列出工具、模型、用途及人工核实方式，并确认 PR 标题末尾已标注模型。
-
-     If generative AI was used, list the tools, models, purpose and how the result was verified, and confirm the model tag at the end of the PR title. -->
-
-
 ### 请确认 | Please Confirm
 
 <!-- 请认真检查并逐项确认以下内容。 | Please carefully review and confirm each of the following items. -->
