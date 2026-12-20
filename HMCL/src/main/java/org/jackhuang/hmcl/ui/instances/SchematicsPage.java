@@ -13,7 +13,10 @@ import javafx.beans.value.ObservableValue;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
-import javafx.scene.control.*;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.PixelWriter;
 import javafx.scene.image.WritableImage;
@@ -57,7 +60,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static org.jackhuang.hmcl.ui.FXUtils.*;
+import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -134,64 +137,51 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
     /// Configures the list and its page actions.
     private void initializeView() {
         getStyleClass().add("notice-pane");
-        var listView = getListView();
+        getListView().setSelectionModel(new NoneMultipleSelectionModel<>());
+        setEmptyPlaceholder(i18n("schematics.empty"));
 
-        listView.setSelectionModel(new NoneMultipleSelectionModel<>());
+        JFXButton btnGoBack = createToolbarButton("", SVG.ARROW_BACK, this::navigateBack);
+        btnGoBack.disableProperty().bind(isRootProperty());
+        JFXButton btnDownload = createToolbarButton(i18n("schematics.install_mod"), SVG.DOWNLOAD, this::downloadLitematica);
+        FXUtils.onChangeAndOperate(downloadTarget, t -> btnDownload.setDisable(t == null));
+        setToolbarButtons(List.of(
+                btnGoBack,
+                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createToolbarButton(i18n("schematics.add"), SVG.ADD, this::onAddFiles),
+                createToolbarButton(i18n("schematics.create_directory"), SVG.CREATE_NEW_FOLDER, this::onCreateDirectory),
+                createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::onRevealSchematicsFolder),
+                btnDownload
+        ));
+        enableSearch((item, predicate) ->
+                predicate.test(item.getName()) || predicate.test(item.getDescription())
+        );
 
-        {
-            StackPane placeholderContainer = new StackPane();
-            placeholderContainer.getStyleClass().add("notice-pane");
-            Label placeholderLabel = new Label(i18n("schematics.empty"));
-            placeholderContainer.getChildren().add(placeholderLabel);
-            listView.setPlaceholder(placeholderContainer);
-        }
-
-        {
-            var toolbar = new HBox();
-            JFXButton btnGoBack = createToolbarButton("", SVG.ARROW_BACK, this::navigateBack);
-            btnGoBack.disableProperty().bind(isRootProperty());
-            JFXButton btnDownload = createToolbarButton(i18n("schematics.install_mod"), SVG.DOWNLOAD, this::downloadLitematica);
-            FXUtils.onChangeAndOperate(downloadTarget, (t) -> btnDownload.setDisable(t == null));
-            toolbar.getChildren().setAll(
-                    btnGoBack,
-                    createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
-                    createToolbarButton(i18n("schematics.add"), SVG.ADD, this::onAddFiles),
-                    createToolbarButton(i18n("schematics.create_directory"), SVG.CREATE_NEW_FOLDER, this::onCreateDirectory),
-                    createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::onRevealSchematicsFolder),
-                    btnDownload
-            );
-            FXUtils.setOverflowHidden(toolbar, 8);
-            setToolbar(toolbar);
-        }
-
-        {
-            var relPath = new HBox();
-            relPath.getStyleClass().add("jfx-tool-bar-tip");
-            relPath.setAlignment(Pos.CENTER_LEFT);
-            FXUtils.onChangeAndOperate(currentDirectoryProperty(), currentDir -> {
-                relPath.getChildren().clear();
-                var d = currentDir;
-                while (d != null) {
-                    if (d != currentDir) {
-                        var box = new HBox(new Text(">"));
-                        box.setPadding(new Insets(3));
-                        relPath.getChildren().add(0, box);
-                    }
-                    var txt = new Text(d.getName());
-                    var box = new HBox(txt);
+        var relPath = new HBox();
+        relPath.getStyleClass().add("jfx-tool-bar-tip");
+        relPath.setAlignment(Pos.CENTER_LEFT);
+        FXUtils.onChangeAndOperate(currentDirectoryProperty(), currentDir -> {
+            relPath.getChildren().clear();
+            var d = currentDir;
+            while (d != null) {
+                if (d != currentDir) {
+                    var box = new HBox(new Text(">"));
                     box.setPadding(new Insets(3));
-                    box.setMouseTransparent(true);
-                    var rippler = new RipplerContainer(box);
-                    var finalD = d;
-                    rippler.setOnAction(event -> navigateTo(finalD));
-                    relPath.getChildren().add(0, rippler);
-                    d = d.parent;
+                    relPath.getChildren().add(0, box);
                 }
-            });
-            var relPathPane = new HBox(relPath);
-            relPathPane.setPadding(new Insets(2));
-            addFooter(relPathPane);
-        }
+                var txt = new Text(d.getName());
+                var box = new HBox(txt);
+                box.setPadding(new Insets(3));
+                box.setMouseTransparent(true);
+                var rippler = new RipplerContainer(box);
+                var finalD = d;
+                rippler.setOnAction(event -> navigateTo(finalD));
+                relPath.getChildren().add(0, rippler);
+                d = d.parent;
+            }
+        });
+        var relPathPane = new HBox(relPath);
+        relPathPane.setPadding(new Insets(2));
+        addFooter(relPathPane);
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
@@ -387,7 +377,7 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
         setLoading(true);
         Task.runAsync(item::load).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
             if (currentDirectoryProperty().get() == item) {
-                getItems().setAll(item.children);
+                getSourceItems().setAll(item.children);
                 setLoading(false);
             }
         }).start();

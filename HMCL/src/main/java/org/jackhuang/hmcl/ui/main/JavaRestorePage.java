@@ -16,7 +16,10 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import org.jackhuang.hmcl.java.JavaManager;
 import org.jackhuang.hmcl.task.Schedulers;
-import org.jackhuang.hmcl.ui.*;
+import org.jackhuang.hmcl.ui.Controllers;
+import org.jackhuang.hmcl.ui.FXUtils;
+import org.jackhuang.hmcl.ui.ListPaneBase;
+import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.PageCloseEvent;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
@@ -61,7 +64,7 @@ public final class JavaRestorePage extends ListPaneBase<JavaRestorePage.Disabled
                     return 1;
                 return a.path.compareTo(b.path);
             });
-            getItems().setAll(result);
+            getSourceItems().setAll(result);
 
             if (result.isEmpty()) {
                 fireEvent(new PageCloseEvent());

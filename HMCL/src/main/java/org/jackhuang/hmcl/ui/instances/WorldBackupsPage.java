@@ -7,7 +7,6 @@ import javafx.beans.property.BooleanProperty;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Control;
-import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.Skin;
 import javafx.scene.control.SkinBase;
@@ -18,7 +17,10 @@ import org.jackhuang.hmcl.game.World;
 import org.jackhuang.hmcl.game.WorldLockedException;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.ui.*;
+import org.jackhuang.hmcl.ui.Controllers;
+import org.jackhuang.hmcl.ui.FXUtils;
+import org.jackhuang.hmcl.ui.ListPaneBase;
+import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.construct.ImageContainer;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.TwoLineListItem;
@@ -33,8 +35,8 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -63,21 +65,23 @@ public final class WorldBackupsPage extends ListPaneBase<WorldBackupsPage.Backup
 
         refresh();
 
-        StackPane placeholderContainer = new StackPane();
-        placeholderContainer.getStyleClass().add("notice-pane");
-        var listView = getListView();
-        listView.setPadding(Insets.EMPTY);
-        Label placeholderLabel = new Label(i18n("world.backup.empty"));
-        placeholderContainer.getChildren().add(placeholderLabel);
-        listView.setPlaceholder(placeholderContainer);
+        getListView().setPadding(Insets.EMPTY);
+        setEmptyPlaceholder(i18n("world.backup.empty"));
 
         JFXButton createBackup = createToolbarButton(i18n("world.backup.create.new_one"), SVG.ARCHIVE, this::createBackup);
         createBackup.disableProperty().bind(readOnly);
 
-        setToolbarButtons(Arrays.asList(
+        setToolbarButtons(List.of(
                 createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
                 createBackup
         ));
+        enableSearch((info, predicate) -> {
+            World backupWorld = info.getBackupWorld();
+            return predicate.test(backupWorld.getWorldName())
+                    || predicate.test(info.file.getFileName().toString())
+                    || predicate.test(formatDateTime(info.getBackupTime()))
+                    || (backupWorld.getGameVersion() != null && predicate.test(I18n.getDisplayVersion(backupWorld.getGameVersion())));
+        });
     }
 
     @Override
@@ -121,7 +125,7 @@ public final class WorldBackupsPage extends ListPaneBase<WorldBackupsPage.Backup
         }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             this.setLoading(false);
             if (exception == null) {
-                getItems().setAll(result);
+                getSourceItems().setAll(result);
             } else {
                 LOG.warning("Failed to load backups", exception);
             }
@@ -145,8 +149,8 @@ public final class WorldBackupsPage extends ListPaneBase<WorldBackupsPage.Backup
             return Pair.pair(path, new BackupInfo(path, new World(path), time, count));
         }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (exception == null) {
-                WorldBackupsPage.this.getItems().add(result.getValue());
-                WorldBackupsPage.this.getItems().sort(Comparator.naturalOrder());
+                getSourceItems().add(result.getValue());
+                getSourceItems().sort(Comparator.naturalOrder());
                 Controllers.dialog(i18n("world.backup.create.success", result.getKey()), null, MessageDialogPane.MessageType.INFO);
             } else if (exception instanceof WorldLockedException) {
                 Controllers.dialog(i18n("world.locked.failed"), null, MessageDialogPane.MessageType.WARNING);
@@ -188,7 +192,7 @@ public final class WorldBackupsPage extends ListPaneBase<WorldBackupsPage.Backup
         }
 
         void onDelete() {
-            WorldBackupsPage.this.getItems().remove(this);
+            getSourceItems().remove(this);
             Task.runAsync(() -> Files.delete(file)).start();
         }
 

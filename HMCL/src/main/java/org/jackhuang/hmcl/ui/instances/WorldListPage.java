@@ -11,9 +11,8 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.value.ObservableValue;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
-import javafx.scene.control.Label;
-import javafx.scene.control.Tooltip;
 import javafx.scene.control.ListView;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.MouseButton;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -37,7 +36,6 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -75,24 +73,24 @@ public final class WorldListPage extends ListPaneBase<World> {
             }
         }));
 
-        StackPane placeholderContainer = new StackPane();
-        placeholderContainer.getStyleClass().add("notice-pane");
-        var listView = getListView();
-        listView.setPadding(Insets.EMPTY);
-        Label placeholderLabel = new Label(i18n("world.empty"));
-        placeholderContainer.getChildren().add(placeholderLabel);
-        listView.setPlaceholder(placeholderContainer);
+        getListView().setPadding(Insets.EMPTY);
+        setEmptyPlaceholder(i18n("world.empty"));
 
         JFXCheckBox chkShowAll = new JFXCheckBox(i18n("world.show_all"));
         chkShowAll.selectedProperty().bindBidirectional(showAllProperty());
 
-        setToolbarButtons(Arrays.asList(
+        setToolbarButtons(List.of(
                 chkShowAll,
                 createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
                 createToolbarButton(i18n("world.add"), SVG.ADD, this::add),
                 createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::openSavesFolder),
                 createToolbarButton(i18n("world.download"), SVG.DOWNLOAD, this::download)
         ));
+        enableSearch((world, predicate) ->
+                predicate.test(world.getWorldName())
+                        || predicate.test(world.getFileName())
+                        || (world.getGameVersion() != null && predicate.test(I18n.getDisplayVersion(world.getGameVersion())))
+        );
     }
 
     @Override
@@ -108,12 +106,12 @@ public final class WorldListPage extends ListPaneBase<World> {
 
     private void updateWorldList() {
         if (worlds == null || gameInstance == null) {
-            getItems().clear();
+            getSourceItems().clear();
         } else if (showAll.get()) {
-            getItems().setAll(worlds);
+            getSourceItems().setAll(worlds);
         } else {
             GameVersionNumber gameVersion = gameInstance.getVersion();
-            getItems().setAll(worlds.stream()
+            getSourceItems().setAll(worlds.stream()
                     .filter(world -> world.getGameVersion() == null || world.getGameVersion().equals(gameVersion))
                     .toList());
         }
