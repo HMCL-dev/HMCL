@@ -49,7 +49,7 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                                 () -> Controllers.navigate(new GameDirectoryPage(gameDirectory)),
                                 popup),
                         new IconedMenuItem(
-                                SVG.FOLDER,
+                                SVG.FOLDER_OPEN,
                                 i18n("button.reveal_dir"),
                                 () -> FXUtils.openFolder(gameDirectory.getPath().toPath()),
                                 popup));

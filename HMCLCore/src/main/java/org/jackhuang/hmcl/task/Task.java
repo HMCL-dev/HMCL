@@ -133,18 +133,25 @@ public abstract class Task<T> {
         exception = e;
     }
 
-    private Executor executor = Schedulers.defaultScheduler();
+    /// The executor selected when this task was created.
+    private final Executor executor;
 
-    /**
-     * The executor that decides how this task runs.
-     */
-    public final Executor getExecutor() {
-        return executor;
+    /// Creates a task that uses the default scheduler unless [#getExecutor()] is overridden.
+    protected Task() {
+        this(Schedulers.defaultScheduler());
     }
 
-    public final Task<T> setExecutor(Executor executor) {
-        this.executor = executor;
-        return this;
+    /// Creates a task with the executor supplied to a factory or continuation.
+    private Task(Executor executor) {
+        this.executor = Objects.requireNonNull(executor);
+    }
+
+    /// Returns the executor for asynchronous calls to [#preExecute()], [#execute()],
+    /// and [#postExecute()]. [#run()] ignores this choice.
+    ///
+    /// @implSpec The default implementation returns the executor selected at construction.
+    protected Executor getExecutor() {
+        return executor;
     }
 
     // dependents succeeded
@@ -424,7 +431,7 @@ public abstract class Task<T> {
 
     /// Maps this task's successful result using the supplied executor.
     public <U extends @Nullable Object, E extends Exception> Task<U> thenApplyAsync(Executor executor, ExceptionalFunction<T, U, E> fn) {
-        return new UniApply<>(fn).setExecutor(executor).setName(getCaller()).setSignificance(Task.Significance.MODERATE);
+        return new UniApply<>(executor, fn).setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Consumes a successful result without scheduling the action separately.
@@ -531,7 +538,7 @@ public abstract class Task<T> {
 
     /// Like [#thenCompose(ExceptionalFunction)], but calls the function on the supplied executor.
     public <U extends @Nullable Object> Task<U> thenComposeAsync(Executor executor, ExceptionalFunction<T, @NotNull Task<U>, ?> fn) {
-        return new UniCompose<>(fn, false).setExecutor(Objects.requireNonNull(executor));
+        return new UniCompose<>(executor, fn, false);
     }
 
     /// Selects a child from the successful result without scheduling the function separately.
@@ -547,7 +554,7 @@ public abstract class Task<T> {
 
     /// Like [#thenComposeOptional(ExceptionalFunction)], but calls the function on the supplied executor.
     public <U extends @Nullable Object> Task<@Nullable U> thenComposeOptionalAsync(Executor executor, ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
-        return new UniCompose<>(fn, true).setExecutor(Objects.requireNonNull(executor));
+        return new UniCompose<>(executor, fn, true);
     }
 
     /// Observes either outcome without scheduling the callback separately and forwards the original result or failure.
@@ -592,6 +599,7 @@ public abstract class Task<T> {
     /// Invokes the function on the supplied executor with (result, null) or (null, failure).
     /// Its return value becomes the new result, even when this task failed.
     public <U extends @Nullable Object> Task<U> handleAsync(Executor executor, ExceptionalBiFunction<? super @Nullable T, ? super @Nullable Throwable, ? extends U, ?> fn) {
+        Objects.requireNonNull(executor);
         Objects.requireNonNull(fn);
         return new CompletableFutureTask<U>() {
             /// Runs the source and callback directly for synchronous callers of [Task#run()].
@@ -616,9 +624,9 @@ public abstract class Task<T> {
                     } catch (Exception e) {
                         throw new CompletionException(e);
                     }
-                }, getExecutor());
+                }, executor);
             }
-        }.setExecutor(Objects.requireNonNull(executor)).setName(getCaller()).setSignificance(Significance.MODERATE);
+        }.setName(getCaller()).setSignificance(Significance.MODERATE);
     }
 
     /// Preserves exceptions, rethrows errors, and wraps other throwables for the checked task API.
@@ -652,7 +660,7 @@ public abstract class Task<T> {
     ///
     /// @param k the positive time scale in seconds, with larger values producing slower progress
     public Task<T> withFakeProgress(@Nullable TaskName name, BooleanSupplier done, double k) {
-        return new FakeProgressTask(done, k).setExecutor(Schedulers.defaultScheduler()).setName(name).setSignificance(Task.Significance.MAJOR);
+        return new FakeProgressTask(done, k).setName(name).setSignificance(Task.Significance.MAJOR);
     }
 
     /// Returns the progress rows declared by this task in presentation order.
@@ -708,23 +716,23 @@ public abstract class Task<T> {
     /// If `fn` returns `null`, the composed task fails with [NullPointerException].
     /// Use [#composeOptionalAsync(ExceptionalSupplier)] to allow a missing child.
     public static <T extends @Nullable Object> Task<T> composeAsync(ExceptionalSupplier<@NotNull Task<T>, ?> fn) {
-        return compose(fn, false);
+        return composeAsync(Schedulers.defaultScheduler(), fn);
     }
 
     /// Like [#composeAsync(ExceptionalSupplier)], but evaluates the supplier on the supplied executor.
     public static <T extends @Nullable Object> Task<T> composeAsync(Executor executor, ExceptionalSupplier<@NotNull Task<T>, ?> fn) {
-        return composeAsync(fn).setExecutor(executor);
+        return compose(executor, fn, false);
     }
 
     /// Evaluates the supplier on the default scheduler and forwards the child's outcome.
     /// If `fn` returns `null`, the composed task succeeds with `null` without running a child.
     public static <T extends @Nullable Object> Task<@Nullable T> composeOptionalAsync(ExceptionalSupplier<@Nullable Task<T>, ?> fn) {
-        return compose(fn, true);
+        return compose(Schedulers.defaultScheduler(), fn, true);
     }
 
     /// Creates a task that accepts a missing child only when `optional` is true.
-    private static <T extends @Nullable Object> Task<T> compose(ExceptionalSupplier<@Nullable Task<T>, ?> fn, boolean optional) {
-        return new Task<T>() {
+    private static <T extends @Nullable Object> Task<T> compose(Executor executor, ExceptionalSupplier<@Nullable Task<T>, ?> fn, boolean optional) {
+        return new Task<T>(executor) {
             /// The selected child, or `null` if the supplier selected no task.
             private @Nullable Task<T> then;
 
@@ -753,7 +761,7 @@ public abstract class Task<T> {
 
     /// Creates a task that computes its result on the supplied executor.
     public static <V extends @Nullable Object> Task<V> supplyAsync(Executor executor, Callable<V> callable) {
-        return new SimpleTask<>(callable).setExecutor(executor).setName(getCaller()).setSignificance(Task.Significance.MODERATE);
+        return new SimpleTask<>(executor, callable).setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
 
     /// Returns a task that succeeds with the supplied value.
@@ -838,7 +846,7 @@ public abstract class Task<T> {
      */
     public static Task<?> runSequentially(Task<?>... tasks) {
         if (tasks.length == 0) {
-            return new SimpleTask<>(() -> null);
+            return new SimpleTask<>(Schedulers.defaultScheduler(), () -> null);
         }
 
         Task<?> task = tasks[0];
@@ -916,32 +924,42 @@ public abstract class Task<T> {
         });
     }
 
-    private static final class SimpleTask<T> extends Task<T> {
-
+    /// Computes a result without requiring a predecessor.
+    private static final class SimpleTask<T extends @Nullable Object> extends Task<T> {
+        /// Computes the result when the task runs.
         private final Callable<T> callable;
 
-        SimpleTask(Callable<T> callable) {
+        /// Creates a task that uses the supplied executor when run asynchronously.
+        SimpleTask(Executor executor, Callable<T> callable) {
+            super(executor);
             this.callable = callable;
         }
 
+        /// Publishes the value returned by the callable.
         @Override
         public void execute() throws Exception {
             setResult(callable.call());
         }
     }
 
-    private class UniApply<R> extends Task<R> {
+    /// Maps the successful result of the enclosing task.
+    private class UniApply<R extends @Nullable Object> extends Task<R> {
+        /// Transforms the predecessor's result.
         private final ExceptionalFunction<T, R, ?> callable;
 
-        UniApply(ExceptionalFunction<T, R, ?> callable) {
+        /// Selects the executor for the mapping function.
+        UniApply(Executor executor, ExceptionalFunction<T, R, ?> callable) {
+            super(executor);
             this.callable = callable;
         }
 
+        /// Requires the enclosing task to run first.
         @Override
-        public Collection<Task<?>> getDependents() {
+        public @Unmodifiable Collection<Task<?>> getDependents() {
             return Collections.singleton(Task.this);
         }
 
+        /// Publishes the transformed result.
         @Override
         public void execute() throws Exception {
             setResult(callable.apply(Task.this.getResult()));
@@ -965,7 +983,8 @@ public abstract class Task<T> {
         private final boolean optional;
 
         /// Selects a task using the predecessor's result.
-        UniCompose(ExceptionalFunction<T, @Nullable Task<U>, ?> fn, boolean optional) {
+        UniCompose(Executor executor, ExceptionalFunction<T, @Nullable Task<U>, ?> fn, boolean optional) {
+            super(executor);
             this.fn = Objects.requireNonNull(fn);
             this.optional = optional;
             setSignificance(Significance.MODERATE);
