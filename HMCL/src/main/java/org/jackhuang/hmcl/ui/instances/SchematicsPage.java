@@ -152,9 +152,6 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
                 createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::onRevealSchematicsFolder),
                 btnDownload
         ));
-        enableSearch((item, predicate) ->
-                predicate.test(item.getName()) || predicate.test(item.getDescription())
-        );
 
         var relPath = new HBox();
         relPath.getStyleClass().add("jfx-tool-bar-tip");
