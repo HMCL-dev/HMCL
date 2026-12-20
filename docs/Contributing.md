@@ -4,6 +4,58 @@
 **English** | 中文 ([简体](Contributing_zh_Hans.md), [繁體](Contributing_zh_Hant.md))
 <!-- #END LANGUAGE_SWITCHER -->
 
+## Contribution Guidelines
+
+> [!NOTE]
+> Contributions to HMCL are welcome, and AI-assisted work is welcome too. The notes below are shared agreements that apply to every contributor.
+
+### Before You Start
+
+- Before contributing, please search existing issues and pull requests. Bug reports must use the issue template and confirm the issue on the latest nightly build.
+- For new features, refactors, and other non-trivial changes, opening an issue for discussion first is recommended; small bug fixes can be sent directly.
+- Contributions that are off-topic, duplicative, or clearly generated without human verification may be closed without a detailed review.
+
+### Basic Principles
+
+A title should convey the change without opening the pull request, and keep the timeline clear:
+
+- Write a concise, specific title in your own words, and review it before submission.
+- Both English and Chinese are acceptable. Do not add custom `[tag]` prefixes, and do not use a bare issue reference such as `fix #1234` as the title.
+- The title becomes the squash-merge commit message and must follow the format below.
+- Complete the pull request body using the template, and keep the timeline concise.
+- In comments, reviews, and other contribution discussions, please stay friendly and give specific reasons or suggestions.
+
+### Naming and Commit Messages
+
+All commit messages and pull request titles must follow Conventional Commits: `<type>(optional-scope): <subject>` (squash merges keep the PR title as the commit message).
+
+- Use a single space after the colon; keep the subject concise and specific. Use `!` or a `BREAKING CHANGE:` footer for breaking changes.
+- Example: `feat(ci): 检查语言文件是否已同步`.
+- If generative AI was used, append a model tag at the very end of the pull request title, e.g. `feat(ci): ... [DeepSeek-V4.1-flash]`.
+- Titles or commits that do not conform to this format must be corrected before review.
+
+### Scope and Quality
+
+- Pull requests target `main` and should address a single problem.
+- Quality takes precedence over quantity: prefer reuse over rewriting, and do not include dead code, meaningless comments, or unrelated files.
+- Maintainers should provide a brief reason when requesting changes or closing a contribution.
+
+### Generative AI
+
+AI assistance with code, research, logs, and documentation is welcome. This section follows the consensus of earlier community discussions: no distinction is made based on the tool used or whether a contributor is new; decisions are based on the change itself and how well it was verified. The list below is a set of shared agreements.
+
+- Scope of use: AI may assist with reading code, looking up APIs, completing fragments, drafting documentation, analysing logs, writing tests, or producing complete implementations. Contributors should judge whether a task is suitable for automation before relying on it.
+- Human involvement: Generated results must be reviewed before submission and built and verified locally; contributors must understand and be able to explain every line submitted, including its logic, error handling, and known limitations.
+- Ownership: Contributors are accountable for the whole submission. Review comments should be understood and assessed by the contributor before being acted on.
+- Factual accuracy: Logs, test results, benchmarks, and run records must come from actual execution; AI guesses must not be presented as confirmed findings or as verified evidence.
+- Disclosure: When generative AI is used, briefly list the tools, models, and purpose in the AI Usage section of the pull request; disclosure must not go into the source code or commit messages. The model tag at the end of the pull request title must also follow the section on Naming and Commit Messages.
+- Bulk output: Bulk unverified generated output ("slop") does not constitute a contribution. The volume of generated content is not itself a measure of value; avoid producing tests, documentation, or comments that serve no purpose beyond increasing the size of the diff.
+- By contribution type: Documentation and translations require manual proofreading and, where the docs/ language versions are affected, consistent updates across all three. Changes to i18n language files require `./gradlew checkTranslations` to confirm key parity. Changes to workflows or build scripts require manual review of triggers and permissions. For core logic such as launching, downloading, or accounts, a fuller account of local verification in the pull request is recommended.
+
+### Local Checks
+
+Run `./gradlew checkstyle checkTranslations` before submission; the Check Codes workflow runs the same checks on CI.
+
 ## Build HMCL
 
 ### Requirements
