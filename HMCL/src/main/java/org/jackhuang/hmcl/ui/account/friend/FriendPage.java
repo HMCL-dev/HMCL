@@ -147,7 +147,17 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
         return status == null || status.equals("invalid_token") || status.equals("unauthorized");
     }
 
-    private static @Nullable String friendErrorStatus(ResponseCodeException response) {
+    private static @Nullable String friendErrorStatus(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ResponseCodeException response) {
+                String status = readFriendErrorStatus(response);
+                if (status != null) return status;
+            }
+        }
+        return null;
+    }
+
+    private static String readFriendErrorStatus(ResponseCodeException response) {
         if (response.getData() == null) return null;
         try {
             @Nullable MicrosoftService.MinecraftErrorResponse details = JsonUtils.fromJson(
@@ -160,20 +170,15 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
     }
 
     static String friendError(Throwable error) {
-        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof ResponseCodeException response) {
-                @Nullable String status = friendErrorStatus(response);
-                if (status == null) continue;
-                return switch (status) {
-                    case "unknown_profile" -> i18n("account.failed.unknown_profile");
-                    case "cannot_add_self" -> i18n("account.failed.cannot_add_self");
-                    case "already_friends" -> i18n("account.failed.already_friends");
-                    case "invite_rejected" -> i18n("account.failed.invite_rejected");
-                    default -> Accounts.localizeErrorMessage(error);
-                };
-            }
-        }
-        return Accounts.localizeErrorMessage(error);
+        String status = friendErrorStatus(error);
+        if (status == null) return Accounts.localizeErrorMessage(error);
+        return switch (status) {
+            case "unknown_profile" -> i18n("account.failed.unknown_profile");
+            case "cannot_add_self" -> i18n("account.failed.cannot_add_self");
+            case "already_friends" -> i18n("account.failed.already_friends");
+            case "invite_rejected" -> i18n("account.failed.invite_rejected");
+            default -> Accounts.localizeErrorMessage(error);
+        };
     }
 
     @Override
