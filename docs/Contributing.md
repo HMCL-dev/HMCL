@@ -36,7 +36,7 @@ All commit messages and pull request titles must follow Conventional Commits: `<
 
 ### Scope and Quality
 
-- Pull requests target `main` and should address a single problem.
+- Pull requests should address a single problem.
 - Quality takes precedence over quantity: prefer reuse over rewriting, and do not include dead code, meaningless comments, or unrelated files.
 - Maintainers should provide a brief reason when requesting changes or closing a contribution.
 
@@ -49,12 +49,11 @@ AI assistance with code, research, logs, and documentation is welcome. This sect
 - Ownership: Contributors are accountable for the whole submission. Review comments should be understood and assessed by the contributor before being acted on.
 - Factual accuracy: Logs, test results, benchmarks, and run records must come from actual execution; AI guesses must not be presented as confirmed findings or as verified evidence.
 - Disclosure: When generative AI is used, briefly list the tools, models, and purpose in the AI Usage section of the pull request; disclosure must not go into the source code or commit messages. The model tag at the end of the pull request title must also follow the section on Naming and Commit Messages.
-- Bulk output: Bulk unverified generated output ("slop") does not constitute a contribution. The volume of generated content is not itself a measure of value; avoid producing tests, documentation, or comments that serve no purpose beyond increasing the size of the diff.
-- By contribution type: Documentation and translations require manual proofreading and, where the docs/ language versions are affected, consistent updates across all three. Changes to i18n language files require `./gradlew checkTranslations` to confirm key parity. Changes to workflows or build scripts require manual review of triggers and permissions. For core logic such as launching, downloading, or accounts, a fuller account of local verification in the pull request is recommended.
+- Bulk output: Bulk unverified generated output ("slop") does not constitute a contribution. Avoid producing tests, documentation, or comments that serve no purpose beyond increasing the size of the diff.
 
 ### Local Checks
 
-Run `./gradlew checkstyle checkTranslations` before submission; the Check Codes workflow runs the same checks on CI.
+Run local style and translation check before submission; the Check Codes workflow runs the same checks on CI.
 
 ## Build HMCL
 
