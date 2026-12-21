@@ -18,6 +18,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Objects;
 
@@ -101,10 +102,11 @@ public record PackageInfo(
         return UNKNOWN_FORMAT.equals(format);
     }
 
-    /// Returns the `<jarDir>/.hmcl/config/package-info.json` path next to `executableOrJar` if such a path exists on disk.
+    /// Locates the adjacent metadata entry, including a symbolic link with a missing target.
+    /// If the entry's existence cannot be determined, callers must still treat it as a possible package marker.
     ///
     /// @param executableOrJar the launcher JAR or executable path to inspect
-    /// @return the existing adjacent metadata path, or `null` when absent
+    /// @return the candidate path, or `null` if there is no launcher directory or the entry is known to be absent
     public static @Nullable Path findAdjacentFile(@Nullable Path executableOrJar) {
         if (executableOrJar == null) {
             return null;
@@ -114,7 +116,7 @@ public record PackageInfo(
             return null;
         }
         Path candidate = parent.resolve(DEFAULT_RELATIVE_PATH);
-        return Files.exists(candidate) ? candidate : null;
+        return Files.notExists(candidate, LinkOption.NOFOLLOW_LINKS) ? null : candidate;
     }
 
     /// Parses a validated [PackageInfo] from a JSON object.

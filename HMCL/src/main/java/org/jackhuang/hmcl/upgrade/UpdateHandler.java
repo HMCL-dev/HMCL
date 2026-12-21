@@ -172,29 +172,33 @@ public final class UpdateHandler {
                         () -> FXUtils.openLink(downloadUrl)
                 ));
             }
-            case MANAGED -> {
-                String baseMessage = packageInfo.distributor() != null && !packageInfo.isFallback()
-                        ? i18n("update.managed.distributor", packageInfo.distributor())
-                        : i18n("update.managed");
-                @Nullable String command = policy.command();
-                String message = command != null
-                        ? baseMessage + "\n" + i18n("update.managed.command", command)
-                        : baseMessage;
-
-                var builder = new MessageDialogPane.Builder(message, i18n("update"), MessageType.INFO);
-                if (command != null) {
-                    builder.addAction(i18n("button.copy"), () -> FXUtils.copyText(command));
-                    builder.addCancel(null);
-                } else if (policy.downloadUrl() != null) {
-                    String downloadUrl = policy.downloadUrl();
-                    builder.addAction(i18n("update.manual_download"), () -> FXUtils.openLink(downloadUrl));
-                    builder.addCancel(null);
-                } else {
-                    builder.ok(null);
-                }
-                Controllers.dialog(builder.build());
-            }
+            case MANAGED -> Controllers.dialog(createManagedUpdateDialog(packageInfo));
         }
+    }
+
+    /// Creates the package manager dialog with the distributor and command displayed as literal text.
+    static MessageDialogPane createManagedUpdateDialog(PackageInfo packageInfo) {
+        PackageInfo.UpdatePolicy policy = packageInfo.update();
+        String baseMessage = packageInfo.distributor() != null && !packageInfo.isFallback()
+                ? i18n("update.managed.distributor", packageInfo.distributor())
+                : i18n("update.managed");
+        @Nullable String command = policy.command();
+        String message = command != null
+                ? baseMessage + "\n" + i18n("update.managed.command", command)
+                : baseMessage;
+
+        var builder = new MessageDialogPane.Builder(message, i18n("update"), MessageType.INFO).plainText();
+        if (command != null) {
+            builder.addAction(i18n("button.copy"), () -> FXUtils.copyText(command));
+            builder.addCancel(null);
+        } else if (policy.downloadUrl() != null) {
+            String downloadUrl = policy.downloadUrl();
+            builder.addAction(i18n("update.manual_download"), () -> FXUtils.openLink(downloadUrl));
+            builder.addCancel(null);
+        } else {
+            builder.ok(null);
+        }
+        return builder.build();
     }
 
     /// Copies the verified update binary over `target`, preserving any executable header, and restarts it.

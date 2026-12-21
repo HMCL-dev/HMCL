@@ -8,6 +8,8 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
@@ -272,6 +274,24 @@ public final class PackageInfoTest {
         assertEquals(PackageInfo.UpdateMode.MANAGED, brokenAdjacent.update().mode());
         assertFalse(brokenAdjacent.update().check());
         assertFalse(brokenAdjacent.update().autoPrompt());
+    }
+
+    /// Keeps the package marker when the target of a previously readable metadata link disappears.
+    @Test
+    @DisabledOnOs(value = OS.WINDOWS, disabledReason = "Creating symbolic links may require elevated privileges")
+    public void danglingMetadataLinkKeepsPackageProtection(@TempDir Path tempDir) throws IOException {
+        Path jar = tempDir.resolve("HMCL.jar");
+        Path link = tempDir.resolve(PackageInfo.DEFAULT_RELATIVE_PATH);
+        Files.createDirectories(link.getParent());
+        Path target = Files.writeString(tempDir.resolve("metadata.json"), minimalJson("deb"));
+        Files.createSymbolicLink(link, target);
+        @Nullable PackageInfo readable = PackageInfo.load(null, null, jar);
+        assertNotNull(readable);
+        assertEquals("deb", readable.format());
+
+        Files.delete(target);
+        assertEquals(link, PackageInfo.findAdjacentFile(jar));
+        assertEquals(PackageInfo.fallback(), PackageInfo.load(null, null, jar));
     }
 
     /// Builds a minimal valid `package-info.json` document for the given package `format`.
