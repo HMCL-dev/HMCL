@@ -8,7 +8,9 @@ import com.jfoenix.controls.JFXComboBox;
 import com.jfoenix.controls.JFXDialogLayout;
 import javafx.beans.InvalidationListener;
 import javafx.beans.binding.Bindings;
+import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -210,6 +212,8 @@ public final class JavaDownloadDialog extends StackPane {
         private final Map<DiscoJavaDistribution, DiscoJavaVersionList> javaVersionLists = new HashMap<>();
         private final ObjectProperty<DiscoJavaVersionList> currentJavaVersionList = new SimpleObjectProperty<>();
 
+        private final BooleanProperty versionListReady = new SimpleBooleanProperty();
+
         DownloadDiscoJava() {
             assert !distributions.isEmpty();
 
@@ -218,11 +222,17 @@ public final class JavaDownloadDialog extends StackPane {
 
             this.remoteVersionBox = new JFXComboBox<>();
             this.remoteVersionBox.setConverter(FXUtils.stringConverter(JavaRemoteVersion::getDistributionVersion));
-            this.remoteVersionBox.disableProperty().bind(Bindings.isNull(distributionBox.getSelectionModel().selectedItemProperty()));
+            this.remoteVersionBox.disableProperty().bind(Bindings.isNull(
+                    distributionBox.getSelectionModel().selectedItemProperty())
+                        .or(versionListReady.not())
+            );
 
             this.packageTypeBox = new JFXComboBox<>(FXCollections.observableArrayList());
             this.packageTypeBox.setConverter(FXUtils.stringConverter(JavaPackageType::getDisplayName));
-            this.packageTypeBox.disableProperty().bind(Bindings.isNull(distributionBox.getSelectionModel().selectedItemProperty()));
+            this.packageTypeBox.disableProperty().bind(Bindings.isNull(
+                    distributionBox.getSelectionModel().selectedItemProperty())
+                        .or(versionListReady.not())
+            );
 
             this.downloadButton = new JFXButton(i18n("download"));
             downloadButton.setOnAction(e -> onDownload());
@@ -300,6 +310,13 @@ public final class JavaDownloadDialog extends StackPane {
             downloadButtonPane.getChildren().setAll(spinnerPane);
 
             Consumer<DiscoJavaVersionList> updateListStatus = list -> {
+                versionListReady.set(
+                        list != null
+                            && list.status == DiscoJavaVersionList.Status.SUCCESS
+                            && list.versions != null
+                            && !list.versions.isEmpty()
+                );
+
                 remoteVersionBox.setItems(null);
                 packageTypeBox.getItems().clear();
                 warningLabel.setText(null);
@@ -358,7 +375,6 @@ public final class JavaDownloadDialog extends StackPane {
                 return;
 
             Controllers.taskDialog(new GetTask(downloadProvider.getDownloadCandidates(version.getLinks().pkgInfoUri()))
-                    .setExecutor(Schedulers.io())
                     .thenComposeAsync(json -> {
                         DiscoResult<DiscoRemoteFileInfo> result = JsonUtils.fromNonNullJson(json, DiscoResult.typeOf(DiscoRemoteFileInfo.class));
                         if (result.getResult().size() != 1)
@@ -432,7 +448,7 @@ public final class JavaDownloadDialog extends StackPane {
                 return null;
             return javaVersionLists.computeIfAbsent(distribution, it -> {
                 DiscoJavaVersionList versionList = new DiscoJavaVersionList(it);
-                new DiscoFetchJavaListTask(downloadProvider, it, platform).setExecutor(Schedulers.io()).thenApplyAsync(versions -> {
+                new DiscoFetchJavaListTask(downloadProvider, it, platform).thenApplyAsync(versions -> {
                     EnumMap<JavaPackageType, ObservableList<DiscoJavaRemoteVersion>> result = new EnumMap<>(JavaPackageType.class);
                     if (versions.isEmpty())
                         return result;

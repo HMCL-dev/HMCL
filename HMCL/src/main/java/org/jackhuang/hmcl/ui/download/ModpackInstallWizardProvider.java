@@ -66,6 +66,13 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
         hasSource = settings.containsKey(LocalModpackPage.MODPACK_FILE) || settings.containsKey(RemoteModpackPage.MODPACK_SERVER_MANIFEST);
     }
 
+    private Task<?> selectInstanceAfterInstall(Task<?> installTask, GameInstanceID instanceId) {
+        return installTask.whenCompleteAsync(Schedulers.javafx(), (ignored, failure) -> {
+            if (failure == null || (failure instanceof ModpackCompletionException && !(failure.getCause() instanceof FileNotFoundException)))
+                repository.setSelectedInstance(repository.getInstance(instanceId));
+        });
+    }
+
     private Task<?> finishModpackInstallingAsync(SettingsMap settings) {
         Path selected = settings.get(LocalModpackPage.MODPACK_FILE);
         ServerModpackManifest serverModpackManifest = settings.get(RemoteModpackPage.MODPACK_SERVER_MANIFEST);
@@ -104,11 +111,9 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
             return null;
         } else {
             if (serverModpackManifest != null) {
-                return ModpackHelper.getInstallTask(repository, serverModpackManifest, instanceId, modpack)
-                        .thenRunAsync(Schedulers.javafx(), () -> repository.setSelectedInstance(repository.getInstance(instanceId)));
+                return selectInstanceAfterInstall(ModpackHelper.getInstallTask(repository, serverModpackManifest, instanceId, modpack), instanceId);
             } else {
-                return ModpackHelper.getInstallTask(repository, selected, instanceId, modpack, iconUrl, excludedFiles)
-                        .thenRunAsync(Schedulers.javafx(), () -> repository.setSelectedInstance(repository.getInstance(instanceId)));
+                return selectInstanceAfterInstall(ModpackHelper.getInstallTask(repository, selected, instanceId, modpack, iconUrl, excludedFiles), instanceId);
             }
         }
     }

@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -42,7 +43,12 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Creates a download task that tries the supplied candidates in order.
     public FetchTask(DownloadCandidates candidates) {
         this.candidates = candidates;
-        setExecutor(DOWNLOAD_EXECUTOR);
+    }
+
+    /// Returns the shared executor for downloads.
+    @Override
+    protected Executor getExecutor() {
+        return DOWNLOAD_EXECUTOR;
     }
 
     /// Selects the repository used for cache lookups and writes.
@@ -122,7 +128,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         if (SEMAPHORE != null)
             SEMAPHORE.acquire();
         try {
-            if (isCancelled())
+            if (isExecutionCancelled())
                 throw new InterruptedException();
             for (DownloadCandidate candidate : candidates.getCandidates()) {
                 @Nullable WebURL url = candidate.url();
@@ -178,8 +184,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             if (response.responseCode() != HttpURLConnection.HTTP_OK)
                 return null;
 
-            boolean acceptRanges = response.headers().firstValue("accept-ranges").orElse("").equalsIgnoreCase("bytes");
-            if (!acceptRanges)
+            var acceptRanges = response.headers().firstValue("accept-ranges");
+            if (acceptRanges.isPresent() && !acceptRanges.get().equalsIgnoreCase("bytes"))
                 return null;
 
             var contentEncoding = ContentEncoding.fromHeaders(response.headers());
@@ -286,7 +292,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             long lastDownloaded = 0L;
             byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
             while (true) {
-                if (isCancelled()) break;
+                if (isExecutionCancelled()) break;
 
                 int len = input.read(buffer);
                 if (len == -1) break;
@@ -308,7 +314,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 lastDownloaded = counter.downloaded;
             }
 
-            if (isCancelled())
+            if (isExecutionCancelled())
                 throw new InterruptedException();
 
             updateDownloadSpeed(counter.downloaded - lastDownloaded);
@@ -340,7 +346,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
         try {
             for (int attempts = 0, attemptsLimit = retry + 1; attempts < attemptsLimit; attempts++) {
-                if (isCancelled()) {
+                if (isExecutionCancelled()) {
                     throw new InterruptedException();
                 }
 
@@ -456,7 +462,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         long contentLength = responseInfo.headers().firstValueAsLong("content-length").orElse(-1L);
                         var contentEncoding = ContentEncoding.fromHeaders(responseInfo.headers());
 
-                        if (context != null && resumeRequested) {
+                        if (context != null && resumeRequested && responseCode != HttpURLConnection.HTTP_OK) {
                             if (resumeContext.canResume(responseCode, responseInfo)) {
                                 // Resume download
                                 LOG.info("Resuming " + resumeContext.url + " from " + resumeContext.countUncompressed);
@@ -545,7 +551,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                               Duration readTimeout) throws DownloadException, InterruptedException {
         @Nullable ArrayList<Exception> exceptions = null;
         for (int attempts = 0, attemptsLimit = retry + 1; attempts < attemptsLimit; attempts++) {
-            if (isCancelled()) {
+            if (isExecutionCancelled()) {
                 throw new InterruptedException();
             }
 
