@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.task;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.util.Lang;
+import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -253,6 +254,30 @@ final class TaskExecution {
         }
     }
 
+    /// Runs `child` in `context` and selects its outcome's executor for subsequent continuations.
+    static <T extends @Nullable Object> T delegateTo(TaskExecutionContext context, Task<T> child) throws Exception {
+        return ((Context<?>) context).delegateTo(child);
+    }
+
+    /// Runs `action` on `executor` in `context` and selects that executor for subsequent continuations.
+    static <T extends @Nullable Object> T delegateTo(TaskExecutionContext context, @Nullable Executor executor, Callable<T> action) throws Exception {
+        return ((Context<?>) context).delegateTo(executor, action);
+    }
+
+    /// Runs `source` in `context`, then applies `fn` to its successful result on `executor`
+    /// (or on the source's result executor when `executor` is `null`).
+    static <S extends @Nullable Object, T extends @Nullable Object> T runAfter(
+            TaskExecutionContext context, Task<S> source, @Nullable Executor executor,
+            ExceptionalFunction<? super S, ? extends T, ?> fn) throws Exception {
+        Context<?> internal = (Context<?>) context;
+        S value = internal.delegateTo(source);
+        internal.checkCancellation();
+        return internal.delegateTo(executor, () -> {
+            internal.checkCancellation();
+            return fn.apply(value);
+        });
+    }
+
     /// Announces stage hints and opens any stage declared by `task`, returning its effective scope.
     private TaskStage.@Nullable Scope openStage(Task<?> task, TaskStage.@Nullable Scope parentScope) {
         @Unmodifiable List<TaskStage.Hint> hints = task.getStageHints();
@@ -345,12 +370,12 @@ final class TaskExecution {
     }
 
     /// Retains the first batch failure, giving errors precedence over ordinary exceptions.
-    static Throwable batchFailure(@Nullable Throwable previous, Throwable next) {
+    private static Throwable batchFailure(@Nullable Throwable previous, Throwable next) {
         return previous == null || next instanceof Error && !(previous instanceof Error) ? next : previous;
     }
 
     /// Reports why batch admission stopped, preserving the caller's interrupt status.
-    static Exception batchCancellation() {
+    private static Exception batchCancellation() {
         return Thread.currentThread().isInterrupted()
                 ? new InterruptedException()
                 : new CancellationException("Cancelled by user");
@@ -363,7 +388,7 @@ final class TaskExecution {
 
     /// A prepared task with its executor, stage and child execution context.
     @NotNullByDefault
-    private final class Context<R extends @Nullable Object> implements TaskExecutionContext, TaskProgress {
+    final class Context<R extends @Nullable Object> implements TaskExecutionContext, TaskProgress {
         /// The task executed in this context.
         private final Task<R> task;
 
@@ -485,28 +510,17 @@ final class TaskExecution {
             return cause;
         }
 
-        /// Logs successful completion for significant tasks without failing the task if formatting throws.
+        /// Logs successful completion for significant tasks.
         private void logTaskFinished() {
-            if (task.getSignificance().shouldLog()) {
-                try {
-                    LOG.trace("Task finished: " + task.displayName());
-                } catch (Throwable failure) {
-                    LOG.warning("Failed to log task completion", failure);
-                }
-            }
+            if (task.getSignificance().shouldLog())
+                LOG.trace("Task finished: " + task.displayName());
         }
 
         /// Marks the task running and notifies start listeners, checking cancellation around each step.
         private void startBody() {
             checkCancellation();
-            if (task.getSignificance().shouldLog()) {
-                try {
-                    LOG.trace("Executing task: " + task.displayName());
-                } catch (Throwable failure) {
-                    LOG.warning("Failed to log task start", failure);
-                }
-                checkCancellation();
-            }
+            if (task.getSignificance().shouldLog())
+                LOG.trace("Executing task: " + task.displayName());
             task.markRunning();
             notifyListeners(listener -> listener.onTaskStarted(task, stageScope));
             checkCancellation();
@@ -595,9 +609,9 @@ final class TaskExecution {
             return child.completedOutcome();
         }
 
-        /// {@inheritDoc}
-        @Override
-        public <T extends @Nullable Object> T delegateTo(Task<T> child) throws Exception {
+        /// Runs `child` and selects its outcome's executor for this task's continuations.
+        /// A cached outcome, failed dispatch, or interrupted wait selects this task's body executor.
+        private <T extends @Nullable Object> T delegateTo(Task<T> child) throws Exception {
             // A failed dispatch or interrupted wait produces its failure on the calling worker.
             resultExecutor = executor;
             @Nullable Context<?> prepared = runChild(child);
@@ -706,9 +720,9 @@ final class TaskExecution {
             return submitCallback(executor, action).await(true);
         }
 
-        /// {@inheritDoc}
-        @Override
-        public <T extends @Nullable Object> T delegateTo(@Nullable Executor requested, Callable<T> action) throws Exception {
+        /// Runs `action` on `requested` (or the last delegated executor when `null`) and selects
+        /// that executor for this task's continuations.
+        private <T extends @Nullable Object> T delegateTo(@Nullable Executor requested, Callable<T> action) throws Exception {
             Executor target = requested != null ? requested : resultExecutor;
             resultExecutor = executor;
             if (!isCurrentExecutor(target)) {

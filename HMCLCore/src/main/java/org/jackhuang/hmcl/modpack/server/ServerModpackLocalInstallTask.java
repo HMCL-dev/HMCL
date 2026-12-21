@@ -97,12 +97,12 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
         Path run = repository.getLayout().getInstanceRoot(instanceId);
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
-        if (updateTarget != null && Files.notExists(json))
+        if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
 
         @Nullable ModpackConfiguration<ServerModpackManifest> config = null;
         try {
-            if (updateTarget != null && Files.exists(json)) {
+            if (this.updateTarget != null && Files.exists(json)) {
                 config = JsonUtils.fromJsonFile(json, ModpackConfiguration.typeOf(ServerModpackManifest.class));
 
                 if (config == null || !ServerModpackProvider.INSTANCE.getName().equals(config.getType()))
@@ -114,9 +114,9 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
         dependents.add(new ModpackInstallTask<>(zipFile, run, Collections.singletonList("/overrides"), any -> true, config).withStage(InstallStage.MODPACK));
         dependents.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, ServerModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK));
 
-        try (GameBuilder builder = updateTarget == null
+        try (GameBuilder builder = this.updateTarget == null
                 ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(updateTarget)) {
+                : dependencyManager.newGameBuilder(this.updateTarget)) {
             builder.enableIsolation();
             for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
                 @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());

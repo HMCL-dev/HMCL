@@ -333,7 +333,7 @@ public abstract class Task<T extends @Nullable Object> {
             /// {@inheritDoc}
             @Override
             public U execute(TaskExecutionContext context) throws Exception {
-                return context.runAfter(Task.this, executor, fn);
+                return TaskExecution.runAfter(context, Task.this, executor, fn);
             }
         }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
@@ -347,8 +347,8 @@ public abstract class Task<T extends @Nullable Object> {
             /// {@inheritDoc}
             @Override
             public U execute(TaskExecutionContext context) throws Exception {
-                context.delegateTo(Task.this);
-                return context.delegateTo(other);
+                TaskExecution.delegateTo(context, Task.this);
+                return TaskExecution.delegateTo(context, other);
             }
         }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
@@ -394,8 +394,8 @@ public abstract class Task<T extends @Nullable Object> {
             /// {@inheritDoc}
             @Override
             public U execute(TaskExecutionContext context) throws Exception {
-                Task<U> next = context.runAfter(Task.this, executor, fn);
-                return context.delegateTo(Objects.requireNonNull(next, "Task function returned null"));
+                Task<U> next = TaskExecution.runAfter(context, Task.this, executor, fn);
+                return TaskExecution.delegateTo(context, Objects.requireNonNull(next, "Task function returned null"));
             }
         }.setSignificance(Task.Significance.MODERATE);
     }
@@ -417,8 +417,8 @@ public abstract class Task<T extends @Nullable Object> {
             /// {@inheritDoc}
             @Override
             public @Nullable U execute(TaskExecutionContext context) throws Exception {
-                @Nullable Task<U> next = context.runAfter(Task.this, executor, fn);
-                return next == null ? null : context.delegateTo(next);
+                @Nullable Task<U> next = TaskExecution.runAfter(context, Task.this, executor, fn);
+                return next == null ? null : TaskExecution.delegateTo(context, next);
             }
         }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
@@ -445,10 +445,10 @@ public abstract class Task<T extends @Nullable Object> {
             public T execute(TaskExecutionContext context) throws Exception {
                 T value;
                 try {
-                    value = context.delegateTo(Task.this);
+                    value = TaskExecution.delegateTo(context, Task.this);
                 } catch (Throwable failure) {
                     try {
-                        context.delegateTo(executor, () -> {
+                        TaskExecution.delegateTo(context, executor, () -> {
                             action.accept(null, failure);
                             return null;
                         });
@@ -458,7 +458,7 @@ public abstract class Task<T extends @Nullable Object> {
                     }
                     throw failure;
                 }
-                return context.delegateTo(executor, () -> {
+                return TaskExecution.delegateTo(context, executor, () -> {
                     action.accept(value, null);
                     return value;
                 });
@@ -487,11 +487,11 @@ public abstract class Task<T extends @Nullable Object> {
             public U execute(TaskExecutionContext context) throws Exception {
                 T value;
                 try {
-                    value = context.delegateTo(Task.this);
+                    value = TaskExecution.delegateTo(context, Task.this);
                 } catch (Throwable failure) {
-                    return context.delegateTo(executor, () -> fn.apply(null, failure));
+                    return TaskExecution.delegateTo(context, executor, () -> fn.apply(null, failure));
                 }
-                return context.delegateTo(executor, () -> fn.apply(value, null));
+                return TaskExecution.delegateTo(context, executor, () -> fn.apply(value, null));
             }
         }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
@@ -644,12 +644,11 @@ public abstract class Task<T extends @Nullable Object> {
             /// {@inheritDoc}
             @Override
             public T execute(TaskExecutionContext context) throws Exception {
-                context.checkCancellation();
-                Task<T> child = context.delegateTo(executor, () -> {
+                Task<T> child = TaskExecution.delegateTo(context, executor, () -> {
                     context.checkCancellation();
                     return Objects.requireNonNull(fn.get(), "Task supplier returned null");
                 });
-                return context.delegateTo(child);
+                return TaskExecution.delegateTo(context, child);
             }
         }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }
@@ -662,7 +661,7 @@ public abstract class Task<T extends @Nullable Object> {
             @Override
             public @Nullable T execute(TaskExecutionContext context) throws Exception {
                 @Nullable Task<T> next = fn.get();
-                return next == null ? null : context.delegateTo(next);
+                return next == null ? null : TaskExecution.delegateTo(context, next);
             }
         }.setName(getCaller()).setSignificance(Task.Significance.MODERATE);
     }

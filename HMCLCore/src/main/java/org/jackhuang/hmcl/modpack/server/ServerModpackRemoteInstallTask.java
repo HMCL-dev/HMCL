@@ -89,11 +89,11 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
         this.manifest = manifest;
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
-        if (updateTarget != null && Files.notExists(json))
+        if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
 
         try {
-            if (updateTarget != null && Files.exists(json)) {
+            if (this.updateTarget != null && Files.exists(json)) {
                 @Nullable ModpackConfiguration<ServerModpackManifest> config = JsonUtils.fromJsonFile(json, ModpackConfiguration.typeOf(ServerModpackManifest.class));
 
                 if (config == null || !MODPACK_TYPE.equals(config.getType()))
@@ -102,9 +102,9 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
         } catch (JsonParseException | IOException ignore) {
         }
 
-        try (GameBuilder builder = updateTarget == null
+        try (GameBuilder builder = this.updateTarget == null
                 ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(updateTarget)) {
+                : dependencyManager.newGameBuilder(this.updateTarget)) {
             builder.enableIsolation();
             for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
                 @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());

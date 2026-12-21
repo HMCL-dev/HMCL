@@ -139,12 +139,12 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
         Path run = repository.getLayout().getInstanceRoot(instanceId);
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
-        if (updateTarget != null && Files.notExists(json))
+        if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Modrinth modpack. Cannot update this instance.");
 
         @Nullable ModpackConfiguration<ModrinthManifest> config = null;
         try {
-            if (updateTarget != null && Files.exists(json)) {
+            if (this.updateTarget != null && Files.exists(json)) {
                 config = JsonUtils.fromJsonFile(json, ModpackConfiguration.typeOf(ModrinthManifest.class));
 
                 if (config == null || !ModrinthModpackProvider.INSTANCE.getName().equals(config.getType()))
@@ -169,9 +169,9 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
             }
         }
 
-        try (GameBuilder builder = updateTarget == null
+        try (GameBuilder builder = this.updateTarget == null
                 ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(updateTarget)) {
+                : dependencyManager.newGameBuilder(this.updateTarget)) {
             builder.enableIsolation();
             builder.component(GameComponentType.GAME, manifest.getGameVersion());
             for (Map.Entry<String, String> modLoader : manifest.getDependencies().entrySet()) {

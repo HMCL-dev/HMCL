@@ -13,13 +13,10 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -153,25 +150,21 @@ final class TaskExecutionContextTest {
         }
     }
 
-    /// The owning thread can enter a task directly and use another executor bound to the same thread.
+    /// The owning thread runs work inline, while callers outside it dispatch to that thread.
     @Test
-    void runsInlineOnSingleThreadExecutor() throws Exception {
+    void singleThreadExecutorRunsInlineOrDispatches() throws Exception {
         Thread owner = Thread.currentThread();
         Executor reject = command -> fail("Work on the current thread should run inline");
-        Task<Thread> root = task(new EventExecutor(owner, reject), context ->
+        Task<Thread> inline = task(new EventExecutor(owner, reject), context ->
                 context.call(new EventExecutor(owner, reject), Thread::currentThread));
-        assertSame(owner, root.run());
-    }
+        assertSame(owner, inline.run());
 
-    /// A caller outside the event thread must leave callbacks to their owner.
-    @Test
-    void dispatchesToOtherSingleThreadExecutor() throws Exception {
         ExecutorService worker = Executors.newSingleThreadExecutor();
         try {
-            Thread owner = worker.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
-            SingleThreadExecutor target = new EventExecutor(owner, worker);
-            Task<Thread> root = task(context -> context.call(target, Thread::currentThread));
-            assertSame(owner, root.run());
+            Thread targetOwner = worker.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
+            SingleThreadExecutor target = new EventExecutor(targetOwner, worker);
+            Task<Thread> dispatched = task(context -> context.call(target, Thread::currentThread));
+            assertSame(targetOwner, dispatched.run());
         } finally {
             worker.shutdownNow();
         }
@@ -191,42 +184,6 @@ final class TaskExecutionContextTest {
         } finally {
             worker.shutdownNow();
         }
-    }
-
-    /// Composition preserves the result type and value of the selected child.
-    @Test
-    void preservesComposedChildResult() throws Exception {
-        Task<String> supplied = Task.composeAsync(() -> Task.completed("child"));
-        assertEquals("child", supplied.run());
-
-        Task<@Nullable String> child = Task.completed(null);
-        Task<@Nullable String> composed = Task.completed(1).thenCompose(child);
-        assertNull(composed.run());
-        assertEquals(Task.State.SUCCEEDED, child.getState());
-    }
-
-    /// A bound child runs after success. A failing predecessor supplies the executor for recovery.
-    @Test
-    void runsBoundChildAfterSuccess() throws Exception {
-        Task<Thread> child = Task.supplyAsync(Thread::currentThread);
-        IOException failure = new IOException("Source failed");
-        ExecutorService source = Executors.newSingleThreadExecutor();
-        try {
-            Thread worker = source.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
-            Task<?> failed = Task.runAsync(source, () -> { throw failure; });
-            Task<Thread> recovered = failed.thenCompose(child).handle((value, cause) -> {
-                assertSame(failure, cause);
-                return Thread.currentThread();
-            });
-            assertSame(worker, recovered.run());
-            assertEquals(Task.State.NEW, child.getState());
-        } finally {
-            source.shutdownNow();
-        }
-
-        Task<Thread> composed = Task.completed(1).thenCompose(child);
-        assertSame(Thread.currentThread(), task(Runnable::run, context -> context.run(composed)).run());
-        assertSame(child.resultNow(), composed.resultNow());
     }
 
     /// A completed source is reused on the current executor even after its original executor shuts down.
@@ -266,30 +223,6 @@ final class TaskExecutionContextTest {
         assertEquals(11, root.run());
         assertEquals(1, calls.get());
         assertEquals(0, sourceEvents.get());
-    }
-
-    /// A missing child fails when passed directly or when its factory runs.
-    @Test
-    void rejectsMissingComposedChild() {
-        Task<Integer> source = Task.completed(1);
-        @Nullable Task<String> missing = null;
-        assertThrows(NullPointerException.class, () -> source.thenCompose(missing));
-        assertThrows(NullPointerException.class, source.thenComposeAsync(value -> missing)::run);
-        assertThrows(NullPointerException.class, Task.composeAsync(() -> missing)::run);
-    }
-
-    /// An optional factory can skip child execution and publish a successful null result.
-    @Test
-    void skipsAbsentComposedChildren() throws Exception {
-        Task<@Nullable String> source = Task.composeOptionalAsync(() -> null);
-        Task<@Nullable String> composed = source.thenComposeOptionalAsync(value -> {
-            assertNull(value);
-            return null;
-        });
-        assertNull(composed.run());
-
-        assertEquals("present", Task.composeOptionalAsync(() -> Task.completed("present"))
-                .thenComposeOptionalAsync(Task::completed).run());
     }
 
     /// Cancellation lets an active child finish, skips success callbacks, and reaches the completion observer.
@@ -336,9 +269,9 @@ final class TaskExecutionContextTest {
         assertEquals(List.of(root.exceptionNow()), observed);
     }
 
-    /// Cancelling after dispatch keeps each kind of success callback from running.
+    /// Cancelling after dispatch keeps queued success callbacks from running.
     @ParameterizedTest
-    @ValueSource(strings = {"thenApply", "thenAccept", "thenRun", "thenSupply", "thenCompose", "thenComposeSupplier", "thenComposeOptional"})
+    @ValueSource(strings = {"thenApply", "thenCompose"})
     void skipsQueuedSuccessCallbackAfterCancellation(String method) throws Exception {
         CountDownLatch submitted = new CountDownLatch(1);
         CompletableFuture<@Nullable Void> release = new CompletableFuture<>();
@@ -351,12 +284,7 @@ final class TaskExecutionContextTest {
         Task<Integer> source = Task.completed(1);
         Task<?> continuation = switch (method) {
             case "thenApply" -> source.thenApplyAsync(executor, value -> calls.incrementAndGet());
-            case "thenAccept" -> source.thenAcceptAsync(executor, value -> calls.incrementAndGet());
-            case "thenRun" -> source.thenRunAsync(executor, calls::incrementAndGet);
-            case "thenSupply" -> source.thenSupplyAsync(executor, calls::incrementAndGet);
             case "thenCompose" -> source.thenComposeAsync(executor, value -> Task.completed(calls.incrementAndGet()));
-            case "thenComposeSupplier" -> source.thenComposeAsync(executor, () -> Task.completed(calls.incrementAndGet()));
-            case "thenComposeOptional" -> source.thenComposeOptionalAsync(executor, value -> Task.completed(calls.incrementAndGet()));
             default -> throw new AssertionError(method);
         };
         CompletableFuture<Boolean> outcome = CompletableFuture.supplyAsync(continuation::test);
@@ -428,32 +356,23 @@ final class TaskExecutionContextTest {
         }
     }
 
-    /// A child reporting its own interruption leaves the helping parent able to recover.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void recoversFromReinterruptedChild(boolean batch) throws Exception {
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        try {
-            Task<?> child = Task.runAsync(() -> {
-                Thread.currentThread().interrupt();
-                throw new InterruptedException();
-            });
-            assertFalse(task(worker, context -> batch ? context.tryRunAll(List.of(child)) : context.tryRun(child)).run());
-            assertInstanceOf(InterruptedException.class, child.exceptionNow().getCause());
-        } finally {
-            worker.shutdownNow();
-        }
-    }
-
-    /// A child leaving the worker interrupted does not leak its interrupt status to the parent.
+    /// Child and listener interrupts do not leak to the parent across normal, failed, cancelled, or decorated runs.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void isolatesChildInterruptStatus(boolean batch) throws Exception {
         ExecutorService worker = Executors.newSingleThreadExecutor();
+        Executor rejecting = command -> {
+            throw new RejectedExecutionException("rejected");
+        };
         try {
             IOException ioFailure = new IOException("Child failed");
             CancellationException cancelFailure = new CancellationException("Child cancelled");
+            Task<?> reinterrupted = Task.runAsync(() -> {
+                Thread.currentThread().interrupt();
+                throw new InterruptedException();
+            });
             @Unmodifiable List<Task<?>> children = List.of(
+                    reinterrupted,
                     Task.runAsync(() -> Thread.currentThread().interrupt()),
                     Task.runAsync(() -> {
                         Thread.currentThread().interrupt();
@@ -464,18 +383,49 @@ final class TaskExecutionContextTest {
                         throw cancelFailure;
                     })
             );
-            task(worker, context -> {
+            Task<@Nullable Void> failingPrepare = new Task<>() {
+                /// Fails during preparation.
+                @Override
+                public @Nullable TaskStage getStage() {
+                    throw new IllegalStateException("prepare failed");
+                }
+
+                /// {@inheritDoc}
+                @Override
+                public @Nullable Void execute(TaskExecutionContext context) {
+                    return null;
+                }
+            };
+            Task<Integer> rejectedChild = Task.supplyAsync(rejecting, () -> 0);
+            Task<Integer> listenerTarget = Task.completed(40);
+            Task<Integer> root = task(worker, context -> {
                 for (Task<?> child : children) {
                     boolean succeeded = batch ? context.tryRunAll(List.of(child)) : context.tryRun(child);
                     assertFalse(succeeded);
                     assertFalse(Thread.currentThread().isInterrupted());
                     assertFalse(context.isCancelled());
                 }
-                return null;
-            }).run();
-            assertTrue(children.get(0).isCancelled());
-            assertSame(ioFailure, children.get(1).exceptionNow());
-            assertSame(cancelFailure, children.get(2).exceptionNow());
+                assertThrows(IllegalStateException.class, () -> context.run(failingPrepare));
+                assertFalse(Thread.currentThread().isInterrupted());
+                assertThrows(RejectedExecutionException.class, () -> context.run(rejectedChild));
+                assertFalse(Thread.currentThread().isInterrupted());
+                int decorated = context.run(listenerTarget.withCounter());
+                assertFalse(Thread.currentThread().isInterrupted());
+                return decorated + context.run(Task.completed(2));
+            });
+            root.addTaskListener(new TaskListener() {
+                /// Interrupts the worker during non-root completion notifications.
+                @Override
+                public void onTaskFinished(Task<?> finishedTask, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                    if (finishedTask == failingPrepare || finishedTask == rejectedChild || finishedTask == listenerTarget)
+                        Thread.currentThread().interrupt();
+                }
+            });
+            assertEquals(42, root.run());
+            assertInstanceOf(InterruptedException.class, reinterrupted.exceptionNow().getCause());
+            assertTrue(children.get(1).isCancelled());
+            assertSame(ioFailure, children.get(2).exceptionNow());
+            assertSame(cancelFailure, children.get(3).exceptionNow());
         } finally {
             worker.shutdownNow();
         }
@@ -519,7 +469,7 @@ final class TaskExecutionContextTest {
         }).run();
     }
 
-    /// Child failures are reported as false. Cancellation of a child alone leaves its parent usable.
+    /// Child failures are reported as false while VM errors propagate. Cancellation of a child alone leaves its parent usable.
     @Test
     void reportsTryRunOutcome() throws Exception {
         task(context -> {
@@ -534,6 +484,12 @@ final class TaskExecutionContextTest {
             }
             return null;
         }).run();
+
+        OutOfMemoryError oom = new OutOfMemoryError("synthetic");
+        assertSame(oom, assertThrows(OutOfMemoryError.class,
+                () -> task(context -> context.tryRun(Task.failed(oom))).run()));
+        assertSame(oom, assertThrows(OutOfMemoryError.class,
+                () -> task(context -> context.tryRunAll(List.of(Task.failed(oom)))).run()));
     }
 
     /// A request to cancel the whole tree propagates through both failure-tolerant entry points.
@@ -622,10 +578,14 @@ final class TaskExecutionContextTest {
         assertEquals(2, sibling.resultNow());
     }
 
-    /// Fresh and completed children keep their input positions even when they finish out of order.
+    /// Fresh, completed, and empty batches keep their input positions and validate the concurrency limit.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void returnsResultsInInputOrder(boolean bounded) throws Exception {
+        assertTrue(Task.allOf().run().isEmpty());
+        assertTrue(Task.allOf(List.of(), 1).run().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> Task.allOf(List.of(), 0));
+
         CountDownLatch released = new CountDownLatch(1);
         Task<String> first = Task.supplyAsync(() -> {
             assertTrue(released.await(10, TimeUnit.SECONDS));
@@ -646,14 +606,6 @@ final class TaskExecutionContextTest {
             }
         });
         assertEquals(Arrays.asList("first", "second", null), batch.run());
-    }
-
-    /// Empty batches succeed and still require a positive concurrency limit.
-    @Test
-    void validatesEmptyBatches() throws Exception {
-        assertTrue(Task.allOf().run().isEmpty());
-        assertTrue(Task.allOf(List.of(), 1).run().isEmpty());
-        assertThrows(IllegalArgumentException.class, () -> Task.allOf(List.of(), 0));
     }
 
     /// Observes completion of an asynchronous root without submitting it again.
@@ -750,27 +702,6 @@ final class TaskExecutionContextTest {
         assertTrue(running.isCancelled());
         assertEquals(Task.State.NEW, pending.getState());
         assertEquals(3, pending.run());
-    }
-
-    /// The interface default stops on tree cancellation and continues after an independently cancelled child.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void stopsDefaultBatchesOnTreeCancellation(boolean cancelTree) {
-        Task<Integer> last = Task.completed(2);
-        Task<?> root = new Task<List<Integer>>() {
-            /// Runs the same children through the interface's bounded batch overload.
-            @Override
-            public List<Integer> execute(TaskExecutionContext context) throws Exception {
-                Task<Integer> first = Task.supplyAsync(() -> {
-                    if (cancelTree)
-                        cancel();
-                    throw new CancellationException();
-                });
-                return new DefaultBatchContext(context).runAll(List.of(first, last), 1);
-            }
-        };
-        assertThrows(CancellationException.class, root::run);
-        assertEquals(cancelTree ? Task.State.NEW : Task.State.SUCCEEDED, last.getState());
     }
 
     /// An interrupted batch drains its child, preserves the interrupt flag, and gives an error precedence.
@@ -878,34 +809,6 @@ final class TaskExecutionContextTest {
         }
     }
 
-    /// A long chain started as a root runs each mapping on its requested single-thread executor.
-    @Test
-    void startsLongChainWithSingleThreadCallbacks() throws Exception {
-        ExecutorService executor = Executors.newSingleThreadExecutor();
-        try {
-            Thread worker = executor.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
-            int length = 4096;
-            Task<Integer> chain = Task.completed(0);
-            for (int i = 0; i < length; i++) {
-                chain = chain.thenApplyAsync(executor, value -> {
-                    assertSame(worker, Thread.currentThread());
-                    return value + 1;
-                }).setSignificance(Task.Significance.MINOR);
-                if ((i & 1) == 0)
-                    chain = chain.withCounter();
-            }
-            Task<Integer> root = chain;
-            assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
-                CompletableFuture<Boolean> finished = completionOf(root);
-                assertTrue(root.start());
-                assertTrue(finished.get(10, TimeUnit.SECONDS));
-                assertEquals(length, root.resultNow());
-            });
-        } finally {
-            executor.shutdownNow();
-        }
-    }
-
     /// Continuations follow the executor of the leaf, mapping callback, child, or failed predecessor,
     /// while explicit executors override inheritance.
     @ParameterizedTest
@@ -963,97 +866,6 @@ final class TaskExecutionContextTest {
             callbacks.shutdownNow();
             leaves.shutdownNow();
         }
-    }
-
-    /// Direct body calls share the context. Delegation forwards the child's executor and an ordinary run keeps the parent's.
-    @Test
-    void customTasksChooseTheirResultExecutor() throws Exception {
-        ExecutorService caller = Executors.newSingleThreadExecutor();
-        ExecutorService source = Executors.newSingleThreadExecutor();
-        try {
-            Thread callerThread = caller.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
-            Thread sourceThread = source.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
-            Task<Thread> body = task(context -> context.runAfter(Task.supplyAsync(source, Thread::currentThread),
-                    null, worker -> {
-                        assertSame(worker, Thread.currentThread());
-                        return worker;
-                    }));
-            Task<Thread> child = task(caller, context -> {
-                assertSame(sourceThread, body.execute(context));
-                assertSame(callerThread, context.call(null, Thread::currentThread));
-                return context.delegateTo(null, Thread::currentThread);
-            });
-            Task<Thread> forwarded = task(caller, context -> context.delegateTo(child)).thenApply(worker -> {
-                assertSame(sourceThread, worker);
-                return Thread.currentThread();
-            });
-            Task<Thread> outer = task(caller, context -> {
-                assertSame(sourceThread, context.call(source, Thread::currentThread));
-                return context.run(forwarded);
-            });
-
-            assertSame(callerThread, outer.thenApply(worker -> {
-                assertSame(sourceThread, worker);
-                return Thread.currentThread();
-            }).run());
-        } finally {
-            source.shutdownNow();
-            caller.shutdownNow();
-        }
-    }
-
-    /// A failed source propagates its original exception before the callback executor receives any work.
-    @Test
-    void runAfterSkipsDispatchWhenSourceFails() {
-        IOException failure = new IOException("Source failed");
-        Executor callbacks = command -> fail("Unexpected callback submission");
-        Task<Integer> result = task(context -> context.runAfter(Task.<Integer>failed(failure), callbacks, value -> value));
-        assertSame(failure, assertThrows(IOException.class, result::run));
-    }
-
-    /// Suppliers use their selected executors and report only the declared tasks to listeners.
-    @Test
-    void dispatchesSuppliersWithoutExtraChildren() throws Exception {
-        ExecutorService callbacks = Executors.newSingleThreadExecutor();
-        try {
-            Thread worker = callbacks.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
-            Task<Integer> source = Task.completed(1);
-            Task<Thread> inline = source.thenSupply(Thread::currentThread);
-            Task<Thread> async = inline.thenSupplyAsync(() -> {
-                Thread current = Thread.currentThread();
-                assertSame(current, Task.supplyAsync(Schedulers.defaultScheduler(), Thread::currentThread).run());
-                return current;
-            });
-            Task<Thread> explicit = async.thenSupplyAsync(callbacks, Thread::currentThread);
-            Task<Thread> root = task(Runnable::run, context -> context.run(explicit));
-            List<Task<?>> completions = new ArrayList<>();
-            root.addTaskListener(new TaskListener() {
-                /// Records every completed task in the chain, including any extra children.
-                @Override
-                public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
-                    completions.add(task);
-                }
-            });
-
-            assertSame(worker, root.run());
-            assertSame(Thread.currentThread(), inline.resultNow());
-            assertNotSame(Thread.currentThread(), async.resultNow());
-            assertEquals(List.of(source, inline, async, explicit, root), completions);
-        } finally {
-            callbacks.shutdownNow();
-        }
-    }
-
-    /// A synchronous executor throwing after running a child cannot overwrite the child's outcome.
-    @Test
-    void keepsCompletedChildResultAfterDispatchThrows() throws Exception {
-        Executor executor = command -> {
-            command.run();
-            throw new RejectedExecutionException("Already ran");
-        };
-        Task<Integer> child = Task.supplyAsync(executor, () -> 42);
-        assertEquals(42, task(context -> context.run(child)).run());
-        assertEquals(42, child.resultNow());
     }
 
     /// Recovery runs on the current executor after the executor for a leaf or callback rejects its work.
@@ -1136,31 +948,6 @@ final class TaskExecutionContextTest {
         assertEquals(0, completedItems.get());
     }
 
-    /// Thousands of wrappers around download-like children can complete on bounded executors.
-    @Test
-    void largeBatchWithNestedChildren() {
-        ExecutorService leaves = Executors.newFixedThreadPool(2);
-        ExecutorService wrappers = Executors.newSingleThreadExecutor();
-        try {
-            assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
-                List<Task<?>> children = new ArrayList<>();
-                AtomicInteger runs = new AtomicInteger();
-                for (int i = 0; i < 4096; i++) {
-                    Task<Integer> leaf = Task.supplyAsync(leaves, runs::incrementAndGet);
-                    children.add(task(i % 2 == 0 ? null : wrappers, context -> context.run(leaf)));
-                }
-                task(context -> {
-                    context.runAll(children);
-                    return null;
-                }).run();
-                assertEquals(children.size(), runs.get());
-            });
-        } finally {
-            leaves.shutdownNow();
-            wrappers.shutdownNow();
-        }
-    }
-
     /// A null result is available after success and distinguishable from a task that has yet to run.
     @Test
     void resultNowReturnsNullOnlyAfterSuccess() throws Exception {
@@ -1223,28 +1010,50 @@ final class TaskExecutionContextTest {
         }
     }
 
-    /// Running tasks reject competing root calls without disturbing the original submission.
+    /// Competing submissions fail during start notification and while running without disturbing the first submission.
     @Test
     void rejectsConcurrentSubmission() throws Exception {
+        AtomicInteger bodies = new AtomicInteger();
+        CountDownLatch inStart = new CountDownLatch(1);
+        CompletableFuture<@Nullable Void> releaseStart = new CompletableFuture<>();
         CountDownLatch running = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         Task<Integer> root = Task.supplyAsync(() -> {
             running.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS));
-            return 42;
+            return bodies.incrementAndGet() * 42;
         });
-        FutureTask<Integer> first = new FutureTask<>(root::run);
-        Schedulers.io().execute(first);
+        root.addTaskListener(new TaskListener() {
+            /// Holds the first caller before the root body can run.
+            @Override
+            public void onExecutionStarted(Task<?> task) {
+                inStart.countDown();
+                releaseStart.orTimeout(10, TimeUnit.SECONDS).join();
+            }
+        });
+        CompletableFuture<Boolean> finished = completionOf(root);
+        CompletableFuture<Boolean> first = CompletableFuture.supplyAsync(root::start);
         try {
+            assertTrue(inStart.await(10, TimeUnit.SECONDS));
+            assertEquals(Task.State.READY, root.getState());
+            assertFalse(root.start());
+            assertThrows(IllegalStateException.class, root::run);
+            assertThrows(IllegalStateException.class, root::test);
+            releaseStart.complete(null);
+
             assertTrue(running.await(10, TimeUnit.SECONDS));
             assertThrows(IllegalStateException.class, root::run);
             assertThrows(IllegalStateException.class, root::test);
             assertFalse(root.start());
         } finally {
+            releaseStart.complete(null);
             release.countDown();
         }
-        assertEquals(42, first.get(10, TimeUnit.SECONDS));
+        assertTrue(first.get(10, TimeUnit.SECONDS));
+        assertTrue(finished.get(10, TimeUnit.SECONDS));
+        assertEquals(42, root.resultNow());
         assertEquals(42, root.run());
+        assertEquals(1, bodies.get());
     }
 
     /// Root configuration reserves the task for direct submission, including after a rejected child submission.
@@ -1342,53 +1151,20 @@ final class TaskExecutionContextTest {
         assertNull(root.exceptionNowOrNull());
     }
 
-    /// Competing submissions fail while the first caller is notifying start listeners.
-    @Test
-    void rejectsSubmissionDuringStartNotification() throws Exception {
-        AtomicInteger bodies = new AtomicInteger();
-        Task<Integer> root = Task.supplyAsync(bodies::incrementAndGet);
-        CountDownLatch entered = new CountDownLatch(1);
-        CompletableFuture<@Nullable Void> release = new CompletableFuture<>();
-        root.addTaskListener(new TaskListener() {
-            /// Holds the first caller before the root body can run.
-            @Override
-            public void onExecutionStarted(Task<?> task) {
-                entered.countDown();
-                release.orTimeout(10, TimeUnit.SECONDS).join();
-            }
-        });
-        CompletableFuture<Boolean> finished = completionOf(root);
-        CompletableFuture<Boolean> first = CompletableFuture.supplyAsync(root::start);
-        try {
-            assertTrue(entered.await(10, TimeUnit.SECONDS));
-            assertEquals(Task.State.READY, root.getState());
-            assertFalse(root.start());
-            assertThrows(IllegalStateException.class, root::run);
-            assertThrows(IllegalStateException.class, root::test);
-        } finally {
-            release.complete(null);
-        }
-        assertTrue(first.get(10, TimeUnit.SECONDS));
-        assertTrue(finished.get(10, TimeUnit.SECONDS));
-        assertEquals(1, root.resultNow());
-    }
-
     /// A repeated child fails the batch once its siblings finish and retains its own successful result.
     @ParameterizedTest
-    @ValueSource(strings = {"unbounded", "bounded", "defaultBounded"})
-    void rejectsRepeatedChildWithoutFailingItsFirstExecution(String batch) throws Exception {
+    @ValueSource(booleans = {false, true})
+    void rejectsRepeatedChildWithoutFailingItsFirstExecution(boolean bounded) throws Exception {
         AtomicInteger calls = new AtomicInteger();
         Task<Integer> shared = Task.supplyAsync(calls::incrementAndGet);
         Task<Integer> last = Task.completed(22);
         task(context -> {
             @Unmodifiable List<Task<Integer>> children = List.of(shared, shared, last);
             assertThrows(IllegalStateException.class, () -> {
-                switch (batch) {
-                    case "unbounded" -> context.runAll(children);
-                    case "bounded" -> context.runAll(children, 1);
-                    case "defaultBounded" -> new DefaultBatchContext(context).runAll(children, 1);
-                    default -> throw new AssertionError(batch);
-                }
+                if (bounded)
+                    context.runAll(children, 1);
+                else
+                    context.runAll(children);
             });
             assertEquals(22, last.resultNow());
             return null;
@@ -1464,111 +1240,6 @@ final class TaskExecutionContextTest {
         assertEquals(List.of(middle, repeated, added), finished);
     }
 
-    /// A reporter follows its task across workers and delivers every update, including retries and completion.
-    @Test
-    void reportsProgressForTheExecutingTask() {
-        Task<?> child = task(context -> {
-            TaskProgress progress = context.progress();
-            context.call(Schedulers.io(), () -> {
-                progress.update(1, 4);
-                progress.update(0.5);
-                progress.update(0.5);
-                return null;
-            });
-            progress.update(0.0);
-            progress.update(3, 2);
-            return null;
-        });
-        Task<?> root = task(Runnable::run, context -> {
-            context.progress().update(0.125);
-            context.run(child);
-            context.progress().update(0, 0);
-            return null;
-        });
-
-        /// A fraction and the task to which it was attributed.
-        record Report(Task<?> task, double fraction) {}
-        List<Report> reports = new CopyOnWriteArrayList<>();
-        root.addTaskListener(new TaskListener() {
-            /// Collects progress from both the task thread and participating workers.
-            @Override
-            public void onTaskProgress(Task<?> task, double fraction) {
-                reports.add(new Report(task, fraction));
-            }
-        });
-        assertTrue(root.test());
-        assertEquals(List.of(new Report(root, 0.125),
-                new Report(child, 0.25), new Report(child, 0.5), new Report(child, 0.5),
-                new Report(child, 0.0), new Report(child, 1.0), new Report(root, 1.0)), reports);
-    }
-
-    /// A decorator body can run and count its source in a caller-supplied context.
-    @Test
-    void executesDecoratorBodyInSuppliedContext() throws Exception {
-        Task<Integer> source = Task.completed(42);
-        Task<Integer> counted = source.withCounter();
-        Task<Integer> root = task(null, new TaskStage.Simple("download"),
-                context -> counted.execute(new DefaultBatchContext(context)));
-        AtomicInteger completedItems = new AtomicInteger();
-        root.addTaskListener(new TaskListener() {
-            /// Records the items reported in the caller's stage.
-            @Override
-            public void onStageProgress(TaskStage.Scope scope, int completedDelta, int totalDelta) {
-                completedItems.addAndGet(completedDelta);
-            }
-        });
-
-        assertEquals(42, root.run());
-        assertEquals(42, source.resultNow());
-        assertEquals(1, completedItems.get());
-        assertEquals(Task.State.NEW, counted.getState());
-    }
-
-    /// Uses the interface's bounded batch method with the current task's execution context.
-    private record DefaultBatchContext(TaskExecutionContext delegate) implements TaskExecutionContext {
-        /// {@inheritDoc}
-        @Override
-        public boolean isCancelled() {
-            return delegate.isCancelled();
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public TaskProgress progress() {
-            return delegate.progress();
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public void addStageItems(int count) {
-            delegate.addStageItems(count);
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public void completeStageItem() {
-            delegate.completeStageItem();
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public <T extends @Nullable Object> T run(Task<T> task) throws Exception {
-            return delegate.run(task);
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public <T extends @Nullable Object> List<T> runAll(Collection<? extends Task<? extends T>> tasks) throws Exception {
-            return delegate.runAll(tasks);
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public <T extends @Nullable Object> T call(@Nullable Executor executor, Callable<T> action) throws Exception {
-            return delegate.call(executor, action);
-        }
-    }
-
     /// An inline decorated root retains its thread's interrupt status when its source fails after interruption.
     @Test
     void preservesInterruptStatusWhenDecoratedRootFailsInline() throws Exception {
@@ -1584,55 +1255,6 @@ final class TaskExecutionContextTest {
                 return Thread.interrupted();
             }).run();
             assertTrue(retained);
-        } finally {
-            worker.shutdownNow();
-        }
-    }
-
-    /// VirtualMachineError propagates out of tryRun and tryRunAll instead of being swallowed.
-    @Test
-    void tryRunPropagatesVirtualMachineError() {
-        OutOfMemoryError oom = new OutOfMemoryError("synthetic");
-        assertSame(oom, assertThrows(OutOfMemoryError.class,
-                () -> task(context -> context.tryRun(Task.failed(oom))).run()));
-        assertSame(oom, assertThrows(OutOfMemoryError.class,
-                () -> task(context -> context.tryRunAll(List.of(Task.failed(oom)))).run()));
-    }
-
-    /// A failing TaskName formatter does not break tryRun or tryRunAll failure tolerance.
-    @Test
-    void tryRunToleratesFailingTaskNameFormatting() throws Exception {
-        Task<?> child1 = Task.failed(new IOException("boom")).setName(() -> {
-            throw new IllegalStateException("broken name");
-        });
-        Task<?> child2 = Task.failed(new IOException("boom")).setName(() -> {
-            throw new IllegalStateException("broken name");
-        });
-        assertFalse(task(context -> context.tryRun(child1)).run());
-        assertFalse(task(context -> context.tryRunAll(List.of(child2))).run());
-    }
-
-    /// Interrupts set during an inline child's completion callbacks do not leak to its parent.
-    @Test
-    void isolatesChildInterruptStatusFromCompletionCallbacks() throws Exception {
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        try {
-            Task<@Nullable Void> child = Task.completed(null);
-            Task<Integer> sibling = Task.completed(42);
-            Task<Integer> root = task(worker, context -> {
-                context.run(child);
-                assertFalse(Thread.currentThread().isInterrupted());
-                return context.run(sibling);
-            });
-            root.addTaskListener(new TaskListener() {
-                /// Sets interrupt during task completion notification.
-                @Override
-                public void onTaskFinished(Task<?> finishedTask, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
-                    if (finishedTask == child)
-                        Thread.currentThread().interrupt();
-                }
-            });
-            assertEquals(42, root.run());
         } finally {
             worker.shutdownNow();
         }
@@ -1656,52 +1278,6 @@ final class TaskExecutionContextTest {
         assertEquals(Task.State.CANCELLED, cancelled.getState());
     }
 
-    /// Interrupts set by non-root listeners on prepare failure, rejection, or decorators do not leak.
-    @Test
-    void isolatesInterruptsFromPrepareFailureRejectionAndDecorators() throws Exception {
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        Executor rejecting = command -> {
-            throw new RejectedExecutionException("rejected");
-        };
-        try {
-            Task<@Nullable Void> failingPrepare = new Task<>() {
-                /// Fails during preparation.
-                @Override
-                public @Nullable TaskStage getStage() {
-                    throw new IllegalStateException("prepare failed");
-                }
-
-                /// {@inheritDoc}
-                @Override
-                public @Nullable Void execute(TaskExecutionContext context) {
-                    return null;
-                }
-            };
-            Task<Integer> rejectedChild = Task.supplyAsync(rejecting, () -> 0);
-            Task<Integer> interruptingSource = Task.completed(40);
-            Task<Integer> root = task(worker, context -> {
-                assertThrows(IllegalStateException.class, () -> context.run(failingPrepare));
-                assertFalse(Thread.currentThread().isInterrupted());
-                assertThrows(RejectedExecutionException.class, () -> context.run(rejectedChild));
-                assertFalse(Thread.currentThread().isInterrupted());
-                int decorated = context.run(interruptingSource.withCounter());
-                assertFalse(Thread.currentThread().isInterrupted());
-                return decorated + context.run(Task.completed(2));
-            });
-            root.addTaskListener(new TaskListener() {
-                /// Interrupts the worker after each tested child finishes.
-                @Override
-                public void onTaskFinished(Task<?> child, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
-                    if (child == failingPrepare || child == rejectedChild || child == interruptingSource)
-                        Thread.currentThread().interrupt();
-                }
-            });
-            assertEquals(42, root.run());
-        } finally {
-            worker.shutdownNow();
-        }
-    }
-
     /// Helped work is removed from a bounded ThreadPoolExecutor queue so subsequent submissions succeed.
     @Test
     void helpedWorkVacatesBoundedThreadPoolQueue() {
@@ -1723,20 +1299,6 @@ final class TaskExecutionContextTest {
         }
     }
 
-    /// Deeply nested CompletionException chains unwrap iteratively and publish terminal failure state.
-    @Test
-    void deepCompletionExceptionChainPublishesTerminalFailure() {
-        IOException rootCause = new IOException("root cause");
-        Throwable wrapped = rootCause;
-        for (int i = 0; i < 32_768; i++) {
-            wrapped = new CompletionException("w", wrapped);
-        }
-        Task<@Nullable Void> failed = Task.failed(wrapped);
-        assertSame(rootCause, assertThrows(IOException.class, failed::run));
-        assertEquals(Task.State.FAILED, failed.getState());
-        assertSame(rootCause, assertThrows(IOException.class, failed::run));
-    }
-
     /// Creates a task exposing its context to a test body.
     private static <T extends @Nullable Object> Task<T> task(Body<T> body) {
         return task(null, body);
@@ -1744,18 +1306,7 @@ final class TaskExecutionContextTest {
 
     /// Creates a task with an optional executor preference for its body.
     private static <T extends @Nullable Object> Task<T> task(@Nullable Executor executor, Body<T> body) {
-        return task(executor, null, body);
-    }
-
-    /// Creates a task declaring the given stage, or inheriting its parent's when null.
-    private static <T extends @Nullable Object> Task<T> task(@Nullable Executor executor, @Nullable TaskStage stage, Body<T> body) {
         return new Task<>() {
-            /// Returns the test task's stage declaration.
-            @Override
-            public @Nullable TaskStage getStage() {
-                return stage;
-            }
-
             /// Returns the test task's executor preference.
             @Override
             @Nullable

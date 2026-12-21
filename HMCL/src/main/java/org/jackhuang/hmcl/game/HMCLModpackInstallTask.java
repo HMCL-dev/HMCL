@@ -97,14 +97,14 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
             dependency.validateGameInstance(this.updateTarget);
         }
 
-        Path run = repository.getLayout().getInstanceRoot(instanceId);
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
-        if (updateTarget != null && Files.notExists(json))
+        Path run = repository.getLayout().getInstanceRoot(this.instanceId);
+        Path json = repository.getLayout().getModpackConfigurationFile(this.instanceId);
+        if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a HMCL modpack. Cannot update this instance.");
 
         @Nullable ModpackConfiguration<Modpack> config = null;
         try {
-            if (updateTarget != null && Files.exists(json)) {
+            if (this.updateTarget != null && Files.exists(json)) {
                 config = JsonUtils.fromJsonFile(json, ModpackConfiguration.typeOf(Modpack.class));
 
                 if (config == null || !HMCLModpackProvider.INSTANCE.getName().equals(config.getType()))

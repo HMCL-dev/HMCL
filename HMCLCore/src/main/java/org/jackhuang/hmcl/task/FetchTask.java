@@ -696,15 +696,15 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// The configured download limit shared by the settings thread and download batches.
     private static volatile int downloadExecutorConcurrency = DEFAULT_CONCURRENCY;
 
-    /// Runs downloads on virtual threads when available, otherwise on a bounded platform thread pool.
-    private static final ExecutorService DOWNLOAD_EXECUTOR;
+    // For Java 21 or later, DOWNLOAD_EXECUTOR dispatches tasks to virtual threads, and concurrency is controlled by SEMAPHORE.
+    // For versions earlier than Java 21, DOWNLOAD_EXECUTOR is a ThreadPoolExecutor, SEMAPHORE is null, and concurrency is controlled by the thread pool size.
 
-    /// Limits concurrent downloads when each submission has its own virtual thread.
+    private static final ExecutorService DOWNLOAD_EXECUTOR;
     private static final @Nullable Semaphore SEMAPHORE;
 
     static {
-        //noinspection resource
-        if (Schedulers.io() instanceof UnboundedExecutorService executorService && executorService.isVirtual()) {
+        ExecutorService executorService = Schedulers.newVirtualThreadPerTaskExecutor("Download");
+        if (executorService != null) {
             DOWNLOAD_EXECUTOR = executorService;
             SEMAPHORE = new Semaphore(DEFAULT_CONCURRENCY);
         } else {

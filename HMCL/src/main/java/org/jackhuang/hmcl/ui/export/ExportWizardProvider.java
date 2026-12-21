@@ -83,7 +83,7 @@ public final class ExportWizardProvider implements WizardProvider {
                 Path tempModpack = Files.createTempFile("hmcl", ".zip");
                 try {
                     context.run(createExportTask(instance, modpackType, exportInfo, tempModpack));
-                    ModpackArchive.write(context, modpackFile, (zip, ignored) -> {
+                    ModpackArchive.write(context::isCancelled, modpackFile, (zip, ignored) -> {
                         LauncherSettings exported = new LauncherSettings();
                         LauncherSettings current = settings();
 

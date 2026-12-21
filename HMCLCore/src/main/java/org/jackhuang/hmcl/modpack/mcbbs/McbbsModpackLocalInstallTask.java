@@ -106,12 +106,12 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
         Path run = repository.getLayout().getInstanceRoot(instanceId);
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
-        if (updateTarget != null && Files.notExists(json))
+        if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Mcbbs modpack. Cannot update this instance.");
 
         @Nullable ModpackConfiguration<McbbsModpackManifest> config = null;
         try {
-            if (updateTarget != null && Files.exists(json)) {
+            if (this.updateTarget != null && Files.exists(json)) {
                 config = JsonUtils.fromJsonFile(json, ModpackConfiguration.typeOf(McbbsModpackManifest.class));
 
                 if (config == null || !McbbsModpackProvider.INSTANCE.getName().equals(config.getType()))
@@ -125,9 +125,9 @@ public final class McbbsModpackLocalInstallTask extends Task<@Nullable Void> {
                 McbbsModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), json);
         dependents.add(instanceTask.withStage(InstallStage.MODPACK));
 
-        try (GameBuilder builder = updateTarget == null
+        try (GameBuilder builder = this.updateTarget == null
                 ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(updateTarget)) {
+                : dependencyManager.newGameBuilder(this.updateTarget)) {
             builder.enableIsolation();
             for (McbbsModpackManifest.Addon addon : manifest.getAddons()) {
                 @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());

@@ -19,7 +19,6 @@ import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
@@ -40,6 +39,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -537,23 +537,9 @@ public final class DefaultGameInstanceTest {
         }
     }
 
-    /// Cancellation before execution leaves a previously exported archive untouched.
-    @Test
-    public void testCancelledExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
-        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        GameInstanceID id = new GameInstanceID("instance");
-        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
-        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
-        Task<?> export = new ServerModpackExportTask(instance, new ModpackExportInfo(), archive);
-        export.cancel();
-        assertFalse(export.test());
-        assertTrue(export.isCancelled());
-        assertEquals("previous", Files.readString(archive));
-    }
-
     /// Cancellation as the export starts leaves a previously exported archive untouched.
     @Test
-    public void testExportCancelledAtStartPreservesDestination(@TempDir Path tempDirectory) throws IOException {
+    public void testCancelledExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         GameInstanceID id = new GameInstanceID("instance");
         TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
@@ -573,51 +559,17 @@ public final class DefaultGameInstanceTest {
         assertEquals("previous", Files.readString(archive));
     }
 
-    /// Cancelling a running server export prevents the completed ZIP from replacing the destination.
-    @Test
-    public void testCancelledRunningExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
-        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        GameInstanceID id = new GameInstanceID("instance");
-        writeVersionJar(repository.getLayout().getInstanceJarFile(id), "1.20.1");
-        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
-        Path run = Files.createDirectories(instance.getRunDirectory());
-        Files.writeString(run.resolve("included.txt"), "included");
-        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
-        ModpackExportInfo info = new ModpackExportInfo().setName("example").setVersion("1")
-                .setAuthor("author").setDescription("").setFileApi("");
-        Task<?> export = new ServerModpackExportTask(instance, info, archive);
-        export.addTaskListener(new TaskListener() {
-            /// Requests cancellation after the input files have been compressed.
-            @Override
-            public void onTaskProgress(Task<?> task, double fraction) {
-                if (fraction == 1)
-                    export.cancel();
-            }
-        });
-
-        assertFalse(export.test());
-        assertTrue(export.isCancelled());
-        assertEquals("previous", Files.readString(archive));
-    }
-
     /// Cancelling after writing entries discards only the temporary ZIP.
     @Test
     public void testCancelledArchiveWriteDiscardsTemporaryFile(@TempDir Path tempDirectory) throws IOException {
         Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
-        Task<?> export = new Task<@Nullable Void>() {
-            /// Requests cancellation just before publication.
-            @Override
-            public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-                ModpackArchive.write(context, archive, (zip, isOutput) -> {
-                    zip.putTextFile("partial", "file.txt");
-                    assertEquals("previous", Files.readString(archive));
-                    cancel();
-                });
-                return null;
-            }
-        };
-        assertFalse(export.test());
-        assertTrue(export.isCancelled());
+        AtomicBoolean cancelled = new AtomicBoolean();
+        assertThrows(CancellationException.class, () -> ModpackArchive.write(cancelled::get, archive, (zip, isOutput) -> {
+            zip.putTextFile("partial", "file.txt");
+            assertEquals("previous", Files.readString(archive));
+            cancelled.set(true);
+        }));
+
         assertEquals("previous", Files.readString(archive));
         try (var files = Files.list(tempDirectory)) {
             assertEquals(List.of(archive), files.toList());

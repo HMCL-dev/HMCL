@@ -62,9 +62,6 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<MultiMCInstanceConfiguration> config;
 
-    /// Layout in which the archive's target was selected.
-    private final DefaultGameRepositoryLayout layout;
-
     /// Creates a MultiMC modpack installation task.
     ///
     /// @param dependencyManager the dependency manager for the target repository
@@ -120,7 +117,6 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         this.updateTarget = updateTarget;
         this.dependencyManager = dependencyManager;
         this.repository = dependencyManager.getGameRepository();
-        this.layout = repository.getLayout();
         if (this.updateTarget != null) {
             dependencyManager.validateGameInstance(this.updateTarget);
         }
@@ -142,59 +138,20 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         this.config = config;
     }
 
-    private static final class MMCInstancePatchesAssembleTask extends Task<List<MultiMCInstancePatch>> {
-        private final List<Task<MultiMCInstancePatch>> patches;
-        private final String mcVersion;
-
-        public MMCInstancePatchesAssembleTask(List<Task<MultiMCInstancePatch>> patches, String mcVersion) {
-            this.patches = patches;
-            this.mcVersion = mcVersion;
-        }
-
-        @Override
-        public List<MultiMCInstancePatch> execute(TaskExecutionContext context) throws Exception {
-            List<MultiMCInstancePatch> resolved = context.runAll(patches);
-            Map<String, MultiMCInstancePatch> existed = new LinkedHashMap<>();
-            for (MultiMCInstancePatch result : resolved) {
-                existed.put(result.getID(), result);
-            }
-
-            checking:
-            while (true) {
-                for (MultiMCInstancePatch patch : existed.values()) {
-                    for (MultiMCManifest.MultiMCManifestCachedRequires require : patch.getRequires()) {
-                        String componentID = require.getID();
-                        if (!existed.containsKey(componentID)) {
-                            Task<MultiMCInstancePatch> task = new GetTask(MultiMCComponents.getMetaURL(
-                                    componentID, Lang.requireNonNullElse(require.getEqualsVersion(), require.getSuggests()), mcVersion
-                            )).thenApplyAsync(s -> MultiMCInstancePatch.read(componentID, s));
-                            MultiMCInstancePatch result = Objects.requireNonNull(context.run(task));
-                            existed.put(result.getID(), result);
-                            continue checking;
-                        }
-                    }
-                }
-
-                break;
-            }
-
-            return new ArrayList<>(existed.values());
-        }
-    }
-
     /// Reserves the instance in a repository draft, resolves patches, downloads game files,
     /// applies JAR mods, and commits the completed manifest.
     @Override
     public MultiMCInstancePatch.ResolvedInstance execute(TaskExecutionContext context) throws Exception {
         Map<Library, Path> remoteJarMods = new IdentityHashMap<>();
         try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
-            if (draft.getBaseSnapshot().getLayout() != layout)
-                throw new IllegalStateException("Game directory has changed");
-            @Nullable DefaultGameInstance current = draft.getBaseSnapshot().findInstance(instanceId);
-            if (updateTarget == null && current != null)
+            // Construction fixes the mode; the captured snapshot only verifies that it is still valid.
+            boolean targetExists = draft.getBaseSnapshot().hasInstance(instanceId);
+            if (this.updateTarget == null && targetExists) {
                 throw new IllegalStateException("Game instance already exists: " + instanceId);
-            if (updateTarget != null && current != updateTarget)
-                throw new IllegalStateException("Game instance has changed: " + instanceId);
+            }
+            if (this.updateTarget != null && !targetExists) {
+                throw new IllegalStateException("Game instance no longer exists: " + instanceId);
+            }
             draft.put(new GameInstanceManifest(instanceId));
             MultiMCInstancePatch.ResolvedInstance artifact = install(context, draft, remoteJarMods);
             context.checkCancellation();
@@ -372,6 +329,46 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         }
 
         return artifact;
+    }
+
+    private static final class MMCInstancePatchesAssembleTask extends Task<List<MultiMCInstancePatch>> {
+        private final List<Task<MultiMCInstancePatch>> patches;
+        private final String mcVersion;
+
+        public MMCInstancePatchesAssembleTask(List<Task<MultiMCInstancePatch>> patches, String mcVersion) {
+            this.patches = patches;
+            this.mcVersion = mcVersion;
+        }
+
+        @Override
+        public List<MultiMCInstancePatch> execute(TaskExecutionContext context) throws Exception {
+            List<MultiMCInstancePatch> resolved = context.runAll(patches);
+            Map<String, MultiMCInstancePatch> existed = new LinkedHashMap<>();
+            for (MultiMCInstancePatch result : resolved) {
+                existed.put(result.getID(), result);
+            }
+
+            checking:
+            while (true) {
+                for (MultiMCInstancePatch patch : existed.values()) {
+                    for (MultiMCManifest.MultiMCManifestCachedRequires require : patch.getRequires()) {
+                        String componentID = require.getID();
+                        if (!existed.containsKey(componentID)) {
+                            Task<MultiMCInstancePatch> task = new GetTask(MultiMCComponents.getMetaURL(
+                                    componentID, Lang.requireNonNullElse(require.getEqualsVersion(), require.getSuggests()), mcVersion
+                            )).thenApplyAsync(s -> MultiMCInstancePatch.read(componentID, s));
+                            MultiMCInstancePatch result = Objects.requireNonNull(context.run(task));
+                            existed.put(result.getID(), result);
+                            continue checking;
+                        }
+                    }
+                }
+
+                break;
+            }
+
+            return new ArrayList<>(existed.values());
+        }
     }
 
     /// Returns the primary JAR path retained by the current draft.

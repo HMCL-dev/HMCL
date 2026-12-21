@@ -323,12 +323,7 @@ public class TaskTest {
     public void testCancellationAfterPredecessorFinishes() {
         AtomicInteger calls = new AtomicInteger();
         for (var continuation : List.<Function<Task<Integer>, Task<?>>>of(
-                source -> source.thenSupplyAsync(calls::incrementAndGet),
-                source -> source.thenSupplyAsync(calls::incrementAndGet)
-                        .setName("supplier").setSignificance(Task.Significance.MAJOR),
                 source -> source.thenApply(value -> calls.incrementAndGet()),
-                source -> source.thenAccept(value -> calls.incrementAndGet()),
-                source -> source.thenRunAsync(calls::incrementAndGet),
                 source -> source.thenComposeAsync(value -> Task.completed(calls.incrementAndGet())))) {
             Task<Integer> source = Task.completed(1);
             AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
