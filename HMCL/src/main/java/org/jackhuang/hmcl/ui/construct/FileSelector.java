@@ -5,7 +5,6 @@ package org.jackhuang.hmcl.ui.construct;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXPopup;
 import com.jfoenix.controls.JFXTextField;
-import javafx.beans.binding.Bindings;
 import javafx.beans.property.*;
 import javafx.geometry.Pos;
 import javafx.scene.layout.HBox;
@@ -21,6 +20,9 @@ import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Predicate;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
@@ -32,12 +34,12 @@ public class FileSelector extends HBox {
     private final JFXButton selectButton = FXUtils.newToggleButton4(SVG.FOLDER_OPEN, 15);
     private final ReadOnlyObjectWrapper<@Nullable Path> path = new ReadOnlyObjectWrapper<>(this, "path", null);
     private final BooleanProperty convertToRelativePath = new SimpleBooleanProperty(this, "convertToRelativePath", false);
+    private final List<Predicate<Path>> pathValidators = new ArrayList<>();
 
     public FileSelector(SelectionMode selectionMode) {
         pathField.setMaxWidth(Double.MAX_VALUE);
         HBox.setHgrow(pathField, Priority.ALWAYS);
         pathField.setValidators(new Validator(i18n("selector.invalid_path"), s -> StringUtils.isBlank(s) || getPath() != null));
-        FXUtils.setValidateWhileTextChanged(pathField, true);
 
         selectButton.setOnAction(e -> {
             chooser.setInitialDirectory(pathField.getText());
@@ -64,19 +66,30 @@ public class FileSelector extends HBox {
         getChildren().addAll(pathField, selectButton);
 
         FXUtils.bindString(pathField, text);
-        path.bind(Bindings.createObjectBinding(() -> FileUtils.tryGetPath(pathField.getText())
-                .filter(path -> !StringUtils.isBlank(pathField.getText()))
-                .map(this::processPath)
-                .filter(path -> switch (selectionMode) {
-                    case DIRECTORY -> Files.isDirectory(path) || Files.notExists(path);
-                    case OPEN_FILE -> Files.isRegularFile(path);
-                    case SAVE_FILE -> !Files.isDirectory(path);
-                    case FILE_OR_DIRECTORY -> Files.exists(path);
-                }).orElse(null), pathField.textProperty(), convertToRelativePath));
-        convertToRelativePath.addListener(o -> {
-            if (getPath() != null)
-                setText(getPath().toString());
+        pathValidators.add(candidate -> switch (selectionMode) {
+            case DIRECTORY -> Files.isDirectory(candidate) || Files.notExists(candidate);
+            case OPEN_FILE -> Files.isRegularFile(candidate);
+            case SAVE_FILE -> !Files.isDirectory(candidate);
+            case FILE_OR_DIRECTORY -> Files.exists(candidate);
         });
+        pathField.textProperty().addListener(o -> updatePath());
+        convertToRelativePath.addListener(o -> {
+            updatePath();
+            @Nullable Path selectedPath = getPath();
+            if (selectedPath != null)
+                setText(selectedPath.toString());
+        });
+        updatePath();
+    }
+
+    private void updatePath() {
+        @Nullable String input = pathField.getText();
+        path.set(FileUtils.tryGetPath(input)
+                .filter(path -> !StringUtils.isBlank(input))
+                .map(this::processPath)
+                .filter(candidate -> pathValidators.stream().allMatch(validator -> validator.test(candidate)))
+                .orElse(null));
+        pathField.validate();
     }
 
     public @Nullable String getText() {
@@ -95,13 +108,19 @@ public class FileSelector extends HBox {
         return chooser;
     }
 
+    /// Appends a path check and revalidates the current input.
+    public void addPathValidator(Predicate<Path> validator) {
+        pathValidators.add(validator);
+        updatePath();
+    }
+
     /// A read-only property that tracks [#getPath()] as the input changes.
     public ReadOnlyObjectProperty<@Nullable Path> pathProperty() {
         return path.getReadOnlyProperty();
     }
 
     /// Returns the normalized path from the current input, or `null` if the input is blank
-    /// or fails validation for the selection mode.
+    /// or fails validation.
     public @Nullable Path getPath() {
         return path.get();
     }

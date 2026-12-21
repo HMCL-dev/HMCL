@@ -11,13 +11,15 @@ import org.jackhuang.hmcl.game.World;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.wizard.WizardSinglePage;
 import org.jackhuang.hmcl.util.i18n.I18n;
+import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
+import java.util.Objects;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public class WorldExportPage extends WizardSinglePage {
-    private final ObjectProperty<Path> path;
+    private final ObjectProperty<@Nullable Path> path;
     private final StringProperty gameVersion = new SimpleStringProperty();
     private final StringProperty worldName = new SimpleStringProperty();
     private final World world;
@@ -38,7 +40,7 @@ public class WorldExportPage extends WizardSinglePage {
         return new WorldExportPageSkin(this);
     }
 
-    public ObjectProperty<Path> pathProperty() {
+    public ObjectProperty<@Nullable Path> pathProperty() {
         return path;
     }
 
@@ -66,7 +68,8 @@ public class WorldExportPage extends WizardSinglePage {
     /// Creates the export task for the selected destination and world name.
     @Override
     protected Object finish() {
-        return Task.runAsync(() -> world.export(path.get(), worldName.get()))
+        Path target = Objects.requireNonNull(path.get(), "An export destination is required");
+        return Task.runAsync(() -> world.export(target, worldName.get()))
                 .setName(i18n("world.export.wizard", worldName.get()))
                 .setSignificance(Task.Significance.MAJOR);
     }

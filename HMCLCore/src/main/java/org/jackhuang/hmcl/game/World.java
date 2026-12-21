@@ -343,10 +343,28 @@ public final class World {
         }
     }
 
-    public void export(Path zip, String worldName) throws IOException {
+    /// Checks that the export target is a new file outside this world's directory.
+    public void checkExportPath(Path zip) throws IOException {
         if (!Files.isDirectory(file))
-            throw new IOException();
+            throw new NotDirectoryException(file.toString());
 
+        Path target = zip.toAbsolutePath().normalize();
+        @Nullable Path parent = target.getParent();
+        if (parent == null || !Files.isDirectory(parent))
+            throw new NotDirectoryException(target.toString());
+
+        if (Files.exists(target))
+            throw new FileAlreadyExistsException(target.toString());
+
+        for (@Nullable Path ancestor = parent; ancestor != null; ancestor = ancestor.getParent()) {
+            if (Files.isSameFile(ancestor, file))
+                throw new IOException("Cannot export a world into its own directory: " + target);
+        }
+    }
+
+    /// Writes the world to a new ZIP file after checking its destination.
+    public void export(Path zip, String worldName) throws IOException {
+        checkExportPath(zip);
         try (Zipper zipper = new Zipper(zip)) {
             zipper.putDirectory(file, worldName);
         }
