@@ -655,13 +655,14 @@ public abstract class Task<T> {
         };
     }
 
-    /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
+    /// Returns a task that runs this task and then reports estimated progress while waiting for `done`.
     /// The wrapper returns the original result once `done` is true.
     ///
+    /// @param name display name for the wrapper, or `null` to leave it unnamed
     /// @param scale positive finite time scale in seconds, with larger values producing slower progress
     /// @throws IllegalArgumentException if the scale is not positive and finite
-    public Task<T> withFakeProgress(@NotNull TaskName name, @NotNull BooleanSupplier done, double scale) {
-        return new FakeProgressTask<>(this, done, scale).setName(Objects.requireNonNull(name));
+    public Task<T> withFakeProgress(@Nullable TaskName name, @NotNull BooleanSupplier done, double scale) {
+        return new FakeProgressTask<>(this, done, scale).setName(name);
     }
 
     /// Returns the progress rows declared by this task in presentation order.

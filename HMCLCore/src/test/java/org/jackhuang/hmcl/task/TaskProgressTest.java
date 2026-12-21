@@ -58,12 +58,13 @@ final class TaskProgressTest {
         assertEquals(List.of(0.25, 0.5, 0.5, 0.0, 1.0, 1.0), reports);
     }
 
-    /// The first estimate must be nonnegative even when the clock has not advanced.
+    /// An unnamed wrapper reports a nonnegative estimate even when the clock has not advanced.
     @Test
     void fakeProgressStaysInRangeUntilCompletion() {
         AtomicInteger polls = new AtomicInteger();
         Task<Integer> task = Task.supplyAsync(() -> 42)
-                .withFakeProgress(new TaskName.Simple("Waiting"), () -> polls.incrementAndGet() > 2, 3.0);
+                .withFakeProgress(null, () -> polls.incrementAndGet() > 2, 3.0);
+        assertNull(task.getName());
         List<Double> reports = new CopyOnWriteArrayList<>();
         TaskExecutor executor = task.executor(new TaskListener() {
             /// Records the estimates and final completion in delivery order.
