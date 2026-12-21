@@ -8,22 +8,29 @@ import org.jackhuang.hmcl.game.GameInstancePatch;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
 
-/**
- * <b>Note</b>: Quilt should be installed first.
- *
- * @author huangyuhui
- */
+/// Downloads Quilt API into the instance mods directory without producing a manifest patch.
+/// Quilt should be installed first.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public final class QuiltAPIInstallTask extends Task<@Nullable GameInstancePatch> {
 
+    /// Dependency manager supplied for this installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
+    /// Selected Quilt API version.
     private final QuiltAPIRemoteVersion remote;
+    /// Directory in which to save the API JAR.
     private final Path modsDirectory;
 
+    /// Creates a task for the selected Quilt API release.
+    ///
     /// @param dependencyManager the dependency manager
     /// @param manifest           the manifest being installed into
     /// @param remoteVersion      the Quilt API remote version
@@ -40,6 +47,8 @@ public final class QuiltAPIInstallTask extends Task<@Nullable GameInstancePatch>
     }
 
     /// Attempts to download the API mod. A download failure allows the installation to continue.
+    ///
+    /// @return `null` because the mod requires no manifest patch
     @Override
     public @Nullable GameInstancePatch execute(TaskExecutionContext context) {
         context.tryRun(new FileDownloadTask(

@@ -14,6 +14,8 @@ import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -27,16 +29,22 @@ import static org.jackhuang.hmcl.download.UnsupportedInstallationException.UNSUP
 import static org.jackhuang.hmcl.util.StringUtils.removePrefix;
 import static org.jackhuang.hmcl.util.StringUtils.removeSuffix;
 
-/**
- *
- * @author huangyuhui
- */
+/// Selects the Forge installation task for the downloaded installer format.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public final class ForgeInstallTask extends Task<GameInstancePatch> {
 
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
+    /// Selected Forge version.
     private final ForgeRemoteVersion remote;
 
+    /// Creates a task for the selected Forge version.
+    ///
+    /// @throws IllegalArgumentException if `manifest` is not modifiable
     public ForgeInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, ForgeRemoteVersion remoteVersion) {
         if (!manifest.isModifiable()) {
             throw new IllegalArgumentException("Manifest is not modifiable");
@@ -62,7 +70,7 @@ public final class ForgeInstallTask extends Task<GameInstancePatch> {
             download.addIntegrityCheckHandler(FileDownloadTask.ZIP_INTEGRITY_CHECK_HANDLER);
             context.run(download);
 
-            String originalMainClass = manifest.mainClass();
+            @Nullable String originalMainClass = manifest.mainClass();
             if (GameVersionNumber.asGameVersion("1.13").compareTo(remote.getGameVersion()) <= 0) {
                 // Forge 1.13 is not compatible with fabric.
                 if (!GameComponentAnalyzer.FORGE_OPTIFINE_MAIN.contains(originalMainClass))
@@ -173,6 +181,7 @@ public final class ForgeInstallTask extends Task<GameInstancePatch> {
         }
     }
 
+    /// Strips the game version and surrounding delimiters from the Forge version.
     private static String modifyVersion(String gameVersion, String version) {
         return removePrefix(removeSuffix(removePrefix(removeSuffix(removePrefix(version.replace(gameVersion, "").trim(), "-"), "-"), "_"), "_"), "forge-");
     }

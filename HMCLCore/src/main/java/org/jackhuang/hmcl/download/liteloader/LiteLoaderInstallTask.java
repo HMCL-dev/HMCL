@@ -8,20 +8,24 @@ import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.Lang;
+import org.jetbrains.annotations.NotNullByDefault;
 
 import java.util.Collections;
 
-/**
- * Note: LiteLoader must be installed after Forge.
- *
- * @author huangyuhui
- */
+/// Installs LiteLoader. Forge must be installed first.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public final class LiteLoaderInstallTask extends Task<GameInstancePatch> {
 
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
+    /// Selected LiteLoader version.
     private final LiteLoaderRemoteVersion remote;
 
+    /// Creates a task for the selected LiteLoader version.
     public LiteLoaderInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, LiteLoaderRemoteVersion remoteVersion) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;

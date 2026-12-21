@@ -15,6 +15,7 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
+import org.jetbrains.annotations.NotNullByDefault;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -26,13 +27,19 @@ import java.util.*;
 import static org.jackhuang.hmcl.util.StringUtils.removePrefix;
 import static org.jackhuang.hmcl.util.StringUtils.removeSuffix;
 
+/// Selects the NeoForge installation task from the downloaded installer profile.
+@NotNullByDefault
 public final class NeoForgeInstallTask extends Task<GameInstancePatch> {
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
 
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
 
+    /// NeoForge version whose installer is downloaded.
     private final NeoForgeRemoteVersion remoteVersion;
 
+    /// Creates a task that downloads and installs the selected NeoForge version.
     public NeoForgeInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, NeoForgeRemoteVersion remoteVersion) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
@@ -117,10 +124,12 @@ public final class NeoForgeInstallTask extends Task<GameInstancePatch> {
         }
     }
 
+    /// Removes the game version and trims delimiters from the installer version.
     private static String modifyNeoForgeOldVersion(String gameVersion, String version) {
         return removeSuffix(removePrefix(removeSuffix(removePrefix(version.replace(gameVersion, "").trim(), "-"), "-"), "_"), "_");
     }
 
+    /// Removes the `neoforge` marker and a leading hyphen from the installer version.
     private static String modifyNeoForgeNewVersion(String version) {
         return removePrefix(version.replace("neoforge", ""), "-");
     }

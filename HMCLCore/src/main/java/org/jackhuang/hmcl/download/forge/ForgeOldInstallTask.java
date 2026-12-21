@@ -12,6 +12,8 @@ import org.jackhuang.hmcl.game.Library;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -22,13 +24,20 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 
+/// Installs Forge from a legacy installer containing a universal JAR.
+@NotNullByDefault
 public class ForgeOldInstallTask extends Task<GameInstancePatch> {
 
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
+    /// Installer JAR containing the installation profile.
     private final Path installer;
+    /// Version recorded in the resulting patch.
     private final String selfVersion;
 
+    /// Creates a task that extracts Forge from the supplied installer JAR.
     ForgeOldInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, String selfVersion, Path installer) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
@@ -44,7 +53,7 @@ public class ForgeOldInstallTask extends Task<GameInstancePatch> {
         GameInstancePatch patch;
         Task<?> completion;
         try (ZipFile zipFile = new ZipFile(installer.toFile())) {
-            InputStream stream = zipFile.getInputStream(zipFile.getEntry("install_profile.json"));
+            @Nullable InputStream stream = zipFile.getInputStream(zipFile.getEntry("install_profile.json"));
             if (stream == null)
                 throw new ArtifactMalformedException("Malformed forge installer file, install_profile.json does not exist.");
             ForgeInstallProfile installProfile = JsonUtils.fromNonNullJsonFully(stream, ForgeInstallProfile.class);
@@ -55,8 +64,8 @@ public class ForgeOldInstallTask extends Task<GameInstancePatch> {
             Path forgeFile = gameRepository.getLayout().getLibraryFile(manifest.id(), forgeLibrary);
             Files.createDirectories(forgeFile.getParent());
 
-            ZipEntry forgeEntry = zipFile.getEntry(installProfile.install().getFilePath());
-            try (InputStream is = zipFile.getInputStream(forgeEntry);
+            @Nullable ZipEntry forgeEntry = zipFile.getEntry(installProfile.install().getFilePath());
+            try (@Nullable InputStream is = zipFile.getInputStream(forgeEntry);
                  OutputStream os = Files.newOutputStream(forgeFile, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
                 is.transferTo(os);
             }
