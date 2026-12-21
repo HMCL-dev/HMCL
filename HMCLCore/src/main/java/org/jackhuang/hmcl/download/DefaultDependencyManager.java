@@ -291,7 +291,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                     } else {
                         tasks.add(OptiFineInstallTask.install(
                                 this,
-                                original,
+                                getInstallerManifest(original),
                                 gameVersion,
                                 repository.getLayout().getLibraryFile(manifest.id(), installer)));
                     }
@@ -300,6 +300,21 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
 
             return Task.allOf(tasks);
         });
+    }
+
+    /// Returns an installer input with the resolved main class and downloads for an
+    /// independent non-root manifest. Other manifests are returned unchanged.
+    ///
+    /// The input retains the patches used for component detection and modifiability
+    /// checks. Apply the installer's patch to the original working manifest to preserve
+    /// its base metadata.
+    private GameInstanceManifest getInstallerManifest(GameInstanceManifest manifest) {
+        if (manifest.isRoot() || manifest.inheritsFrom() != null || manifest.getPatches().isEmpty()) {
+            return manifest;
+        }
+
+        GameInstanceManifest resolved = repository.getSnapshot().resolve(manifest);
+        return manifest.withMainClass(resolved.mainClass()).withDownloads(resolved.downloads());
     }
 
     /// Installs a component into an unpublished working manifest without constructing a
@@ -320,7 +335,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
         return Task.composeAsync(() -> {
                     GameInstanceManifest manifest = baseManifest.removeComponent(componentVersion.getComponentType());
                     return componentVersion
-                            .getInstallTask(this, manifest, modsDirectory)
+                            .getInstallTask(this, getInstallerManifest(manifest), modsDirectory)
                             .thenApplyAsync(patch -> {
                                 if (patch == null) {
                                     return manifest;
@@ -435,23 +450,24 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
         String gameVersion = instance.getVersion().toString();
 
         return Task.composeAsync(() -> {
+                    GameInstanceManifest installerManifest = getInstallerManifest(baseManifest);
                     try {
-                        return CleanroomInstallTask.install(this, baseManifest, gameVersion, installer);
+                        return CleanroomInstallTask.install(this, installerManifest, gameVersion, installer);
                     } catch (IOException ignore) {
                     }
 
                     try {
-                        return NeoForgeInstallTask.install(this, baseManifest, gameVersion, installer);
+                        return NeoForgeInstallTask.install(this, installerManifest, gameVersion, installer);
                     } catch (IOException ignore) {
                     }
 
                     try {
-                        return ForgeInstallTask.install(this, baseManifest, gameVersion, installer);
+                        return ForgeInstallTask.install(this, installerManifest, gameVersion, installer);
                     } catch (IOException ignore) {
                     }
 
                     try {
-                        return OptiFineInstallTask.install(this, baseManifest, gameVersion, installer);
+                        return OptiFineInstallTask.install(this, installerManifest, gameVersion, installer);
                     } catch (IOException ignore) {
                     }
 
