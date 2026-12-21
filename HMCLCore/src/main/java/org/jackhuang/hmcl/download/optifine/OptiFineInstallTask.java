@@ -115,6 +115,7 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
             FileUtils.copyFile(installer, installerFile);
         }
 
+        context.checkCancellation();
         if (!Files.isRegularFile(minecraftJar)) {
             throw new IOException("Minecraft client JAR not found: " + minecraftJar);
         }
