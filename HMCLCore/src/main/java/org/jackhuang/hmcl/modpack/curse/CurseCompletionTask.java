@@ -20,6 +20,7 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -51,7 +52,7 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
     private @Nullable CurseManifest manifest;
 
     /// Keys of optional files the user chose not to install; `null` means install all.
-    private @Nullable Set<String> excludedFiles;
+    private @Nullable @Unmodifiable Set<String> excludedFiles;
 
     /// Whether every manifest file name could be resolved.
     private final AtomicBoolean allNameKnown = new AtomicBoolean(true);
@@ -115,11 +116,16 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
         return InstallStage.MODPACK_DOWNLOAD;
     }
 
+    /// Resolves file metadata and downloads missing files for the original layout.
+    ///
+    /// @throws IllegalStateException if the layout has changed before completion or download dispatch
+    /// @throws ModpackCompletionException if file names remain unresolved or a download fails
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         if (manifest == null)
             return null;
 
+        checkLayout();
         TaskProgress progress = context.progress();
         Path root = instance.getInstanceRoot();
 
@@ -150,6 +156,8 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
                             }
                         })
                         .toList());
+        context.checkCancellation();
+        checkLayout();
         JsonUtils.writeToJsonFile(root.resolve("manifest.json"), newManifest);
         if (excludedFiles != null) {
             JsonUtils.writeToJsonFile(
@@ -161,13 +169,13 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
         Path resourcePacksRoot = versionRoot.resolve("resourcepacks");
         Path shaderPacksRoot = versionRoot.resolve("shaderpacks");
         finished.set(0);
-        List<Task<?>> dependencies = newManifest.files()
+        @Unmodifiable List<Task<?>> dependencies = newManifest.files()
                 .stream().parallel()
                 .filter(f -> f.fileName() != null)
                 .filter(f -> excludedFiles == null || !excludedFiles.contains(f.key()))
                 .flatMap(f -> {
                     try {
-                        Path path = guessFilePath(f, dependency.getDownloadProvider(), resourcePacksRoot, shaderPacksRoot);
+                        @Nullable Path path = guessFilePath(f, dependency.getDownloadProvider(), resourcePacksRoot, shaderPacksRoot);
                         if (path == null) {
                             return Stream.empty();
                         }
@@ -185,6 +193,9 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
                 })
                 .toList();
 
+        // The mod manager can resolve paths through the repository's current run directory.
+        context.checkCancellation();
+        checkLayout();
         context.addStageItems(dependencies.size());
 
         boolean dependenciesSucceeded = context.tryRunAll(dependencies);
@@ -196,6 +207,12 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
         if (!allNameKnown.get() || !dependenciesSucceeded)
             throw new ModpackCompletionException();
         return null;
+    }
+
+    /// Rejects a replacement game directory, including one whose instances have not been loaded yet.
+    private void checkLayout() {
+        if (instance.getRepository().getLayout() != instance.getLayout())
+            throw new IllegalStateException("Game directory changed before CurseForge completion");
     }
 
     /// Returns the destination for a missing CurseForge file based on its project class.

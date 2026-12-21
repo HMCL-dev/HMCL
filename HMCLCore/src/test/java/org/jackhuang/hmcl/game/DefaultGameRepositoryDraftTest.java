@@ -13,9 +13,15 @@ import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
+import org.jackhuang.hmcl.modpack.curse.CurseCompletionTask;
+import org.jackhuang.hmcl.modpack.curse.CurseManifest;
+import org.jackhuang.hmcl.modpack.curse.CurseManifestFile;
+import org.jackhuang.hmcl.modpack.curse.CurseManifestMinecraft;
+import org.jackhuang.hmcl.modpack.curse.CurseModpackProvider;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthCompletionTask;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthManifest;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthModpackProvider;
+import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackProvider;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.task.TaskStage;
@@ -27,6 +33,7 @@ import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
@@ -45,7 +52,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -369,10 +378,7 @@ public final class DefaultGameRepositoryDraftTest {
         var manifest = new ModrinthManifest("minecraft", 1, "1", "pack", null,
                 List.of(), Map.of("minecraft", "1.21.1"));
         Path archive = tempDirectory.resolve("pack.mrpack");
-        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
-            output.putNextEntry(new ZipEntry("modrinth.index.json"));
-            output.write(JsonUtils.GSON.toJson(manifest).getBytes(StandardCharsets.UTF_8));
-        }
+        writePack(archive, Map.of("modrinth.index.json", JsonUtils.GSON.toJson(manifest)));
         Modpack pack;
         try (var zip = CompressingUtils.openZipFile(archive)) {
             pack = provider.readManifest(zip, archive);
@@ -404,6 +410,169 @@ public final class DefaultGameRepositoryDraftTest {
         assertTrue(repository.trashedNames.isEmpty());
         assertEquals("other", Files.readString(marker));
         assertEquals(refresh, repository.hasInstance(id));
+    }
+
+    /// Switching layouts during CurseForge file resolution must preserve a namesake even on cancellation.
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void curseCompletionPreservesReplacementDirectory(
+            boolean refresh, boolean cancel, @TempDir Path tempDirectory) throws Exception {
+        GameInstanceID id = new GameInstanceID("instance");
+        TestRepository other = new TestRepository(tempDirectory.resolve("other"));
+        other.save(new GameInstanceManifest(id).withMainClass(GameComponentAnalyzer.VANILLA_MAIN));
+        Path marker = Files.writeString(other.getLayout().getInstanceRoot(id).resolve("marker"), "other");
+
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        DefaultDependencyManager manager = createOfflineGameManager(repository, tempDirectory);
+        var file = new CurseManifestFile(1, 1, "test.jar", null, false);
+        var manifest = new CurseManifest(CurseManifest.MINECRAFT_MODPACK, 1, "pack", "1", "author", "overrides",
+                new CurseManifestMinecraft("1.21.1", List.of()), List.of(file));
+        Path archive = tempDirectory.resolve("pack.zip");
+        writePack(archive, Map.of("manifest.json", JsonUtils.GSON.toJson(manifest)));
+        Task<?> install;
+        try (var zip = CompressingUtils.openZipFile(archive)) {
+            Modpack pack = CurseModpackProvider.INSTANCE.readManifest(zip, archive);
+            install = pack.getInstallTask(manager, archive, id, null, Set.of(file.key()));
+        }
+        install.addTaskListener(new TaskListener() {
+            /// The excluded file reports progress without requiring a remote lookup.
+            @Override
+            public void onTaskProgress(Task<?> task, double fraction) {
+                if (task instanceof CurseCompletionTask) {
+                    repository.setBaseDirectory(other.getBaseDirectory());
+                    if (refresh)
+                        repository.refresh();
+                    if (cancel)
+                        install.cancel();
+                }
+            }
+        });
+
+        if (cancel)
+            assertThrows(CancellationException.class, install::run);
+        else
+            assertThrows(IllegalStateException.class, install::run);
+        assertEquals(other.getBaseDirectory(), repository.getBaseDirectory());
+        assertTrue(repository.trashedNames.isEmpty());
+        assertEquals("other", Files.readString(marker));
+        assertFalse(Files.exists(marker.resolveSibling("manifest.json")));
+        assertEquals(refresh, repository.hasInstance(id));
+    }
+
+    /// Cancellation during publication must undo a new MultiMC installation even after the draft commits.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void multiMCInstallAtPublication(boolean cancel, @TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        DefaultDependencyManager manager = createOfflineGameManager(repository, tempDirectory);
+        Path archive = tempDirectory.resolve("pack.zip");
+        Modpack pack = createMultiMCPack(archive);
+        Task<?> install = pack.getInstallTask(manager, archive, id, null, null);
+        Path root = repository.getLayout().getInstanceRoot(id);
+        if (cancel) {
+            repository.snapshotProperty().addListener((observable, previous, current) -> {
+                if (current.hasInstance(id))
+                    install.cancel();
+            });
+            assertThrows(CancellationException.class, install::run);
+            assertFalse(repository.hasInstance(id));
+            assertFalse(Files.exists(root));
+        } else {
+            install.run();
+            assertTrue(repository.hasInstance(id));
+            assertEquals("installed", Files.readString(root.resolve("marker")));
+        }
+    }
+
+    /// A new publication for the same id must survive cancellation of the earlier install.
+    @Test
+    void multiMCCancellationPreservesReplacementInstance(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        DefaultDependencyManager manager = createOfflineGameManager(repository, tempDirectory);
+        Path archive = tempDirectory.resolve("pack.zip");
+        Task<?> install = createMultiMCPack(archive).getInstallTask(manager, archive, id, null, null);
+        // Result forwarding runs after the draft commits and before the scheduler checks cancellation.
+        install.storeTo(result -> {
+            if (result == null)
+                return;
+            try {
+                repository.save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            install.cancel();
+        });
+
+        assertThrows(CancellationException.class, install::run);
+        assertEquals("replacement.Main", repository.getInstance(id).getManifest().mainClass());
+        assertTrue(repository.trashedNames.isEmpty());
+    }
+
+    /// An update may follow a refresh but must never unpack over a namesake in a different layout.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void multiMCUpdateChecksLayoutBeforeExtraction(boolean replace, @TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id).withMainClass(GameComponentAnalyzer.VANILLA_MAIN));
+        DefaultDependencyManager manager = createOfflineGameManager(repository, tempDirectory);
+        Path archive = tempDirectory.resolve("pack.zip");
+        Modpack pack = createMultiMCPack(archive);
+        var provider = MultiMCModpackProvider.INSTANCE;
+        JsonUtils.writeToJsonFile(repository.getLayout().getModpackConfigurationFile(id),
+                new ModpackConfiguration<>(pack.getManifest(), provider.getName(), "pack", "1", List.of()));
+        Task<?> update = provider.createUpdateTask(manager, repository.getInstance(id), archive, pack, null);
+        if (replace) {
+            TestRepository other = new TestRepository(tempDirectory.resolve("other"));
+            other.save(new GameInstanceManifest(id).withMainClass(GameComponentAnalyzer.VANILLA_MAIN));
+            Path marker = Files.writeString(other.getLayout().getInstanceRoot(id).resolve("marker"), "other");
+            repository.setBaseDirectory(other.getBaseDirectory());
+            repository.refresh();
+            assertTrue(repository.hasInstance(id));
+            assertThrows(IllegalStateException.class, update::run);
+            assertEquals("other", Files.readString(marker));
+            assertFalse(Files.exists(other.getLayout().getModpackConfigurationFile(id)));
+            assertTrue(repository.trashedNames.isEmpty());
+        } else {
+            repository.refresh();
+            update.run();
+            assertEquals("installed", Files.readString(repository.getInstance(id).getInstanceRoot().resolve("marker")));
+        }
+    }
+
+    /// Creates a self-contained MultiMC pack using the cached client and a local empty asset index.
+    private static Modpack createMultiMCPack(Path archive) throws IOException {
+        Path index = Files.writeString(archive.resolveSibling("assets.json"), "{\"objects\":{}}");
+        String sha1 = DigestUtils.digestToString("SHA-1", archive.resolveSibling("client.jar"));
+        String patch = """
+                {"formatVersion":1,"uid":"net.minecraft","version":"1.21.1",
+                 "assetIndex":{"id":"test","url":"%s"},
+                 "libraries":[{"name":"org.jackhuang.hmcl:mmc-bootstrap:1.0"}],
+                 "mainJar":{"name":"com.mojang:minecraft:1.21.1","downloads":{"artifact":{
+                     "url":"https://example.invalid/client.jar","sha1":"%s"}}}}
+                """.formatted(index.toUri(), sha1);
+        writePack(archive, Map.of(
+                "instance.cfg", "name=pack",
+                "mmc-pack.json", """
+                        {"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.21.1"}]}
+                        """,
+                "patches/net.minecraft.json", patch,
+                ".minecraft/marker", "installed"));
+        try (var zip = CompressingUtils.openZipFile(archive)) {
+            return MultiMCModpackProvider.INSTANCE.readManifest(zip, archive);
+        }
+    }
+
+    /// Writes UTF-8 test entries to a new modpack archive.
+    private static void writePack(Path archive, @Unmodifiable Map<String, String> entries) throws IOException {
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            for (var entry : entries.entrySet()) {
+                output.putNextEntry(new ZipEntry(entry.getKey()));
+                output.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
+            }
+        }
     }
 
     /// A refresh alone must not prevent rollback or replace the original update failure.
