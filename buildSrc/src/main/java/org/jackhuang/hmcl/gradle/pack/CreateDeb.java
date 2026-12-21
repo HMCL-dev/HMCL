@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.gradle.pack;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
 import kala.compress.archivers.ar.ArArchiveEntry;
 import kala.compress.archivers.ar.ArArchiveOutputStream;
 import kala.compress.archivers.tar.TarArchiveEntry;
@@ -18,6 +15,8 @@ import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFile;
 import org.gradle.api.tasks.OutputFile;
 import org.gradle.api.tasks.TaskAction;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -50,18 +49,19 @@ import java.util.zip.GZIPOutputStream;
 /// coexist without file conflicts.
 ///
 /// @author Glavo
+@NotNullByDefault
 public abstract class CreateDeb extends DefaultTask {
+    /// Task logger used for Debian package build progress messages.
     public static final Logger LOGGER = Logging.getLogger(CreateDeb.class);
 
+    /// Directory permission mode written to tar directory entries.
     private static final int DIRECTORY_MODE = 0755;
+
+    /// File permission mode written to executable scripts and launchers.
     private static final int EXECUTABLE_MODE = 0755;
+
+    /// File permission mode written to regular data and metadata files.
     private static final int REGULAR_FILE_MODE = 0644;
-    /// JSON schema URL written to the bundled `package-info.json` descriptor.
-    private static final String PACKAGE_INFO_SCHEMA = "https://schemas.glavo.site/hmcl/package-info/1.0.0";
-    /// Official download page opened when manually updating a standalone Debian package.
-    private static final String DOWNLOAD_URL = "https://hmcl.huangyuhui.net/download/";
-    /// Pretty-printing Gson serializer used to emit `package-info.json`.
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     /// Debian version written into the `control` file and output filename.
     @Input
@@ -87,39 +87,18 @@ public abstract class CreateDeb extends DefaultTask {
     @OutputFile
     public abstract RegularFileProperty getOutputFile();
 
+    /// Returns the configured release channel for this packaging task.
     private ReleaseType getCurrentType() {
         return getReleaseType().get();
     }
 
-    private String getCurrentTypeName() {
-        return getCurrentType().getName();
-    }
-
-    private String getLauncherPath() {
-        return "/usr/bin/hmcl-" + getCurrentTypeName();
-    }
-
-    /// Returns the channel-isolated installation directory under `/usr/share/java/hmcl/`.
-    private String getTargetDirectory() {
-        return "/usr/share/java/hmcl/" + getCurrentTypeName();
-    }
-
-    /// Returns the installed path of the bundled HMCL shell launcher inside [#getTargetDirectory()].
-    private String getTargetPath() {
-        return getTargetDirectory() + "/" + getAppShFile().getAsFile().get().getName();
-    }
-
-    /// Returns the installed path of the `package-info.json` file for this Debian package channel.
-    private String getPackageInfoTargetPath() {
-        return getTargetDirectory() + "/.hmcl/config/package-info.json";
-    }
-
-    private String getDesktopFilePath() {
-        return "/usr/share/applications/hmcl-%s.desktop".formatted(getCurrentTypeName());
-    }
-
-    private String getIconTargetPath() {
-        return "/usr/share/icons/hicolor/256x256/apps/hmcl-%s.png".formatted(getCurrentTypeName());
+    /// Creates the shared Linux package path helper for this task.
+    private LinuxPackageFiles getPackageFiles() {
+        return new LinuxPackageFiles(
+                getCurrentType(),
+                getAppShFile().getAsFile().get().getName(),
+                getLauncherClassName().get()
+        );
     }
 
     /// Ensures parent directories exist in the tar stream before child entries are written.
@@ -178,9 +157,10 @@ public abstract class CreateDeb extends DefaultTask {
         if (iconBytes.length == 0)
             throw new IOException("Empty icon file: " + iconFile);
 
-        byte[] launcherScriptBytes = getLauncherScript().getBytes(StandardCharsets.UTF_8);
-        byte[] desktopInfoBytes = getDesktopInfo().getBytes(StandardCharsets.UTF_8);
-        byte[] packageInfoBytes = getPackageInfoJson().getBytes(StandardCharsets.UTF_8);
+        LinuxPackageFiles files = getPackageFiles();
+        byte[] launcherScriptBytes = files.launcherScript().getBytes(StandardCharsets.UTF_8);
+        byte[] desktopInfoBytes = files.desktopInfo().getBytes(StandardCharsets.UTF_8);
+        byte[] packageInfoBytes = files.packageInfoJson("deb", getVersion().get()).getBytes(StandardCharsets.UTF_8);
 
         LOGGER.lifecycle("Creating control.tar.gz");
         var controlData = new ByteArrayOutputStream();
@@ -189,12 +169,15 @@ public abstract class CreateDeb extends DefaultTask {
 
             Set<String> directories = new HashSet<>();
             putEntry(directories, output, "./control", getControl(appShBytes.length, packageInfoBytes.length, launcherScriptBytes.length, desktopInfoBytes.length, iconBytes.length), REGULAR_FILE_MODE);
-            putEntry(directories, output, "./postinst", getPostinst(), EXECUTABLE_MODE);
-            putEntry(directories, output, "./prerm", getPrerm(), EXECUTABLE_MODE);
+            putEntry(directories, output, "./postinst", getPostinst(files), EXECUTABLE_MODE);
+            putEntry(directories, output, "./prerm", getPrerm(files), EXECUTABLE_MODE);
         }
 
         Path outputFile = getOutputFile().get().getAsFile().toPath();
-        Files.createDirectories(outputFile.getParent());
+        @Nullable Path outputParent = outputFile.getParent();
+        if (outputParent != null) {
+            Files.createDirectories(outputParent);
+        }
 
         LOGGER.lifecycle("Creating data.tar.gz");
         var dataTarBuffer = new ByteArrayOutputStream(12 * 1024 * 1024);
@@ -202,11 +185,11 @@ public abstract class CreateDeb extends DefaultTask {
             output.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU);
 
             Set<String> directories = new HashSet<>();
-            putEntry(directories, output, "." + getTargetPath(), appShBytes, EXECUTABLE_MODE);
-            putEntry(directories, output, "." + getPackageInfoTargetPath(), packageInfoBytes, REGULAR_FILE_MODE);
-            putEntry(directories, output, "." + getLauncherPath(), launcherScriptBytes, EXECUTABLE_MODE);
-            putEntry(directories, output, "." + getDesktopFilePath(), desktopInfoBytes, REGULAR_FILE_MODE);
-            putEntry(directories, output, "." + getIconTargetPath(), iconBytes, REGULAR_FILE_MODE);
+            putEntry(directories, output, "." + files.targetPath(), appShBytes, EXECUTABLE_MODE);
+            putEntry(directories, output, "." + files.packageInfoTargetPath(), packageInfoBytes, REGULAR_FILE_MODE);
+            putEntry(directories, output, "." + files.launcherPath(), launcherScriptBytes, EXECUTABLE_MODE);
+            putEntry(directories, output, "." + files.desktopFilePath(), desktopInfoBytes, REGULAR_FILE_MODE);
+            putEntry(directories, output, "." + files.iconTargetPath(), iconBytes, REGULAR_FILE_MODE);
         }
 
         LOGGER.lifecycle("Creating deb file");
@@ -246,10 +229,8 @@ public abstract class CreateDeb extends DefaultTask {
                 """.formatted(getCurrentType().getPackageName(), getVersion().get(), Math.max(installedSize, 1)) + "\n";
     }
 
-    private static final String COMMON_LAUNCHER_PATH = "/usr/bin/hmcl";
-
     /// Registers the channel command into the shared `hmcl` alternatives group.
-    private String getPostinst() {
+    private String getPostinst(LinuxPackageFiles files) {
         return """
                 #!/bin/sh
                 set -e
@@ -257,11 +238,11 @@ public abstract class CreateDeb extends DefaultTask {
                 if [ "$1" = configure ]; then
                     update-alternatives --install %s hmcl %s %d
                 fi
-                """.formatted(COMMON_LAUNCHER_PATH, getLauncherPath(), getCurrentType().getAlternativesPriority());
+                """.formatted(LinuxPackageFiles.COMMON_LAUNCHER_PATH, files.launcherPath(), getCurrentType().getAlternativesPriority());
     }
 
     /// Removes the channel command from the shared `hmcl` alternatives group.
-    private String getPrerm() {
+    private String getPrerm(LinuxPackageFiles files) {
         return """
                 #!/bin/sh
                 set -e
@@ -269,63 +250,6 @@ public abstract class CreateDeb extends DefaultTask {
                 if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
                     update-alternatives --remove hmcl %s
                 fi
-                """.formatted(getLauncherPath());
-    }
-
-    /// Creates a tiny wrapper that launches the bundled shell script from the user's home directory.
-    private String getLauncherScript() {
-        return """
-                #!/usr/bin/env bash
-                cd "$HOME"
-                if [ -z "${HMCL_USER_HOME:-}" ]; then
-                    if [ -z "${XDG_DATA_HOME:-}" ]; then
-                        export HMCL_USER_HOME="$HOME/.local/share/hmcl"
-                    else
-                        export HMCL_USER_HOME="$XDG_DATA_HOME/hmcl"
-                    fi
-                fi
-                if [ -z "${HMCL_LOCAL_HOME:-}" ]; then
-                    export HMCL_LOCAL_HOME="$HMCL_USER_HOME/local-%s"
-                fi
-                if [ -z "${HMCL_DEPENDENCIES_DIR:-}" ]; then
-                    export HMCL_DEPENDENCIES_DIR="$HMCL_USER_HOME/dependencies"
-                fi
-                exec %s "$@"
-                """.formatted(getCurrentTypeName(), getTargetPath());
-    }
-
-    /// Generates the `package-info.json` payload identifying this Debian package and its manual update policy.
-    private String getPackageInfoJson() {
-        JsonObject root = new JsonObject();
-        root.addProperty("$schema", PACKAGE_INFO_SCHEMA);
-        root.addProperty("format", "deb");
-        root.addProperty("packageName", getCurrentType().getPackageName());
-        root.addProperty("packageVersion", getVersion().get());
-        root.addProperty("distributor", "HMCL");
-
-        JsonObject update = new JsonObject();
-        update.addProperty("mode", "manual");
-        update.addProperty("channelLocked", true);
-        update.addProperty("downloadUrl", DOWNLOAD_URL);
-        root.add("update", update);
-
-        return GSON.toJson(root) + "\n";
-    }
-
-    /// Generates the desktop entry that points to the channel-specific launcher command.
-    private String getDesktopInfo() {
-        return """
-                [Desktop Entry]
-                Type=Application
-                Name=%s
-                Comment=Hello Minecraft! Launcher
-                Exec=%s
-                Icon=%s
-                Terminal=false
-                StartupNotify=false
-                Categories=Game;
-                Keywords=mc;minecraft;
-                StartupWMClass=%s
-                """.formatted(getCurrentType().getDisplayName(), getLauncherPath(), getIconTargetPath(), getLauncherClassName().get());
+                """.formatted(files.launcherPath());
     }
 }
