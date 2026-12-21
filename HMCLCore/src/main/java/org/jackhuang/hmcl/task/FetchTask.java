@@ -441,6 +441,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             // Handle cache
                             try {
                                 Path cache = repository.getCachedRemoteFile(responseInfo.url(), false);
+                                repository.refreshRemoteCache(responseInfo, headers);
                                 return useRemoteCachedResult(url, cache);
                             } catch (CacheRepository.CacheExpiredException e) {
                                 LOG.info("Cache expired for " + NetworkUtils.dropQuery(url));

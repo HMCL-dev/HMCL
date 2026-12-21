@@ -248,41 +248,66 @@ public class CacheRepository {
 
     private static final Pattern MAX_AGE = Pattern.compile("(s-maxage|max-age)=(?<time>[0-9]+)");
 
+    private static long expirationTime(UrlResponseInfo info, String cacheControl) {
+        if (NO_CACHE.matcher(cacheControl).find())
+            return 0L;
+        try {
+            Matcher matcher = MAX_AGE.matcher(cacheControl);
+            if (matcher.find())
+                return Instant.now().plusSeconds(Long.parseLong(matcher.group("time"))).toEpochMilli();
+
+            String expiresHeader = info.headers().firstValue("expires").orElse(null);
+            if (StringUtils.isNotBlank(expiresHeader)) {
+                return ZonedDateTime.parse(expiresHeader.trim(), DateTimeFormatter.RFC_1123_DATE_TIME)
+                        .toInstant().toEpochMilli();
+            }
+        } catch (RuntimeException e) {
+            LOG.warning("Failed to parse expires time", e);
+        }
+        return 0L;
+    }
+
+    public void refreshRemoteCache(UrlResponseInfo info, Map<String, String> requestHeaders) {
+        var url = remoteCacheKey(info.url());
+        String cacheControl = String.join(",", info.headers().allValues("cache-control"));
+        if (cacheControl.isBlank() && info.headers().firstValue("expires").isEmpty())
+            return;
+
+        lock.writeLock().lock();
+        try {
+            var item = index.get(url);
+            var validators = injectConnection(url);
+            if (item == null || validators.isEmpty() || !requestHeaders.entrySet().containsAll(validators.entrySet()))
+                return;
+
+            if (cacheControl.contains("no-store")) {
+                index.remove(url);
+            } else {
+                long expires = expirationTime(info, cacheControl);
+                if (expires == item.expires)
+                    return;
+                index.put(url, new ETagItem(item.url, item.eTag, item.hash, item.localLastModified,
+                        item.remoteLastModified, expires));
+            }
+            saveETagIndex();
+        } catch (IOException e) {
+            LOG.warning("Failed to save refreshed cache entry", e);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
     private Path cacheData(UrlResponseInfo info, ExceptionalSupplier<CacheResult, IOException> cacheSupplier) throws IOException {
         String eTag = info.headers().firstValue("etag").orElse(null);
         String lastModified = info.headers().firstValue("last-modified").orElse(null);
         WebURL url = remoteCacheKey(info.url());
-        long expires = 0L;
-        boolean freshByMaxAge = false;
+        String cacheControl = String.join(",", info.headers().allValues("cache-control"));
+        if (cacheControl.contains("no-store"))
+            return null;
 
-        expires:
-        try {
-            String cacheControl = String.join(",", info.headers().allValues("cache-control"));
-            if (StringUtils.isNotBlank(cacheControl)) {
-                if (cacheControl.contains("no-store"))
-                    return null;
-
-                if (NO_CACHE.matcher(cacheControl).find())
-                    break expires;
-
-                Matcher matcher = MAX_AGE.matcher(cacheControl);
-                if (matcher.find()) {
-                    long seconds = Long.parseLong(matcher.group("time"));
-                    expires = Instant.now().plusSeconds(seconds).toEpochMilli();
-                    freshByMaxAge = seconds > 0 && matcher.group(1).equals("max-age");
-                    break expires;
-                }
-            }
-
-            String expiresHeader = info.headers().firstValue("expires").orElse(null);
-            if (StringUtils.isNotBlank(expiresHeader)) {
-                expires = ZonedDateTime.parse(expiresHeader.trim(), DateTimeFormatter.RFC_1123_DATE_TIME)
-                        .toInstant().toEpochMilli();
-            }
-        } catch (Throwable e) {
-            LOG.warning("Failed to parse expires time", e);
-        }
-
+        long expires = expirationTime(info, cacheControl);
+        Matcher maxAge = MAX_AGE.matcher(cacheControl);
+        boolean freshByMaxAge = expires > System.currentTimeMillis() && maxAge.find() && maxAge.group(1).equals("max-age");
         if (!freshByMaxAge && StringUtils.isBlank(eTag) && StringUtils.isBlank(lastModified))
             return null;
 
