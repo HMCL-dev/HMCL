@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -20,15 +21,17 @@ import java.nio.file.Path;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/**
- * This task is to download asset index file provided in minecraft.json.
- *
- * @author huangyuhui
- */
+/// Obtains the asset index specified by the game manifest.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public final class GameAssetIndexDownloadTask extends Task<@Nullable Void> {
 
+    /// Provides the repository layout, download candidates, and cache.
     private final AbstractDependencyManager dependencyManager;
+    /// Resolved manifest identifying the asset index.
     private final GameInstanceManifest manifest;
+    /// Whether to bypass validation of the local index and fetch a new copy.
     private final boolean forceDownloading;
 
     /**
@@ -37,6 +40,9 @@ public final class GameAssetIndexDownloadTask extends Task<@Nullable Void> {
      * @param dependencyManager the dependency manager that can provides {@link GameRepository}
      * @param manifest the <b>resolved</b> version
      */
+    /// Creates an index download task for the resolved manifest.
+    ///
+    /// @param forceDownloading whether to fetch the index even if a valid local copy exists
     public GameAssetIndexDownloadTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest, boolean forceDownloading) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
@@ -85,6 +91,8 @@ public final class GameAssetIndexDownloadTask extends Task<@Nullable Void> {
         return context.run(task);
     }
 
+    /// Indicates that the local asset index could not be read or parsed.
+    @NotNullByDefault
     public static class GameAssetIndexMalformedException extends IOException {
     }
 }

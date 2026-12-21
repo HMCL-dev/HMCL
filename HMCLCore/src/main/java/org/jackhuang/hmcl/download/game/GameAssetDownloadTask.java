@@ -15,6 +15,7 @@ import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -25,23 +26,29 @@ import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/**
- *
- * @author huangyuhui
- */
+/// Obtains the asset index and the asset files it references.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public final class GameAssetDownloadTask extends Task<@Nullable Void> {
 
+    /// Provides the repository layout, download candidates, and cache.
     private final AbstractDependencyManager dependencyManager;
+    /// Resolved manifest identifying the asset index.
     private final GameInstanceManifest manifest;
+    /// Index metadata used to locate the local index file.
     private final AssetIndexInfo assetIndexInfo;
+    /// Local index file read before scheduling asset downloads.
     private final Path assetIndexFile;
+    /// Whether to fetch the index even when the local copy passes validation.
     private final boolean forceDownloadingIndex;
+    /// Whether to check the hashes of existing asset files.
     private final boolean integrityCheck;
 
-    /// Constructor.
+    /// Creates an asset download task for the resolved manifest.
     ///
-    /// @param dependencyManager the dependency manager that can provides [GameRepository]
-    /// @param manifest the game version
+    /// @param forceDownloadingIndex whether to fetch the index even if a valid local copy exists
+    /// @param integrityCheck whether to verify existing assets against the index
     public GameAssetDownloadTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest, boolean forceDownloadingIndex, boolean integrityCheck) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
@@ -107,6 +114,8 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
         return null;
     }
 
+    /// Requests a fresh index even if a valid local copy exists.
     public static final boolean DOWNLOAD_INDEX_FORCIBLY = true;
+    /// Allows reuse of a valid local index.
     public static final boolean DOWNLOAD_INDEX_IF_NECESSARY = false;
 }

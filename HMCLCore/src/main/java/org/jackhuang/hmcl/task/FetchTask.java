@@ -178,8 +178,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             if (response.responseCode() != HttpURLConnection.HTTP_OK)
                 return null;
 
-            boolean acceptRanges = response.headers().firstValue("accept-ranges").orElse("").equalsIgnoreCase("bytes");
-            if (!acceptRanges)
+            var acceptRanges = response.headers().firstValue("accept-ranges");
+            if (acceptRanges.isPresent() && !acceptRanges.get().equalsIgnoreCase("bytes"))
                 return null;
 
             var contentEncoding = ContentEncoding.fromHeaders(response.headers());
@@ -456,7 +456,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         long contentLength = responseInfo.headers().firstValueAsLong("content-length").orElse(-1L);
                         var contentEncoding = ContentEncoding.fromHeaders(responseInfo.headers());
 
-                        if (context != null && resumeRequested) {
+                        if (context != null && resumeRequested && responseCode != HttpURLConnection.HTTP_OK) {
                             if (resumeContext.canResume(responseCode, responseInfo)) {
                                 // Resume download
                                 LOG.info("Resuming " + resumeContext.url + " from " + resumeContext.countUncompressed);

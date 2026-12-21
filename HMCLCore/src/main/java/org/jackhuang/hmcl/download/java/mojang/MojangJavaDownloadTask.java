@@ -16,6 +16,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.UnsupportedPlatformException;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.tukaani.xz.LZMAInputStream;
 
@@ -31,20 +32,28 @@ import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Downloads and installs a compatible Java runtime from the Mojang catalog.
+@NotNullByDefault
 public final class MojangJavaDownloadTask extends Task<MojangJavaDownloadTask.Result> {
 
+    /// Catalog listing available runtimes by platform and component.
     private static final String JAVA_LIST_URL = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
+    /// Supplies download candidates for the catalog, manifests, and runtime files.
     private final DownloadProvider downloadProvider;
+    /// Installation directory whose contents are replaced after staging.
     private final Path target;
+    /// Staging directory moved or copied into the installation directory.
     private final Path tempDir;
     /// Runtime component and minimum Java major version requested by the manifest.
     private final GameJavaVersion javaVersion;
     /// Platform key used by the Mojang runtime catalog.
-    private final String platform;
+    private final @Nullable String platform;
 
     /// Creates a runtime download that stages files in the supplied temporary directory.
-    public MojangJavaDownloadTask(DownloadProvider downloadProvider, Path target, Path tempDir, GameJavaVersion javaVersion, String platform) {
+    ///
+    /// @param platform the Mojang catalog key, or `null` if the platform has no known key
+    public MojangJavaDownloadTask(DownloadProvider downloadProvider, Path target, Path tempDir, GameJavaVersion javaVersion, @Nullable String platform) {
         this.target = target;
         this.tempDir = tempDir;
         this.downloadProvider = downloadProvider;
@@ -165,6 +174,11 @@ public final class MojangJavaDownloadTask extends Task<MojangJavaDownloadTask.Re
         return new Result(runtime, files);
     }
 
+    /// Identifies the installed runtime and its file manifest.
+    ///
+    /// @param download the selected catalog entry
+    /// @param remoteFiles the file manifest used for installation
+    @NotNullByDefault
     public record Result(MojangJavaDownloads.JavaDownload download, MojangJavaRemoteFiles remoteFiles) {
     }
 }

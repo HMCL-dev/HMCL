@@ -12,18 +12,23 @@ import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.platform.NativePlatform;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 
-/**
- * @author Glavo
- */
+/// Queries the Disco API for Java packages matching a distribution and platform.
+///
+/// @author Glavo
+@NotNullByDefault
 public final class DiscoFetchJavaListTask extends Task<EnumMap<JavaPackageType, TreeMap<Integer, DiscoJavaRemoteVersion>>> {
 
+    /// Base URL of the Disco API, overridable through `hmcl.discoapi.override`.
     public static final String API_ROOT = System.getProperty("hmcl.discoapi.override", "https://api.foojay.io/disco/v3.0");
 
     /// Supplies candidate URLs for the package query.
     private final DownloadProvider downloadProvider;
+    /// Distribution used to query and filter packages.
     private final DiscoJavaDistribution distribution;
     /// Platform for which packages must be available.
     private final NativePlatform platform;
@@ -66,7 +71,7 @@ public final class DiscoFetchJavaListTask extends Task<EnumMap<JavaPackageType, 
             TreeMap<Integer, DiscoJavaRemoteVersion> map = result.computeIfAbsent(packageType, ignored -> new TreeMap<>());
 
             int jdkVersion = version.getJdkVersion();
-            DiscoJavaRemoteVersion oldVersion = map.get(jdkVersion);
+            @Nullable DiscoJavaRemoteVersion oldVersion = map.get(jdkVersion);
             if (oldVersion == null || VersionNumber.compare(version.getDistributionVersion(), oldVersion.getDistributionVersion()) > 0)
                 map.put(jdkVersion, version);
         }
