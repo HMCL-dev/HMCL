@@ -79,7 +79,7 @@ public final class GameAssetDownloadTask extends Task<Void> {
 
         int progress = 0;
         for (AssetObject assetObject : index.getObjects().values()) {
-            if (isCancelled())
+            if (isExecutionCancelled())
                 throw new InterruptedException();
 
             GameRepository gameRepository = dependencyManager.getGameRepository();

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
+import javafx.application.Platform;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
@@ -16,6 +17,7 @@ import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -32,6 +34,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -43,6 +48,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// Tests exclusive repository drafts and their filesystem visibility boundary.
 @NotNullByDefault
 public final class DefaultGameRepositoryDraftTest {
+
+    /// A synchronous JavaFX caller observes each snapshot publication before the task returns.
+    @Test
+    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
+    void publishesSnapshotsWhileJavaFxWaitsForTasks(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory);
+        FutureTask<@Nullable Void> check = new FutureTask<>(() -> {
+            AtomicInteger publications = new AtomicInteger();
+            repository.snapshotProperty().addListener((observable, previous, current) -> {
+                if (Platform.isFxApplicationThread())
+                    publications.incrementAndGet();
+            });
+            repository.refreshAsync().run();
+            assertEquals(1, publications.get());
+            GameInstanceID id = new GameInstanceID("instance");
+            assertTrue(repository.saveAsync(new GameInstanceManifest(id)).test());
+            assertEquals(2, publications.get());
+            assertTrue(repository.hasInstance(id));
+            return null;
+        });
+        Platform.runLater(check);
+        check.get(10, TimeUnit.SECONDS);
+    }
 
     /// Finds a manifest among unrelated and malformed JSON files and preserves its storage path.
     @Test
@@ -402,7 +430,7 @@ public final class DefaultGameRepositoryDraftTest {
 
         Task<?> update = createDependencyManager(repository).updateInstanceAsync(id, workingInstance -> Task.supplyAsync(() ->
                 workingInstance.getManifest().withMainClass("updated.Main")));
-        assertTrue(update.executor().test());
+        assertTrue(update.test());
 
         assertEquals("updated.Main", repository.getInstance(id).getManifest().mainClass());
         assertEquals("custom client", Files.readString(target));
@@ -433,7 +461,7 @@ public final class DefaultGameRepositoryDraftTest {
                     assertEquals(original, repository.getInstance(id).getManifest());
                     return replacement;
                 }));
-        assertTrue(update.executor().test());
+        assertTrue(update.test());
 
         assertEquals(replacement, repository.getInstance(id).getManifest());
         assertTrue(replacement.getDownloadInfo().validateChecksum(target, false));
@@ -492,7 +520,7 @@ public final class DefaultGameRepositoryDraftTest {
                     assertEquals(sharedJar, repository.getInstance(id).getInstanceJarFile());
                     assertFalse(Files.exists(target));
                     return manifest;
-                })).executor().test());
+                })).test());
 
         repository.refresh();
         DefaultGameInstance updated = repository.getInstance(id);
@@ -520,7 +548,7 @@ public final class DefaultGameRepositoryDraftTest {
                 new DownloadInfo("https://example.invalid/new.jar", "A".repeat(40))));
 
         assertTrue(createDependencyManager(repository).updateInstanceAsync(id,
-                instance -> Task.completed(replacement)).executor().test());
+                instance -> Task.completed(replacement)).test());
 
         assertEquals(replacement, repository.getInstance(id).getManifest());
         assertEquals("custom client", Files.readString(target));
@@ -543,7 +571,7 @@ public final class DefaultGameRepositoryDraftTest {
                         "cache-control", List.of("max-age=3600")), (name, value) -> true)), "new client");
         GameInstanceManifest replacement = original.withDownloads(Map.of(DownloadType.CLIENT, new DownloadInfo(newUrl)));
 
-        assertTrue(manager.updateInstanceAsync(id, instance -> Task.completed(replacement)).executor().test());
+        assertTrue(manager.updateInstanceAsync(id, instance -> Task.completed(replacement)).test());
 
         assertEquals(replacement, repository.getInstance(id).getManifest());
         assertEquals("new client", Files.readString(target));
@@ -568,7 +596,7 @@ public final class DefaultGameRepositoryDraftTest {
                         new DownloadInfo("https://example.invalid/client.jar", sha1))),
                 GameComponentType.GAME.getPatchId(), "new-version", GameInstancePatch.PRIORITY_MC)));
 
-        assertTrue(manager.updateInstanceAsync(id, instance -> Task.completed(replacement)).executor().test());
+        assertTrue(manager.updateInstanceAsync(id, instance -> Task.completed(replacement)).test());
 
         assertEquals(replacement, repository.getInstance(id).getManifest());
         assertEquals("new client", Files.readString(target));
@@ -597,7 +625,7 @@ public final class DefaultGameRepositoryDraftTest {
         GameInstanceManifest replacement = original.withJar(useOwnJar ? id : sharedId)
                 .withDownloads(Map.of(DownloadType.CLIENT, download));
 
-        assertTrue(manager.updateInstanceAsync(id, instance -> Task.completed(replacement)).executor().test());
+        assertTrue(manager.updateInstanceAsync(id, instance -> Task.completed(replacement)).test());
 
         assertEquals(useOwnJar ? "shared client" : "custom client", Files.readString(target));
         assertEquals("shared client", Files.readString(sharedJar));
@@ -620,7 +648,7 @@ public final class DefaultGameRepositoryDraftTest {
                 new DownloadInfo("file:///missing-client.jar", "0".repeat(40))));
         Task<?> update = createDependencyManager(repository).updateInstanceAsync(id,
                 instance -> Task.completed(replacement));
-        assertFalse(update.executor().test());
+        assertFalse(update.test());
 
         assertEquals(original, repository.getInstance(id).getManifest());
         assertEquals(originalJson, Files.readString(manifestFile));
@@ -652,7 +680,7 @@ public final class DefaultGameRepositoryDraftTest {
                 .withDownloads(Map.of(DownloadType.CLIENT,
                         new DownloadInfo("https://example.invalid/client.jar", sha1)));
         Task<?> update = manager.updateInstanceAsync(id, instance -> Task.completed(replacement));
-        assertFalse(update.executor().test());
+        assertFalse(update.test());
 
         assertEquals(original, repository.getInstance(id).getManifest());
         assertEquals(originalJson, Files.readString(manifestFile));
@@ -674,7 +702,7 @@ public final class DefaultGameRepositoryDraftTest {
 
         Task<?> update = createDependencyManager(repository).updateInstanceAsync(id, workingInstance ->
                 Task.supplyAsync(() -> workingInstance.getManifest().withId(otherId)));
-        assertFalse(update.executor().test());
+        assertFalse(update.test());
 
         assertEquals("original.Main", repository.getInstance(id).getManifest().mainClass());
         assertFalse(repository.hasInstance(otherId));
@@ -691,7 +719,7 @@ public final class DefaultGameRepositoryDraftTest {
 
         Task<?> update = createDependencyManager(repository).updateInstanceAsync(id, workingInstance ->
                 Task.completed(workingInstance.getManifest()));
-        assertFalse(update.executor().test());
+        assertFalse(update.test());
 
         try (DefaultGameRepositoryDraft ignored = repository.openDraft()) {
             assertTrue(ignored.isOpen());
@@ -708,7 +736,7 @@ public final class DefaultGameRepositoryDraftTest {
         Task<?> update = createDependencyManager(repository).updateInstanceAsync(id, workingInstance -> {
             throw new IOException("Simulated updater failure");
         });
-        assertFalse(update.executor().test());
+        assertFalse(update.test());
 
         try (DefaultGameRepositoryDraft ignored = repository.openDraft()) {
             assertTrue(ignored.isOpen());

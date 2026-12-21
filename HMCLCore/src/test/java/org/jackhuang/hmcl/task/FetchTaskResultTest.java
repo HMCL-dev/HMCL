@@ -39,6 +39,76 @@ class FetchTaskResultTest {
         return task.run();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void conditionalRequestWithoutETag(boolean hasLastModified, @TempDir Path directory) throws Exception {
+        String timestamp = "Thu, 27 Oct 2022 07:23:58 GMT";
+        byte[] body = "cached content".getBytes(StandardCharsets.UTF_8);
+        var conditionalRequests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                if (timestamp.equals(exchange.getRequestHeaders().getFirst("If-Modified-Since"))) {
+                    conditionalRequests.incrementAndGet();
+                    exchange.sendResponseHeaders(304, -1);
+                } else {
+                    exchange.getResponseHeaders().set("Cache-Control", "no-cache, max-age=3600");
+                    if (hasLastModified)
+                        exchange.getResponseHeaders().set("Last-Modified", timestamp);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("cached content", runWithCache(new GetTask(url), repository));
+            var reloaded = new CacheRepository();
+            reloaded.changeDirectory(directory);
+            assertEquals("cached content", runWithCache(new GetTask(url), reloaded));
+            assertEquals(hasLastModified ? 1 : 0, conditionalRequests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void maxAgeWithoutValidators(@TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                byte[] body = Integer.toString(requests.incrementAndGet()).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=2");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/?distribution=temurin");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("1", runWithCache(new GetTask(url), repository));
+            assertEquals("1", runWithCache(new GetTask(url), repository));
+            assertEquals(1, requests.get());
+
+            WebURL other = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/?distribution=zulu");
+            assertEquals("2", runWithCache(new GetTask(other), repository));
+            assertEquals("1", runWithCache(new GetTask(url), repository));
+            assertEquals(2, requests.get());
+
+            Thread.sleep(2100);
+            assertEquals("3", runWithCache(new GetTask(url), repository));
+            assertEquals(3, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /// Checks HTTP decoding, verified file publication, and reuse of both cache representations.
     @Test
     void streamedAndCachedResults(@TempDir Path directory) throws Exception {
@@ -214,7 +284,7 @@ class FetchTaskResultTest {
             var task = new GetTask(DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null)));
             DownloadException exception = assertThrows(DownloadException.class, () -> runWithCache(task, repository));
             assertSame(failure, exception.getCause());
-            assertNull(task.getResult());
+            assertThrows(IllegalStateException.class, task::resultNow);
             assertEquals(1, requests.get());
         } finally {
             server.stop(0);
@@ -307,15 +377,16 @@ class FetchTaskResultTest {
         repository.changeDirectory(directory);
         task.setCacheRepository(repository);
         assertThrows(DownloadException.class, task::run);
+        assertThrows(IllegalStateException.class, task::resultNow);
         assertEquals("previous", Files.readString(destination));
         assertEquals(1, temporaryFiles.size());
         assertFalse(Files.exists(temporaryFiles.get(0)));
     }
 
-    /// Direct execution propagates interruption, while the executor reports cancellation.
+    /// Cancelling during a transfer preserves the destination and skips the remaining attempts.
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void cancellationDuringTransferStopsRetries(boolean direct, @TempDir Path directory) throws IOException {
+    void cancellationDuringTransferStopsRetries(boolean runDirectly, @TempDir Path directory) throws IOException {
         Path source = Files.writeString(directory.resolve("source"), "new contents");
         Path destination = Files.writeString(directory.resolve("destination"), "previous");
         var candidate = new DownloadCandidate(WebURL.parse(source.toUri().toString()), null, 2, null, null);
@@ -327,25 +398,20 @@ class FetchTaskResultTest {
                 attempts.incrementAndGet();
             }
         };
-        TaskExecutor execution = download.executor();
-        TaskListener listener = new TaskListener() {
-            /// Requests cancellation after bytes have reached the temporary file.
+        download.addTaskListener(new TaskListener() {
+            /// Cancels the transfer after bytes have reached the sink.
             @Override
             public void onTaskProgress(Task<?> task, double fraction) {
                 if (task == download && fraction > 0)
-                    execution.cancel();
+                    download.cancel();
             }
-        };
+        });
 
-        if (direct) {
-            download.setCancelled(execution::isCancelled);
-            download.setProgressListener(listener);
-            assertThrows(InterruptedException.class, download::run);
-        } else {
-            execution.addTaskListener(listener);
-            assertFalse(execution.test());
-            assertInstanceOf(CancellationException.class, execution.getException());
-        }
+        if (runDirectly)
+            assertThrows(CancellationException.class, download::run);
+        else
+            assertFalse(download.test());
+        assertInstanceOf(CancellationException.class, download.exceptionNow());
         assertEquals(1, attempts.get());
         assertEquals("previous", Files.readString(destination));
     }

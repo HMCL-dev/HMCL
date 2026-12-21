@@ -172,6 +172,10 @@
     -fx-background-color: null;
 }
 
+.game-list-popup-item > .rippler-container > .container {
+    -fx-padding: 8 6 8 6;
+}
+
 .advanced-list-item > .rippler-container > .container > .title {
     -fx-padding: 0 0 0 10;
     -fx-font-size: 13;
@@ -945,17 +949,12 @@
 
 .jfx-progress-bar > .track {
     -fx-background-color: -monet-secondary-container;
-}
-
-.jfx-progress-bar > .bar {
-    -fx-background-color: -monet-primary;
-    -fx-padding: 2;
-}
-
-.jfx-progress-bar > .track,
-.jfx-progress-bar > .bar {
     -fx-background-radius: 2;
     -fx-background-insets: 0;
+}
+
+.jfx-progress-bar > .bar {
+    -fx-fill: -monet-primary;
 }
 
 /*******************************************************************************
