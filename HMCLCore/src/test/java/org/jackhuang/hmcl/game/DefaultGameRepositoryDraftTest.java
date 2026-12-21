@@ -8,7 +8,16 @@ import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
+import org.jackhuang.hmcl.modpack.ModpackConfiguration;
+import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
+import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
+import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
+import org.jackhuang.hmcl.modpack.server.ServerModpackRemoteInstallTask;
+import org.jackhuang.hmcl.task.DownloadException;
+import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskListener;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -34,6 +43,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -762,6 +772,153 @@ public final class DefaultGameRepositoryDraftTest {
         try (DefaultGameRepositoryDraft ignored = repository.openDraft()) {
             assertTrue(ignored.isOpen());
         }
+    }
+
+    /// Publishes a local server manifest whose three files all have the given version as their content.
+    private static ServerModpackManifest publishServerPack(Path server, String version) throws IOException {
+        Path overrides = Files.createDirectories(server.resolve("overrides"));
+        List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
+        for (String name : List.of("updated", "retry", "custom")) {
+            Path file = Files.writeString(overrides.resolve(name), version);
+            files.add(new ModpackConfiguration.FileInformation(name, DigestUtils.digestToString("SHA-1", file)));
+        }
+        var manifest = new ServerModpackManifest("pack", "author", version, "", server.toUri().toString(),
+                files, List.of(new ServerModpackManifest.Addon(GameComponentType.GAME.getPatchId(), "1.20.1")));
+        JsonUtils.writeToJsonFile(server.resolve("server-manifest.json"), manifest);
+        return manifest;
+    }
+
+    /// A partial update advances only installed hashes so a later release can update both files.
+    @Test
+    public void testServerPackRetryAfterPartialDownload(@TempDir Path directory) throws Exception {
+        TestRepository repository = new TestRepository(directory.resolve("game"));
+        DefaultDependencyManager manager = createDependencyManager(repository);
+        GameInstanceID id = new GameInstanceID("pack");
+        repository.save(new GameInstanceManifest(id));
+        DefaultGameInstance instance = repository.getInstance(id);
+        Path root = instance.getInstanceRoot();
+        Path server = directory.resolve("server");
+        ServerModpackManifest initial = publishServerPack(server, "A");
+        JsonUtils.writeToJsonFile(instance.getModpackConfigurationFile(),
+                new ModpackConfiguration<>(initial, "Server", "pack", "A", initial.getFiles()));
+        Files.writeString(root.resolve("updated"), "A");
+        Files.writeString(root.resolve("retry"), "A");
+        Files.writeString(root.resolve("custom"), "edited");
+
+        publishServerPack(server, "B");
+        Files.delete(server.resolve("overrides/retry"));
+        assertThrows(DownloadException.class, new ServerModpackCompletionTask(manager, instance)::run);
+        assertEquals("B", Files.readString(root.resolve("updated")));
+        assertEquals("A", Files.readString(root.resolve("retry")));
+
+        publishServerPack(server, "C");
+        new ServerModpackCompletionTask(manager, instance).run();
+        assertEquals("C", Files.readString(root.resolve("updated")));
+        assertEquals("C", Files.readString(root.resolve("retry")));
+        assertEquals("edited", Files.readString(root.resolve("custom")));
+    }
+
+    /// Cancellation between file publication and completion of the counted task retains the new hash.
+    @Test
+    public void testServerPackRetryAfterCancellation(@TempDir Path directory) throws Exception {
+        TestRepository repository = new TestRepository(directory.resolve("game"));
+        DefaultDependencyManager manager = createDependencyManager(repository);
+        GameInstanceID id = new GameInstanceID("pack");
+        repository.save(new GameInstanceManifest(id));
+        DefaultGameInstance instance = repository.getInstance(id);
+        Path server = directory.resolve("server");
+        ServerModpackManifest initial = publishServerPack(server, "A");
+        JsonUtils.writeToJsonFile(instance.getModpackConfigurationFile(),
+                new ModpackConfiguration<>(initial, "Server", "pack", "A", initial.getFiles()));
+        Path updated = Files.writeString(instance.getInstanceRoot().resolve("updated"), "A");
+        publishServerPack(server, "B");
+        Task<?> sync = new ServerModpackCompletionTask(manager, instance);
+        sync.addTaskListener(new TaskListener() {
+            /// Cancels only after the target download has published its result.
+            @Override
+            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                if (task instanceof FileDownloadTask file && file.getPath().equals(updated) && failure == null)
+                    sync.cancel();
+            }
+        });
+        assertThrows(CancellationException.class, sync::run);
+        assertEquals("B", Files.readString(updated));
+        publishServerPack(server, "C");
+        new ServerModpackCompletionTask(manager, instance).run();
+        assertEquals("C", Files.readString(updated));
+    }
+
+    /// Neither pre-submission cancellation nor a skipped build body may keep the repository reserved.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testCancelledServerPackReleasesDraft(boolean beforeSubmission, @TempDir Path directory) throws Exception {
+        TestRepository repository = new TestRepository(directory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("pack");
+        Task<?> install = new ServerModpackRemoteInstallTask(createDependencyManager(repository),
+                publishServerPack(directory.resolve("server"), "A"), id);
+        if (beforeSubmission) {
+            install.cancel();
+        } else {
+            cancelAtFirstChild(install);
+        }
+        assertThrows(CancellationException.class, install::run);
+        assertTrue(install.isCancelled());
+        assertTrue(Files.notExists(repository.getLayout().getInstanceRoot(id)));
+        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
+            assertTrue(draft.isOpen());
+        }
+    }
+
+    /// A cleanup error is reported alongside cancellation after the draft has been released.
+    @Test
+    public void testServerPackCleanupFailurePreservesCancellation(@TempDir Path directory) throws Exception {
+        IllegalStateException cleanupFailure = new IllegalStateException("Simulated removal failure");
+        TestRepository repository = new TestRepository(directory.resolve("game")) {
+            /// Simulates a failure to remove the installation after the build stops.
+            @Override
+            public boolean removeInstanceFromDisk(GameInstanceID id) {
+                throw cleanupFailure;
+            }
+        };
+        Task<?> install = new ServerModpackRemoteInstallTask(createDependencyManager(repository),
+                publishServerPack(directory.resolve("server"), "A"), new GameInstanceID("pack"));
+        cancelAtFirstChild(install);
+        CancellationException failure = assertThrows(CancellationException.class, install::run);
+        assertTrue(install.isCancelled());
+        assertTrue(List.of(failure.getSuppressed()).contains(cleanupFailure));
+        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
+            assertTrue(draft.isOpen());
+        }
+    }
+
+    /// Cancels the installation before the first child enters its body.
+    private static void cancelAtFirstChild(Task<?> install) {
+        install.addTaskListener(new TaskListener() {
+            /// Lets the installer acquire its draft before requesting cancellation.
+            @Override
+            public void onTaskStarted(Task<?> task, TaskStage.@Nullable Scope scope) {
+                if (task != install)
+                    install.cancel();
+            }
+        });
+    }
+
+    /// A queued update must not restore its backup over a replacement instance.
+    @Test
+    public void testQueuedServerPackUpdateRejectsReplacedInstance(@TempDir Path directory) throws Exception {
+        TestRepository repository = new TestRepository(directory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("pack");
+        repository.save(new GameInstanceManifest(id));
+        DefaultGameInstance original = repository.getInstance(id);
+        ServerModpackManifest manifest = publishServerPack(directory.resolve("server"), "A");
+        JsonUtils.writeToJsonFile(repository.getLayout().getModpackConfigurationFile(id),
+                new ModpackConfiguration<>(manifest, "Server", "pack", "A", manifest.getFiles()));
+        Task<?> update = new ModpackUpdateTask(original,
+                new ServerModpackRemoteInstallTask(createDependencyManager(repository), manifest, original));
+        repository.save(new GameInstanceManifest(id).withMainClass("replacement"));
+        assertThrows(IllegalStateException.class, update::run);
+        assertEquals("replacement", repository.getInstanceManifest(id).mainClass());
+        assertTrue(repository.trashedNames.isEmpty());
     }
 
     /// Writes a minimal client JAR whose version can be detected after committing and refreshing.

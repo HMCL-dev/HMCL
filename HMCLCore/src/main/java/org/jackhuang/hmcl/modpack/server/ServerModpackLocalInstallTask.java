@@ -10,6 +10,7 @@ import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
+import org.jackhuang.hmcl.modpack.ModpackGameInstallTask;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
@@ -24,14 +25,9 @@ import java.util.Collections;
 import java.util.List;
 
 /// Installs or updates a local server modpack using the mode selected at construction.
-public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
-
-    /// Target instance id.
-    private final GameInstanceID instanceId;
-    /// Existing instance selecting update mode, or `null` for a new installation.
-    private final @Nullable DefaultGameInstance updateTarget;
-    /// Target game repository.
-    private final DefaultGameRepository repository;
+public class ServerModpackLocalInstallTask extends ModpackGameInstallTask {
+    /// Components declared by the local archive.
+    private final ServerModpackManifest manifest;
     /// Component build, override extraction, and metadata tasks executed in parallel.
     private final List<Task<?>> dependents = new ArrayList<>(4);
 
@@ -42,8 +38,6 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
     /// @param modpack           the parsed modpack metadata
     /// @param manifest          the server modpack manifest
     /// @param instanceId        the id of the new instance
-    /// @throws IllegalStateException if the target cannot be reserved or another repository draft
-    ///                               is open
     public ServerModpackLocalInstallTask(
             DefaultDependencyManager dependencyManager,
             Path zipFile,
@@ -62,8 +56,6 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
     /// @param instance          the existing instance to update
     /// @throws IllegalArgumentException if `instance` belongs to another repository, has no
     ///                                  modpack configuration, or records another provider type
-    /// @throws IllegalStateException    if `instance` is not the exact currently published object
-    ///                                  or another repository draft is open
     public ServerModpackLocalInstallTask(
             DefaultDependencyManager dependencyManager,
             Path zipFile,
@@ -82,8 +74,6 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
     /// @param instanceId        the target instance id
     /// @param updateTarget      the existing instance selecting update mode, or `null` for install
     /// @throws IllegalArgumentException if an update target has no compatible configuration
-    /// @throws IllegalStateException    if the target cannot be reserved, an update target is not
-    ///                                  the exact published object, or another draft is open
     private ServerModpackLocalInstallTask(
             DefaultDependencyManager dependencyManager,
             Path zipFile,
@@ -91,9 +81,8 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
             ServerModpackManifest manifest,
             GameInstanceID instanceId,
             @Nullable DefaultGameInstance updateTarget) {
-        this.instanceId = instanceId;
-        this.updateTarget = updateTarget;
-        this.repository = dependencyManager.getGameRepository();
+        super(dependencyManager, instanceId, updateTarget);
+        this.manifest = manifest;
         Path run = repository.getLayout().getInstanceRoot(instanceId);
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
@@ -113,30 +102,17 @@ public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
 
         dependents.add(new ModpackInstallTask<>(zipFile, run, Collections.singletonList("/overrides"), any -> true, config).withStage(InstallStage.MODPACK));
         dependents.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, ServerModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK));
-
-        try (GameBuilder builder = this.updateTarget == null
-                ? dependencyManager.newGameBuilder(instanceId)
-                : dependencyManager.newGameBuilder(this.updateTarget)) {
-            builder.enableIsolation();
-            for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
-                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                if (componentType != null)
-                    builder.component(componentType, addon.getVersion());
-            }
-            dependents.add(0, builder.buildAsync());
-        }
     }
 
-    /// Runs the installation tasks and removes a failed new installation from disk.
+    /// Builds the game and extracts overrides and metadata in parallel.
     @Override
-    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        try {
-            context.runAll(dependents);
-            return null;
-        } catch (Throwable failure) {
-            if (updateTarget == null)
-                repository.removeInstanceFromDisk(instanceId);
-            throw failure;
+    protected void install(TaskExecutionContext context, GameBuilder builder) throws Exception {
+        for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
+            @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+            if (componentType != null)
+                builder.component(componentType, addon.getVersion());
         }
+        dependents.add(0, builder.buildAsync());
+        context.runAll(dependents);
     }
 }

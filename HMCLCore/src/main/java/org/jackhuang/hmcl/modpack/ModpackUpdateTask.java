@@ -45,23 +45,31 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         }
     }
 
-    /// Copies the instance directory into the backup directory, runs the update task,
-    /// and restores the backup if the update fails.
+    /// Copies the current instance directory, then runs the update. If a builder-based installer
+    /// cannot reserve the target, its untouched directory is left in place. Otherwise a failed
+    /// update triggers restoration, with any restoration failure suppressed on the update failure.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        if (instance.getRepository().getSnapshot().findInstance(instance.getId()) != instance)
+            throw new IllegalStateException("Game instance has changed: " + instance.getId());
         FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
+        context.checkCancellation();
         try {
             context.run(updateTask);
             // Keep backup game version for further repair.
             return null;
         } catch (Throwable failure) {
-            // Restore backup
-            if (!instance.getRepository().removeInstanceFromDisk(instance.getId())) {
-                throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
+            if (updateTask instanceof ModpackGameInstallTask install && !install.hasInstallationStarted())
+                throw failure;
+            try {
+                if (!instance.getRepository().removeInstanceFromDisk(instance.getId())) {
+                    throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
+                }
+                FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
+                instance.getRepository().refresh();
+            } catch (Exception rollbackFailure) {
+                failure.addSuppressed(rollbackFailure);
             }
-
-            FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
-            instance.getRepository().refresh();
             throw failure;
         }
     }

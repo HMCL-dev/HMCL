@@ -192,6 +192,12 @@ public class DefaultGameBuilder extends GameBuilder {
         }
     }
 
+    /// Returns whether the draft has published its instance, even if the build task subsequently
+    /// failed or was cancelled. Call only after the build task has stopped.
+    public boolean isCommitted() {
+        return draft.isCommitted();
+    }
+
     /// Aborts this builder's open draft, including after ownership has passed to its build task.
     ///
     /// If [#buildAsync()] has returned a task, the caller must ensure its executor has stopped
