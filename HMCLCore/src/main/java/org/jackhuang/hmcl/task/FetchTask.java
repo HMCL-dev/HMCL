@@ -128,7 +128,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         if (SEMAPHORE != null)
             SEMAPHORE.acquire();
         try {
-            if (isCancelled())
+            if (isExecutionCancelled())
                 throw new InterruptedException();
             for (DownloadCandidate candidate : candidates.getCandidates()) {
                 @Nullable WebURL url = candidate.url();
@@ -292,7 +292,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             long lastDownloaded = 0L;
             byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
             while (true) {
-                if (isCancelled()) break;
+                if (isExecutionCancelled()) break;
 
                 int len = input.read(buffer);
                 if (len == -1) break;
@@ -314,7 +314,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 lastDownloaded = counter.downloaded;
             }
 
-            if (isCancelled())
+            if (isExecutionCancelled())
                 throw new InterruptedException();
 
             updateDownloadSpeed(counter.downloaded - lastDownloaded);
@@ -346,7 +346,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
         try {
             for (int attempts = 0, attemptsLimit = retry + 1; attempts < attemptsLimit; attempts++) {
-                if (isCancelled()) {
+                if (isExecutionCancelled()) {
                     throw new InterruptedException();
                 }
 
@@ -551,7 +551,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                               Duration readTimeout) throws DownloadException, InterruptedException {
         @Nullable ArrayList<Exception> exceptions = null;
         for (int attempts = 0, attemptsLimit = retry + 1; attempts < attemptsLimit; attempts++) {
-            if (isCancelled()) {
+            if (isExecutionCancelled()) {
                 throw new InterruptedException();
             }
 
