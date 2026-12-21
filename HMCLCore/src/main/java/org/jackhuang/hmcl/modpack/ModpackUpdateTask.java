@@ -9,7 +9,6 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -45,11 +44,16 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         }
     }
 
-    /// Copies the current instance directory, then runs the update. If a builder-based installer
-    /// cannot reserve the target, its untouched directory is left in place. Otherwise a failed
-    /// update triggers restoration, with any restoration failure suppressed on the update failure.
+    /// Backs up the current instance and runs the update. A failed update restores the backup
+    /// only while the expected instance is still registered. Preparation failures before a
+    /// builder-based installation starts leave the original directory in place.
+    ///
+    /// @throws IllegalArgumentException if a builder-based installer targets a different instance
+    /// @throws IllegalStateException if the instance has been replaced before backup
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        if (updateTask instanceof ModpackGameInstallTask install && install.updateTarget != instance)
+            throw new IllegalArgumentException("Mismatched modpack update target");
         if (instance.getRepository().getSnapshot().findInstance(instance.getId()) != instance)
             throw new IllegalStateException("Game instance has changed: " + instance.getId());
         FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
@@ -59,12 +63,14 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
             // Keep backup game version for further repair.
             return null;
         } catch (Throwable failure) {
-            if (updateTask instanceof ModpackGameInstallTask install && !install.hasInstallationStarted())
+            @Nullable DefaultGameInstance target = updateTask instanceof ModpackGameInstallTask install
+                    ? install.rollbackTarget : instance;
+            if (target == null)
                 throw failure;
             try {
-                if (!instance.getRepository().removeInstanceFromDisk(instance.getId())) {
-                    throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
-                }
+                ModpackGameInstallTask.removeInstance(target);
+                // Never merge a backup into an instance created after the removal.
+                Files.createDirectory(instance.getInstanceRoot());
                 FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
                 instance.getRepository().refresh();
             } catch (Exception rollbackFailure) {

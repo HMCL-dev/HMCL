@@ -114,9 +114,9 @@ public class ModrinthInstallTask extends ModpackGameInstallTask {
         super(dependencyManager, instanceId, updateTarget);
         this.manifest = manifest;
         this.excludedFiles = excludedFiles == null ? null : Set.copyOf(excludedFiles);
-        Path run = repository.getLayout().getInstanceRoot(instanceId);
+        Path run = layout.getInstanceRoot(instanceId);
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Modrinth modpack. Cannot update this instance.");
 
@@ -148,9 +148,9 @@ public class ModrinthInstallTask extends ModpackGameInstallTask {
         }
     }
 
-    /// Installs the configured components, reconciles metadata, and downloads missing Modrinth files.
+    /// Schedules the game build and archive installation in parallel.
     @Override
-    protected void install(TaskExecutionContext context, GameBuilder builder) throws Exception {
+    protected Task<?> prepare(GameBuilder builder) {
         builder.component(GameComponentType.GAME, manifest.getGameVersion());
         for (Map.Entry<String, String> modLoader : manifest.getDependencies().entrySet()) {
             switch (modLoader.getKey()) {
@@ -175,9 +175,13 @@ public class ModrinthInstallTask extends ModpackGameInstallTask {
             }
         }
         dependents.add(0, builder.buildAsync());
-        context.runAll(dependents);
+        return Task.allOf(dependents);
+    }
 
-        Path root = repository.getLayout().getInstanceRoot(instanceId);
+    /// Reconciles the installed metadata and downloads missing files for the built instance.
+    @Override
+    protected void complete(TaskExecutionContext context, DefaultGameInstance instance) throws Exception {
+        Path root = instance.getInstanceRoot();
         if (config != null) {
             // For update, remove mods not listed in new manifest
             for (ModrinthManifest.File oldManifestFile : config.getManifest().getFiles()) {
@@ -207,8 +211,7 @@ public class ModrinthInstallTask extends ModpackGameInstallTask {
             }
         }
 
-        // The game builder runs as a dependent and registers the instance before this phase.
-        context.run(new ModrinthCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
+        context.run(new ModrinthCompletionTask(dependencyManager, instance, manifest, excludedFiles));
     }
 
     /// Keeps an installed pack whose missing downloads can be retried on launch.

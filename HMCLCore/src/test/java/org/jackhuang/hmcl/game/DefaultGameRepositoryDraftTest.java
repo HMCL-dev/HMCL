@@ -5,11 +5,15 @@ package org.jackhuang.hmcl.game;
 import javafx.application.Platform;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
+import org.jackhuang.hmcl.download.ComponentRemoteVersionList;
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
+import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
+import org.jackhuang.hmcl.modpack.modrinth.ModrinthManifest;
+import org.jackhuang.hmcl.modpack.modrinth.ModrinthModpackProvider;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
 import org.jackhuang.hmcl.modpack.server.ServerModpackRemoteInstallTask;
@@ -20,6 +24,7 @@ import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -43,6 +48,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -52,6 +58,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -919,6 +926,127 @@ public final class DefaultGameRepositoryDraftTest {
         assertThrows(IllegalStateException.class, update::run);
         assertEquals("replacement", repository.getInstanceManifest(id).mainClass());
         assertTrue(repository.trashedNames.isEmpty());
+    }
+
+    /// A loader rejected during preparation must not cause the original directory to be replaced.
+    @Test
+    public void testUnsupportedLoaderLeavesInstanceUntouched(@TempDir Path directory) throws Exception {
+        TestRepository repository = new TestRepository(directory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("pack");
+        repository.save(new GameInstanceManifest(id));
+        DefaultGameInstance original = repository.getInstance(id);
+        Task<?> update = modrinthUpdate(createDependencyManager(repository), original, directory,
+                Map.of("minecraft", "1.20.1", "unknown-loader", "1"));
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, update::run);
+        assertEquals("Unsupported mod loader unknown-loader", failure.getMessage());
+        assertSame(original, repository.getInstance(id));
+        assertTrue(repository.trashedNames.isEmpty());
+    }
+
+    /// A switch after the build must not redirect metadata writes or rollback to another instance.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testReplacementAfterModpackBuild(boolean switchDirectory, @TempDir Path directory) throws Exception {
+        TestRepository repository = new TestRepository(directory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("pack");
+        repository.save(new GameInstanceManifest(id));
+        Task<?> update = modrinthUpdate(offlineGameManager(repository, directory), repository.getInstance(id),
+                directory, Map.of("minecraft", "1.20.1"));
+        update.addTaskListener(new TaskListener() {
+            /// Replaces the committed instance before the installer starts reconciling files.
+            @Override
+            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                if (task.resultNowOrNull() instanceof DefaultGameInstance built && repository.getSnapshot().findInstance(id) == built) {
+                    if (switchDirectory)
+                        repository.setBaseDirectory(directory.resolve("other"));
+                    try {
+                        repository.save(new GameInstanceManifest(id).withMainClass("replacement"));
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }
+            }
+        });
+
+        assertThrows(IllegalStateException.class, update::run);
+        DefaultGameInstance replacement = repository.getInstance(id);
+        assertEquals("replacement", replacement.getManifest().mainClass());
+        assertTrue(Files.notExists(replacement.getInstanceRoot().resolve("modrinth.index.json")));
+        assertTrue(repository.trashedNames.isEmpty());
+    }
+
+    /// Only a failure writing the index after commit should restore the original instance.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testModpackCompletionAfterBuild(boolean failIndexWrite, @TempDir Path directory) throws Exception {
+        TestRepository repository = new TestRepository(directory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("pack");
+        repository.save(new GameInstanceManifest(id).withMainClass("original"));
+        DefaultGameInstance original = repository.getInstance(id);
+        Path index = original.getInstanceRoot().resolve("modrinth.index.json");
+        if (failIndexWrite)
+            Files.createDirectory(index);
+        Task<?> update = modrinthUpdate(offlineGameManager(repository, directory), original, directory,
+                Map.of("minecraft", "1.20.1"));
+
+        if (failIndexWrite) {
+            assertThrows(IOException.class, update::run);
+            assertEquals("original", repository.getInstanceManifest(id).mainClass());
+            assertTrue(Files.notExists(original.getInstanceRoot().resolve("override.txt")));
+            assertEquals(1, repository.trashedNames.size());
+        } else {
+            update.run();
+            assertTrue(Files.isRegularFile(index));
+            assertTrue(Files.isRegularFile(original.getInstanceRoot().resolve("override.txt")));
+            assertTrue(repository.trashedNames.isEmpty());
+        }
+    }
+
+    /// Creates a local Modrinth archive and an update against the supplied instance.
+    private static Task<?> modrinthUpdate(DefaultDependencyManager manager, DefaultGameInstance instance,
+                                          Path directory, Map<String, String> dependencies) throws Exception {
+        var provider = ModrinthModpackProvider.INSTANCE;
+        var manifest = new ModrinthManifest("minecraft", 1, "1", "pack", null, List.of(), dependencies);
+        JsonUtils.writeToJsonFile(instance.getLayout().getModpackConfigurationFile(instance.getId()),
+                new ModpackConfiguration<>(manifest, provider.getName(), "pack", "1", List.of()));
+        Path archive = directory.resolve("pack.mrpack");
+        try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
+            zip.putNextEntry(new ZipEntry("modrinth.index.json"));
+            zip.write(JsonUtils.GSON.toJson(manifest).getBytes(StandardCharsets.UTF_8));
+            zip.putNextEntry(new ZipEntry("overrides/override.txt"));
+        }
+        try (var zip = CompressingUtils.openZipFile(archive)) {
+            return provider.createUpdateTask(manager, instance, archive, provider.readManifest(zip, archive), null);
+        }
+    }
+
+    /// Supplies a local game patch and cached client for an offline modpack build.
+    private static DefaultDependencyManager offlineGameManager(TestRepository repository, Path directory) throws IOException {
+        DefaultCacheRepository cache = new DefaultCacheRepository(directory.resolve("cache"));
+        Path jar = directory.resolve("client.jar");
+        writeVersionJar(jar, "1.20.1");
+        String sha1 = DigestUtils.digestToString("SHA-1", jar);
+        cache.cacheFile(jar, "SHA-1", sha1);
+        var remote = new ComponentRemoteVersion(GameComponentType.GAME, GameVersionNumber.asGameVersion("1.20.1"),
+                "1.20.1", null, ComponentRemoteVersion.Type.RELEASE, List.of()) {
+            /// Supplies a patch that uses the cached client.
+            @Override
+            public Task<GameInstancePatch> getInstallTask(DefaultDependencyManager manager,
+                                                          GameInstanceManifest manifest, Path modsDirectory) {
+                return Task.completed(GameInstancePatch.fromManifest(manifest.withMainClass(GameComponentAnalyzer.VANILLA_MAIN)
+                                .withDownloads(Map.of(DownloadType.CLIENT, new DownloadInfo("https://example.invalid/client.jar", sha1))),
+                        GameComponentType.GAME.getPatchId(), getSelfVersion(), GameInstancePatch.PRIORITY_MC));
+            }
+        };
+        return new DefaultDependencyManager(repository, new DownloadProvider() {
+            /// Returns the local game version without consulting a remote catalog.
+            @Override
+            public Task<ComponentRemoteVersionList<?>> getVersionsAsync(GameComponentType type,
+                                                                        @Nullable GameVersionNumber gameVersion, boolean refresh) {
+                return Task.completed(ComponentRemoteVersionList.of(type, new TreeSet<>(List.of(remote))));
+            }
+        }, cache);
     }
 
     /// Writes a minimal client JAR whose version can be detected after committing and refreshing.

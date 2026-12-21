@@ -43,6 +43,9 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
     /// The fixed registered instance completed by this task.
     private final DefaultGameInstance instance;
 
+    /// The successor published by a component update, even if a file download subsequently fails.
+    @Nullable DefaultGameInstance committedInstance;
+
     /// The fixed configuration-file path for [#instance].
     private final Path configurationFile;
 
@@ -175,6 +178,9 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             } catch (Throwable failure) {
                 saveProgress(manifest, files, downloads, builder != null && builder.isCommitted() ? remoteManifest : null, failure);
                 throw failure;
+            } finally {
+                if (builder != null)
+                    committedInstance = builder.getCommittedInstance();
             }
         }
         saveConfiguration(manifest, remoteManifest);

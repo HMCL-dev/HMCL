@@ -23,7 +23,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 
 /// Installs or updates a local MCBBS modpack using the mode selected at construction.
 public final class McbbsModpackLocalInstallTask extends ModpackGameInstallTask {
@@ -86,9 +85,9 @@ public final class McbbsModpackLocalInstallTask extends ModpackGameInstallTask {
             @Nullable DefaultGameInstance updateTarget) {
         super(dependencyManager, instanceId, updateTarget);
         this.manifest = manifest;
-        Path run = repository.getLayout().getInstanceRoot(instanceId);
+        Path run = layout.getInstanceRoot(instanceId);
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Mcbbs modpack. Cannot update this instance.");
 
@@ -109,37 +108,39 @@ public final class McbbsModpackLocalInstallTask extends ModpackGameInstallTask {
         dependents.add(instanceTask.withStage(InstallStage.MODPACK));
     }
 
-    /// Installs the configured components, patches libraries, and completes remote MCBBS files.
+    /// Schedules the game build and archive installation in parallel.
     @Override
-    protected void install(TaskExecutionContext context, GameBuilder builder) throws Exception {
+    protected Task<?> prepare(GameBuilder builder) {
         for (McbbsModpackManifest.Addon addon : manifest.getAddons()) {
             @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
             if (componentType != null)
                 builder.component(componentType, addon.getVersion());
         }
         dependents.add(0, builder.buildAsync());
-        context.runAll(dependents);
+        return Task.allOf(dependents);
+    }
 
-        List<Task<?>> dependencies = new ArrayList<>(2);
-        GameInstanceManifest instanceManifest = repository.getInstanceManifest(instanceId);
-        Optional<GameInstancePatch> mcbbsPatch = instanceManifest.getPatches().stream().filter(patch -> PATCH_NAME.equals(patch.id())).findFirst();
-        if (this.updateTarget == null) {
-            GameInstancePatch patch = new GameInstancePatch(PATCH_NAME).withLibraries(manifest.getLibraries());
-            dependencies.add(repository.saveAsync(instanceManifest.addPatch(patch)));
-        } else if (mcbbsPatch.isPresent()) {
-            // This mcbbs modpack was installed by HMCL.
-            GameInstancePatch patch = mcbbsPatch.get().withLibraries(manifest.getLibraries());
-            dependencies.add(repository.saveAsync(instanceManifest.addPatch(patch)));
-        } else {
-            // This mcbbs modpack was installed by other launchers.
-            // TODO: maintain libraries.
+    /// Reconciles the installed metadata and downloads missing files for the built instance.
+    @Override
+    protected void complete(TaskExecutionContext context, DefaultGameInstance instance) throws Exception {
+        GameInstanceManifest instanceManifest = instance.getManifest();
+        @Nullable GameInstancePatch patch = updateTarget == null ? new GameInstancePatch(PATCH_NAME)
+                : instanceManifest.getPatches().stream().filter(it -> PATCH_NAME.equals(it.id())).findFirst().orElse(null);
+        var completion = new McbbsModpackCompletionTask(dependencyManager, instance, instanceTask.resultNow());
+        if (patch == null) {
+            context.run(completion);
+            return;
         }
 
-        dependencies.add(new McbbsModpackCompletionTask(
-                dependencyManager,
-                repository.getInstance(instanceId),
-                instanceTask.resultNow()));
-        context.runAll(dependencies);
+        GameInstanceManifest patched = instanceManifest.addPatch(patch.withLibraries(manifest.getLibraries()));
+        context.runAll(List.of(completion, Task.runAsync(() -> {
+            try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
+                if (draft.getBaseSnapshot().findInstance(instanceId) != instance)
+                    throw new IllegalStateException("Game instance has changed: " + instanceId);
+                draft.put(patched);
+                rollbackTarget = draft.commit().getInstance(instanceId);
+            }
+        })));
     }
 
     /// Patch id used for libraries supplied by MCBBS packs.

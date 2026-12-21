@@ -8,6 +8,7 @@ import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackGameInstallTask;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
@@ -63,7 +64,7 @@ public class ServerModpackRemoteInstallTask extends ModpackGameInstallTask {
         super(dependencyManager, instanceId, updateTarget);
         this.manifest = manifest;
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
 
@@ -78,19 +79,30 @@ public class ServerModpackRemoteInstallTask extends ModpackGameInstallTask {
         }
     }
 
-    /// Installs the configured components and completes remote files.
+    /// Schedules installation of the components declared by the remote manifest.
     @Override
-    protected void install(TaskExecutionContext context, GameBuilder builder) throws Exception {
+    protected Task<?> prepare(GameBuilder builder) {
         for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
             @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
             if (componentType != null)
                 builder.component(componentType, addon.getVersion());
         }
-        context.run(builder.buildAsync());
-        context.run(new ServerModpackCompletionTask(
+        return builder.buildAsync();
+    }
+
+    /// Synchronizes the remote files with the built instance.
+    @Override
+    protected void complete(TaskExecutionContext context, DefaultGameInstance instance) throws Exception {
+        var completion = new ServerModpackCompletionTask(
                 dependencyManager,
-                repository.getInstance(instanceId),
-                new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList())));
+                instance,
+                new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList()));
+        try {
+            context.run(completion);
+        } finally {
+            if (completion.committedInstance != null)
+                rollbackTarget = completion.committedInstance;
+        }
     }
 
     /// Provider name stored in remote server modpack configurations.

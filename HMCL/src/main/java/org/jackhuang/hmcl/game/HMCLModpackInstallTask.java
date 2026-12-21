@@ -11,7 +11,6 @@ import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackGameInstallTask;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -83,8 +82,8 @@ public final class HMCLModpackInstallTask extends ModpackGameInstallTask {
         this.zipFile = zipFile;
         this.modpack = modpack;
 
-        Path run = repository.getLayout().getInstanceRoot(this.instanceId);
-        Path json = repository.getLayout().getModpackConfigurationFile(this.instanceId);
+        Path run = layout.getInstanceRoot(this.instanceId);
+        Path json = layout.getModpackConfigurationFile(this.instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a HMCL modpack. Cannot update this instance.");
 
@@ -105,14 +104,12 @@ public final class HMCLModpackInstallTask extends ModpackGameInstallTask {
                         modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK));
     }
 
-    /// Extracts overrides, reads the legacy pack manifest, and installs all recognized components.
+    /// Reads the legacy manifest and schedules override extraction before component installation.
     ///
     /// The pack manifest is used only for component detection. The builder creates a new
     /// patch-structured manifest instead of attempting to mutate the legacy flattened manifest.
     @Override
-    protected void install(TaskExecutionContext context, GameBuilder builder) throws Exception {
-        context.runAll(dependents);
-
+    protected Task<?> prepare(GameBuilder builder) throws IOException {
         String json = CompressingUtils.readTextZipEntry(zipFile, "minecraft/pack.json");
         GameInstanceManifest originalManifest = JsonUtils.fromNonNullJson(json, GameInstanceManifest.class)
                 .withId(instanceId)
@@ -137,6 +134,6 @@ public final class HMCLModpackInstallTask extends ModpackGameInstallTask {
                 builder.component(mark.componentType(), componentVersion);
             }
         }
-        context.run(builder.buildAsync());
+        return Task.allOf(dependents).thenCompose(builder.buildAsync());
     }
 }

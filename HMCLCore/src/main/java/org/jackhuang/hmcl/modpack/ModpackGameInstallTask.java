@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.GameBuilder;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.game.DefaultGameRepository;
+import org.jackhuang.hmcl.game.DefaultGameRepositoryDraft;
 import org.jackhuang.hmcl.game.DefaultGameRepositoryLayout;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.task.Task;
@@ -16,8 +17,9 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.Objects;
 
-/// Installs an isolated modpack using a game builder reserved for the duration of the installation.
+/// Builds an isolated game instance and completes the modpack against the published instance.
 @NotNullByDefault
 public abstract class ModpackGameInstallTask extends Task<@Nullable Void> {
     /// Supplies the game builder and download services.
@@ -29,9 +31,10 @@ public abstract class ModpackGameInstallTask extends Task<@Nullable Void> {
     /// Exact instance to replace, or `null` for a new installation.
     protected final @Nullable DefaultGameInstance updateTarget;
     /// Layout used to prepare archive destinations.
-    private final DefaultGameRepositoryLayout layout;
-    /// Whether the installer was allowed to start writing the target directory.
-    private boolean installationStarted;
+    protected final DefaultGameRepositoryLayout layout;
+    /// The instance eligible for cleanup, or `null` before writes or publication of a new instance.
+    /// A completion step that commits another manifest must record its own successor here.
+    protected @Nullable DefaultGameInstance rollbackTarget;
 
     /// Captures the destination without opening a repository draft.
     ///
@@ -50,14 +53,19 @@ public abstract class ModpackGameInstallTask extends Task<@Nullable Void> {
         }
     }
 
-    /// Returns whether the installation entered the phase that may require restoring a backup.
-    final boolean hasInstallationStarted() {
-        return installationStarted;
+    /// Removes only the expected instance, checking its identity under the same draft as the removal.
+    static void removeInstance(DefaultGameInstance instance) throws IOException {
+        try (DefaultGameRepositoryDraft draft = instance.getRepository().openDraft()) {
+            if (draft.getBaseSnapshot().findInstance(instance.getId()) != instance)
+                throw new IllegalStateException("Game instance has changed: " + instance.getId());
+            draft.remove(instance.getId());
+            draft.commit();
+        }
     }
 
     /// Reserves the target before any archive writes and releases the draft even if the build
-    /// task never starts. An unsuccessful new installation is removed unless the format
-    /// supports retrying the failed completion step. Cleanup failures are suppressed.
+    /// task never starts. Attempts to remove a failed new installation unless the target has
+    /// changed or the format supports retrying completion. Cleanup failures are suppressed.
     ///
     /// @throws IllegalStateException if the layout changed or the target cannot be reserved
     @Override
@@ -65,32 +73,55 @@ public abstract class ModpackGameInstallTask extends Task<@Nullable Void> {
         DefaultGameBuilder builder = updateTarget == null
                 ? dependencyManager.newGameBuilder(instanceId)
                 : dependencyManager.newGameBuilder(updateTarget);
+        boolean started = false;
         // close() alone cannot release a draft transferred to a skipped build task.
         try (Closeable cleanup = builder::abort) {
             if (repository.getLayout() != layout)
                 throw new IllegalStateException("Game directory changed before modpack installation");
+            Task<?> installation = prepare(builder.enableIsolation());
             context.checkCancellation();
-            installationStarted = true;
-            install(context, builder.enableIsolation());
+            started = true;
+            try {
+                context.run(installation);
+            } finally {
+                // A sibling can fail after the build has already published its instance.
+                rollbackTarget = builder.isCommitted() ? builder.getCommittedInstance() : updateTarget;
+            }
+
+            DefaultGameInstance instance = Objects.requireNonNull(builder.getCommittedInstance(), "Build did not commit");
+            if (repository.getSnapshot().findInstance(instanceId) != instance)
+                throw new IllegalStateException("Game instance has changed: " + instanceId);
+            complete(context, instance);
             return null;
         } catch (Throwable failure) {
-            if (installationStarted && updateTarget == null && !keepFailedInstallation(failure)
-                    && repository.getLayout() == layout) {
-                try {
-                    if (!repository.removeInstanceFromDisk(instanceId))
-                        failure.addSuppressed(new IOException("Failed to remove incomplete instance " + instanceId));
-                } catch (Exception cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
+            if (started && updateTarget == null && !keepFailedInstallation(failure))
+                cleanupInstallation(failure);
             throw failure;
         }
     }
 
-    /// Installs this format's components and files into the reserved target.
+    /// Removes the published instance or files left by archive tasks after the draft was aborted.
+    private void cleanupInstallation(Throwable failure) {
+        try {
+            if (rollbackTarget != null) {
+                removeInstance(rollbackTarget);
+            } else if (repository.getLayout() == layout && !repository.hasInstance(instanceId)
+                    && !repository.removeInstanceFromDisk(instanceId)) {
+                failure.addSuppressed(new IOException("Failed to remove incomplete instance " + instanceId));
+            }
+        } catch (Exception cleanupFailure) {
+            failure.addSuppressed(cleanupFailure);
+        }
+    }
+
+    /// Configures the builder and returns the task that builds the game and installs archive files.
     ///
-    /// @implSpec Implementations must wait for all tasks using the builder before returning or throwing.
-    protected abstract void install(TaskExecutionContext context, GameBuilder builder) throws Exception;
+    /// @implSpec Implementations must defer all writes to the instance directory to the returned task.
+    protected abstract Task<?> prepare(GameBuilder builder) throws Exception;
+
+    /// Finishes installation using the instance committed by the builder.
+    protected void complete(TaskExecutionContext context, DefaultGameInstance instance) throws Exception {
+    }
 
     /// Returns whether a failed new installation should remain available for repair.
     protected boolean keepFailedInstallation(Throwable failure) {

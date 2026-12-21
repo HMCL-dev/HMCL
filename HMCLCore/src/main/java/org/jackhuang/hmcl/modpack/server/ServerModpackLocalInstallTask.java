@@ -13,7 +13,6 @@ import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackGameInstallTask;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
 
@@ -83,9 +82,9 @@ public class ServerModpackLocalInstallTask extends ModpackGameInstallTask {
             @Nullable DefaultGameInstance updateTarget) {
         super(dependencyManager, instanceId, updateTarget);
         this.manifest = manifest;
-        Path run = repository.getLayout().getInstanceRoot(instanceId);
+        Path run = layout.getInstanceRoot(instanceId);
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
 
@@ -104,15 +103,15 @@ public class ServerModpackLocalInstallTask extends ModpackGameInstallTask {
         dependents.add(new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, ServerModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK));
     }
 
-    /// Builds the game and extracts overrides and metadata in parallel.
+    /// Schedules the game build, override extraction, and metadata generation in parallel.
     @Override
-    protected void install(TaskExecutionContext context, GameBuilder builder) throws Exception {
+    protected Task<?> prepare(GameBuilder builder) {
         for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
             @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
             if (componentType != null)
                 builder.component(componentType, addon.getVersion());
         }
         dependents.add(0, builder.buildAsync());
-        context.runAll(dependents);
+        return Task.allOf(dependents);
     }
 }

@@ -121,9 +121,9 @@ public final class CurseInstallTask extends ModpackGameInstallTask {
         this.manifest = manifest;
         this.excludedFiles = excludedFiles == null ? null : Set.copyOf(excludedFiles);
 
-        Path run = repository.getLayout().getInstanceRoot(instanceId);
+        Path run = layout.getInstanceRoot(instanceId);
 
-        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+        Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Curse modpack. Cannot update this instance.");
 
@@ -177,9 +177,9 @@ public final class CurseInstallTask extends ModpackGameInstallTask {
         return result;
     }
 
-    /// Installs the configured components, reconciles metadata, and downloads missing CurseForge files.
+    /// Schedules the game build and archive installation in parallel.
     @Override
-    protected void install(TaskExecutionContext context, GameBuilder builder) throws Exception {
+    protected Task<?> prepare(GameBuilder builder) {
         builder.component(GameComponentType.GAME, manifest.minecraft().gameVersion());
         for (CurseManifestModLoader modLoader : manifest.minecraft().modLoaders()) {
             if (modLoader.id().startsWith("forge-")) {
@@ -191,9 +191,13 @@ public final class CurseInstallTask extends ModpackGameInstallTask {
             }
         }
         dependents.add(0, builder.buildAsync());
-        context.runAll(dependents);
+        return Task.allOf(dependents);
+    }
 
-        Path root = repository.getLayout().getInstanceRoot(instanceId);
+    /// Reconciles the installed metadata and downloads missing files for the built instance.
+    @Override
+    protected void complete(TaskExecutionContext context, DefaultGameInstance instance) throws Exception {
+        Path root = instance.getInstanceRoot();
         if (config != null) {
             Set<String> newOverridesMods = getNewOverridesMods();
             Set<CurseManifestFile> newManifestFiles = manifest.files() != null ? new HashSet<>(manifest.files()) : Collections.emptySet();
@@ -245,8 +249,7 @@ public final class CurseInstallTask extends ModpackGameInstallTask {
             }
         }
 
-        // The game builder runs as a dependent and registers the instance before this phase.
-        context.run(new CurseCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles));
+        context.run(new CurseCompletionTask(dependencyManager, instance, manifest, excludedFiles));
     }
 
     /// Keeps an installed pack whose missing downloads can be retried on launch.
