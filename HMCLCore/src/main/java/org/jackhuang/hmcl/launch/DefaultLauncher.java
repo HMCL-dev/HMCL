@@ -841,7 +841,8 @@ public class DefaultLauncher extends Launcher {
         GameInstanceID instanceId = instance.getId();
         GameRepositoryLayout layout = instance.getLayout();
 
-        boolean processOptiFine = instance.hasComponent(OPTIFINE) && (instance.hasComponent(LITELOADER) || instance.hasComponent(FORGE));
+        boolean processOptiFine = instance.hasComponent(OPTIFINE)
+                && (instance.hasComponent(LITELOADER) || instance.hasComponent(FORGE) || instance.hasComponent(NEO_FORGE));
         @Nullable Path selectedOptiFineInstallerFile = null;
 
         Set<String> classpath = new LinkedHashSet<>();
@@ -855,6 +856,10 @@ public class DefaultLauncher extends Launcher {
                         Path installerFile = layout.getLibraryFile(instanceId, installer);
                         if (Files.isRegularFile(installerFile)) {
                             selectedOptiFineInstallerFile = installerFile;
+                            continue;
+                        }
+                        if (instance.hasComponent(NEO_FORGE)) {
+                            // NeoForge only accepts the installer JAR; the patched JAR clashes with the minecraft module.
                             continue;
                         }
                     } else if (library.is("optifine", "launchwrapper-of")) {
