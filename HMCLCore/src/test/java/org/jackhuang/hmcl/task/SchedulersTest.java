@@ -7,8 +7,10 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -45,6 +47,49 @@ final class SchedulersTest {
                     throw failure;
                 })));
         assertEquals(1, calls.get());
+    }
+
+    /// A synchronous caller on the JavaFX thread can service a callback from the awaited task.
+    @Test
+    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
+    void returnsToJavaFxCaller() throws Exception {
+        FutureTask<Boolean> check = new FutureTask<>(() -> new Task<Boolean>() {
+            /// {@inheritDoc}
+            @Override
+            public Boolean execute(TaskExecutionContext context) throws Exception {
+                return context.call(Schedulers.javafx(), Platform::isFxApplicationThread);
+            }
+        }.run());
+        Platform.runLater(check);
+        assertTrue(check.get(10, TimeUnit.SECONDS));
+    }
+
+    /// The JavaFX callback leaves the event loop available and its child inherits the task body's executor.
+    @Test
+    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
+    void keepsJavaFxAvailableWhileWaitingForSource() throws Exception {
+        Task<Boolean> source = Task.supplyAsync(() -> {
+            FutureTask<Boolean> event = new FutureTask<>(Platform::isFxApplicationThread);
+            Platform.runLater(event);
+            return event.get(10, TimeUnit.SECONDS);
+        });
+        Task<Boolean> composed = source.thenComposeAsync(Schedulers.javafx(), processed -> {
+            assertTrue(processed);
+            assertTrue(Platform.isFxApplicationThread());
+            return Task.supplyAsync(Platform::isFxApplicationThread);
+        });
+        assertFalse(composed.run());
+    }
+
+    /// A task dispatched onto JavaFX leaves the event thread available for the next event.
+    @Test
+    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
+    void javaFxDoesNotPassInterruptionToNextEvent() throws Exception {
+        Task<?> task = Task.runAsync(Schedulers.javafx(), () -> Thread.currentThread().interrupt());
+        assertThrows(CancellationException.class, task::run);
+        FutureTask<Boolean> next = new FutureTask<>(Thread::interrupted);
+        Platform.runLater(next);
+        assertFalse(next.get(10, TimeUnit.SECONDS));
     }
 
     /// An independent root can run while earlier roots wait for work on another executor.

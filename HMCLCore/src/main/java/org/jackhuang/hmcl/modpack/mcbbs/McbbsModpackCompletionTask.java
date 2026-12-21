@@ -51,11 +51,8 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
     /// The fixed configuration-file path for [#instance].
     private final Path configurationFile;
 
-    /// The configuration supplied by the caller or loaded from disk.
-    private @Nullable ModpackConfiguration<McbbsModpackManifest> configuration;
-
-    /// The local or downloaded manifest currently being processed.
-    private @Nullable McbbsModpackManifest manifest;
+    /// The configuration supplied by the caller, or `null` to read it from disk during execution.
+    private final @Nullable ModpackConfiguration<McbbsModpackManifest> initialConfiguration;
 
     /// Creates a task that loads the modpack configuration from disk.
     ///
@@ -79,7 +76,7 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
         this.instance = instance;
         this.modManager = instance.getModManager();
         this.configurationFile = instance.getModpackConfigurationFile();
-        this.configuration = configuration;
+        this.initialConfiguration = configuration;
 
         setSignificance(Task.Significance.MODERATE);
     }
@@ -93,14 +90,15 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
     /// Synchronizes remote overrides when available, then resolves and downloads missing Curse files.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        if (configuration == null) {
+        @Nullable ModpackConfiguration<McbbsModpackManifest> config = initialConfiguration;
+        if (config == null) {
             try {
-                configuration = JsonUtils.fromNonNullJson(Files.readString(configurationFile), ModpackConfiguration.typeOf(McbbsModpackManifest.class));
+                config = JsonUtils.fromNonNullJson(Files.readString(configurationFile), ModpackConfiguration.typeOf(McbbsModpackManifest.class));
             } catch (IOException | JsonParseException e) {
                 throw new IOException("Malformed modpack configuration");
             }
         }
-        manifest = configuration.getManifest();
+        @Nullable McbbsModpackManifest manifest = config.getManifest();
         if (manifest == null)
             return null;
 
@@ -166,8 +164,8 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
             context.runAll(tasks);
 
             JsonUtils.writeToJsonFile(configurationFile,
-                    new ModpackConfiguration<>(manifest, this.configuration.getType(), this.manifest.getName(), this.manifest.getVersion(),
-                            this.manifest.getFiles().stream()
+                    new ModpackConfiguration<>(manifest, config.getType(), manifest.getName(), manifest.getVersion(),
+                            manifest.getFiles().stream()
                                     .flatMap(file -> file instanceof McbbsModpackManifest.AddonFile
                                             ? Stream.of((McbbsModpackManifest.AddonFile) file)
                                             : Stream.empty())
@@ -179,13 +177,14 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
         AtomicInteger finished = new AtomicInteger(0);
         AtomicBoolean notFound = new AtomicBoolean(false);
         TaskProgress progress = context.progress();
+        int totalFiles = manifest.getFiles().size();
 
         List<Task<?>> dependencies = new ArrayList<>();
         // Continue with resolvable files so a later attempt only needs the missing ones.
         McbbsModpackManifest newManifest = manifest.setFiles(
                 manifest.getFiles().parallelStream()
                         .map(rawFile -> {
-                            progress.update(finished.incrementAndGet(), manifest.getFiles().size());
+                            progress.update(finished.incrementAndGet(), totalFiles);
                             if (rawFile instanceof McbbsModpackManifest.CurseFile file) {
                                 if (StringUtils.isBlank(file.getFileName())) {
                                     try {
@@ -226,9 +225,8 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
                         })
                         .collect(Collectors.toList()));
 
-        manifest = newManifest;
-        configuration = configuration.setManifest(newManifest);
-        JsonUtils.writeToJsonFile(configurationFile, configuration);
+        config = config.setManifest(newManifest);
+        JsonUtils.writeToJsonFile(configurationFile, config);
 
         for (McbbsModpackManifest.File file : newManifest.getFiles())
             if (file instanceof McbbsModpackManifest.CurseFile curseFile) {

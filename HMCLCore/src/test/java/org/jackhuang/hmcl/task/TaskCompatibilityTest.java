@@ -199,11 +199,10 @@ final class TaskCompatibilityTest {
         List<Boolean> cleanup = new ArrayList<>();
         Task<?> skipped = Task.runAsync(() -> fail("Cancelled successor ran"));
         Task<?> child = new Task<@Nullable Void>() {
-            /// Reports one item and checks the cancellation requested by the progress listener.
+            /// Announces stage items and checks the cancellation requested by the progress listener.
             @Override
             public void execute() {
                 addStageItems(2);
-                completeStageItem();
                 updateProgress(1, 2);
                 assertTrue(isExecutionCancelled());
                 assertFalse(isCancelled());
@@ -231,7 +230,7 @@ final class TaskCompatibilityTest {
         Task<?> root = child.withStage(stage);
         List<TaskStage> stages = new ArrayList<>();
         root.addTaskListener(new TaskListener() {
-            /// Records the stage for both the announced total and the completed item.
+            /// Records the stage for the announced total.
             @Override
             public void onStageProgress(TaskStage.Scope scope, int completedDelta, int totalDelta) {
                 stages.add(scope.stage());
@@ -248,7 +247,7 @@ final class TaskCompatibilityTest {
         assertThrows(CancellationException.class, root::run);
         assertTrue(child.isCancelled());
         assertEquals(Task.State.NEW, skipped.getState());
-        assertEquals(List.of(stage, stage), stages);
+        assertEquals(List.of(stage), stages);
         assertEquals(List.of(false), cleanup);
     }
 

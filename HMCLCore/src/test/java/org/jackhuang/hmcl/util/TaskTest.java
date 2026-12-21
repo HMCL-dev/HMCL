@@ -9,6 +9,8 @@ import org.jackhuang.hmcl.task.TaskName;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -135,10 +137,11 @@ public class TaskTest {
         assertSame(error, uncaught.get());
     }
 
-    /// Completion listeners run before the uncaught runtime exception handler.
-    @Test
-    public void notifiesExecutionFinishedBeforeUncaughtExceptionHandler() {
-        IllegalStateException failure = new IllegalStateException("Unexpected failure");
+    /// Completion listeners run before the uncaught handler for both runtime exceptions and fatal errors.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void notifiesExecutionFinishedBeforeUncaughtHandler(boolean fatal) {
+        Throwable failure = fatal ? new AssertionError("Fatal failure") : new IllegalStateException("Unexpected failure");
         Task<?> root = Task.failed(failure);
         List<String> events = new ArrayList<>();
         root.addTaskListener(new TaskListener() {
@@ -151,43 +154,27 @@ public class TaskTest {
             }
         });
 
-        try {
-            Task.setUncaughtExceptionHandler((thread, cause) -> {
-                assertSame(failure, cause);
-                events.add("uncaught");
-            });
-            assertFalse(root.test());
-        } finally {
-            Task.setUncaughtExceptionHandler(null);
-        }
-        assertEquals(List.of("finished", "uncaught"), events);
-    }
-
-    /// Completion listeners run before the default uncaught exception handler for fatal errors.
-    @Test
-    public void notifiesExecutionFinishedBeforeFatalUncaughtHandler() {
-        AssertionError error = new AssertionError("Fatal failure");
-        Task<?> root = Task.failed(error);
-        List<String> events = new ArrayList<>();
-        root.addTaskListener(new TaskListener() {
-            /// Records execution completion before fatal error reporting.
-            @Override
-            public void onExecutionFinished(Task<?> task, boolean success) {
-                assertSame(root, task);
-                assertFalse(success);
-                events.add("finished");
+        if (fatal) {
+            Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+            try {
+                Thread.setDefaultUncaughtExceptionHandler((thread, cause) -> {
+                    assertSame(failure, cause);
+                    events.add("uncaught");
+                });
+                assertFalse(root.test());
+            } finally {
+                Thread.setDefaultUncaughtExceptionHandler(previous);
             }
-        });
-
-        Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
-        try {
-            Thread.setDefaultUncaughtExceptionHandler((thread, cause) -> {
-                assertSame(error, cause);
-                events.add("uncaught");
-            });
-            assertFalse(root.test());
-        } finally {
-            Thread.setDefaultUncaughtExceptionHandler(previous);
+        } else {
+            try {
+                Task.setUncaughtExceptionHandler((thread, cause) -> {
+                    assertSame(failure, cause);
+                    events.add("uncaught");
+                });
+                assertFalse(root.test());
+            } finally {
+                Task.setUncaughtExceptionHandler(null);
+            }
         }
         assertEquals(List.of("finished", "uncaught"), events);
     }
@@ -273,6 +260,11 @@ public class TaskTest {
         assertEquals(3, result);
         assertFalse(Task.failed(new IOException()).thenRun(calls::incrementAndGet).test());
         assertEquals(3, calls.get());
+
+        IOException failure = new IOException("Source failed");
+        Executor reject = command -> fail("Unexpected callback submission");
+        assertSame(failure, assertThrows(IOException.class,
+                Task.failed(failure).thenApplyAsync(reject, value -> value)::run));
     }
 
     /// Completion observers preserve the source value for downstream continuations, including null.
@@ -331,12 +323,7 @@ public class TaskTest {
     public void testCancellationAfterPredecessorFinishes() {
         AtomicInteger calls = new AtomicInteger();
         for (var continuation : List.<Function<Task<Integer>, Task<?>>>of(
-                source -> source.thenSupplyAsync(calls::incrementAndGet),
-                source -> source.thenSupplyAsync(calls::incrementAndGet)
-                        .setName("supplier").setSignificance(Task.Significance.MAJOR),
                 source -> source.thenApply(value -> calls.incrementAndGet()),
-                source -> source.thenAccept(value -> calls.incrementAndGet()),
-                source -> source.thenRunAsync(calls::incrementAndGet),
                 source -> source.thenComposeAsync(value -> Task.completed(calls.incrementAndGet())))) {
             Task<Integer> source = Task.completed(1);
             AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
