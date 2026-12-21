@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.ui.instances;
 import org.jackhuang.hmcl.game.World;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.BufferedOutputStream;
@@ -17,15 +18,20 @@ import java.time.LocalDateTime;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/**
- * @author Glavo
- */
+/// Backs up a world to a new ZIP file.
+///
+/// @author Glavo
+@NotNullByDefault
 public final class WorldBackupTask extends Task<Path> {
 
+    /// World whose files are copied into the archive.
     private final World world;
+    /// Directory in which to create the backup.
     private final Path backupsDir;
+    /// Whether the task must acquire the world lock before backing up files.
     private final boolean needLock;
 
+    /// Creates a backup task that holds the world lock during the backup if requested.
     public WorldBackupTask(World world, Path backupsDir, boolean needLock) {
         this.world = world;
         this.backupsDir = backupsDir;
@@ -59,6 +65,7 @@ public final class WorldBackupTask extends Task<Path> {
                 String rootName = world.getFileName();
                 Path rootDir = this.world.getFile();
                 Files.walkFileTree(this.world.getFile(), new SimpleFileVisitor<Path>() {
+                    /// Copies a file under the world directory in the ZIP, skipping `session.lock`.
                     @Override
                     public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) throws IOException {
                         if (path.endsWith("session.lock")) {

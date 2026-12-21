@@ -6,7 +6,9 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.Unzipper;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.UnmodifiableView;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +16,7 @@ import java.util.*;
 import java.util.function.Predicate;
 
 /// Extracts selected overrides and reconciles them with an earlier installation.
+@NotNullByDefault
 public class ModpackInstallTask<T> extends Task<@Nullable Void> {
 
     /// Source archive.
@@ -23,7 +26,7 @@ public class ModpackInstallTask<T> extends Task<@Nullable Void> {
     /// Archive roots from which to extract overrides.
     private final List<String> subDirectories;
     /// File information recorded during the previous installation.
-    private final List<ModpackConfiguration.FileInformation> overrides;
+    private final @UnmodifiableView List<ModpackConfiguration.FileInformation> overrides;
     /// Selects files by their paths relative to each archive root.
     private final Predicate<String> callback;
 
