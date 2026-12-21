@@ -151,12 +151,12 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
             /// Stores the overall and release candidates, or null if no update was found.
             @Override
             public void execute() throws Exception {
-                if (isCancelled()) throw new CancellationException();
+                if (isExecutionCancelled()) throw new CancellationException();
                 try {
                     if (source == RemoteAddon.Source.CURSEFORGE) {
                         @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> versions = batch == null
-                                ? Map.of() : batch.lookup(AddonCheckUpdatesTask.this::isCancelled);
-                        if (isCancelled()) throw new CancellationException();
+                                ? Map.of() : batch.lookup(AddonCheckUpdatesTask.this::isExecutionCancelled);
+                        if (isExecutionCancelled()) throw new CancellationException();
                         setResult(addon.checkUpdates(downloadProvider, gameVersion, source, versions, AddonCheckUpdatesTask.this::getCurseForgeFileList));
                     } else {
                         setResult(addon.checkUpdates(downloadProvider, gameVersion, source));

@@ -4,17 +4,20 @@ package org.jackhuang.hmcl.util;
 
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.task.TaskName;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIf;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,6 +25,7 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+/// Tests task names, continuations, and failure reporting.
 public class TaskTest {
     /// Structured and literal names can be assigned and cleared through either overload.
     @Test
@@ -101,105 +105,91 @@ public class TaskTest {
         return Task.supplyAsync(() -> 42);
     }
 
-    /// Observers receive the original error before it reaches the global handler.
+    /// A fatal failure from an adapted future reaches the root, its observers, and the uncaught handler.
     @Test
-    public void expectErrorUncaught() {
-        Error error = new Error();
-        AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
+    public void reportsFatalChildFailure() {
+        OutOfMemoryError error = new OutOfMemoryError("Child failed");
+        Task<?> child = Task.fromCompletableFuture(CompletableFuture.failedFuture(error));
+        List<@Nullable Throwable> observed = new ArrayList<>();
+        Task<?> root = Task.allOf(child).whenComplete((result, failure) -> observed.add(failure));
+        List<Boolean> finished = new ArrayList<>();
+        root.addTaskListener(new TaskListener() {
+            /// Records the root outcome delivered to listeners.
+            @Override
+            public void onExecutionFinished(Task<?> task, boolean success) {
+                finished.add(success);
+            }
+        });
+
         AtomicReference<@Nullable Throwable> uncaught = new AtomicReference<>();
         Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         try {
             Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
-            assertFalse(Task.composeAsync(() -> Task.allOf(
-                    Task.allOf(Task.runAsync(() -> { throw error; }))
-            )).whenComplete((value, failure) -> observed.set(failure)).test());
+            assertFalse(root.test());
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(previous);
         }
-        assertSame(error, observed.get());
+        assertEquals(List.of(error), observed);
+        assertEquals(List.of(false), finished);
+        assertSame(error, root.exceptionNow());
         assertSame(error, uncaught.get());
     }
 
-    /// Unhandled errors complete both kinds of tasks and reach the global handler.
+    /// Completion listeners run before the uncaught runtime exception handler.
     @Test
-    public void testUnhandledFailureLifecycle() {
-        for (Error error : new Error[]{new OutOfMemoryError(), new AssertionError()}) {
-            assertFailureLifecycle(Task.runAsync(() -> { throw error; }), error);
-            assertFailureLifecycle(Task.failed(error), error);
-        }
-        Throwable failure = new Throwable();
-        assertFailureLifecycle(Task.failed(failure), failure);
-    }
-
-    /// Checks notifications and exception storage for a failure outside the Exception hierarchy.
-    private void assertFailureLifecycle(Task<?> task, Throwable error) {
-        AtomicInteger doneCount = new AtomicInteger();
-        AtomicReference<@Nullable Boolean> doneFailed = new AtomicReference<>();
-        AtomicInteger failedCount = new AtomicInteger();
-        AtomicReference<@Nullable Throwable> failedThrowable = new AtomicReference<>();
-        AtomicInteger stopCount = new AtomicInteger();
-        AtomicReference<@Nullable Boolean> stopSuccess = new AtomicReference<>();
-        AtomicReference<@Nullable Throwable> uncaught = new AtomicReference<>();
-
-        task.onDone().register(event -> {
-            doneCount.incrementAndGet();
-            doneFailed.set(event.isFailed());
-        });
-        TaskExecutor executor = task.executor(new TaskListener() {
-            /// Records the original failure delivered to the listener.
+    public void notifiesExecutionFinishedBeforeUncaughtExceptionHandler() {
+        IllegalStateException failure = new IllegalStateException("Unexpected failure");
+        Task<?> root = Task.failed(failure);
+        List<String> events = new ArrayList<>();
+        root.addTaskListener(new TaskListener() {
+            /// Records execution completion before uncaught failure reporting.
             @Override
-            public void onFailed(Task<?> failedTask, Throwable throwable) {
-                failedCount.incrementAndGet();
-                failedThrowable.set(throwable);
-            }
-
-            /// Counts stop notifications and records the final outcome.
-            @Override
-            public void onStop(boolean success, TaskExecutor taskExecutor) {
-                stopCount.incrementAndGet();
-                stopSuccess.set(success);
+            public void onExecutionFinished(Task<?> task, boolean success) {
+                assertSame(root, task);
+                assertFalse(success);
+                events.add("finished");
             }
         });
 
-        Thread.@Nullable UncaughtExceptionHandler previousHandler = Thread.getDefaultUncaughtExceptionHandler();
         try {
-            Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> uncaught.set(throwable));
-            assertFalse(executor.test());
+            Task.setUncaughtExceptionHandler((thread, cause) -> {
+                assertSame(failure, cause);
+                events.add("uncaught");
+            });
+            assertFalse(root.test());
         } finally {
-            Thread.setDefaultUncaughtExceptionHandler(previousHandler);
+            Task.setUncaughtExceptionHandler(null);
         }
-
-        assertEquals(1, doneCount.get());
-        assertEquals(Boolean.TRUE, doneFailed.get());
-        assertEquals(1, failedCount.get());
-        assertSame(error, failedThrowable.get());
-        assertEquals(1, stopCount.get());
-        assertEquals(Boolean.FALSE, stopSuccess.get());
-        assertEquals(Task.TaskState.FAILED, task.getState());
-        assertNotNull(task.getException());
-        assertSame(error, task.getException().getCause());
-        assertNotNull(executor.getException());
-        assertSame(error, executor.getException().getCause());
-        assertSame(error, uncaught.get());
+        assertEquals(List.of("finished", "uncaught"), events);
     }
 
-    /// Recovering an error clears the executor failure and bypasses the global handler.
+    /// Completion listeners run before the default uncaught exception handler for fatal errors.
     @Test
-    public void testRecoveredError() {
-        Error error = new OutOfMemoryError();
-        AtomicReference<@Nullable Throwable> uncaught = new AtomicReference<>();
+    public void notifiesExecutionFinishedBeforeFatalUncaughtHandler() {
+        AssertionError error = new AssertionError("Fatal failure");
+        Task<?> root = Task.failed(error);
+        List<String> events = new ArrayList<>();
+        root.addTaskListener(new TaskListener() {
+            /// Records execution completion before fatal error reporting.
+            @Override
+            public void onExecutionFinished(Task<?> task, boolean success) {
+                assertSame(root, task);
+                assertFalse(success);
+                events.add("finished");
+            }
+        });
+
         Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
-        Task<Result<Object>> recovered = Task.failed(error).wrapResult();
-        TaskExecutor executor = recovered.executor();
         try {
-            Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
-            assertTrue(executor.test());
+            Thread.setDefaultUncaughtExceptionHandler((thread, cause) -> {
+                assertSame(error, cause);
+                events.add("uncaught");
+            });
+            assertFalse(root.test());
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(previous);
         }
-        assertSame(error, recovered.getResult().getException());
-        assertNull(executor.getException());
-        assertNull(uncaught.get());
+        assertEquals(List.of("finished", "uncaught"), events);
     }
 
     /// A wrapper without a cause remains a failure through synchronous and asynchronous execution.
@@ -207,132 +197,20 @@ public class TaskTest {
     public void testWrapperWithoutCause() throws Exception {
         for (Exception failure : new Exception[]{new CompletionException(null), new ExecutionException(null)}) {
             assertSame(failure, Task.failed(failure).wrapResult().run().getException());
-            Task<Result<Void>> result = Task.runAsync(() -> { throw new CompletionException(failure); }).wrapResult();
+            Task<Result<@Nullable Void>> result = Task.runAsync(() -> { throw new CompletionException(failure); }).wrapResult();
             assertTrue(result.test());
-            assertSame(failure, result.getResult().getException());
+            assertSame(failure, result.resultNow().getException());
         }
     }
 
-    /// Observers preserve the source value, including a successful null result.
+    /// Adapting a cancelled future preserves the original cancellation and its suppressed failures.
     @Test
-    public void testWhenComplete() throws Exception {
-        AtomicInteger calls = new AtomicInteger();
-        Task<Integer> result = Task.completed(21).whenComplete((value, failure) -> {
-            assertNull(failure);
-            assertEquals(21, value);
-            calls.incrementAndGet();
-        }).thenApply(value -> value * 2);
-        assertTrue(result.test());
-        assertEquals(42, result.getResult());
-        assertNull(Task.<@Nullable String>completed(null).whenComplete((value, failure) -> {
-            assertNull(value);
-            assertNull(failure);
-            calls.incrementAndGet();
-        }).run());
-        assertEquals(2, calls.get());
-    }
-
-    /// The source failure takes precedence when both the source and the observer fail.
-    @Test
-    public void testObserverFailure() throws Exception {
-        IOException source = new IOException("source");
-        IOException observer = new IOException("observer");
-        Task<Integer> task = Task.<Integer>failed(source).whenCompleteAsync((value, failure) -> {
-            assertNull(value);
-            assertSame(source, failure);
-            throw observer;
-        });
-        assertFalse(task.test());
-        assertSame(source, task.getException());
-        assertArrayEquals(new Throwable[]{observer}, source.getSuppressed());
-
-        Task<Integer> failedObserver = Task.completed(1).whenComplete((value, failure) -> { throw observer; });
-        assertSame(observer, assertThrows(IOException.class, failedObserver::run));
-        Task<Integer> sameFailure = Task.<Integer>failed(source).whenComplete((value, failure) -> { throw source; });
-        assertSame(source, assertThrows(IOException.class, sameFailure::run));
-        assertEquals(1, source.getSuppressed().length);
-    }
-
-    /// A handler can recover a failure, transform a success or fail with its own exception.
-    @Test
-    public void testHandle() throws Exception {
-        IOException source = new IOException("source");
-        Task<Integer> recovered = Task.<String>failed(source).handle((value, failure) -> {
-            assertNull(value);
-            assertSame(source, failure);
-            return 21;
-        }).handleAsync((value, failure) -> value * 2);
-        TaskExecutor executor = recovered.executor();
-        assertTrue(executor.test());
-        assertEquals(42, recovered.getResult());
-        assertNull(executor.getException());
-        for (Throwable cause : new Throwable[]{source, new AssertionError(), new CancellationException(), new Throwable()}) {
-            assertSame(cause, Task.failed(cause).wrapResult().run().getException());
-        }
-        IOException replacement = new IOException("replacement");
-        Task<?> failed = Task.failed(source).handle((value, failure) -> { throw replacement; });
-        assertFalse(failed.test());
-        assertSame(replacement, failed.getException());
-    }
-
-    /// Explicit executors receive both success and failure callbacks.
-    @Test
-    public void testCompletionExecutors() throws Exception {
-        ExecutorService executor = Executors.newSingleThreadExecutor();
-        try {
-            Thread worker = executor.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
-            AtomicReference<@Nullable Thread> observed = new AtomicReference<>();
-            Task<Thread> task = Task.completed(1)
-                    .whenCompleteAsync(executor, (value, failure) -> observed.set(Thread.currentThread()))
-                    .thenCompose(Task.failed(new IOException()))
-                    .handleAsync(executor, (value, failure) -> {
-                        assertInstanceOf(IOException.class, failure);
-                        return Thread.currentThread();
-                    });
-            assertTrue(task.test());
-            assertSame(worker, observed.get());
-            assertSame(worker, task.getResult());
-        } finally {
-            executor.shutdownNow();
-        }
-    }
-
-    /// Cancellation of a child can be recovered, but cancellation of the executor still wins.
-    @Test
-    public void testHandleCancellation() {
-        CancellationException cancelled = new CancellationException();
-        Task<Integer> recovered = Task.failed(cancelled).handle((value, failure) -> {
-            assertSame(cancelled, failure);
-            return 1;
-        });
-        assertTrue(recovered.test());
-        assertEquals(1, recovered.getResult());
-
-        Task<Integer> source = Task.completed(1);
-        Task<Integer> root = source.handle((value, failure) -> 2);
-        TaskExecutor executor = root.executor();
-        executor.addTaskListener(new TaskListener() {
-            /// Cancels the execution as soon as the source becomes ready.
-            @Override
-            public void onReady(Task<?> task) {
-                if (task == source)
-                    executor.cancel();
-            }
-        });
-        assertFalse(executor.test());
-        assertInstanceOf(CancellationException.class, executor.getException());
-    }
-
-    /// A callback inside a stage passes the enclosing stage through to the source.
-    @Test
-    public void testCompletionStageInheritance() {
-        Task<Integer> source = Task.supplyAsync(() -> 1);
-        Task<Integer> observed = source.whenComplete((value, failure) -> assertNull(failure));
-        TaskStage stage = new TaskStage.Simple("install");
-        assertTrue(observed.withStage(stage).test());
-        assertEquals(stage, source.getInheritedStage());
-        assertEquals(stage, observed.getInheritedStage());
-        assertNull(observed.getStage());
+    public void testFutureCancellation() {
+        CancellationException cancellation = new CancellationException();
+        cancellation.addSuppressed(new IOException("cleanup"));
+        Task<?> task = Task.fromCompletableFuture(CompletableFuture.failedFuture(cancellation));
+        assertSame(cancellation, assertThrows(CancellationException.class, task::run));
+        assertTrue(task.isCancelled());
     }
 
     /// A missing child fails when passed directly or when its factory runs.
@@ -362,7 +240,7 @@ public class TaskTest {
         });
         Task<Boolean> continued = composed.thenApply(value -> value == null);
         assertTrue(continued.test());
-        assertEquals(Boolean.TRUE, continued.getResult());
+        assertEquals(Boolean.TRUE, continued.resultNow());
     }
 
     /// Optional composition forwards the result or failure of a selected child.
@@ -379,7 +257,7 @@ public class TaskTest {
         }, value -> Task.failed(failure));
         assertFalse(failed.test());
         assertTrue(dispatched.get());
-        assertSame(failure, failed.getException());
+        assertSame(failure, failed.exceptionNow());
     }
 
     /// Success-only continuations run in order and skip a failed predecessor.
@@ -397,37 +275,58 @@ public class TaskTest {
         assertEquals(3, calls.get());
     }
 
+    /// Completion observers preserve the source value for downstream continuations, including null.
     @Test
-    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
-    public void testThenAccept() {
-        AtomicBoolean flag = new AtomicBoolean();
-        Object obj = new Object();
-        boolean result = Task.supplyAsync(() -> obj)
-                .thenAcceptAsync(Schedulers.io(), o -> {
-                    flag.set(true);
-                    assertSame(obj, o);
-                })
-                .test();
+    public void testWhenCompletePreservesResult() throws Exception {
+        StringBuilder value = new StringBuilder("result");
+        Task<StringBuilder> observed = Task.completed(value).whenComplete((result, failure) -> {
+            assertSame(value, result);
+            assertNull(failure);
+            value.append('!');
+        });
+        assertEquals("result!", observed.thenApply(StringBuilder::toString).run());
+        assertSame(value, observed.resultNow());
 
-        assertTrue(result, "Task does not succeed");
-        assertTrue(flag.get(), "ThenAccept has not been executed");
+        Task<@Nullable String> nullable = Task.<@Nullable String>completed(null).whenComplete((result, failure) -> {
+            assertNull(result);
+            assertNull(failure);
+        });
+        assertNull(nullable.run());
     }
 
-    /// A failed cleanup remains visible on the cancellation reported by the enclosing installation.
+    /// A callback failure is suppressed when the source failed and propagates when the source succeeded.
     @Test
-    public void testCancelledTaskWithFailedCleanup() {
-        CancellationException cancellation = new CancellationException();
-        IOException cleanupFailure = new IOException("abort");
-        TaskExecutor executor = Task.failed(cancellation)
-                .whenCompleteAsync((value, failure) -> { throw cleanupFailure; })
-                .withStageHints(new TaskStage.Simple("install"))
-                .executor();
-        assertFalse(executor.test());
-        assertSame(cancellation, executor.getException());
-        assertArrayEquals(new Throwable[]{cleanupFailure}, cancellation.getSuppressed());
+    public void testWhenComplete() {
+        AssertionError source = new AssertionError("source");
+        IOException callback = new IOException("callback");
+        Task<?> failedCallback = Task.completed(1).thenAcceptAsync(Schedulers.io(), value -> { throw source; });
+        Task<?> observed = failedCallback.whenCompleteAsync(Schedulers.io(), (value, failure) -> {
+            assertNull(value);
+            assertSame(source, failure);
+            throw callback;
+        });
+        assertSame(source, assertThrows(AssertionError.class, observed::run));
+        assertArrayEquals(new Throwable[]{callback}, source.getSuppressed());
+
+        IOException sourceException = new IOException("source");
+        AssertionError callbackError = new AssertionError("callback");
+        Task<?> failedCleanup = Task.failed(sourceException).whenComplete((value, failure) -> { throw callbackError; });
+        assertSame(sourceException, assertThrows(IOException.class, failedCleanup::run));
+        assertArrayEquals(new Throwable[]{callbackError}, sourceException.getSuppressed());
+
+        Task<?> rethrown = Task.failed(callback).whenComplete((value, failure) -> { throw callback; });
+        assertSame(callback, assertThrows(IOException.class, rethrown::run));
+        assertEquals(0, callback.getSuppressed().length);
+
+        Task<?> successfulSource = Task.completed(1).whenComplete((value, failure) -> {
+            assertEquals(1, value);
+            assertNull(failure);
+            throw callback;
+        });
+        assertSame(callback, assertThrows(IOException.class, successfulSource::run));
     }
 
-    /// Cancellation during predecessor notification skips success callbacks but still runs cleanup.
+    /// Cancellation at predecessor completion skips the success callback but still runs the observer.
     @Test
     public void testCancellationAfterPredecessorFinishes() {
         AtomicInteger calls = new AtomicInteger();
@@ -440,173 +339,115 @@ public class TaskTest {
                 source -> source.thenRunAsync(calls::incrementAndGet),
                 source -> source.thenComposeAsync(value -> Task.completed(calls.incrementAndGet())))) {
             Task<Integer> source = Task.completed(1);
-            Task<?> next = continuation.apply(source);
             AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
-            TaskExecutor executor = next.whenCompleteAsync((value, failure) -> observed.set(failure)).executor();
-            executor.addTaskListener(new TaskListener() {
-                /// Cancels after the source succeeds and before its continuation can start.
+            Task<?> root = continuation.apply(source)
+                    .whenCompleteAsync((value, failure) -> observed.set(failure));
+            root.addTaskListener(new TaskListener() {
+                /// Cancels after the source publishes its value and before its continuation resumes.
                 @Override
-                public void onFinished(Task<?> task) {
+                public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
                     if (task == source)
-                        executor.cancel();
+                        root.cancel();
                 }
             });
-
-            assertFalse(executor.test());
+            assertFalse(root.test());
+            assertEquals(1, source.resultNow());
             assertEquals(0, calls.get());
-            assertEquals(Task.TaskState.SUCCEEDED, source.getState());
             assertInstanceOf(CancellationException.class, observed.get());
-            assertSame(observed.get(), executor.getException());
+            assertSame(observed.get(), root.exceptionNow());
         }
     }
 
-    /// A running task that detects cancellation reports the same cancellation to every observer.
+    /// A failing completion observer leaves its failure attached to the original cancellation.
     @Test
-    public void testInterruptionDuringCancellation() throws Exception {
-        CountDownLatch started = new CountDownLatch(1);
-        CountDownLatch resume = new CountDownLatch(1);
-        InterruptedException interrupted = new InterruptedException("Asset check interrupted");
-        Task<@Nullable Void> source = new Task<>() {
-            /// Checks for cancellation after the test releases the running task.
+    public void testCancelledTaskWithFailedCleanup() {
+        CancellationException cancellation = new CancellationException();
+        IOException cleanupFailure = new IOException("abort");
+        Task<?> root = Task.failed(cancellation)
+                .whenCompleteAsync((value, failure) -> { throw cleanupFailure; })
+                .withStageHints(new TaskStage.Simple("install"));
+        assertFalse(root.test());
+        assertSame(cancellation, root.exceptionNow());
+        assertArrayEquals(new Throwable[]{cleanupFailure}, cancellation.getSuppressed());
+    }
+
+    /// A handler can transform a success, return null, or recover from a child failure.
+    @Test
+    public void testHandleOutcome() throws Exception {
+        assertEquals("42", Task.completed(42).handle((value, failure) -> {
+            assertNull(failure);
+            return String.valueOf(value);
+        }).run());
+        assertEquals("empty", Task.completed(null).handle((value, failure) -> {
+            assertNull(value);
+            assertNull(failure);
+            return "empty";
+        }).run());
+        assertNull(Task.completed(42).handle((value, failure) -> null).run());
+
+        for (Throwable cause : List.of(new IOException(), new AssertionError(), new CancellationException())) {
+            assertEquals("recovered", Task.failed(cause).handle((value, failure) -> {
+                assertNull(value);
+                assertSame(cause, failure);
+                return "recovered";
+            }).run());
+        }
+    }
+
+    /// A throwing handler determines the failure and is never called again with its own exception.
+    @Test
+    public void testHandleFailure() {
+        IOException cause = new IOException("Source failed");
+        IOException callbackFailure = new IOException("Handler failed");
+        for (Task<Integer> source : List.of(Task.completed(42), Task.<Integer>failed(cause))) {
+            AtomicInteger calls = new AtomicInteger();
+            Task<?> handled = source.handle((value, failure) -> {
+                calls.incrementAndGet();
+                throw callbackFailure;
+            });
+            assertSame(callbackFailure, assertThrows(IOException.class, handled::run));
+            assertEquals(1, calls.get());
+        }
+    }
+
+    /// A handler cannot recover from root cancellation, and a pre-cancelled root skips the handler.
+    @Test
+    public void testHandleRootCancellation() {
+        Task<?> skipped = Task.completed(1).handle((value, failure) -> fail("Unexpected handler"));
+        skipped.cancel();
+        assertThrows(CancellationException.class, skipped::run);
+
+        Task<Integer> source = Task.completed(1);
+        Task<Integer> root = source.handle((value, failure) -> 2);
+        root.addTaskListener(new TaskListener() {
+            /// Cancels the whole tree while the source is running.
             @Override
-            public void execute() throws InterruptedException {
-                started.countDown();
-                resume.await();
-                if (isCancelled())
-                    throw interrupted;
-            }
-        };
-        AtomicReference<@Nullable Throwable> observed = new AtomicReference<>();
-        AtomicReference<@Nullable Throwable> reported = new AtomicReference<>();
-        CompletableFuture<Boolean> stopped = new CompletableFuture<>();
-        Task<?> root = source.whenCompleteAsync((value, failure) -> observed.set(failure));
-        TaskExecutor executor = root.executor(new TaskListener() {
-            /// Records the source failure before the completion callback runs.
-            @Override
-            public void onFailed(Task<?> task, Throwable failure) {
+            public void onTaskStarted(Task<?> task, TaskStage.@Nullable Scope scope) {
                 if (task == source)
-                    reported.set(failure);
-            }
-
-            /// Publishes the final outcome to the test thread.
-            @Override
-            public void onStop(boolean success, TaskExecutor executor) {
-                stopped.complete(success);
+                    root.cancel();
             }
         });
-        try {
-            executor.start();
-            assertTrue(started.await(10, TimeUnit.SECONDS));
-            executor.cancel();
-        } finally {
-            resume.countDown();
-        }
-        assertFalse(stopped.get(10, TimeUnit.SECONDS));
-        CancellationException cancellation = assertInstanceOf(CancellationException.class, source.getException());
-        assertSame(cancellation, reported.get());
-        assertSame(cancellation, observed.get());
-        assertSame(cancellation, executor.getException());
-        assertSame(cancellation, root.getException());
-        assertSame(interrupted, cancellation.getCause());
+        assertThrows(CancellationException.class, root::run);
+        assertTrue(source.isCancelled());
+        assertTrue(root.isCancelled());
     }
 
-    /// Verifies that cancellation lets a running task finish but prevents its continuation from running.
+    /// Wrapping a failed task preserves the original throwable without reporting an uncaught failure.
     @Test
-    public void testCancellation() throws InterruptedException, ExecutionException, TimeoutException {
-        AtomicBoolean taskCompleted = new AtomicBoolean();
-        AtomicBoolean continuationExecuted = new AtomicBoolean();
-        CountDownLatch taskStarted = new CountDownLatch(1);
-        CountDownLatch releaseTask = new CountDownLatch(1);
-        CompletableFuture<Boolean> stopped = new CompletableFuture<>();
-        Task<?> task = Task.runAsync(() -> {
-            taskStarted.countDown();
-            releaseTask.await();
-            taskCompleted.set(true);
-        }).thenRunAsync(() -> continuationExecuted.set(true));
-        TaskExecutor executor = task.executor(new TaskListener() {
-            /// Publishes the execution result to the waiting test thread.
-            @Override
-            public void onStop(boolean success, TaskExecutor taskExecutor) {
-                stopped.complete(success);
-            }
-        });
+    public void testWrapResultPreservesFailure() {
+        AtomicReference<@Nullable Throwable> uncaught = new AtomicReference<>();
+        Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         try {
-            executor.start();
-            assertTrue(taskStarted.await(30, TimeUnit.SECONDS), "Task should start before cancellation");
-            executor.cancel();
+            Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
+            for (Throwable source : List.of(new IOException(), new AssertionError(), new CancellationException(), new Throwable())) {
+                Task<Result<Object>> recovered = Task.failed(source).wrapResult();
+                assertTrue(recovered.test());
+                assertSame(source, recovered.resultNow().getException());
+                assertNull(recovered.exceptionNowOrNull());
+                assertNull(uncaught.get());
+            }
         } finally {
-            // Keep the task running until cancellation is requested, and release it even if setup fails.
-            releaseTask.countDown();
+            Thread.setDefaultUncaughtExceptionHandler(previous);
         }
-
-        assertFalse(stopped.get(30, TimeUnit.SECONDS), "Task should fail because we have cancelled it");
-        assertInstanceOf(CancellationException.class, executor.getException(), "CancellationException should be recorded");
-        assertInstanceOf(CancellationException.class, task.getException(), "CancellationException should be recorded");
-        assertTrue(taskCompleted.get(), "Cancellation should not interrupt the running task");
-        assertFalse(continuationExecuted.get(), "Continuation should not run after cancellation");
-    }
-
-    @Test
-    public void testCompletableFutureCancellation() throws Throwable {
-        AtomicBoolean flag = new AtomicBoolean(false);
-        CountDownLatch latch = new CountDownLatch(1);
-        CompletableFuture<?> task = CompletableFuture.runAsync(() -> {
-            latch.countDown();
-            System.out.println("Sleep");
-            try {
-                Thread.sleep(200);
-            } catch (InterruptedException e) {
-                e.printStackTrace();
-            }
-            // default executor cannot interrupt task.
-            flag.getAndSet(true);
-            System.out.println("End");
-        }).thenComposeAsync(non -> {
-            System.out.println("compose");
-            return CompletableFuture.allOf(CompletableFuture.runAsync(() -> {
-                System.out.println("No way!");
-                try {
-                    Thread.sleep(200);
-                } catch (InterruptedException e) {
-                    e.printStackTrace();
-                }
-                fail("Cannot reach here");
-            }));
-        });
-        Lang.thread(() -> {
-            try {
-                latch.await();
-                System.out.println("Main thread start waiting");
-                Thread.sleep(100);
-                System.out.println("Cancel");
-                task.cancel(true);
-            } catch (InterruptedException e) {
-                fail(e);
-            }
-        });
-        System.out.println("Start");
-        try {
-            task.get();
-        } catch (CancellationException e) {
-            System.out.println("Successfully cancelled");
-        }
-        //Assert.assertFalse("Task should fail because we have cancelled it", );
-        Thread.sleep(4000);
-        //Assert.assertNull("CancellationException should not be recorded.", executor.getException());
-        //Assert.assertTrue("Thread.sleep cannot be interrupted", flag.get());
-    }
-
-    public void testRejectedExecutionException() {
-        Schedulers.defaultScheduler();
-        Schedulers.shutdown();
-
-        Task<?> task = Task.runAsync(() -> {
-            Thread.sleep(1000);
-        });
-
-        boolean result = task.test();
-
-        assertFalse(result, "Task should fail since ExecutorService is shut down and RejectedExecutionException should be thrown");
-        assertInstanceOf(RejectedExecutionException.class, task.getException(), "RejectedExecutionException should be recorded");
     }
 }

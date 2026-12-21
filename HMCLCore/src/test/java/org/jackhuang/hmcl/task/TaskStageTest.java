@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -43,46 +43,54 @@ final class TaskStageTest {
         assertThrows(UnsupportedOperationException.class, task.getStageHints()::clear);
         assertThrows(UnsupportedOperationException.class, download.groupedStages()::clear);
         assertTrue(task.test());
-        assertEquals(7, task.getResult());
+        assertEquals(7, task.resultNow());
         assertNull(task.getStage());
     }
 
-    /// Totals and completions accumulate only within the nearest stage.
+    /// Only positive totals and completions in a stage produce notifications.
     @Test
     void reportsStageDeltas() {
         Task<?> staged = new Task<@Nullable Void>() {
-            /// Announces work in two batches.
+            /// Announces work in two batches with an empty batch between them.
             @Override
-            public void execute() {
-                addStageItems(2);
-                completeStageItem();
-                addStageItems(3);
-                completeStageItem();
+            public @Nullable Void execute(TaskExecutionContext context) {
+                context.addStageItems(2);
+                context.completeStageItem();
+                context.addStageItems(0);
+                context.addStageItems(3);
+                context.completeStageItem();
+                return null;
             }
         }.withStage(InstallStage.LIBRARIES);
         Task<?> unstaged = new Task<@Nullable Void>() {
             /// Unstaged reports are ignored, but invalid counts are still rejected.
             @Override
-            public void execute() {
-                addStageItems(10);
-                completeStageItem();
-                assertThrows(IllegalArgumentException.class, () -> addStageItems(-1));
+            public @Nullable Void execute(TaskExecutionContext context) {
+                context.addStageItems(10);
+                context.completeStageItem();
+                assertThrows(IllegalArgumentException.class, () -> context.addStageItems(-1));
+                return null;
             }
         };
-        AtomicInteger completed = new AtomicInteger();
-        AtomicInteger total = new AtomicInteger();
-        TaskExecutor executor = Task.allOf(staged, unstaged).executor(new TaskListener() {
-            /// Accumulates reported increments independently of the display.
+        /// An increment attributed to a stage.
+        ///
+        /// @param stage the credited stage
+        /// @param completed the increase in completed items
+        /// @param total the increase in total items
+        record Delta(TaskStage stage, int completed, int total) {}
+        var deltas = new ConcurrentLinkedQueue<Delta>();
+        Task<?> root = Task.allOf(staged, unstaged).addTaskListener(new TaskListener() {
+            /// Records each notification in delivery order.
             @Override
-            public void onStageProgress(TaskStage stage, int completedDelta, int totalDelta) {
-                assertEquals(InstallStage.LIBRARIES, stage);
-                completed.addAndGet(completedDelta);
-                total.addAndGet(totalDelta);
+            public void onStageProgress(TaskStage.Scope scope, int completedDelta, int totalDelta) {
+                deltas.add(new Delta(scope.stage(), completedDelta, totalDelta));
             }
         });
-        assertTrue(executor.test());
-        assertEquals(2, completed.get());
-        assertEquals(5, total.get());
+        assertTrue(root.test());
+        assertEquals(List.of(new Delta(InstallStage.LIBRARIES, 0, 2),
+                new Delta(InstallStage.LIBRARIES, 1, 0),
+                new Delta(InstallStage.LIBRARIES, 0, 3),
+                new Delta(InstallStage.LIBRARIES, 1, 0)), List.copyOf(deltas));
     }
 
     /// Only successful items report progress, and a nested stage takes precedence over its parent.
@@ -94,23 +102,21 @@ final class TaskStageTest {
                 .withStage(InstallStage.ASSETS)
                 .withStageHints(InstallStage.ASSETS, InstallStage.LIBRARIES)
                 .withStage(InstallStage.MODPACK);
-        AtomicInteger updates = new AtomicInteger();
-        TaskExecutor executor = root.executor(new TaskListener() {
-            /// Checks the stage visible at the time of the notification.
+        var completed = new ConcurrentLinkedQueue<TaskStage>();
+        root.addTaskListener(new TaskListener() {
+            /// Records the stage credited for each completed item.
             @Override
-            public void onStageProgress(TaskStage stage, int completedDelta, int totalDelta) {
-                assertEquals(InstallStage.ASSETS, stage);
-                assertEquals(0, totalDelta);
-                updates.addAndGet(completedDelta);
+            public void onStageProgress(TaskStage.Scope scope, int completedDelta, int totalDelta) {
+                for (int i = 0; i < completedDelta; i++)
+                    completed.add(scope.stage());
             }
         });
 
-        assertFalse(executor.test());
-        assertInstanceOf(IOException.class, executor.getException());
-        assertEquals(1, updates.get());
-        assertEquals(42, item.getResult());
+        assertFalse(root.test());
+        assertInstanceOf(IOException.class, root.exceptionNow());
+        assertEquals(List.of(InstallStage.ASSETS), List.copyOf(completed));
+        assertEquals(42, item.resultNow());
         assertNull(item.getStage());
-        assertEquals(InstallStage.ASSETS, failed.getInheritedStage());
-        assertEquals(InstallStage.MODPACK, root.getInheritedStage());
+        assertEquals(InstallStage.MODPACK, root.getStage());
     }
 }

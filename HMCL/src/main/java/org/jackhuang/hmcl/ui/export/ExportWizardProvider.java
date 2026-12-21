@@ -90,7 +90,7 @@ public final class ExportWizardProvider implements WizardProvider {
             /// Bundles the exported pack with the launcher, selected settings, and fonts.
             @Override
             public void execute() throws Exception {
-                ModpackArchive.write(this::isCancelled, modpackFile, (zip, ignored) -> {
+                ModpackArchive.write(this::isExecutionCancelled, modpackFile, (zip, ignored) -> {
                     LauncherSettings exported = new LauncherSettings();
                     LauncherSettings current = settings();
 

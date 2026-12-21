@@ -84,10 +84,25 @@ public final class Schedulers {
         return Holder.TASK_EXECUTOR;
     }
 
-    /// Dispatches work to the JavaFX application thread.
-    public static Executor javafx() {
-        return Platform::runLater;
+    /// Returns a [SingleThreadExecutor] for the JavaFX application thread.
+    public static SingleThreadExecutor javafx() {
+        return JAVAFX_EXECUTOR;
     }
+
+    /// Allows the JavaFX application thread to service callbacks while waiting for a task.
+    private static final SingleThreadExecutor JAVAFX_EXECUTOR = new SingleThreadExecutor() {
+        /// {@inheritDoc}
+        @Override
+        public boolean isCurrentThread() {
+            return Platform.isFxApplicationThread();
+        }
+
+        /// {@inheritDoc}
+        @Override
+        public void execute(Runnable command) {
+            Platform.runLater(command);
+        }
+    };
 
     /// Logs the application shutdown request.
     public static void shutdown() {

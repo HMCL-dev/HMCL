@@ -4,11 +4,8 @@ package org.jackhuang.hmcl.task;
 
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
-import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BooleanSupplier;
@@ -37,28 +34,24 @@ final class FakeProgressTask<T extends @Nullable Object> extends Task<T> {
         this.scale = scale;
     }
 
-    /// Runs the source before waiting for the completion signal.
+    /// {@inheritDoc}
     @Override
-    public @Unmodifiable List<Task<?>> getDependents() {
-        return List.of(source);
-    }
-
-    /// Reports completion and forwards the source result once the wait ends.
-    @Override
-    public void execute() throws InterruptedException {
+    public T execute(TaskExecutionContext context) throws Exception {
+        T value = context.run(source);
+        TaskProgress progress = context.progress();
         if (!done.getAsBoolean()) {
-            updateProgress(0.0D);
+            progress.update(0.0D);
             long start = System.nanoTime();
             while (!done.getAsBoolean()) {
-                if (isCancelled()) throw new CancellationException();
+                context.checkCancellation();
                 double elapsedSeconds = (System.nanoTime() - start) / 1_000_000_000.0;
                 double scaledTime = elapsedSeconds * MAX_ESTIMATED_PROGRESS;
-                updateProgress(MAX_ESTIMATED_PROGRESS * scaledTime / (scale + scaledTime));
+                progress.update(MAX_ESTIMATED_PROGRESS * scaledTime / (scale + scaledTime));
                 ProgressDelay.await();
             }
         }
-        updateProgress(1.0D);
-        setResult(source.getResult());
+        progress.update(1.0D);
+        return value;
     }
 
     /// One interruptible interval between progress updates.
