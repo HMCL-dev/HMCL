@@ -142,6 +142,67 @@ final class TaskExecutionContextTest {
         }
     }
 
+    /// Models an event thread whose callbacks are dispatched through the supplied executor.
+    @NotNullByDefault
+    private record EventExecutor(Thread thread, Executor dispatcher) implements SingleThreadExecutor {
+        /// {@inheritDoc}
+        @Override
+        public boolean isCurrentThread() {
+            return Thread.currentThread() == thread;
+        }
+
+        /// {@inheritDoc}
+        @Override
+        public void execute(Runnable command) {
+            dispatcher.execute(command);
+        }
+    }
+
+    /// The owning thread can enter a task directly and use another executor bound to the same thread.
+    @Test
+    void runsInlineOnSingleThreadExecutor() throws Exception {
+        Thread owner = Thread.currentThread();
+        Executor reject = command -> fail("Work on the current thread should run inline");
+        Task<Thread> root = task(new EventExecutor(owner, reject), context ->
+                context.call(new EventExecutor(owner, reject), Thread::currentThread));
+        assertSame(owner, root.run());
+    }
+
+    /// A caller outside the event thread must leave callbacks to their owner.
+    @Test
+    void dispatchesToOtherSingleThreadExecutor() throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Thread owner = worker.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
+            SingleThreadExecutor target = new EventExecutor(owner, worker);
+            Task<Thread> root = task(context -> context.call(target, Thread::currentThread));
+            assertSame(owner, root.run());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    /// An external event thread can service nested callbacks while running or observing a root.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void returnsToExternalSingleThreadExecutor(boolean alreadyStarted) throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Thread owner = worker.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
+            SingleThreadExecutor target = new EventExecutor(owner, worker);
+            Task<Thread> nested = task(context -> context.call(target, Thread::currentThread));
+            Task<Thread> outer = Task.supplyAsync(nested::run);
+            var result = worker.submit(() -> {
+                if (alreadyStarted)
+                    outer.start();
+                return outer.run();
+            });
+            assertSame(owner, result.get(10, TimeUnit.SECONDS));
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
     /// A synchronous caller on the JavaFX thread can service a callback from the awaited task.
     @Test
     @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")

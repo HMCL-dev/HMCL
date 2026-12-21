@@ -24,7 +24,8 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// unless they declare one. Use this context on the task body's thread during its invocation.
 /// Actions dispatched by [#call(Executor, Callable)] can also check cancellation.
 ///
-/// A waiting worker can run descendant work scheduled on the same executor instance.
+/// A waiting worker can run descendant work scheduled on the same executor instance
+/// or on a [SingleThreadExecutor] bound to its thread.
 /// Synchronous child calls confined to a single worker share its call stack.
 /// On constrained executors, avoid wait cycles between independent branches and release
 /// resources that children need before waiting for them.

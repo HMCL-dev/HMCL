@@ -149,8 +149,9 @@ public abstract class Task<T extends @Nullable Object> {
     /// Starts this task if necessary and returns the shared result or rethrows its failure.
     /// If interrupted while waiting on another worker,
     /// the caller waits for the submitted work to finish before the interruption is reported.
-    /// A caller running directly on a custom executor must leave a worker available if the task
-    /// requires that executor. Workers waiting on the caller can service callbacks from a root
+    /// A [SingleThreadExecutor] thread can service callbacks while waiting, even outside a task.
+    /// Other callers running directly on a custom executor must leave a worker available if the
+    /// task requires that executor. Workers waiting on the caller can service callbacks from a root
     /// it runs or observes synchronously. Observing a previously submitted task can return
     /// as soon as its outcome is published, while its completion listeners are still running.
     /// Use [TaskExecutionContext#run(Task)] to run it as a child.

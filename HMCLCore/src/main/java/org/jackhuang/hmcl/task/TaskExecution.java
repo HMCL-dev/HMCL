@@ -3,7 +3,6 @@
 package org.jackhuang.hmcl.task;
 
 import com.google.gson.JsonParseException;
-import javafx.application.Platform;
 import org.jackhuang.hmcl.util.Lang;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -28,7 +27,7 @@ final class TaskExecution {
     /// Tasks whose bodies or lifecycle callbacks are on the calling thread's stack.
     private static final ThreadLocal<@Nullable ArrayDeque<Binding>> ACTIVE_TASKS = new ThreadLocal<>();
 
-    /// Sentinel executor for a non-executable helping anchor on threads outside any task executor.
+    /// Sentinel for a caller with no task executor on its stack.
     private static final Executor NO_EXECUTOR = command -> {
         throw new AssertionError("Sentinel executor cannot run work");
     };
@@ -381,8 +380,7 @@ final class TaskExecution {
             return;
         Binding binding = root.binding();
         @Nullable Work<?> previous = CURRENT_WORK.get();
-        Work<@Nullable Void> anchor = new Work<>(currentExecutorOrSentinel(), previous);
-        anchor.previousOnThread = previous;
+        Work<@Nullable Void> anchor = new Work<>(previous);
         CURRENT_WORK.set(anchor);
         binding.enter();
         binding.setWork(anchor);
@@ -479,21 +477,10 @@ final class TaskExecution {
         return active != null && active.size() >= MAX_INLINE_DEPTH;
     }
 
-    /// Returns the innermost executor on the calling thread.
-    private static @Nullable Executor currentExecutor() {
+    /// Returns the innermost task executor, or [#NO_EXECUTOR] for an external caller.
+    private static Executor currentExecutor() {
         @Nullable Work<?> current = CURRENT_WORK.get();
-        if (current != null) {
-            if (current.executor != NO_EXECUTOR)
-                return current.executor;
-            return Platform.isFxApplicationThread() ? Schedulers.javafx() : null;
-        }
-        return Platform.isFxApplicationThread() ? Schedulers.javafx() : null;
-    }
-
-    /// Returns the innermost executor on the calling thread, or [#NO_EXECUTOR] outside any executor.
-    private static Executor currentExecutorOrSentinel() {
-        @Nullable Executor current = currentExecutor();
-        return current != null ? current : NO_EXECUTOR;
+        return current != null ? current.executor : NO_EXECUTOR;
     }
 
     /// Tests whether this thread can run work inline, including through a nested direct executor.
@@ -502,7 +489,7 @@ final class TaskExecution {
             if (work.executor == executor)
                 return true;
         }
-        return executor == Schedulers.javafx() && Platform.isFxApplicationThread();
+        return executor instanceof SingleThreadExecutor single && single.isCurrentThread();
     }
 
     /// Temporary state held for one layer while iteratively preparing a decorator chain.
@@ -625,8 +612,7 @@ final class TaskExecution {
 
     /// Installs an isolated helping anchor linked to the calling thread's previous work.
     private Work<@Nullable Void> installAnchor(Binding dispatch, @Nullable Work<?> previous) {
-        Work<@Nullable Void> anchor = new Work<>(currentExecutorOrSentinel(), previous);
-        anchor.previousOnThread = previous;
+        Work<@Nullable Void> anchor = new Work<>(previous);
         CURRENT_WORK.set(anchor);
         dispatch.setWork(anchor);
         return anchor;
@@ -739,7 +725,7 @@ final class TaskExecution {
                 task.binding().setWork(current);
                 execute();
             } else {
-                // A root entered from another tree or directly on JavaFX needs its own helping index.
+                // A root entered from another tree or directly on its executor needs its own helping index.
                 Work<?> inline = newWork(null, true);
                 task.binding().setWork(inline);
                 @Nullable ActiveHelp crossTree = current != null ? new ActiveHelp(inline, current) : null;
@@ -1013,8 +999,7 @@ final class TaskExecution {
             @Nullable Work<@Nullable Void> anchor = null;
             @Nullable ActiveHelp help = null;
             if (taskListeners.length != 0 && ownerWork != null && !isDescendantWork(previous, ownerWork)) {
-                anchor = new Work<>(currentExecutorOrSentinel(), previous);
-                anchor.previousOnThread = previous;
+                anchor = new Work<>(previous);
                 CURRENT_WORK.set(anchor);
                 help = new ActiveHelp(anchor, ownerWork);
                 WAIT_LOCK.lock();
@@ -1254,7 +1239,7 @@ final class TaskExecution {
 
         /// Waits for a slot, cancellation, or interruption, servicing work that needs the submitting worker.
         void awaitSlot() {
-            @Nullable Executor current = currentExecutor();
+            Executor current = currentExecutor();
             // The task scheduler supplies workers for queued branches (either virtual threads or
             // ForkJoinPool compensation triggered by Condition.await). Its submitting worker can
             // service callbacks without getting stuck inside a slow branch itself.
@@ -1282,7 +1267,7 @@ final class TaskExecution {
         }
 
         /// Finds work for the waiting worker across all admitted branches.
-        private @Nullable Work<?> availableFor(@Nullable Executor worker, boolean includeBranches) {
+        private @Nullable Work<?> availableFor(Executor worker, boolean includeBranches) {
             for (Work<?> branch : active) {
                 @Nullable Work<?> next = branch.availableFor(worker, includeBranches);
                 if (next != null)
@@ -1294,7 +1279,7 @@ final class TaskExecution {
 
     /// Waits for this task's published outcome, helping its submission and preserving interruption.
     boolean awaitShared(Task<?> task, Binding binding) {
-        @Nullable Executor worker = currentExecutor();
+        Executor worker = currentExecutor();
         boolean interrupted = false;
         @Nullable SharedWait dependency = null;
         WAIT_LOCK.lock();
@@ -1456,8 +1441,8 @@ final class TaskExecution {
     }
 
     /// Finds work for the waiting worker among active helping links attached to this thread's enclosing works.
-    private static @Nullable Work<?> availableFromCurrentThreadHelps(@Nullable Executor worker) {
-        if (worker == null || worker instanceof UnboundedExecutorService)
+    private static @Nullable Work<?> availableFromCurrentThreadHelps(Executor worker) {
+        if (worker instanceof UnboundedExecutorService)
             return null;
         for (@Nullable Work<?> work = CURRENT_WORK.get(); work != null; work = work.previousOnThread) {
             if (work.helped == null)
@@ -1526,9 +1511,10 @@ final class TaskExecution {
         }
 
         /// Creates a non-executable helping anchor linked to the calling thread's active work.
-        Work(Executor executor, @Nullable Work<?> parent) {
+        Work(@Nullable Work<?> parent) {
             super(() -> null);
-            this.executor = executor;
+            this.executor = parent != null ? parent.executor : NO_EXECUTOR;
+            this.previousOnThread = parent;
             this.canBeHelped = false;
             this.window = null;
             this.changed = null;
@@ -1560,9 +1546,7 @@ final class TaskExecution {
         }
 
         /// Finds work for the given worker among the descendants or, if allowed, this submission.
-        private @Nullable Work<?> availableFor(@Nullable Executor worker, boolean includeSelf) {
-            if (worker == null)
-                return null;
+        private @Nullable Work<?> availableFor(Executor worker, boolean includeSelf) {
             @Nullable Work<?> next = queuedForCurrentThread(includeSelf);
             if (next != null || (dependencies == null && helped == null) || worker instanceof UnboundedExecutorService)
                 return next;
@@ -1602,15 +1586,19 @@ final class TaskExecution {
         private @Nullable Work<?> queuedForCurrentThread(boolean includeSelf) {
             if (includeSelf && dispatchState == DispatchState.QUEUED && isCurrentExecutor(executor))
                 return this;
-            if (pending == null)
+            if (pending == null || pending.isEmpty())
                 return null;
             for (@Nullable Work<?> work = CURRENT_WORK.get(); work != null; work = work.previousOnThread) {
                 @Nullable Set<Work<?>> available = pending.get(work.executor);
                 if (available != null)
                     return available.iterator().next();
             }
-            @Nullable Set<Work<?>> fx = pending.get(Schedulers.javafx());
-            return fx != null && Platform.isFxApplicationThread() ? fx.iterator().next() : null;
+            // A thread can enter the framework directly, without a matching submission on its stack.
+            for (Executor candidate : pending.keySet()) {
+                if (candidate instanceof SingleThreadExecutor single && single.isCurrentThread())
+                    return pending.get(candidate).iterator().next();
+            }
+            return null;
         }
 
         /// Submits the work, then registers it with its batch window and waiting workers as needed.
@@ -1727,7 +1715,7 @@ final class TaskExecution {
         /// Waits for completion while allowing a constrained worker to run other work for its executor.
         /// Restores the interrupt status after the work stops and reports a wait interruption if requested.
         void awaitCompletion(boolean propagateWaitInterruption) throws InterruptedException {
-            @Nullable Executor current = currentExecutor();
+            Executor current = currentExecutor();
             @Nullable Work<?> caller = CURRENT_WORK.get();
             @Nullable ActiveHelp crossTree = caller != null && caller.owner() != TaskExecution.this && !isDone()
                     ? new ActiveHelp(this, caller) : null;
@@ -1743,7 +1731,8 @@ final class TaskExecution {
             boolean interrupted = false;
             boolean stackHandoff = !canBeHelped && ForkJoinTask.getPool() == executor && isCurrentExecutor(executor);
             try {
-                if (stackHandoff || current instanceof UnboundedExecutorService || current == null) {
+                // Even an external caller may own a single-thread executor needed by a descendant.
+                if (stackHandoff || current instanceof UnboundedExecutorService) {
                     while (!isDone()) {
                         try {
                             ForkJoinPool.managedBlock(this);
