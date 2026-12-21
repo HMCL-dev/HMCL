@@ -13,6 +13,7 @@ import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -23,14 +24,22 @@ import java.util.concurrent.CancellationException;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Downloads a library or restores it from the cache, then publishes successful downloads to the cache.
+@NotNullByDefault
 public class LibraryDownloadTask extends Task<@Nullable Void> {
+    /// Destination for the cached or downloaded file.
     protected final Path jar;
+    /// Cache used for lookup and storage.
     protected final DefaultCacheRepository cacheRepository;
+    /// Supplies the cache and download provider.
     protected final AbstractDependencyManager dependencyManager;
+    /// Artifact to download, with the universal classifier applied for Forge.
     protected final Library library;
+    /// Source URL used to obtain download candidates.
     protected final String url;
+    /// Library supplied by the caller, used for cache lookup.
     private final Library originalLibrary;
 
+    /// Creates a task that restores or downloads the library to the supplied file.
     public LibraryDownloadTask(AbstractDependencyManager dependencyManager, Path file, Library library) {
         this.dependencyManager = dependencyManager;
         this.originalLibrary = library;
