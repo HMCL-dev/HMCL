@@ -85,7 +85,7 @@ public final class Schedulers {
     }
 
     /// Returns a [SingleThreadExecutor] for the JavaFX application thread.
-    public static Executor javafx() {
+    public static SingleThreadExecutor javafx() {
         return JAVAFX_EXECUTOR;
     }
 
