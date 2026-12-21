@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
-import org.jackhuang.hmcl.task.TaskExecution.Binding;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.Result;
@@ -28,9 +27,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 
-/// A unit of work that runs at most once. Root callers share its outcome, and a completed
-/// task can be reused as a child. Adding a listener or requesting cancellation before
-/// submission reserves the task as a root.
+/// A unit of work that runs at most once. A completed task's outcome can be reused
+/// as a root or child. Adding a listener or requesting cancellation before submission
+/// reserves the task as a root.
 ///
 /// Continuations are lazy. Callbacks follow the executor that produced the preceding
 /// result or failure, falling back to the continuation's executor for a reused outcome
@@ -65,7 +64,7 @@ public abstract class Task<T extends @Nullable Object> {
     /// Controls execution logging and visibility in the task list.
     private Task.Significance significance = Task.Significance.MAJOR;
 
-    /// Identifies the owning execution until a completed child releases it.
+    /// Reserves a root execution or marks this task as a child.
     ///
     /// @see #EXECUTION_BINDING
     private volatile @Nullable Binding executionBinding;
@@ -146,26 +145,17 @@ public abstract class Task<T extends @Nullable Object> {
     /// after the body returns, so check it before committing irreversible changes.
     public abstract T execute(TaskExecutionContext context) throws Exception;
 
-    /// Starts this task if necessary and returns the shared result or rethrows its failure.
-    /// If interrupted while waiting on another worker,
-    /// the caller waits for the submitted work to finish before the interruption is reported.
-    /// A [SingleThreadExecutor] thread can service callbacks while waiting, even outside a task.
-    /// Other callers running directly on a custom executor must leave a worker available if the
-    /// task requires that executor. Workers waiting on the caller can service callbacks from a root
-    /// it runs or observes synchronously. Observing a previously submitted task can return
-    /// as soon as its outcome is published, while its completion listeners are still running.
-    /// Use [TaskExecutionContext#run(Task)] to run it as a child.
+    /// Runs this task as a root or reuses its completed outcome. An interrupted caller
+    /// waits for its own submission to finish before reporting the interruption.
+    /// A [SingleThreadExecutor] thread can service callbacks while waiting. Other callers
+    /// running directly on a custom executor must leave a worker available if needed.
+    /// Use [TaskExecutionContext#run(Task)] for children that need a waiting parent's worker.
     ///
     /// @throws Exception if execution fails, is cancelled, or the wait is interrupted
-    /// @throws IllegalStateException if the caller would wait on itself, an active ancestor,
-    ///         or a source dispatched inline with either
+    /// @throws IllegalStateException if the task is already submitted and has not completed
     public final T run() throws Exception {
-        @Nullable TaskExecution execution = tryRootSubmission();
-        if (execution != null)
-            return execution.run(this);
-        if (awaitSubmitted())
-            throw new InterruptedException();
-        return completedOutcome();
+        @Nullable TaskExecution execution = submitOrReuse();
+        return execution != null ? execution.run(this) : completedOutcome();
     }
 
     /// Starts this task asynchronously as a root if it has not been submitted.
@@ -179,18 +169,13 @@ public abstract class Task<T extends @Nullable Object> {
         return true;
     }
 
-    /// Starts this task if necessary and returns whether it succeeded. A thread interrupted while waiting for
-    /// another worker's result waits for completion and retains its interrupt status.
-    /// As with [#run()], observing a published result need not wait for completion listeners.
+    /// Runs this task as a root or reuses its completed outcome and returns whether it succeeded.
+    /// An interrupted caller waits for its own submission to finish and retains its interrupt status.
     ///
-    /// @throws IllegalStateException if the caller would wait on itself, an active ancestor,
-    ///         or a source dispatched inline with either
+    /// @throws IllegalStateException if the task is already submitted and has not completed
     public final boolean test() {
-        @Nullable TaskExecution execution = tryRootSubmission();
-        if (execution != null)
-            return execution.test(this);
-        awaitSubmitted();
-        return state == State.SUCCEEDED;
+        @Nullable TaskExecution execution = submitOrReuse();
+        return execution != null ? execution.test(this) : state == State.SUCCEEDED;
     }
 
     /// Requests cooperative cancellation of this root and its children, including before submission.
@@ -756,12 +741,26 @@ public abstract class Task<T extends @Nullable Object> {
         }.setSignificance(Task.Significance.MINOR);
     }
 
+    /// A root's execution or the shared marker for tasks admitted as children.
+    @NotNullByDefault
+    private record Binding(@Nullable TaskExecution execution) {
+        /// Children cannot be configured or submitted as roots.
+        private static final Binding CHILD = new Binding(null);
+
+        /// Returns the execution for a root-only operation.
+        private TaskExecution requireRootExecution() {
+            if (execution == null)
+                throw new IllegalStateException("Task has been submitted as a child");
+            return execution;
+        }
+    }
+
     /// Reserves an unbound task as a root or returns the existing binding.
     private Binding reserveRootIfUnbound() {
         @Nullable Binding current = executionBinding;
         if (current != null)
             return current;
-        Binding root = Binding.root();
+        Binding root = new Binding(new TaskExecution());
         current = (@Nullable Binding) EXECUTION_BINDING.compareAndExchange(this, null, root);
         return current == null ? root : current;
     }
@@ -771,33 +770,34 @@ public abstract class Task<T extends @Nullable Object> {
         if (state != State.NEW)
             return null;
         Binding binding = reserveRootIfUnbound();
-        return binding.isRoot() && STATE_HANDLE.compareAndSet(this, State.NEW, State.READY)
-                ? binding.owner() : null;
+        return binding != Binding.CHILD && STATE_HANDLE.compareAndSet(this, State.NEW, State.READY)
+                ? binding.execution() : null;
     }
 
-    /// Observes an existing submission and reports any interruption received while waiting.
-    private boolean awaitSubmitted() {
-        Binding binding = binding();
-        return !isDone() && binding.owner().awaitShared(this, binding);
+    /// Claims a root submission or returns null for an already published outcome.
+    private @Nullable TaskExecution submitOrReuse() {
+        @Nullable TaskExecution execution = tryRootSubmission();
+        if (execution == null && !isDone())
+            throw new IllegalStateException("Task is already submitted");
+        return execution;
     }
 
-    /// Returns the execution binding of a reserved or submitted task.
-    final Binding binding() {
-        return Objects.requireNonNull(executionBinding);
+    /// Returns whether this task was admitted as a child.
+    final boolean isChild() {
+        return executionBinding == Binding.CHILD;
     }
 
     /// Returns whether the execution has published its outcome.
-    final boolean isDone() {
+    private boolean isDone() {
         State current = state;
         return current == State.SUCCEEDED || current.hasFailure();
     }
 
     /// Reserves a new child, or returns false if its published outcome can be reused.
     ///
-    /// @param decoratorSource whether the child is the source dispatched together with its parent decorator
     /// @throws IllegalStateException if the task is reserved or already executing
-    final boolean tryMarkReadyAsChild(Binding parent, boolean decoratorSource) {
-        if (executionBinding == null && EXECUTION_BINDING.compareAndSet(this, null, new Binding(parent, decoratorSource))) {
+    final boolean tryMarkReadyAsChild() {
+        if (EXECUTION_BINDING.compareAndSet(this, null, Binding.CHILD)) {
             state = State.READY;
             return true;
         }
@@ -825,10 +825,9 @@ public abstract class Task<T extends @Nullable Object> {
         return (T) outcome;
     }
 
-    /// Publishes the outcome before the terminal state and wakes waiting observers.
+    /// Publishes the outcome with the terminal state.
     /// A null failure denotes success, including when the result is null.
     final void finish(@Nullable T result, @Nullable Throwable failure) {
-        Binding binding = binding();
         if (failure == null) {
             outcome = result;
             state = State.SUCCEEDED;
@@ -836,9 +835,6 @@ public abstract class Task<T extends @Nullable Object> {
             outcome = failure;
             state = failure instanceof CancellationException ? State.CANCELLED : State.FAILED;
         }
-        binding.setWork(null);
-        if (!binding.isRoot())
-            executionBinding = Binding.FINISHED_CHILD;
     }
 
     /// Rethrows the original failure across task APIs that declare checked exceptions as [Exception].

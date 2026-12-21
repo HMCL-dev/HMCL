@@ -26,7 +26,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -182,21 +181,16 @@ final class TaskExecutionContextTest {
         }
     }
 
-    /// An external event thread can service nested callbacks while running or observing a root.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void returnsToExternalSingleThreadExecutor(boolean alreadyStarted) throws Exception {
+    /// An external event thread can service a callback from a child on a different executor.
+    @Test
+    void returnsToExternalSingleThreadExecutor() throws Exception {
         ExecutorService worker = Executors.newSingleThreadExecutor();
         try {
             Thread owner = worker.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
             SingleThreadExecutor target = new EventExecutor(owner, worker);
-            Task<Thread> nested = task(context -> context.call(target, Thread::currentThread));
-            Task<Thread> outer = Task.supplyAsync(nested::run);
-            var result = worker.submit(() -> {
-                if (alreadyStarted)
-                    outer.start();
-                return outer.run();
-            });
+            Task<Thread> child = task(Schedulers.io(), context -> context.call(target, Thread::currentThread));
+            Task<Thread> root = task(context -> context.run(child));
+            var result = worker.submit(root::run);
             assertSame(owner, result.get(10, TimeUnit.SECONDS));
         } finally {
             worker.shutdownNow();
@@ -209,22 +203,6 @@ final class TaskExecutionContextTest {
     void returnsToJavaFxCaller() throws Exception {
         FutureTask<Boolean> check = new FutureTask<>(() -> task(context ->
                 context.call(Schedulers.javafx(), Platform::isFxApplicationThread)).run());
-        Platform.runLater(check);
-        assertTrue(check.get(10, TimeUnit.SECONDS));
-    }
-
-    /// The JavaFX thread can service a nested root when it submits or observes the outer root.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
-    void nestedRootReturnsToJavaFxCaller(boolean alreadyStarted) throws Exception {
-        Task<Boolean> nested = task(context -> context.call(Schedulers.javafx(), Platform::isFxApplicationThread));
-        Task<Boolean> outer = Task.supplyAsync(nested::run);
-        FutureTask<Boolean> check = new FutureTask<>(() -> {
-            if (alreadyStarted)
-                outer.start();
-            return outer.run();
-        });
         Platform.runLater(check);
         assertTrue(check.get(10, TimeUnit.SECONDS));
     }
@@ -707,6 +685,19 @@ final class TaskExecutionContextTest {
         assertThrows(IllegalArgumentException.class, () -> Task.allOf(List.of(), 0));
     }
 
+    /// Observes completion of an asynchronous root without submitting it again.
+    private static CompletableFuture<Boolean> completionOf(Task<?> root) {
+        CompletableFuture<Boolean> finished = new CompletableFuture<>();
+        root.addTaskListener(new TaskListener() {
+            /// {@inheritDoc}
+            @Override
+            public void onExecutionFinished(Task<?> task, boolean success) {
+                finished.complete(success);
+            }
+        });
+        return finished;
+    }
+
     /// A bounded batch can start another child when one slot frees while the first child is still busy.
     @Test
     void refillsAvailableSlotsWithinConcurrencyLimit() throws Exception {
@@ -732,7 +723,8 @@ final class TaskExecutionContextTest {
             }));
         }
         Task<?> batch = Task.allOf(children, limit);
-        batch.start();
+        CompletableFuture<Boolean> finished = completionOf(batch);
+        assertTrue(batch.start());
         try {
             assertTrue(entered.await(10, TimeUnit.SECONDS));
             releaseSecond.countDown();
@@ -741,7 +733,7 @@ final class TaskExecutionContextTest {
             releaseFirst.countDown();
             releaseSecond.countDown();
         }
-        batch.run();
+        assertTrue(finished.get(10, TimeUnit.SECONDS));
     }
 
     /// A rejected submission frees its slot. A later error takes precedence and the batch drains.
@@ -902,8 +894,10 @@ final class TaskExecutionContextTest {
             }
             Task<Integer> root = chain;
             assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+                CompletableFuture<Boolean> finished = completionOf(root);
                 assertTrue(root.start());
-                assertEquals(length, root.run());
+                assertTrue(finished.get(10, TimeUnit.SECONDS));
+                assertEquals(length, root.resultNow());
             });
         } finally {
             executor.shutdownNow();
@@ -1222,26 +1216,28 @@ final class TaskExecutionContextTest {
         }
     }
 
-    /// Two simultaneous first callers receive the result of a single body invocation.
+    /// Running tasks reject competing root calls without disturbing the original submission.
     @Test
-    void sharesConcurrentFirstRun() throws Exception {
-        AtomicInteger calls = new AtomicInteger();
-        Task<Integer> root = Task.supplyAsync(calls::incrementAndGet);
-        CyclicBarrier ready = new CyclicBarrier(2);
-        Callable<Integer> run = () -> {
-            ready.await(10, TimeUnit.SECONDS);
-            return root.run();
-        };
-        ExecutorService callers = Executors.newFixedThreadPool(2);
+    void rejectsConcurrentSubmission() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Task<Integer> root = Task.supplyAsync(() -> {
+            running.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return 42;
+        });
+        FutureTask<Integer> first = new FutureTask<>(root::run);
+        Schedulers.io().execute(first);
         try {
-            var first = callers.submit(run);
-            var second = callers.submit(run);
-            assertEquals(1, first.get(10, TimeUnit.SECONDS));
-            assertEquals(1, second.get(10, TimeUnit.SECONDS));
-            assertEquals(1, calls.get());
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            assertThrows(IllegalStateException.class, root::run);
+            assertThrows(IllegalStateException.class, root::test);
+            assertFalse(root.start());
         } finally {
-            callers.shutdownNow();
+            release.countDown();
         }
+        assertEquals(42, first.get(10, TimeUnit.SECONDS));
+        assertEquals(42, root.run());
     }
 
     /// Root configuration reserves the task for direct submission, including after a rejected child submission.
@@ -1274,6 +1270,8 @@ final class TaskExecutionContextTest {
             /// Attempts root-only operations while the task is running as a child.
             @Override
             public Integer execute(TaskExecutionContext context) {
+                assertThrows(IllegalStateException.class, this::run);
+                assertThrows(IllegalStateException.class, this::test);
                 assertThrows(IllegalStateException.class, this::cancel);
                 assertThrows(IllegalStateException.class, this::isCancellationRequested);
                 assertFalse(isCancelled());
@@ -1331,9 +1329,9 @@ final class TaskExecutionContextTest {
         assertNull(root.exceptionNowOrNull());
     }
 
-    /// A second start is rejected even while the first caller is notifying listeners.
+    /// Competing submissions fail while the first caller is notifying start listeners.
     @Test
-    void rejectsSecondStartDuringStartNotification() throws Exception {
+    void rejectsSubmissionDuringStartNotification() throws Exception {
         AtomicInteger bodies = new AtomicInteger();
         Task<Integer> root = Task.supplyAsync(bodies::incrementAndGet);
         CountDownLatch entered = new CountDownLatch(1);
@@ -1346,16 +1344,20 @@ final class TaskExecutionContextTest {
                 release.orTimeout(10, TimeUnit.SECONDS).join();
             }
         });
+        CompletableFuture<Boolean> finished = completionOf(root);
         CompletableFuture<Boolean> first = CompletableFuture.supplyAsync(root::start);
         try {
             assertTrue(entered.await(10, TimeUnit.SECONDS));
             assertEquals(Task.State.READY, root.getState());
             assertFalse(root.start());
+            assertThrows(IllegalStateException.class, root::run);
+            assertThrows(IllegalStateException.class, root::test);
         } finally {
             release.complete(null);
         }
         assertTrue(first.get(10, TimeUnit.SECONDS));
-        assertEquals(1, root.run());
+        assertTrue(finished.get(10, TimeUnit.SECONDS));
+        assertEquals(1, root.resultNow());
     }
 
     /// A repeated child fails the batch once its siblings finish and retains its own successful result.
@@ -1393,7 +1395,8 @@ final class TaskExecutionContextTest {
             return 42;
         });
         Task<Integer> winner = source.withCounter();
-        winner.start();
+        CompletableFuture<Boolean> finished = completionOf(winner);
+        assertTrue(winner.start());
         try {
             assertTrue(running.await(10, TimeUnit.SECONDS));
             Task<Integer> contender = source.withStage(new TaskStage.Simple("download"));
@@ -1401,7 +1404,8 @@ final class TaskExecutionContextTest {
         } finally {
             release.countDown();
         }
-        assertEquals(42, winner.run());
+        assertTrue(finished.get(10, TimeUnit.SECONDS));
+        assertEquals(42, winner.resultNow());
     }
 
     /// A notification uses the registration order captured before a callback changes the listeners.
