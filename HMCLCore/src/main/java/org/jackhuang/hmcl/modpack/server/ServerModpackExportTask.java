@@ -11,6 +11,8 @@ import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -24,7 +26,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -53,21 +54,21 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
 
     /// Replaces the destination only after the archive has closed and cancellation has been checked.
     ///
-    /// @throws CancellationException if cancellation is detected during export
+    /// @throws java.util.concurrent.CancellationException if cancellation is detected during export
     /// @throws Exception if the archive cannot be built or moved into place
     @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         var instanceId = instance.getId();
         ArrayList<String> blackList = new ArrayList<>(ModAdviser.MODPACK_BLACK_LIST);
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        ModpackArchive.write(this::isExecutionCancelled, modpackFile, (zip, isOutput) -> {
+        ModpackArchive.write(context::isCancelled, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
+            TaskProgress taskProgress = context.progress();
             List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
-                if (isExecutionCancelled())
-                    throw new CancellationException();
+                context.checkCancellation();
                 Path file = runDirectory.resolve(path);
                 if (isOutput.test(file))
                     return false;
@@ -80,7 +81,7 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
                 } else {
                     return false;
                 }
-            }, this::updateProgress);
+            }, taskProgress::update);
 
             GameVersionNumber version = instance.getVersion();
             if (version == GameVersionNumber.unknown()) {
@@ -100,6 +101,7 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
             ServerModpackManifest manifest = new ServerModpackManifest(exportInfo.getName(), exportInfo.getAuthor(), exportInfo.getVersion(), exportInfo.getDescription(), StringUtils.removeSuffix(exportInfo.getFileApi(), "/"), files, addons);
             zip.putTextFile(JsonUtils.GSON.toJson(manifest), "server-manifest.json");
         });
+        return null;
     }
 
     /// Export options supported by the server modpack format.

@@ -13,6 +13,8 @@ import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.modpack.ModpackCompletionException;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -23,7 +25,6 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -35,7 +36,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Completes missing files for an installed CurseForge modpack.
 @NotNullByDefault
-public final class CurseCompletionTask extends Task<Void> {
+public final class CurseCompletionTask extends Task<@Nullable Void> {
 
     /// The dependency manager used to resolve and download remote files.
     private final DefaultDependencyManager dependency;
@@ -51,9 +52,6 @@ public final class CurseCompletionTask extends Task<Void> {
 
     /// Keys of optional files the user chose not to install; `null` means install all.
     private @Nullable Set<String> excludedFiles;
-
-    /// Download tasks produced during [#execute()].
-    private List<Task<?>> dependencies = List.of();
 
     /// Whether every manifest file name could be resolved.
     private final AtomicBoolean allNameKnown = new AtomicBoolean(true);
@@ -118,20 +116,11 @@ public final class CurseCompletionTask extends Task<Void> {
     }
 
     @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public boolean isRelyingOnDependencies() {
-        return false;
-    }
-
-    @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         if (manifest == null)
-            return;
+            return null;
 
+        TaskProgress progress = context.progress();
         Path root = instance.getInstanceRoot();
 
         // Because in China, Curse is too difficult to visit,
@@ -139,7 +128,7 @@ public final class CurseCompletionTask extends Task<Void> {
         CurseManifest newManifest = manifest.setFiles(
                 manifest.files().parallelStream()
                         .map(file -> {
-                            updateProgress(finished.incrementAndGet(), manifest.files().size());
+                            progress.update(finished.incrementAndGet(), manifest.files().size());
                             if (StringUtils.isBlank(file.fileName()) || file.url() == null) {
                                 try {
                                     RemoteAddon.File remoteFile = CurseForgeRemoteAddonRepository.getInstance().getAddonFile(Integer.toString(file.projectID()), Integer.toString(file.fileID()));
@@ -172,7 +161,7 @@ public final class CurseCompletionTask extends Task<Void> {
         Path resourcePacksRoot = versionRoot.resolve("resourcepacks");
         Path shaderPacksRoot = versionRoot.resolve("shaderpacks");
         finished.set(0);
-        dependencies = newManifest.files()
+        List<Task<?>> dependencies = newManifest.files()
                 .stream().parallel()
                 .filter(f -> f.fileName() != null)
                 .filter(f -> excludedFiles == null || !excludedFiles.contains(f.key()))
@@ -191,12 +180,22 @@ public final class CurseCompletionTask extends Task<Void> {
                         LOG.warning("Could not query api.curseforge.com for mod: " + f.projectID() + ", " + f.fileID(), e);
                         return Stream.empty(); // Ignore this file.
                     } finally {
-                        updateProgress(finished.incrementAndGet(), newManifest.files().size());
+                        progress.update(finished.incrementAndGet(), newManifest.files().size());
                     }
                 })
                 .toList();
 
-        addStageItems(dependencies.size());
+        context.addStageItems(dependencies.size());
+
+        boolean dependenciesSucceeded = context.tryRunAll(dependencies);
+
+        // Let this task fail if the curse manifest has not been completed.
+        // But continue other downloads.
+        if (notFound.get())
+            throw new ModpackCompletionException(new FileNotFoundException());
+        if (!allNameKnown.get() || !dependenciesSucceeded)
+            throw new ModpackCompletionException();
+        return null;
     }
 
     /// Returns the destination for a missing CurseForge file based on its project class.
@@ -228,20 +227,5 @@ public final class CurseCompletionTask extends Task<Void> {
                 yield modManager.getSimpleModPath(fileName);
             }
         };
-    }
-
-    @Override
-    public boolean doPostExecute() {
-        return true;
-    }
-
-    @Override
-    public void postExecute() throws Exception {
-        // Let this task fail if the curse manifest has not been completed.
-        // But continue other downloads.
-        if (notFound.get())
-            throw new ModpackCompletionException(new FileNotFoundException());
-        if (!allNameKnown.get() || !isDependenciesSucceeded())
-            throw new ModpackCompletionException();
     }
 }
