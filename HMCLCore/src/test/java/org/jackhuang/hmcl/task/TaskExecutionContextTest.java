@@ -938,7 +938,7 @@ final class TaskExecutionContextTest {
             Task<Thread> inline = source.thenSupply(Thread::currentThread);
             Task<Thread> async = inline.thenSupplyAsync(() -> {
                 Thread current = Thread.currentThread();
-                assertSame(current, Task.supplyAsync(Schedulers.tasks(), Thread::currentThread).run());
+                assertSame(current, Task.supplyAsync(Schedulers.defaultScheduler(), Thread::currentThread).run());
                 return current;
             });
             Task<Thread> explicit = async.thenSupplyAsync(callbacks, Thread::currentThread);

@@ -342,7 +342,7 @@ final class TaskExecution {
     void start(Task<?> root) {
         notifyExecutionStarted(root);
         try {
-            Executor scheduler = Schedulers.tasks();
+            Executor scheduler = Schedulers.defaultScheduler();
             Work<Boolean> work = new Work<>(scheduler, () -> runToCompletion(root));
             root.binding().setWork(work);
             work.submit();
@@ -430,7 +430,7 @@ final class TaskExecution {
     private <T extends @Nullable Object> T runRoot(Task<T> root, boolean propagateWaitInterruption) throws Exception {
         @Nullable Context<T> context = null;
         try {
-            context = prepare(root, Schedulers.tasks(), null);
+            context = prepare(root, Schedulers.defaultScheduler(), null);
             context.runReady(propagateWaitInterruption);
             return root.completedOutcome();
         } catch (Throwable failure) {
@@ -729,7 +729,7 @@ final class TaskExecution {
         private void runReady(boolean propagateWaitInterruption) throws Exception {
             boolean sameExecutor = isCurrentExecutor(executor);
             boolean stackHandoff = sameExecutor && (executor instanceof UnboundedExecutorService
-                    || executor == Schedulers.tasks()) && atInlineLimit();
+                    || executor == Schedulers.defaultScheduler()) && atInlineLimit();
             if (!sameExecutor || stackHandoff) {
                 submit(null, !stackHandoff).await(propagateWaitInterruption);
                 return;
@@ -1258,7 +1258,7 @@ final class TaskExecution {
             // The task scheduler supplies workers for queued branches (either virtual threads or
             // ForkJoinPool compensation triggered by Condition.await). Its submitting worker can
             // service callbacks without getting stuck inside a slow branch itself.
-            boolean helpQueuedBranches = current != Schedulers.tasks();
+            boolean helpQueuedBranches = current != Schedulers.defaultScheduler();
             while (true) {
                 @Nullable Work<?> next = null;
                 WAIT_LOCK.lock();

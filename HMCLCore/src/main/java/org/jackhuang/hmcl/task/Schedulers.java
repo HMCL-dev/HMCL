@@ -80,7 +80,7 @@ public final class Schedulers {
 
     /// Executes task bodies on virtual threads when available, or on a private fork/join
     /// pool that can compensate for workers waiting on child tasks.
-    static Executor tasks() {
+    public static Executor defaultScheduler() {
         return Holder.TASK_EXECUTOR;
     }
 

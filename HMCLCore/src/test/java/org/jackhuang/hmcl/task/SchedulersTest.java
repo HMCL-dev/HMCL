@@ -17,7 +17,7 @@ final class SchedulersTest {
     /// An independent root can run while earlier roots wait for work on another executor.
     @Test
     void runsIndependentRootWhileWorkersWaitForChildren() throws Exception {
-        int parents = Schedulers.tasks() instanceof ForkJoinPool pool ? pool.getParallelism() : 4;
+        int parents = Schedulers.defaultScheduler() instanceof ForkJoinPool pool ? pool.getParallelism() : 4;
 
         CountDownLatch childrenRunning = new CountDownLatch(parents);
         CountDownLatch release = new CountDownLatch(1);

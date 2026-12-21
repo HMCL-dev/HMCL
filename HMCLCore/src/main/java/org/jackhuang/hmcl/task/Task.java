@@ -281,7 +281,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Applies `fn` to the successful result on the task scheduler.
     public <U extends @Nullable Object> Task<U> thenApplyAsync(ExceptionalFunction<T, U, ?> fn) {
-        return thenApplyAsync(Schedulers.tasks(), fn);
+        return thenApplyAsync(Schedulers.defaultScheduler(), fn);
     }
 
     /// Applies `fn` to the successful result on the selected executor.
@@ -296,7 +296,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Passes the successful result to `action` on the task scheduler.
     public Task<@Nullable Void> thenAcceptAsync(ExceptionalConsumer<T, ?> action) {
-        return thenAcceptAsync(Schedulers.tasks(), action);
+        return thenAcceptAsync(Schedulers.defaultScheduler(), action);
     }
 
     /// Passes the successful result to `action` on the selected executor.
@@ -314,7 +314,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Runs `action` on the task scheduler after success.
     public Task<@Nullable Void> thenRunAsync(ExceptionalRunnable<?> action) {
-        return thenRunAsync(Schedulers.tasks(), action);
+        return thenRunAsync(Schedulers.defaultScheduler(), action);
     }
 
     /// Runs `action` on the selected executor after success.
@@ -332,7 +332,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Calls `fn` on the task scheduler after success.
     public final <U extends @Nullable Object> Task<U> thenSupplyAsync(Callable<U> fn) {
-        return thenSupplyAsync(Schedulers.tasks(), fn);
+        return thenSupplyAsync(Schedulers.defaultScheduler(), fn);
     }
 
     /// Calls `fn` on the selected executor after success.
@@ -375,7 +375,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Like [#thenCompose(ExceptionalSupplier)], but calls `fn` on the task scheduler.
     public final <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalSupplier<@NotNull Task<U>, ?> fn) {
-        return thenComposeAsync(Schedulers.tasks(), fn);
+        return thenComposeAsync(Schedulers.defaultScheduler(), fn);
     }
 
     /// Like [#thenCompose(ExceptionalSupplier)], but a non-null `executor` selects where `fn` runs.
@@ -393,7 +393,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Like [#thenCompose(ExceptionalFunction)], but calls `fn` on the task scheduler.
     public <U extends @Nullable Object> Task<U> thenComposeAsync(ExceptionalFunction<T, @NotNull Task<U>, ?> fn) {
-        return thenComposeAsync(Schedulers.tasks(), fn);
+        return thenComposeAsync(Schedulers.defaultScheduler(), fn);
     }
 
     /// Like [#thenCompose(ExceptionalFunction)], but a non-null `executor` selects where `fn` runs.
@@ -421,7 +421,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Selects an optional child on the task scheduler. A missing child yields `null`.
     public <U extends @Nullable Object> Task<@Nullable U> thenComposeOptionalAsync(ExceptionalFunction<T, @Nullable Task<U>, ?> fn) {
-        return thenComposeOptionalAsync(Schedulers.tasks(), fn);
+        return thenComposeOptionalAsync(Schedulers.defaultScheduler(), fn);
     }
 
     /// Selects an optional child on the callback executor. A missing child yields `null`.
@@ -444,7 +444,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Observes this task's result or failure on the task scheduler.
     public final Task<T> whenCompleteAsync(ExceptionalBiConsumer<? super @Nullable T, ? super @Nullable Throwable, ?> action) {
-        return whenCompleteAsync(Schedulers.tasks(), action);
+        return whenCompleteAsync(Schedulers.defaultScheduler(), action);
     }
 
     /// Calls `action` with `(result, null)` or `(null, failure)`, including errors and cancellation.
@@ -487,7 +487,7 @@ public abstract class Task<T extends @Nullable Object> {
 
     /// Maps this task's result or failure on the task scheduler.
     public <U extends @Nullable Object> Task<U> handleAsync(ExceptionalBiFunction<? super @Nullable T, ? super @Nullable Throwable, ? extends U, ?> fn) {
-        return handleAsync(Schedulers.tasks(), fn);
+        return handleAsync(Schedulers.defaultScheduler(), fn);
     }
 
     /// Calls `fn` with `(result, null)` or `(null, failure)`, including errors and cancellation.
