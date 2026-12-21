@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 import static org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FINGERPRINT_BATCH_SIZE;
@@ -102,11 +103,11 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
         }
 
         /// Runs the lookup once or waits for the worker already performing it.
-        private @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> lookup(TaskExecutionContext context)
+        private @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> lookup(BooleanSupplier cancelled)
                 throws InterruptedException, ExecutionException {
             if (started.compareAndSet(false, true)) {
                 try {
-                    result.complete(CurseForgeRemoteAddonRepository.getRemoteVersionsByLocalFiles(files, context::isCancelled));
+                    result.complete(CurseForgeRemoteAddonRepository.getRemoteVersionsByLocalFiles(files, cancelled));
                 } catch (Throwable failure) {
                     result.completeExceptionally(failure);
                 }
@@ -129,9 +130,11 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
             /// Returns the overall and release candidates, or null if no update was found.
             @Override
             public @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> execute(TaskExecutionContext context) throws Exception {
+                context.checkCancellation();
                 try {
                     if (source == RemoteAddon.Source.CURSEFORGE) {
-                        @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> versions = batch == null ? Map.of() : batch.lookup(context);
+                        @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> versions = batch == null
+                                ? Map.of() : batch.lookup(context::isCancelled);
                         context.checkCancellation();
                         return addon.checkUpdates(downloadProvider, gameVersion, source, versions, AddonCheckUpdatesTask.this::getCurseForgeFileList);
                     }
