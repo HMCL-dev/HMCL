@@ -122,9 +122,7 @@ public final class GameDirectoryPage extends BorderPane implements DecoratorPage
                     switchUseRelativePath.setTitle(i18n("game_directory.use_relative_path"));
 
                     gameDir.convertToRelativePathProperty().bind(switchUseRelativePath.selectedProperty());
-                    if (gameDirectory != null) {
-                        switchUseRelativePath.setSelected(!gameDirectory.getPath().isAbsolute());
-                    }
+                    switchUseRelativePath.setSelected(gameDirectory == null || !gameDirectory.getPath().isAbsolute());
 
                     componentList.getContent().setAll(gameDirectoryNamePane, gameDirectorySelectPane, switchUseRelativePath);
                 }
