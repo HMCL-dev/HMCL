@@ -13,14 +13,20 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNullByDefault;
 
 import java.util.ArrayList;
 import java.util.List;
 
+/// Builds a Legacy Fabric loader patch from remote launch metadata.
+@NotNullByDefault
 public final class LegacyFabricInstallTask extends Task<GameInstancePatch> {
 
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
+    /// Selected Legacy Fabric version.
     private final LegacyFabricRemoteVersion remote;
 
     /// Creates an installation task for the selected Legacy Fabric loader version.
@@ -41,6 +47,7 @@ public final class LegacyFabricInstallTask extends Task<GameInstancePatch> {
         return patch;
     }
 
+    /// Builds the Legacy Fabric patch from the loader launch metadata.
     private GameInstancePatch getPatch(FabricInstallTask.FabricInfo legacyFabricInfo, GameVersionNumber gameVersion, String loaderVersion) {
         JsonObject launcherMeta = legacyFabricInfo.getLauncherMeta();
         Arguments arguments = new Arguments();
@@ -75,6 +82,7 @@ public final class LegacyFabricInstallTask extends Task<GameInstancePatch> {
         return new GameInstancePatch(GameComponentType.LEGACY_FABRIC.getPatchId(), loaderVersion, GameInstancePatch.PRIORITY_LOADER, arguments, mainClass, libraries);
     }
 
+    /// Returns the repository URL for the artifact group, defaulting to the Fabric repository.
     private static String getMavenRepositoryByGroup(String maven) {
         Artifact artifact = Artifact.fromDescriptor(maven);
         return switch (artifact.getGroup()) {

@@ -16,6 +16,7 @@ import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.Closeable;
@@ -27,12 +28,17 @@ import java.util.*;
 
 import static org.jackhuang.hmcl.download.UnsupportedInstallationException.CLEANROOM_NOT_COMPATIBLE_WITH_FORGE;
 
+/// Installs Cleanroom from a local or downloaded installer JAR.
+@NotNullByDefault
 public final class CleanroomInstallTask extends Task<GameInstancePatch> {
 
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
     /// Minecraft version whose vanilla client JAR is required by the installer processors.
     private final GameVersionNumber gameVersion;
+    /// Selected Cleanroom version, or `null` for a local installer.
     private final @Nullable CleanroomRemoteVersion remote;
     /// The local installer supplied by the caller, or `null` to download it.
     private final @Nullable Path installer;
@@ -148,6 +154,7 @@ public final class CleanroomInstallTask extends Task<GameInstancePatch> {
         }
     }
 
+    /// Removes occurrences of `cleanroom-` from the profile version.
     private static String modifyVersion(String version) {
         return version.replace("cleanroom-", "");
     }

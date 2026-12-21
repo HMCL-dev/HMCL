@@ -14,6 +14,7 @@ import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -21,15 +22,17 @@ import java.util.*;
 
 import static org.jackhuang.hmcl.download.UnsupportedInstallationException.FABRIC_NOT_COMPATIBLE_WITH_FORGE;
 
-/**
- * <b>Note</b>: Fabric should be installed first.
- *
- * @author huangyuhui
- */
+/// Builds a Fabric loader patch from remote launch metadata. Fabric should be installed first.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public final class FabricInstallTask extends Task<GameInstancePatch> {
 
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
+    /// Selected Fabric version.
     private final FabricRemoteVersion remote;
 
     /// Creates an installation task for the selected Fabric loader version.
@@ -63,6 +66,7 @@ public final class FabricInstallTask extends Task<GameInstancePatch> {
         return patch;
     }
 
+    /// Builds the Fabric patch from the loader launch metadata.
     private GameInstancePatch getPatch(FabricInfo fabricInfo, GameVersionNumber gameVersion, String loaderVersion) {
         JsonObject launcherMeta = fabricInfo.launcherMeta;
         Arguments arguments = new Arguments();
@@ -96,39 +100,56 @@ public final class FabricInstallTask extends Task<GameInstancePatch> {
         return new GameInstancePatch(GameComponentType.FABRIC.getPatchId(), loaderVersion, GameInstancePatch.PRIORITY_LOADER, arguments, mainClass, libraries);
     }
 
+    /// Launch metadata for a Fabric loader and its mappings.
     @JsonSerializable
+    @NotNullByDefault
     public static class FabricInfo {
+        /// Loader artifact and release information.
         private final LoaderInfo loader;
+        /// Intermediary mappings.
         private final IntermediaryInfo intermediary;
+        /// Launch settings and libraries supplied by the loader.
         private final JsonObject launcherMeta;
 
+        /// Creates a metadata description retaining the supplied launch settings.
         public FabricInfo(LoaderInfo loader, IntermediaryInfo intermediary, JsonObject launcherMeta) {
             this.loader = loader;
             this.intermediary = intermediary;
             this.launcherMeta = launcherMeta;
         }
 
+        /// Returns the loader artifact and build information.
         public LoaderInfo getLoader() {
             return loader;
         }
 
+        /// Returns the intermediary mappings for this loader.
         public IntermediaryInfo getIntermediary() {
             return intermediary;
         }
 
+        /// Returns the mutable launch settings object held by this description.
         public JsonObject getLauncherMeta() {
             return launcherMeta;
         }
     }
 
+    /// Identifies a loader artifact and its build.
     @JsonSerializable
+    @NotNullByDefault
     public static class LoaderInfo {
+        /// Version separator reported by the loader metadata.
         private final String separator;
+        /// Loader build number.
         private final int build;
+        /// Maven coordinates of the artifact.
         private final String maven;
+        /// Version string reported for the artifact.
         private final String version;
+        /// Whether the metadata marks this version as stable.
         private final boolean stable;
 
+        /// Creates a loader description from its build and artifact metadata.
         public LoaderInfo(String separator, int build, String maven, String version, boolean stable) {
             this.separator = separator;
             this.build = build;
@@ -137,47 +158,61 @@ public final class FabricInstallTask extends Task<GameInstancePatch> {
             this.stable = stable;
         }
 
+        /// Returns the version separator from the loader metadata.
         public String getSeparator() {
             return separator;
         }
 
+        /// Returns the loader build number.
         public int getBuild() {
             return build;
         }
 
+        /// Returns the Maven coordinates of the artifact.
         public String getMaven() {
             return maven;
         }
 
+        /// Returns the version string reported for this artifact.
         public String getVersion() {
             return version;
         }
 
+        /// Returns whether the metadata marks this version as stable.
         public boolean isStable() {
             return stable;
         }
     }
 
+    /// Identifies a mappings artifact used by the loader.
     @JsonSerializable
+    @NotNullByDefault
     public static class IntermediaryInfo {
+        /// Maven coordinates of the artifact.
         private final String maven;
+        /// Version string reported for the artifact.
         private final String version;
+        /// Whether the metadata marks this version as stable.
         private final boolean stable;
 
+        /// Creates a mappings description from the artifact metadata.
         public IntermediaryInfo(String maven, String version, boolean stable) {
             this.maven = maven;
             this.version = version;
             this.stable = stable;
         }
 
+        /// Returns the Maven coordinates of the artifact.
         public String getMaven() {
             return maven;
         }
 
+        /// Returns the version string reported for this artifact.
         public String getVersion() {
             return version;
         }
 
+        /// Returns whether the metadata marks this version as stable.
         public boolean isStable() {
             return stable;
         }

@@ -25,7 +25,7 @@ import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.CommandBuilder;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
-import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.Closeable;
@@ -45,14 +45,21 @@ import java.util.zip.ZipException;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 import static org.jackhuang.hmcl.util.gson.JsonUtils.fromNonNullJson;
 
+/// Installs Forge by running the client processors in the installer profile.
+@NotNullByDefault
 public class ForgeNewInstallTask extends Task<GameInstancePatch> {
 
+    /// Runs one installer processor and checks its declared outputs.
+    @NotNullByDefault
     private class ProcessorTask extends Task<@Nullable Void> {
 
+        /// Profile entry describing the command and its expected outputs.
         private Processor processor;
-        private Map<String, String> vars;
+        /// Processor variables shared by the tasks for this installation.
+        private Map<String, @Nullable String> vars;
 
-        public ProcessorTask(@NotNull Processor processor, @NotNull Map<String, String> vars) {
+        /// Creates a task that resolves processor arguments against the supplied variables.
+        public ProcessorTask(Processor processor, Map<String, @Nullable String> vars) {
             this.processor = processor;
             this.vars = vars;
             setSignificance(Task.Significance.MODERATE);
@@ -65,8 +72,8 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
             boolean miss = false;
 
             for (Map.Entry<String, String> entry : processor.getOutputs().entrySet()) {
-                String key = entry.getKey();
-                String value = entry.getValue();
+                @Nullable String key = entry.getKey();
+                @Nullable String value = entry.getValue();
 
                 key = parseLiteral(key, vars);
                 value = parseLiteral(value, vars);
@@ -103,7 +110,7 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
             if (!Files.isRegularFile(jar))
                 throw new FileNotFoundException("Game processor file not found, should be downloaded in preprocess");
 
-            String mainClass;
+            @Nullable String mainClass;
             try (JarFile jarFile = new JarFile(jar.toFile())) {
                 mainClass = jarFile.getManifest().getMainAttributes().getValue(Attributes.Name.MAIN_CLASS);
             }
@@ -129,7 +136,7 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
 
             List<String> args = new ArrayList<>(processor.getArgs().size());
             for (String arg : processor.getArgs()) {
-                String parsed = parseLiteral(arg, vars);
+                @Nullable String parsed = parseLiteral(arg, vars);
                 if (parsed == null)
                     throw new ArtifactMalformedException("Invalid forge installation configuration");
                 args.add(parsed);
@@ -177,13 +184,18 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
         }
     }
 
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Repository used to locate installed libraries.
     private final DefaultGameRepository gameRepository;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
     /// Source vanilla client JAR copied before processors are invoked.
     private final Path minecraftJar;
+    /// Installer JAR containing the installation profile.
     private final Path installer;
 
+    /// Version recorded in the resulting patch.
     private final String selfVersion;
 
     /// Creates a Forge processor installation task.
@@ -209,7 +221,10 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
         setSignificance(Task.Significance.MAJOR);
     }
 
-    private static String replaceTokens(Map<String, String> tokens, String value) {
+    /// Expands embedded variables and removes quoting and escapes.
+    ///
+    /// @throws IllegalArgumentException if a token is missing or the pattern is malformed
+    private static String replaceTokens(Map<String, @Nullable String> tokens, String value) {
         StringBuilder buf = new StringBuilder();
         for (int x = 0; x < value.length(); x++) {
             char c = value.charAt(x);
@@ -253,7 +268,14 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
         return buf.toString();
     }
 
-    private <E extends Exception> String parseLiteral(String literal, Map<String, String> var, ExceptionalFunction<String, String, E> plainConverter) throws E {
+    /// Resolves a variable, quoted string, or artifact path and applies the converter to other expanded text.
+    /// Returns `null` for a standalone variable without a value.
+    ///
+    /// @throws E if the converter fails
+    private <E extends Exception> @Nullable String parseLiteral(
+            String literal,
+            Map<String, @Nullable String> var,
+            ExceptionalFunction<String, String, E> plainConverter) throws E {
         if (StringUtils.isSurrounded(literal, "{", "}"))
             return var.get(StringUtils.removeSurrounding(literal, "{", "}"));
         else if (StringUtils.isSurrounded(literal, "'", "'"))
@@ -264,13 +286,15 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
             return plainConverter.apply(replaceTokens(var, literal));
     }
 
-    private String parseLiteral(String literal, Map<String, String> var) {
+    /// Resolves a processor argument, returning `null` for a standalone variable without a value.
+    private @Nullable String parseLiteral(String literal, Map<String, @Nullable String> var) {
         return parseLiteral(literal, var, ExceptionalFunction.identity());
     }
 
-    private Map<String, String> parseOptions(List<String> args, Map<String, String> vars) {
-        Map<String, String> options = new LinkedHashMap<>();
-        String optionName = null;
+    /// Maps option names to resolved arguments, using an empty string for flags and `null` for unresolved variables.
+    private Map<String, @Nullable String> parseOptions(List<String> args, Map<String, @Nullable String> vars) {
+        Map<String, @Nullable String> options = new LinkedHashMap<>();
+        @Nullable String optionName = null;
         for (String arg : args) {
             if (arg.startsWith("--")) {
                 if (optionName != null) {
@@ -292,19 +316,20 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
         return options;
     }
 
-    private @Nullable Task<?> patchDownloadMojangMappingsTask(Processor processor, Map<String, String> vars) {
-        Map<String, String> options = parseOptions(processor.getArgs(), vars);
+    /// Returns a direct download task for a client mappings request with a version and output path, or `null` otherwise.
+    private @Nullable Task<?> patchDownloadMojangMappingsTask(Processor processor, Map<String, @Nullable String> vars) {
+        Map<String, @Nullable String> options = parseOptions(processor.getArgs(), vars);
         if (!"DOWNLOAD_MOJMAPS".equals(options.get("task")) || !"client".equals(options.get("side")))
             return null;
-        String version = options.get("version");
-        String output = options.get("output");
+        @Nullable String version = options.get("version");
+        @Nullable String output = options.get("output");
         if (version == null || output == null)
             return null;
 
         LOG.info("Patching DOWNLOAD_MOJMAPS task");
         return new GameInstanceJsonDownloadTask(version, dependencyManager)
                 .thenComposeAsync(json -> {
-                    DownloadInfo mappings = fromNonNullJson(json, GameInstanceManifest.class)
+                    @Nullable DownloadInfo mappings = fromNonNullJson(json, GameInstanceManifest.class)
                             .getDownloads().get(DownloadType.CLIENT_MAPPINGS);
                     if (mappings == null) {
                         throw new Exception("client_mappings download info not found");
@@ -323,7 +348,7 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
     }
 
     /// Creates the processor task, substituting a download for a supported mappings operation.
-    private Task<?> createProcessorTask(Processor processor, Map<String, String> vars) {
+    private Task<?> createProcessorTask(Processor processor, Map<String, @Nullable String> vars) {
         @Nullable Task<?> task = patchDownloadMojangMappingsTask(processor, vars);
         if (task == null) {
             task = new ProcessorTask(processor, vars);
@@ -370,7 +395,7 @@ public class ForgeNewInstallTask extends Task<GameInstancePatch> {
             Path isolatedMinecraftJar = tempDir.resolve("minecraft.jar");
             FileUtils.copyFile(minecraftJar, isolatedMinecraftJar);
 
-            Map<String, String> vars = new HashMap<>();
+            Map<String, @Nullable String> vars = new HashMap<>();
 
             try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installer)) {
                 for (Map.Entry<String, String> entry : profile.getData().entrySet()) {
