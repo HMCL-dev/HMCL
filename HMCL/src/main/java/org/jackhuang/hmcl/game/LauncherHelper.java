@@ -338,16 +338,15 @@ public final class LauncherHelper {
                         new TaskStage.Hint(LaunchStage.LAUNCH));
         launchingStepsPane.setTask(task, false);
         task.addTaskListener(new TaskListener() {
-
+            /// Closes the launch dialog and reports failures other than cancellation.
             @Override
             public void onExecutionFinished(Task<?> root, boolean success) {
                 runLater(() -> {
-                    // Check if the application has stopped
-                    // because onExecutionFinished will be invoked if tasks fail when the executor service shut down.
+                    // Tasks can fail during shutdown after the UI has stopped.
                     if (!Controllers.isStopped()) {
                         launchingStepsPane.fireEvent(new DialogCloseEvent());
                         if (!success) {
-                            Throwable ex = root.exceptionNowOrNull();
+                            @Nullable Throwable ex = root.exceptionNowOrNull();
                             if (ex != null && !(ex instanceof CancellationException)) {
                                 String message;
                                 if (ex instanceof ModpackCompletionException) {

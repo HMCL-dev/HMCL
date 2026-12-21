@@ -178,7 +178,7 @@ public interface TaskExecutionContext {
     ///
     /// @return true if all children succeeded or none were supplied, false if execution reported a failure
     /// @throws CancellationException if this task tree is cancelled or the calling thread is interrupted
-    default boolean tryRunAll(List<? extends Task<?>> tasks) {
+    default boolean tryRunAll(Collection<? extends Task<?>> tasks) {
         @Unmodifiable List<? extends Task<?>> children = List.copyOf(tasks);
         try {
             runAll(children);

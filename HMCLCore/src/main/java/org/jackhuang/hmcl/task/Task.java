@@ -565,12 +565,13 @@ public abstract class Task<T extends @Nullable Object> {
         };
     }
 
-    /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
+    /// Runs this task and reports estimated progress while waiting for `done`.
     /// The wrapper returns the original result once `done` is true.
     ///
-    /// @param k positive finite scale controlling the rate at which the estimate approaches its upper bound
-    public Task<T> withFakeProgress(TaskName name, BooleanSupplier done, double k) {
-        return new FakeProgressTask<>(this, done, k).setName(name);
+    /// @param name display name for the wrapper, or `null` to leave it unnamed
+    /// @param scale positive finite scale controlling the rate at which the estimate approaches its upper bound
+    public Task<T> withFakeProgress(@Nullable TaskName name, BooleanSupplier done, double scale) {
+        return new FakeProgressTask<>(this, done, scale).setName(name);
     }
 
     /// Creates a task that returns `value` when run.
@@ -885,6 +886,7 @@ public abstract class Task<T extends @Nullable Object> {
         }
     }
 
+    /// Package skipped when locating the external task factory caller.
     private static final String PACKAGE_PREFIX = Task.class.getPackageName() + ".";
 
     /// Captures the first caller outside the task package for use as a task name.

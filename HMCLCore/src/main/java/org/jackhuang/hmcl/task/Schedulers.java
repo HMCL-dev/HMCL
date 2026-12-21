@@ -89,6 +89,13 @@ public final class Schedulers {
         return JAVAFX_EXECUTOR;
     }
 
+    /// Runs the action on the JavaFX thread, even when it is waiting for the calling task.
+    /// Runs inline before toolkit initialization. Restores interruption after the action completes.
+    public static void runOnFxThreadAndWait(Runnable action) {
+        if (JAVAFX_EXECUTOR.isCurrentThread() || !TaskExecution.tryRunAndWait(JAVAFX_EXECUTOR, action))
+            action.run();
+    }
+
     /// Allows the JavaFX application thread to service callbacks while waiting for a task.
     private static final SingleThreadExecutor JAVAFX_EXECUTOR = new SingleThreadExecutor() {
         /// {@inheritDoc}

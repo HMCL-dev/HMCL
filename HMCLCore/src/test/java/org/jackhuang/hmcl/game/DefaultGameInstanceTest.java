@@ -21,6 +21,7 @@ import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskListener;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -38,12 +39,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -548,6 +551,28 @@ public final class DefaultGameInstanceTest {
         assertEquals("previous", Files.readString(archive));
     }
 
+    /// Cancellation as the export starts leaves a previously exported archive untouched.
+    @Test
+    public void testExportCancelledAtStartPreservesDestination(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
+        Files.createDirectories(instance.getRunDirectory());
+        Task<?> export = new ServerModpackExportTask(instance, new ModpackExportInfo(), archive);
+        export.addTaskListener(new TaskListener() {
+            /// Cancels after the executor has admitted the task.
+            @Override
+            public void onTaskStarted(Task<?> task, TaskStage.@Nullable Scope scope) {
+                export.cancel();
+            }
+        });
+
+        assertFalse(export.test());
+        assertInstanceOf(CancellationException.class, export.exceptionNow());
+        assertEquals("previous", Files.readString(archive));
+    }
+
     /// Cancelling a running server export prevents the completed ZIP from replacing the destination.
     @Test
     public void testCancelledRunningExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
@@ -865,7 +890,7 @@ public final class DefaultGameInstanceTest {
             return instance;
         }
 
-        /// Publishes an empty snapshot to simulate removal before build execution.
+        /// Publishes an empty snapshot to simulate removal before builder construction.
         private void publishEmpty() {
             publishSnapshot(newSnapshot());
         }

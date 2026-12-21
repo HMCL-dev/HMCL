@@ -185,11 +185,13 @@ public final class TaskListPane extends StackPane {
                 });
             }
 
+            /// Applies the declared row order and stage groupings.
             @Override
             public void onStagesDeclared(@Unmodifiable List<TaskStage.Hint> hints) {
                 update(() -> declareStages(hints));
             }
 
+            /// Counts the scope unless an enclosing scope already uses the same row.
             @Override
             public void onStageStarted(TaskStage.Scope scope) {
                 update(() -> {
@@ -204,6 +206,7 @@ public final class TaskListPane extends StackPane {
                 });
             }
 
+            /// Updates the row only for scopes counted when they started.
             @Override
             public void onStageFinished(TaskStage.Scope scope, @Nullable Throwable failure) {
                 update(() -> {

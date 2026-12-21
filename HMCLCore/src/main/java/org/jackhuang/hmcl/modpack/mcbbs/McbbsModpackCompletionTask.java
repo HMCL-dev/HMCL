@@ -16,7 +16,6 @@ import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
-import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -24,7 +23,10 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -49,11 +51,8 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
     /// The fixed configuration-file path for [#instance].
     private final Path configurationFile;
 
-    /// The configuration supplied by the caller or loaded from disk.
-    private @Nullable ModpackConfiguration<McbbsModpackManifest> configuration;
-
-    /// The local or downloaded manifest currently being processed.
-    private @Nullable McbbsModpackManifest manifest;
+    /// The configuration supplied by the caller, or `null` to read it from disk during execution.
+    private final @Nullable ModpackConfiguration<McbbsModpackManifest> initialConfiguration;
 
     /// Creates a task that loads the modpack configuration from disk.
     ///
@@ -77,7 +76,7 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
         this.instance = instance;
         this.modManager = instance.getModManager();
         this.configurationFile = instance.getModpackConfigurationFile();
-        this.configuration = configuration;
+        this.initialConfiguration = configuration;
 
         setSignificance(Task.Significance.MODERATE);
     }
@@ -88,25 +87,24 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
         return InstallStage.MODPACK_DOWNLOAD;
     }
 
+    /// Synchronizes remote overrides when available, then resolves and downloads missing Curse files.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        if (configuration == null) {
-            // Load configuration from disk
+        @Nullable ModpackConfiguration<McbbsModpackManifest> config = initialConfiguration;
+        if (config == null) {
             try {
-                configuration = JsonUtils.fromNonNullJson(Files.readString(configurationFile), ModpackConfiguration.typeOf(McbbsModpackManifest.class));
+                config = JsonUtils.fromNonNullJson(Files.readString(configurationFile), ModpackConfiguration.typeOf(McbbsModpackManifest.class));
             } catch (IOException | JsonParseException e) {
                 throw new IOException("Malformed modpack configuration");
             }
         }
-        manifest = configuration.getManifest();
+        @Nullable McbbsModpackManifest manifest = config.getManifest();
         if (manifest == null)
             return null;
 
-        // we first download latest manifest
         if (StringUtils.isNotBlank(manifest.getFileApi())) {
             String remoteManifestJson = context.run(new GetTask(WebURL.parse(manifest.getFileApi() + "/manifest.json")));
             McbbsModpackManifest remoteManifest;
-            // We needs to update modpack from online server.
             try {
                 remoteManifest = JsonUtils.fromNonNullJson(remoteManifestJson, McbbsModpackManifest.class);
             } catch (JsonParseException e) {
@@ -118,45 +116,36 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
 
             Map<McbbsModpackManifest.File, McbbsModpackManifest.File> localFiles = manifest.getFiles().stream().collect(Collectors.toMap(Function.identity(), Function.identity()));
 
-            // for files in new modpack
             List<McbbsModpackManifest.File> newFiles = new ArrayList<>(remoteManifest.getFiles().size());
             List<Task<?>> tasks = new ArrayList<>();
             for (McbbsModpackManifest.File file : remoteManifest.getFiles()) {
-                Path actualPath = getFilePath(file);
-                McbbsModpackManifest.File oldFile = localFiles.remove(file);
+                @Nullable Path actualPath = getFilePath(file);
+                McbbsModpackManifest.@Nullable File oldFile = localFiles.remove(file);
                 boolean download = false;
                 if (oldFile == null) {
-                    // If old modpack does not have this entry, download it
                     download = true;
                 } else if (actualPath != null) {
                     if (!Files.exists(actualPath)) {
-                        // If both old and new modpacks have this entry, but the file is missing...
-                        // Re-download it since network problem may cause file missing
                         download = true;
                     } else if (getFileHash(file) != null) {
-                        // If user modified this entry file, we will not replace this file since this modified file is what user expects.
-                        // Or we have downloaded latest file in previous completion task, this time we have no need to download it again.
+                        // Preserve local edits unless the pack author requires replacement.
                         String fileHash = DigestUtils.digestToString("SHA-1", actualPath);
-                        String oldHash = getFileHash(oldFile);
-                        String newHash = getFileHash(file);
+                        @Nullable String oldHash = getFileHash(oldFile);
+                        @Nullable String newHash = getFileHash(file);
                         if (oldHash == null) {
-                            // We don't know whether the file is modified or not, just update it.
                             download = true;
                         } else if (!Objects.equals(fileHash, newHash)) {
                             if (file.isForce()) {
-                                // this file is not allowed to be modified, required by modpack author.
                                 download = true;
                             } else if (Objects.equals(oldHash, fileHash)) {
                                 download = true;
                             }
                         }
                     }
-                } else {
-                    // we resolve files with unknown path later.
                 }
 
                 if (download) {
-                    Task<?> task = downloadFile(remoteManifest, file);
+                    @Nullable Task<?> task = downloadFile(remoteManifest, file);
                     if (task != null)
                         tasks.add(task);
                 }
@@ -164,12 +153,9 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
                 newFiles.add(mergeFile(oldFile, file));
             }
 
-            // If old modpack have this entry, and new modpack deleted it. Delete this file.
-            // for-loop above removes still existing file in localFiles. Remaining elements
-            // are files removed by next modpack version.
-            // Notice that this loop will also remove Curse mods.
+            // Only entries removed from the remote manifest remain, including retired Curse mods.
             for (McbbsModpackManifest.File file : localFiles.keySet()) {
-                Path actualPath = getFilePath(file);
+                @Nullable Path actualPath = getFilePath(file);
                 if (actualPath != null && Files.exists(actualPath))
                     Files.deleteIfExists(actualPath);
             }
@@ -178,8 +164,8 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
             context.runAll(tasks);
 
             JsonUtils.writeToJsonFile(configurationFile,
-                    new ModpackConfiguration<>(manifest, this.configuration.getType(), this.manifest.getName(), this.manifest.getVersion(),
-                            this.manifest.getFiles().stream()
+                    new ModpackConfiguration<>(manifest, config.getType(), manifest.getName(), manifest.getVersion(),
+                            manifest.getFiles().stream()
                                     .flatMap(file -> file instanceof McbbsModpackManifest.AddonFile
                                             ? Stream.of((McbbsModpackManifest.AddonFile) file)
                                             : Stream.empty())
@@ -191,14 +177,14 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
         AtomicInteger finished = new AtomicInteger(0);
         AtomicBoolean notFound = new AtomicBoolean(false);
         TaskProgress progress = context.progress();
+        int totalFiles = manifest.getFiles().size();
 
         List<Task<?>> dependencies = new ArrayList<>();
-        // Because in China, Curse is too difficult to visit,
-        // if failed, ignore it and retry next time.
+        // Continue with resolvable files so a later attempt only needs the missing ones.
         McbbsModpackManifest newManifest = manifest.setFiles(
                 manifest.getFiles().parallelStream()
                         .map(rawFile -> {
-                            progress.update(finished.incrementAndGet(), manifest.getFiles().size());
+                            progress.update(finished.incrementAndGet(), totalFiles);
                             if (rawFile instanceof McbbsModpackManifest.CurseFile file) {
                                 if (StringUtils.isBlank(file.getFileName())) {
                                     try {
@@ -239,9 +225,8 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
                         })
                         .collect(Collectors.toList()));
 
-        manifest = newManifest;
-        configuration = configuration.setManifest(newManifest);
-        JsonUtils.writeToJsonFile(configurationFile, configuration);
+        config = config.setManifest(newManifest);
+        JsonUtils.writeToJsonFile(configurationFile, config);
 
         for (McbbsModpackManifest.File file : newManifest.getFiles())
             if (file instanceof McbbsModpackManifest.CurseFile curseFile) {
@@ -259,8 +244,6 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
 
         boolean dependenciesSucceeded = context.tryRunAll(dependencies);
 
-        // Let this task fail if the curse manifest has not been completed.
-        // But continue other downloads.
         if (notFound.get())
             throw new ModpackCompletionException(new FileNotFoundException());
         if (!allNameKnown.get() || !dependenciesSucceeded)
@@ -268,11 +251,12 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
         return null;
     }
 
+    /// Resolves a local path, or returns null for a Curse file whose name is still unknown.
     private @Nullable Path getFilePath(McbbsModpackManifest.File file) {
         if (file instanceof McbbsModpackManifest.AddonFile) {
             return instance.getRunDirectory().resolve(((McbbsModpackManifest.AddonFile) file).getPath());
         } else if (file instanceof McbbsModpackManifest.CurseFile) {
-            String fileName = ((McbbsModpackManifest.CurseFile) file).getFileName();
+            @Nullable String fileName = ((McbbsModpackManifest.CurseFile) file).getFileName();
             if (fileName == null) return null;
             return modManager.getSimpleModPath(fileName);
         } else {
@@ -280,6 +264,7 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
         }
     }
 
+    /// Returns the override's SHA-1 digest when the manifest supplies it.
     private @Nullable String getFileHash(McbbsModpackManifest.File file) {
         if (file instanceof McbbsModpackManifest.AddonFile) {
             return ((McbbsModpackManifest.AddonFile) file).getHash();
@@ -288,6 +273,7 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
         }
     }
 
+    /// Creates an override download, deferring Curse files until their names are known.
     private @Nullable Task<?> downloadFile(McbbsModpackManifest remoteManifest, McbbsModpackManifest.File file) throws IOException {
         if (file instanceof McbbsModpackManifest.AddonFile) {
             McbbsModpackManifest.AddonFile addonFile = (McbbsModpackManifest.AddonFile) file;
@@ -296,19 +282,17 @@ public class McbbsModpackCompletionTask extends Task<@Nullable Void> {
                     modManager.getSimpleModPath(addonFile.getPath()),
                     addonFile.getHash() != null ? new FileDownloadTask.IntegrityCheck("SHA-1", addonFile.getHash()) : null);
         } else if (file instanceof McbbsModpackManifest.CurseFile) {
-            // we download it later.
             return null;
         } else {
             throw new IllegalArgumentException();
         }
     }
 
-    @NotNull
-    private McbbsModpackManifest.File mergeFile(@Nullable McbbsModpackManifest.File oldFile, @NotNull McbbsModpackManifest.File newFile) {
+    /// Keeps previously resolved names and URLs for matching Curse files.
+    private McbbsModpackManifest.File mergeFile(McbbsModpackManifest.@Nullable File oldFile, McbbsModpackManifest.File newFile) {
         if (newFile instanceof McbbsModpackManifest.AddonFile) {
             return newFile;
         } else if (newFile instanceof McbbsModpackManifest.CurseFile) {
-            // Preserves prefetched file names and urls.
             return oldFile != null ? oldFile : newFile;
         } else {
             throw new IllegalArgumentException();

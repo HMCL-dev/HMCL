@@ -55,6 +55,7 @@ public abstract class TaskDialogWizardDisplayer extends AbstractWizardDisplayer 
 
         runInFX(() -> {
             task.addTaskListener(new TaskListener() {
+                /// Releases wizard resources before reporting the task outcome on the JavaFX thread.
                 @Override
                 public void onExecutionFinished(Task<?> finishedTask, boolean success) {
                     @Nullable Throwable failure = success ? null : finishedTask.exceptionNowOrNull();
