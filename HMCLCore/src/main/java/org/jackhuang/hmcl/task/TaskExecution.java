@@ -210,6 +210,25 @@ final class TaskExecution {
         return current != null ? current.executor : null;
     }
 
+    /// Runs a synchronous callback in the caller's task tree, preserving interruption.
+    /// Returns false only if the executor rejects dispatch with an [IllegalStateException].
+    static boolean tryRunAndWait(SingleThreadExecutor executor, Runnable action) {
+        @Nullable Work<?> current = CURRENT_WORK.get();
+        TaskExecution execution = current == null ? new TaskExecution() : current.owner();
+        Work<@Nullable Void> work = execution.new Work<>(executor, Executors.callable(action, null));
+        try {
+            work.submit();
+        } catch (IllegalStateException unavailable) {
+            return false;
+        }
+        try {
+            work.await(false);
+        } catch (Exception failure) {
+            throw Task.rethrow(failure);
+        }
+        return true;
+    }
+
     /// Tests whether this thread can run work inline, including through a nested direct executor.
     private static boolean isCurrentExecutor(Executor executor) {
         for (@Nullable Work<?> work = CURRENT_WORK.get(); work != null; work = work.previousOnThread) {
@@ -794,7 +813,7 @@ final class TaskExecution {
         /// Accepted, unclaimed descendants on constrained executors, guarded by the wait lock.
         private @Nullable Map<Executor, Set<Work<?>>> pending;
 
-        /// Nested inline calls on the worker running this submission.
+        /// Nested calls on the current stack, including work claimed while waiting.
         private int inlineDepth;
 
         /// Registration state of a helpable submission, guarded by the wait lock.
@@ -834,11 +853,17 @@ final class TaskExecution {
 
         /// Finds work for this thread among queued descendants and, if allowed, this submission.
         private @Nullable Work<?> availableForCurrentThread(boolean includeSelf) {
-            if (includeSelf && dispatchState == DispatchState.QUEUED && isCurrentExecutor(executor))
+            // The scheduler can supply a fresh stack. A constrained executor may still need this worker.
+            @Nullable Work<?> current = CURRENT_WORK.get();
+            @Nullable Executor deferred = current != null && current.inlineDepth >= MAX_INLINE_DEPTH
+                    ? Schedulers.defaultScheduler() : null;
+            if (includeSelf && executor != deferred && dispatchState == DispatchState.QUEUED && isCurrentExecutor(executor))
                 return this;
             if (pending == null || pending.isEmpty())
                 return null;
-            for (@Nullable Work<?> work = CURRENT_WORK.get(); work != null; work = work.previousOnThread) {
+            for (@Nullable Work<?> work = current; work != null; work = work.previousOnThread) {
+                if (work.executor == deferred)
+                    continue;
                 @Nullable Set<Work<?>> available = pending.get(work.executor);
                 if (available != null)
                     return available.iterator().next();
@@ -1023,6 +1048,7 @@ final class TaskExecution {
                 pool.remove(this);
             boolean interrupted = restoreInterrupt && Thread.currentThread().isInterrupted();
             previousOnThread = CURRENT_WORK.get();
+            inlineDepth = previousOnThread == null ? 0 : previousOnThread.inlineDepth + 1;
             CURRENT_WORK.set(this);
             try {
                 super.run();

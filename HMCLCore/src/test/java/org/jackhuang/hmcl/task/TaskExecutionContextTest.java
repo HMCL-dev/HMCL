@@ -859,6 +859,37 @@ final class TaskExecutionContextTest {
         assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(length, root.run()));
     }
 
+    /// Waiting workers can help nested batches without exhausting their stacks.
+    @Test
+    void defaultSchedulerRunsDeeplyNestedBatches() throws Exception {
+        Task<Integer> leaf = Task.completed(42);
+        Task<?> root = leaf;
+        for (int i = 0; i < 3000; i++)
+            root = Task.allOf(root);
+
+        CompletableFuture<Boolean> finished = completionOf(root);
+        assertTrue(root.start());
+        assertTrue(finished.get(20, TimeUnit.SECONDS));
+        assertEquals(42, leaf.resultNow());
+    }
+
+    /// A deeply nested parent must still service a batch confined to its own worker.
+    @Test
+    void deepParentHelpsSingleThreadBatch() {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Task<Integer> chain = task(context -> context.runAll(List.of(Task.completed(42))).get(0));
+            for (int i = 0; i < 40; i++) {
+                Task<Integer> child = chain;
+                chain = task(worker, context -> context.run(child));
+            }
+            Task<Integer> root = chain;
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals(42, root.run()));
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
     /// Children confined to one worker can finish even when its executor has no queue.
     @Test
     void nestedChildrenOnQueueLessExecutor() throws Exception {

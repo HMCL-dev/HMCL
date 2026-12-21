@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
+import javafx.application.Platform;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
@@ -16,6 +17,7 @@ import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -32,6 +34,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -43,6 +48,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// Tests exclusive repository drafts and their filesystem visibility boundary.
 @NotNullByDefault
 public final class DefaultGameRepositoryDraftTest {
+
+    /// A synchronous JavaFX caller observes each snapshot publication before the task returns.
+    @Test
+    @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
+    void publishesSnapshotsWhileJavaFxWaitsForTasks(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory);
+        FutureTask<@Nullable Void> check = new FutureTask<>(() -> {
+            AtomicInteger publications = new AtomicInteger();
+            repository.snapshotProperty().addListener((observable, previous, current) -> {
+                if (Platform.isFxApplicationThread())
+                    publications.incrementAndGet();
+            });
+            repository.refreshAsync().run();
+            assertEquals(1, publications.get());
+            GameInstanceID id = new GameInstanceID("instance");
+            assertTrue(repository.saveAsync(new GameInstanceManifest(id)).test());
+            assertEquals(2, publications.get());
+            assertTrue(repository.hasInstance(id));
+            return null;
+        });
+        Platform.runLater(check);
+        check.get(10, TimeUnit.SECONDS);
+    }
 
     /// Finds a manifest among unrelated and malformed JSON files and preserves its storage path.
     @Test
