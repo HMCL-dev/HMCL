@@ -5,9 +5,16 @@ package org.jackhuang.hmcl.task;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -51,12 +58,13 @@ final class TaskProgressTest {
         assertEquals(List.of(0.25, 0.5, 0.5, 0.0, 1.0, 1.0), reports);
     }
 
-    /// The first estimate must be nonnegative even when the clock has not advanced.
+    /// An unnamed wrapper reports a nonnegative estimate even when the clock has not advanced.
     @Test
     void fakeProgressStaysInRangeUntilCompletion() {
         AtomicInteger polls = new AtomicInteger();
         Task<Integer> task = Task.supplyAsync(() -> 42)
                 .withFakeProgress(null, () -> polls.incrementAndGet() > 2, 3.0);
+        assertNull(task.getName());
         List<Double> reports = new CopyOnWriteArrayList<>();
         TaskExecutor executor = task.executor(new TaskListener() {
             /// Records the estimates and final completion in delivery order.
@@ -73,6 +81,60 @@ final class TaskProgressTest {
         assertEquals(0.0, reports.get(0));
         assertTrue(reports.get(1) >= 0.0 && reports.get(1) < 1.0);
         assertEquals(1.0, reports.get(2));
+    }
+
+    /// Rejects invalid scales before the source can run.
+    @ParameterizedTest
+    @ValueSource(doubles = {-1.0, 0.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY})
+    void rejectsInvalidFakeProgressScale(double scale) {
+        assertThrows(IllegalArgumentException.class,
+                () -> Task.completed(0).withFakeProgress(new TaskName.Simple("Waiting"), () -> true, scale));
+    }
+
+    /// Cancellation stops the wait even when the completion signal remains false.
+    @Test
+    void cancelsFakeProgressWhileWaiting() {
+        AtomicInteger polls = new AtomicInteger();
+        Task<Integer> task = Task.completed(42).withFakeProgress(new TaskName.Simple("Waiting"),
+                () -> polls.incrementAndGet() > 2, 1.0);
+        task.setCancelled(() -> true);
+        assertThrows(CancellationException.class, task::run);
+    }
+
+    /// A waiting worker must allow queued work on the same pool to signal completion.
+    @Test
+    void keepsForkJoinPoolAvailableWhileWaitingForFakeProgress() throws Exception {
+        ForkJoinPool pool = new ForkJoinPool(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean done = new AtomicBoolean();
+        Task<Integer> task = Task.completed(42).withFakeProgress(new TaskName.Simple("Waiting"), () -> {
+            waiting.countDown();
+            return done.get();
+        }, 1.0);
+        try {
+            var result = pool.submit(task::run);
+            assertTrue(waiting.await(10, TimeUnit.SECONDS));
+            pool.execute(() -> done.set(true));
+            assertEquals(42, result.get(10, TimeUnit.SECONDS));
+        } finally {
+            done.set(true);
+            pool.shutdownNow();
+        }
+    }
+
+    /// A pool at its worker limit can still poll for completion.
+    @Test
+    void waitsForFakeProgressWithNoSpareWorkers() throws Exception {
+        ForkJoinPool pool = new ForkJoinPool(1, ForkJoinPool.defaultForkJoinWorkerThreadFactory, null,
+                false, 1, 1, 1, null, 60, TimeUnit.SECONDS);
+        try {
+            AtomicInteger polls = new AtomicInteger();
+            Task<Integer> task = Task.completed(42).withFakeProgress(new TaskName.Simple("Waiting"),
+                    () -> polls.incrementAndGet() > 2, 1.0);
+            assertEquals(42, pool.submit(task::run).get(10, TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     /// Direct execution validates fractions and counts even without a listener.

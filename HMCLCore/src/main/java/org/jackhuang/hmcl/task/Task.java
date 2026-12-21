@@ -655,12 +655,14 @@ public abstract class Task<T> {
         };
     }
 
-    /// Returns a named task that runs this task and then reports estimated progress while waiting for `done`.
+    /// Returns a task that runs this task and then reports estimated progress while waiting for `done`.
     /// The wrapper returns the original result once `done` is true.
     ///
-    /// @param k the positive time scale in seconds, with larger values producing slower progress
-    public Task<T> withFakeProgress(@Nullable TaskName name, BooleanSupplier done, double k) {
-        return new FakeProgressTask(done, k).setName(name).setSignificance(Task.Significance.MAJOR);
+    /// @param name display name for the wrapper, or `null` to leave it unnamed
+    /// @param scale positive finite time scale in seconds, with larger values producing slower progress
+    /// @throws IllegalArgumentException if the scale is not positive and finite
+    public Task<T> withFakeProgress(@Nullable TaskName name, @NotNull BooleanSupplier done, double scale) {
+        return new FakeProgressTask<>(this, done, scale).setName(name);
     }
 
     /// Returns the progress rows declared by this task in presentation order.
@@ -1030,52 +1032,6 @@ public abstract class Task<T> {
         /// {@inheritDoc}
         @Override
         public void execute() {
-            setResult(Task.this.getResult());
-        }
-    }
-
-    /// Reports estimated progress until the completion condition is met.
-    private final class FakeProgressTask extends Task<T> {
-        /// Upper bound on estimates while waiting.
-        private static final double MAX_VALUE = 0.98D;
-
-        /// Signals when the wrapped result can be returned.
-        private final BooleanSupplier done;
-
-        /// Seconds required to reach half of the upper bound.
-        private final double halfTime;
-
-        /// Creates a wrapper with the given completion condition and time scale.
-        private FakeProgressTask(BooleanSupplier done, double k) {
-            this.done = done;
-            this.halfTime = k / MAX_VALUE;
-        }
-
-        /// Runs the original task before waiting for completion.
-        @Override
-        public @Unmodifiable Collection<Task<?>> getDependents() {
-            return Collections.singleton(Task.this);
-        }
-
-        /// Reports completion and forwards the original result once the wait ends.
-        ///
-        /// @throws InterruptedException if interrupted while sleeping between estimates
-        @Override
-        public void execute() throws InterruptedException {
-            if (!done.getAsBoolean()) {
-                updateProgress(0.0D);
-
-                final long start = System.nanoTime();
-                while (!done.getAsBoolean()) {
-                    double seconds = (System.nanoTime() - start) / 1_000_000_000D;
-                    // Avoid subtracting nearly equal values when the wait has just begun.
-                    updateProgress(MAX_VALUE * (seconds / (seconds + halfTime)));
-
-                    Thread.sleep(1000);
-                }
-            }
-
-            updateProgress(1.0D);
             setResult(Task.this.getResult());
         }
     }
