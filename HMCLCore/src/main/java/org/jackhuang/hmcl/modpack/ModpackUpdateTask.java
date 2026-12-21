@@ -3,9 +3,12 @@
 package org.jackhuang.hmcl.modpack;
 
 import org.jackhuang.hmcl.game.DefaultGameInstance;
+import org.jackhuang.hmcl.game.DefaultGameRepository;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,9 +16,9 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Collections;
 
-/// Runs a modpack update with an instance-directory backup and rollback on failure.
+/// Backs up an instance before updating it and attempts rollback on failure in the original layout.
 @NotNullByDefault
-public class ModpackUpdateTask extends Task<Void> {
+public class ModpackUpdateTask extends Task<@Nullable Void> {
 
     /// The fixed pre-update instance snapshot.
     private final DefaultGameInstance instance;
@@ -49,7 +52,7 @@ public class ModpackUpdateTask extends Task<Void> {
     ///
     /// @return a singleton containing the update task
     @Override
-    public Collection<Task<?>> getDependencies() {
+    public @Unmodifiable Collection<Task<?>> getDependencies() {
         return Collections.singleton(updateTask);
     }
 
@@ -67,7 +70,8 @@ public class ModpackUpdateTask extends Task<Void> {
         return true;
     }
 
-    /// Retains the backup after success, or restores it and refreshes the repository after failure.
+    /// Restores the backup after failure if the original layout is still active.
+    /// If the layout has changed, retains the backup and leaves the replacement layout untouched.
     @Override
     public void postExecute() throws Exception {
         if (isDependenciesSucceeded()) {
@@ -75,12 +79,16 @@ public class ModpackUpdateTask extends Task<Void> {
             return;
         }
 
-        // Restore backup
-        if (!instance.getRepository().removeInstanceFromDisk(instance.getId())) {
+        DefaultGameRepository repository = instance.getRepository();
+        if (!repository.removeInstanceFromDisk(instance.getId(), instance.getLayout())) {
+            // Preserve the update failure when rollback no longer owns the active directory.
+            if (repository.getLayout() != instance.getLayout())
+                return;
             throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
         }
 
         FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
-        instance.getRepository().refresh();
+        if (repository.getLayout() == instance.getLayout())
+            repository.refresh();
     }
 }

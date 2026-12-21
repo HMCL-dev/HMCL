@@ -413,8 +413,27 @@ public abstract class DefaultGameRepository implements GameRepository {
     /// @return `false` if removal is denied or the instance directory cannot be staged; `true` if
     ///         the directory is absent or staging succeeds
     public boolean removeInstanceFromDisk(GameInstanceID id) {
-        if (getSnapshot().get(id) != null) {
+        return removeInstanceFromDisk(id, getLayout());
+    }
+
+    /// Removes an instance as in [#removeInstanceFromDisk(GameInstanceID)], limiting removal
+    /// to the layout captured by the caller. A refresh can replace the snapshot without
+    /// changing its layout.
+    ///
+    /// @param id the instance id
+    /// @param expectedLayout the layout that owns the target directory, compared by identity
+    /// @return `false` if the snapshot or removal draft has a different layout, otherwise
+    ///         the result of the removal
+    /// @throws IllegalStateException if another draft is active when removal is attempted
+    public boolean removeInstanceFromDisk(GameInstanceID id, DefaultGameRepositoryLayout expectedLayout) {
+        DefaultGameRepositorySnapshot snapshot = getSnapshot();
+        if (snapshot.getLayout() != expectedLayout)
+            return false;
+
+        if (snapshot.get(id) != null) {
             try (DefaultGameRepositoryDraft draft = openDraft()) {
+                if (draft.getBaseSnapshot().getLayout() != expectedLayout)
+                    return false;
                 draft.remove(id);
                 draft.commit();
                 return true;
@@ -426,7 +445,7 @@ public abstract class DefaultGameRepository implements GameRepository {
 
         checkNoActiveDraft("remove instance");
         try {
-            Path file = getLayout().getInstanceRoot(id);
+            Path file = expectedLayout.getInstanceRoot(id);
             if (Files.notExists(file)) {
                 return true;
             }
@@ -446,7 +465,8 @@ public abstract class DefaultGameRepository implements GameRepository {
             deleteRemovedInstanceDirectory(removedFile);
             return true;
         } finally {
-            refreshRepository();
+            if (getLayout() == expectedLayout)
+                refreshRepository();
         }
     }
 
