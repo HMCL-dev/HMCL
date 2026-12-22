@@ -216,37 +216,44 @@ public final class PackageInfoTest {
         }
     }
 
+    /// Verifies the fallback when the launcher runs from a classes directory.
+    @Test
+    public void installDataHomeFallback() {
+        assertEquals(Metadata.HMCL_LOCAL_HOME, Metadata.HMCL_INSTALL_DATA_HOME);
+    }
+
     /// Verifies lookup precedence (system property > environment variable > `<jarDir>/.hmcl/config/package-info.json`) and standalone absence.
     @Test
     public void loadPrecedenceAndStandaloneAbsence(@TempDir Path tempDir) throws IOException {
         Path jarDir = Files.createDirectories(tempDir.resolve("app"));
-        Path fakeJar = Files.writeString(jarDir.resolve("HMCL.sh"), "");
+        Path installDataHome = jarDir.resolve(".hmcl");
 
         // No .hmcl/config/package-info.json and no overrides -> standalone build (null).
-        assertNull(PackageInfo.load(null, null, fakeJar));
-        assertNull(PackageInfo.load("   ", "", fakeJar));
+        assertNull(PackageInfo.load(null, null, installDataHome));
+        assertNull(PackageInfo.load("   ", "", installDataHome));
+        assertTrue(Files.notExists(installDataHome));
 
         // A file directly in jarDir (outside .hmcl/config/) is not auto-discovered.
         Files.writeString(jarDir.resolve(PackageInfo.FILE_NAME), minimalJson("ignored"));
-        assertNull(PackageInfo.load(null, null, fakeJar));
+        assertNull(PackageInfo.load(null, null, installDataHome));
 
         // <jarDir>/.hmcl/config/package-info.json is discovered automatically.
         Path adjacentFile = jarDir.resolve(PackageInfo.DEFAULT_RELATIVE_PATH);
         Files.createDirectories(adjacentFile.getParent());
         Files.writeString(adjacentFile, minimalJson("deb"));
-        @Nullable PackageInfo fromAdjacent = PackageInfo.load(null, null, fakeJar);
+        @Nullable PackageInfo fromAdjacent = PackageInfo.load(null, null, installDataHome);
         assertNotNull(fromAdjacent);
         assertEquals("deb", fromAdjacent.format());
 
         // Environment variable overrides the adjacent file.
         Path envFile = Files.writeString(tempDir.resolve("env-package.json"), minimalJson("nix"));
-        @Nullable PackageInfo fromEnv = PackageInfo.load(null, envFile.toString(), fakeJar);
+        @Nullable PackageInfo fromEnv = PackageInfo.load(null, envFile.toString(), installDataHome);
         assertNotNull(fromEnv);
         assertEquals("nix", fromEnv.format());
 
         // System property overrides both the environment variable and the adjacent file.
         Path propFile = Files.writeString(tempDir.resolve("prop-package.json"), minimalJson("flatpak"));
-        @Nullable PackageInfo fromProp = PackageInfo.load(propFile.toString(), envFile.toString(), fakeJar);
+        @Nullable PackageInfo fromProp = PackageInfo.load(propFile.toString(), envFile.toString(), installDataHome);
         assertNotNull(fromProp);
         assertEquals("flatpak", fromProp.format());
     }
@@ -254,10 +261,10 @@ public final class PackageInfoTest {
     /// Verifies that a missing explicit override or corrupted adjacent file falls back to a safe non-overwriting policy.
     @Test
     public void loadReturnsSafeFallbackWhenDetectedFileIsBroken(@TempDir Path tempDir) throws IOException {
-        Path fakeJar = Files.writeString(tempDir.resolve("HMCL.jar"), "");
+        Path installDataHome = tempDir.resolve(".hmcl");
 
         // Explicit missing path must still block in-place self-updates.
-        @Nullable PackageInfo missingExplicit = PackageInfo.load(tempDir.resolve("missing.json").toString(), null, fakeJar);
+        @Nullable PackageInfo missingExplicit = PackageInfo.load(tempDir.resolve("missing.json").toString(), null, installDataHome);
         assertNotNull(missingExplicit);
         assertTrue(missingExplicit.isFallback());
         assertEquals(PackageInfo.UpdateMode.MANAGED, missingExplicit.update().mode());
@@ -267,7 +274,7 @@ public final class PackageInfoTest {
         Path adjacentFile = tempDir.resolve(PackageInfo.DEFAULT_RELATIVE_PATH);
         Files.createDirectories(adjacentFile.getParent());
         Files.writeString(adjacentFile, "{ broken json");
-        @Nullable PackageInfo brokenAdjacent = PackageInfo.load(null, null, fakeJar);
+        @Nullable PackageInfo brokenAdjacent = PackageInfo.load(null, null, installDataHome);
         assertNotNull(brokenAdjacent);
         assertTrue(brokenAdjacent.isFallback());
         assertTrue(brokenAdjacent.update().channelLocked());
@@ -281,17 +288,18 @@ public final class PackageInfoTest {
     @DisabledOnOs(value = OS.WINDOWS, disabledReason = "Creating symbolic links may require elevated privileges")
     public void danglingMetadataLinkKeepsPackageProtection(@TempDir Path tempDir) throws IOException {
         Path jar = tempDir.resolve("HMCL.jar");
+        Path installDataHome = tempDir.resolve(".hmcl");
         Path link = tempDir.resolve(PackageInfo.DEFAULT_RELATIVE_PATH);
         Files.createDirectories(link.getParent());
         Path target = Files.writeString(tempDir.resolve("metadata.json"), minimalJson("deb"));
         Files.createSymbolicLink(link, target);
-        @Nullable PackageInfo readable = PackageInfo.load(null, null, jar);
+        @Nullable PackageInfo readable = PackageInfo.load(null, null, installDataHome);
         assertNotNull(readable);
         assertEquals("deb", readable.format());
 
         Files.delete(target);
         assertEquals(link, PackageInfo.findAdjacentFile(jar));
-        assertEquals(PackageInfo.fallback(), PackageInfo.load(null, null, jar));
+        assertEquals(PackageInfo.fallback(), PackageInfo.load(null, null, installDataHome));
     }
 
     /// Builds a minimal valid `package-info.json` document for the given package `format`.

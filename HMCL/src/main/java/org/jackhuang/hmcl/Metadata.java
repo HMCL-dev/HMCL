@@ -54,8 +54,17 @@ public final class Metadata {
 
     public static final Path CURRENT_DIRECTORY = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
     public static final Path MINECRAFT_DIRECTORY = SystemUtils.getWorkingDirectory("minecraft");
+
+    /// Data directory shared by the user's launcher installations.
     public static final Path HMCL_USER_HOME;
+
+    /// Local data directory, defaulting to `.hmcl` in the working directory.
     public static final Path HMCL_LOCAL_HOME;
+
+    /// Directory for package metadata beside the launcher JAR (`.hmcl`), or [#HMCL_LOCAL_HOME]
+    /// if the JAR location is unavailable. The directory may be absent or read-only.
+    public static final Path HMCL_INSTALL_DATA_HOME;
+
     public static final Path DEPENDENCIES_DIRECTORY;
 
     static {
@@ -75,10 +84,15 @@ public final class Metadata {
             HMCL_USER_HOME = Path.of(hmclHome).toAbsolutePath().normalize();
         }
 
-        String hmclCurrentDir = System.getProperty("hmcl.dir", System.getenv("HMCL_LOCAL_HOME"));
+        @Nullable String hmclCurrentDir = System.getProperty("hmcl.dir", System.getenv("HMCL_LOCAL_HOME"));
         HMCL_LOCAL_HOME = StringUtils.isNotBlank(hmclCurrentDir)
                 ? Path.of(hmclCurrentDir).toAbsolutePath().normalize()
                 : CURRENT_DIRECTORY.resolve(".hmcl");
+
+        @Nullable Path jarPath = JarUtils.thisJarPath();
+        HMCL_INSTALL_DATA_HOME = jarPath != null
+                ? jarPath.resolveSibling(".hmcl").normalize()
+                : HMCL_LOCAL_HOME;
 
         String hmclDependencies = System.getProperty("hmcl.dependencies.dir", System.getenv("HMCL_DEPENDENCIES_DIR"));
         DEPENDENCIES_DIRECTORY = StringUtils.isNotBlank(hmclDependencies)

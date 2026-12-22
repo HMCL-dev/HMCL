@@ -10,7 +10,6 @@ import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonSchema;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.JarUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -163,12 +162,13 @@ public record PackageInfo(
         );
     }
 
-    /// Loads packaging metadata from explicit overrides or the launcher directory, falling back to a
-    /// safe non-self-updating policy whenever a configured or existing file cannot be parsed.
+    /// Loads the first nonblank override (system property before environment variable), otherwise
+    /// `config/package-info.json` under `installDataHome`. Returns `null` if the default file is absent
+    /// and no override is set, or [#fallback()] if the selected source cannot be read or parsed.
     static @Nullable PackageInfo load(
             @Nullable String propertyValue,
             @Nullable String envValue,
-            @Nullable Path jarPath) {
+            Path installDataHome) {
         @Nullable Path candidate;
         if (StringUtils.isNotBlank(propertyValue)) {
             candidate = tryResolveExplicitPath(PROPERTY_PACKAGE_INFO, propertyValue);
@@ -181,8 +181,8 @@ public record PackageInfo(
                 return fallback();
             }
         } else {
-            candidate = findAdjacentFile(jarPath);
-            if (candidate == null) {
+            candidate = installDataHome.resolve("config").resolve(FILE_NAME);
+            if (Files.notExists(candidate, LinkOption.NOFOLLOW_LINKS)) {
                 return null;
             }
         }
@@ -325,7 +325,7 @@ public record PackageInfo(
         private static final @Nullable PackageInfo CURRENT = load(
                 System.getProperty(PROPERTY_PACKAGE_INFO),
                 System.getenv(ENV_PACKAGE_INFO),
-                JarUtils.thisJarPath()
+                Metadata.HMCL_INSTALL_DATA_HOME
         );
 
         /// Prevents instantiation.

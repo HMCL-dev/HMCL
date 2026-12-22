@@ -312,6 +312,7 @@ public final class Launcher extends Application {
             LOG.info("Current Directory: " + Metadata.CURRENT_DIRECTORY);
             LOG.info("HMCL User Home: " + Metadata.HMCL_USER_HOME);
             LOG.info("HMCL Local Home: " + Metadata.HMCL_LOCAL_HOME);
+            LOG.info("HMCL Install Data Home: " + Metadata.HMCL_INSTALL_DATA_HOME);
             LOG.info("HMCL Jar Path: " + Objects.requireNonNullElse(JarUtils.thisJarPath(), "Not Found"));
             @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
             if (packageInfo != null) {
