@@ -48,11 +48,11 @@ public enum DocumentLocale {
         }
     },
     JAPANESE("ja"),
-    SPANISH("es"),
     GERMAN("de"),
+    PORTUGUESE("pt"),
+    SPANISH("es"),
     RUSSIAN("ru"),
     UKRAINIAN("uk"),
-    PORTUGUESE("pt"),
     ;
 
     public record LocaleAndName(DocumentLocale locale, String name) {
