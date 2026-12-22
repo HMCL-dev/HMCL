@@ -163,15 +163,20 @@ class XdgPortalFileChooserTest {
 
     /// Exercises the DATA challenge and interleaves unrelated traffic with Hello.
     private void handshake() throws IOException {
+        handshake(":1.42");
+    }
+
+    /// Exercises the DATA challenge using the supplied unique name and interleaves unrelated traffic.
+    private void handshake(String uniqueName) throws IOException {
         send(ByteBuffer.wrap("DATA\r\n".getBytes(US_ASCII)));
         expect("DATA\r\n");
         send(ByteBuffer.wrap("OK 0123456789abcdef0123456789abcdef\r\n".getBytes(US_ASCII)));
         expect("BEGIN\r\n");
         call("Hello", "").end();
         send(encode(SIGNAL, ++outgoing, fields -> fields.field(3, "s", out -> out.string("NameAcquired")),
-                "s", out -> out.string(":1.42")));
+                "s", out -> out.string(uniqueName)));
         send(encode(RETURN, ++outgoing, fields -> fields.field(5, "u", out -> out.uint(99)), "", out -> { }));
-        reply("s", out -> out.string(":1.42"));
+        reply("s", out -> out.string(uniqueName));
         Decoder get = call("Get", "ss");
         assertEquals("org.freedesktop.portal.FileChooser", get.string());
         assertEquals("version", get.string());
@@ -220,7 +225,10 @@ class XdgPortalFileChooserTest {
         } else {
             assertFalse(options.containsKey("current_name"));
             assertEquals(multiple ? 1 : 0, options.get("multiple").require("b").uint());
-            assertEquals(folder ? 1 : 0, options.get("directory").require("b").uint());
+            if (version >= 3)
+                assertEquals(folder ? 1 : 0, options.get("directory").require("b").uint());
+            else
+                assertFalse(options.containsKey("directory"));
         }
         if (folder) {
             assertFalse(options.containsKey("filters") || options.containsKey("current_filter"));
@@ -348,6 +356,71 @@ class XdgPortalFileChooserTest {
         reply("o", out -> out.string(path));
         respond(1);
         assertEquals(new Cancelled(), result.get());
+    }
+
+    /// Version two omits directory and current_folder options when opening files.
+    @Test
+    void openVersion2() throws Exception {
+        open(false, false, false, 2);
+        reply("o", out -> out.string(path));
+        respond(0, "file:///tmp/v2.txt");
+        assertEquals(new Selected(List.of(Path.of("/tmp/v2.txt"))), result.get());
+    }
+
+    /// Accepts a valid D-Bus unique name containing a hyphen.
+    @Test
+    void hyphenatedUniqueName() throws Exception {
+        start(false, false, false, 3000);
+        handshake(":1-2.42");
+        reply("v", out -> {
+            out.signature("u");
+            out.uint(4);
+        });
+        match("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+                + "member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'");
+        match("type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response'");
+        Decoder body = call("OpenFile", "ssa{sv}");
+        assertEquals("x11:abc", body.string());
+        assertEquals("", body.string());
+        @Unmodifiable Map<String, Variant> options = body.options();
+        body.end();
+        path = "/org/freedesktop/portal/desktop/request/1_2_42/" + options.get("handle_token").require("s").string();
+        reply("o", out -> out.string(path));
+        respond(0, "file:///tmp/hyphen.txt");
+        assertEquals(new Selected(List.of(Path.of("/tmp/hyphen.txt"))), result.get());
+    }
+
+    /// Ignores a malformed current_filter while preserving selected file paths.
+    @Test
+    void malformedSelectedFilter() throws Exception {
+        open(false, false, false, 4);
+        reply("o", out -> out.string(path));
+        respond(":1.77", 0, options -> options.option("current_filter", "s", value -> value.string("invalid")),
+                "file:///tmp/kept.txt");
+        assertEquals(new Selected(List.of(Path.of("/tmp/kept.txt")), null), result.get());
+    }
+
+    /// Includes the error body string when reporting a D-Bus error reply.
+    @Test
+    void errorMessageDetail() throws IOException {
+        start(false, false, false, 3000);
+        handshake();
+        send(encode(ERROR, ++outgoing, fields -> {
+            fields.field(4, "s", out -> out.string("org.freedesktop.DBus.Error.Failed"));
+            fields.field(5, "u", out -> out.uint(serial));
+        }, "s", out -> out.string("Permission denied")));
+        String message = failure().getMessage();
+        assertTrue(message.contains("org.freedesktop.DBus.Error.Failed"));
+        assertTrue(message.contains("Permission denied"));
+    }
+
+    /// Extracts the effective UID from status lines and falls back to the real UID.
+    @Test
+    void parseUidFromStatus() {
+        assertEquals("1000", DBusConnection.parseUidFromStatus(List.of("Name:\tjava", "Uid:\t1001\t1000\t1000\t1000")));
+        assertEquals("1001", DBusConnection.parseUidFromStatus(List.of("Uid: 1001")));
+        assertNull(DBusConnection.parseUidFromStatus(List.of("Uid:\t   ")));
+        assertNull(DBusConnection.parseUidFromStatus(List.of("Name:\tjava")));
     }
 
     /// Preserves glob order and keeps the selected file even if the filter contains a MIME type.

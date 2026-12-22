@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.util.platform.linux.portal;
 
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.EOFException;
 import java.io.IOException;
@@ -62,12 +63,26 @@ final class DBusConnection implements AutoCloseable {
         try {
             return Integer.toUnsignedString((int) Files.getAttribute(Path.of("/proc/self"), "unix:uid"));
         } catch (IOException | UnsupportedOperationException ex) {
-            for (String line : Files.readAllLines(Path.of("/proc/self/status"))) {
-                if (line.startsWith("Uid:"))
-                    return line.substring(4).trim().split("\\s+")[0];
-            }
+            @Nullable String uid = parseUidFromStatus(Files.readAllLines(Path.of("/proc/self/status")));
+            if (uid != null)
+                return uid;
             throw new IOException("Cannot determine Linux UID", ex);
         }
+    }
+
+    /// Extracts the effective UID from `/proc/self/status` lines, falling back to the real UID.
+    static @Nullable String parseUidFromStatus(Iterable<String> lines) {
+        for (String line : lines) {
+            if (line.startsWith("Uid:")) {
+                String @Unmodifiable [] fields = line.substring(4).trim().split("\\s+");
+                if (fields.length >= 2 && !fields[1].isEmpty())
+                    return fields[1];
+                if (fields.length >= 1 && !fields[0].isEmpty())
+                    return fields[0];
+                return null;
+            }
+        }
+        return null;
     }
 
     /// Connects, authenticates and registers with the session bus.
@@ -88,7 +103,7 @@ final class DBusConnection implements AutoCloseable {
         Decoder reply = busCall("Hello", "", out -> { }).arguments("s");
         String name = reply.string();
         reply.end();
-        if (!name.matches(":[A-Za-z0-9_.]+"))
+        if (!name.matches(":[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)+"))
             throw new IOException("Invalid D-Bus unique name");
     }
 
@@ -141,9 +156,25 @@ final class DBusConnection implements AutoCloseable {
             if (number == null || number.require("u").uint() != serial)
                 continue;
             if (reply.type() == ERROR)
-                throw new IOException(member + " failed with " + reply.text(4, "s"));
+                throw new IOException(formatError(member, reply));
             return reply;
         }
+    }
+
+    /// Builds an error description from the error name header and optional string body.
+    private static String formatError(String member, Message reply) throws IOException {
+        String errorName = reply.text(4, "s");
+        String signature = reply.text(8, "g");
+        if (signature.startsWith("s")) {
+            try {
+                String detail = reply.body().string();
+                if (!detail.isEmpty())
+                    return member + " failed with " + errorName + ": " + detail;
+            } catch (IOException ignore) {
+                // Keep the error name when the optional detail string cannot be decoded.
+            }
+        }
+        return member + " failed with " + errorName;
     }
 
     /// Removes the setup deadline and returns the oldest queued signal, waiting if necessary.

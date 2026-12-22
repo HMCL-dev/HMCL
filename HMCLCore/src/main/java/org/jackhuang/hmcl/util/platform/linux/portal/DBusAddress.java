@@ -26,9 +26,12 @@ final class DBusAddress {
         if (address == null || address.isEmpty()) {
             if (runtimeDirectory != null && !runtimeDirectory.isEmpty()) {
                 try {
-                    Path bus = Path.of(runtimeDirectory, "bus");
-                    if (Files.exists(bus))
-                        return UnixDomainSocketAddress.of(bus);
+                    Path dir = Path.of(runtimeDirectory);
+                    if (dir.isAbsolute()) {
+                        Path bus = dir.resolve("bus");
+                        if (Files.exists(bus))
+                            return UnixDomainSocketAddress.of(bus);
+                    }
                 } catch (InvalidPathException ignored) {
                     return null;
                 }

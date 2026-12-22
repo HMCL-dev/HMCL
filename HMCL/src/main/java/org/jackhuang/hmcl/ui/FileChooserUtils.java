@@ -8,6 +8,7 @@ import javafx.event.EventHandler;
 import javafx.scene.input.InputEvent;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
+import javafx.stage.PopupWindow;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
 import org.jackhuang.hmcl.task.Schedulers;
@@ -43,9 +44,10 @@ public final class FileChooserUtils {
     public static @Nullable Path showDialog(@Nullable Window owner, DirectoryChooser chooser) {
         FXUtils.checkFxUserThread();
         if (usePortal()) {
-            Request request = new Request(NativeWindowUtils.portalParent(owner), chooser.getTitle(),
+            @Nullable Window resolvedOwner = resolveOwner(owner);
+            Request request = new Request(NativeWindowUtils.portalParent(resolvedOwner), chooser.getTitle(),
                     FileUtils.toPath(chooser.getInitialDirectory()), null, false, false, true, List.of(), null);
-            @Nullable Result result = new PortalDialog().show(owner, request);
+            @Nullable Result result = new PortalDialog().show(resolvedOwner, request);
             if (result != null)
                 return result instanceof Selected selected ? selected.paths().get(0) : null;
         }
@@ -93,13 +95,22 @@ public final class FileChooserUtils {
                 .map(filter -> new Filter(filter.getDescription(), filter.getExtensions())).toList();
         FileChooser.@Nullable ExtensionFilter selected = chooser.getSelectedExtensionFilter();
         int index = selected == null ? -1 : chooser.getExtensionFilters().indexOf(selected);
-        Request request = new Request(NativeWindowUtils.portalParent(owner), chooser.getTitle(),
+        @Nullable Window resolvedOwner = resolveOwner(owner);
+        Request request = new Request(NativeWindowUtils.portalParent(resolvedOwner), chooser.getTitle(),
                 FileUtils.toPath(chooser.getInitialDirectory()), chooser.getInitialFileName(), save, multiple, false,
                 filters, index < 0 ? null : filters.get(index));
-        @Nullable Result result = new PortalDialog().show(owner, request);
+        @Nullable Result result = new PortalDialog().show(resolvedOwner, request);
         if (result instanceof Selected selection && selection.selectedFilter() != null)
             applySelectedFilter(chooser, selection.selectedFilter());
         return result;
+    }
+
+    /// Unwraps popup windows to their owning window so portal dialogs stay parented and open.
+    static @Nullable Window resolveOwner(@Nullable Window owner) {
+        @Nullable Window current = owner;
+        while (current instanceof PopupWindow popup)
+            current = popup.getOwnerWindow();
+        return current;
     }
 
     /// Selects the first matching JavaFX filter, or clears the selection if it is no longer available.

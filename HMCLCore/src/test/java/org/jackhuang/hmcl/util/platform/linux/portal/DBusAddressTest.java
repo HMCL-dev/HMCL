@@ -28,7 +28,7 @@ class DBusAddressTest {
         assertNull(DBusAddress.resolve("unix:path=", null));
     }
 
-    /// Probes the runtime directory only if no address was supplied.
+    /// Probes the runtime directory only if no address was supplied and ignores relative paths.
     @Test
     void runtimeFallback(@TempDir Path directory) throws IOException {
         assertNull(DBusAddress.resolve("", directory.toString()));
@@ -36,5 +36,12 @@ class DBusAddressTest {
         assertEquals(UnixDomainSocketAddress.of(bus), DBusAddress.resolve(null, directory.toString()));
         assertEquals(UnixDomainSocketAddress.of(bus), DBusAddress.resolve("", directory.toString()));
         assertNull(DBusAddress.resolve("unix:abstract=bus", directory.toString()));
+        assertNull(DBusAddress.resolve(null, "."));
+        Path cwd = Path.of("").toAbsolutePath().normalize();
+        if (java.util.Objects.equals(cwd.getRoot(), directory.getRoot())) {
+            Path relative = cwd.relativize(directory.toAbsolutePath().normalize());
+            assertFalse(relative.isAbsolute());
+            assertNull(DBusAddress.resolve(null, relative.toString()));
+        }
     }
 }

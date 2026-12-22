@@ -51,23 +51,32 @@ public final class XdgPortalFileChooser implements AutoCloseable {
             });
         }
 
-        /// Reads a glob-only filter, returning null if the portal omitted it or used another pattern type.
-        private static @Nullable Filter decode(@Nullable Variant value) throws IOException {
+        /// Reads a glob-only filter, returning null if omitted, malformed, or using another pattern type.
+        private static @Nullable Filter decode(@Nullable Variant value) {
             if (value == null)
                 return null;
-            Decoder in = value.require("(sa(us))");
-            in.align(8);
-            String label = in.string();
-            Decoder patterns = in.array(8);
-            in.end();
-            List<String> globs = new ArrayList<>();
-            while (patterns.hasRemaining()) {
-                patterns.align(8);
-                if (patterns.uint() != 0)
-                    return null;
-                globs.add(patterns.string());
+            if (!"(sa(us))".equals(value.signature())) {
+                LOG.warning("Ignoring portal current_filter with unexpected signature: " + value.signature());
+                return null;
             }
-            return new Filter(label, globs);
+            try {
+                Decoder in = value.require("(sa(us))");
+                in.align(8);
+                String label = in.string();
+                Decoder patterns = in.array(8);
+                in.end();
+                List<String> globs = new ArrayList<>();
+                while (patterns.hasRemaining()) {
+                    patterns.align(8);
+                    if (patterns.uint() != 0)
+                        return null;
+                    globs.add(patterns.string());
+                }
+                return new Filter(label, globs);
+            } catch (IOException ex) {
+                LOG.warning("Failed to decode portal current_filter", ex);
+                return null;
+            }
         }
     }
 
@@ -107,7 +116,8 @@ public final class XdgPortalFileChooser implements AutoCloseable {
                     out.option("current_name", "s", value -> value.string(initialFileName));
             } else {
                 out.flag("multiple", multiple);
-                out.flag("directory", directory);
+                if (version >= 3)
+                    out.flag("directory", directory);
             }
             if ((save || version >= 4) && initialDirectory != null && Files.isDirectory(initialDirectory)) {
                 String folder = initialDirectory.toAbsolutePath().normalize().toString();
@@ -267,7 +277,7 @@ public final class XdgPortalFileChooser implements AutoCloseable {
         int status = body.uint();
         if (status == 1 || status == 2) {
             if (status == 2)
-                LOG.debug("Portal file chooser ended without a selection");
+                LOG.warning("Portal file chooser ended without a selection (response=2)");
             return new Cancelled();
         }
         if (status != 0)
