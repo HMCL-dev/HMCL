@@ -364,7 +364,7 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
         ImageContainer imageContainer = new ImageContainer(32);
         final TwoLineListItem content = new TwoLineListItem();
 
-        private final InvalidationListener activeListener = obs -> activeSwitch.setSelected(((BooleanProperty) obs).get());
+        private final InvalidationListener activeListener = obs -> activeSwitch.setSelected(((ReadOnlyBooleanProperty) obs).get());
         private final WeakInvalidationListener weakActiveListener = new WeakInvalidationListener(activeListener);
         private @Nullable ReadOnlyBooleanProperty observedActiveProperty;
 
