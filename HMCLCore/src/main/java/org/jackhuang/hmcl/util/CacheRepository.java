@@ -248,7 +248,8 @@ public class CacheRepository {
 
     private static final Pattern MAX_AGE = Pattern.compile("(s-maxage|max-age)=(?<time>[0-9]+)");
 
-    private static long expirationTime(UrlResponseInfo info, String cacheControl) {
+    /// Computes the expiration time from the effective cache headers, or returns zero if validation is required.
+    private static long expirationTime(String cacheControl, @Nullable String expiresHeader) {
         if (NO_CACHE.matcher(cacheControl).find())
             return 0L;
         try {
@@ -256,7 +257,6 @@ public class CacheRepository {
             if (matcher.find())
                 return Instant.now().plusSeconds(Long.parseLong(matcher.group("time"))).toEpochMilli();
 
-            String expiresHeader = info.headers().firstValue("expires").orElse(null);
             if (StringUtils.isNotBlank(expiresHeader)) {
                 return ZonedDateTime.parse(expiresHeader.trim(), DateTimeFormatter.RFC_1123_DATE_TIME)
                         .toInstant().toEpochMilli();
@@ -269,8 +269,9 @@ public class CacheRepository {
 
     public void refreshRemoteCache(UrlResponseInfo info, Map<String, String> requestHeaders) {
         var url = remoteCacheKey(info.url());
-        String cacheControl = String.join(",", info.headers().allValues("cache-control"));
-        if (cacheControl.isBlank() && info.headers().firstValue("expires").isEmpty())
+        List<String> cacheControlValues = info.headers().allValues("cache-control");
+        String expiresHeader = info.headers().firstValue("expires").orElse(null);
+        if (cacheControlValues.isEmpty() && expiresHeader == null)
             return;
 
         lock.writeLock().lock();
@@ -280,14 +281,21 @@ public class CacheRepository {
             if (item == null || validators.isEmpty() || !requestHeaders.entrySet().containsAll(validators.entrySet()))
                 return;
 
+            String cacheControl = cacheControlValues.isEmpty() ? item.cacheControl : String.join(",", cacheControlValues);
+            if (cacheControl == null)
+                return;
+            if (expiresHeader == null)
+                expiresHeader = item.expiresHeader;
+
             if (cacheControl.contains("no-store")) {
                 index.remove(url);
             } else {
-                long expires = expirationTime(info, cacheControl);
-                if (expires == item.expires)
+                long expires = expirationTime(cacheControl, expiresHeader);
+                if (expires == item.expires && cacheControl.equals(item.cacheControl)
+                        && Objects.equals(expiresHeader, item.expiresHeader))
                     return;
                 index.put(url, new ETagItem(item.url, item.eTag, item.hash, item.localLastModified,
-                        item.remoteLastModified, expires));
+                        item.remoteLastModified, expires, cacheControl, expiresHeader));
             }
             saveETagIndex();
         } catch (IOException e) {
@@ -305,7 +313,8 @@ public class CacheRepository {
         if (cacheControl.contains("no-store"))
             return null;
 
-        long expires = expirationTime(info, cacheControl);
+        String expiresHeader = info.headers().firstValue("expires").orElse(null);
+        long expires = expirationTime(cacheControl, expiresHeader);
         Matcher maxAge = MAX_AGE.matcher(cacheControl);
         boolean freshByMaxAge = expires > System.currentTimeMillis() && maxAge.find() && maxAge.group(1).equals("max-age");
         if (!freshByMaxAge && StringUtils.isBlank(eTag) && StringUtils.isBlank(lastModified))
@@ -317,7 +326,9 @@ public class CacheRepository {
                 cacheResult.hash,
                 Files.getLastModifiedTime(cacheResult.cachedFile).toMillis(),
                 lastModified,
-                expires);
+                expires,
+                cacheControl,
+                expiresHeader);
         lock.writeLock().lock();
         try {
             index.compute(url, updateEntity(eTagItem, true));
@@ -413,14 +424,8 @@ public class CacheRepository {
     }
 
     private record ETagItem(String url, String eTag, String hash, @SerializedName("local") long localLastModified,
-                            @SerializedName("remote") String remoteLastModified, long expires) {
-
-        /**
-         * For Gson.
-         */
-        public ETagItem() {
-            this(null, null, null, 0, null, 0L);
-        }
+                            @SerializedName("remote") String remoteLastModified, long expires,
+                            String cacheControl, String expiresHeader) {
 
         public int compareTo(ETagItem other) {
             if (!url.equals(other.url) && !WebURL.parse(url).equals(WebURL.parse(other.url)))
