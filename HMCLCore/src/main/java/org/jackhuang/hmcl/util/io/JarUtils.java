@@ -7,9 +7,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.CodeSource;
@@ -37,7 +35,7 @@ public final class JarUtils {
             Path path;
             try {
                 path = Path.of(cs.getLocation().toURI()).toRealPath();
-            } catch (IOException | IllegalArgumentException | URISyntaxException e) {
+            } catch (Exception e) {
                 path = null;
             }
             THIS_JAR = path != null && Files.isRegularFile(path) ? path : null;
