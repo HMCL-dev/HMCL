@@ -1,3 +1,7 @@
+plugins {
+    id("checkstyle")
+}
+
 repositories {
     System.getenv("MAVEN_CENTRAL_REPO").let { repo ->
         if (repo.isNullOrBlank())
@@ -30,6 +34,16 @@ java {
 
 tasks.withType<JavaCompile> {
     options.encoding = "UTF-8"
+}
+
+tasks.withType<Checkstyle> {
+    maxHeapSize = "2g"
+    configFile = rootProject.file("../config/checkstyle/checkstyle.xml")
+    setConfigProperties("licenseHeaderFile" to rootProject.file("../config/checkstyle/license-header.txt"))
+}
+
+tasks.jar {
+    dependsOn(tasks.withType<Checkstyle>())
 }
 
 tasks.test {
