@@ -121,10 +121,10 @@ public final class HMCLGameLauncher extends DefaultLauncher {
             case "es" -> "es_ES";
             case "ja" -> "ja_JP";
             case "pt" -> switch (region) {
-                // Portugal and locales that inherit from pt_PT in Unicode CLDR.
-                case "PT", "AO", "CH", "CV", "FR", "GQ", "GW", "LU", "MO", "MZ", "ST", "TL" -> "pt_PT";
-                default -> "pt_BR";
-            };
+                    // Portugal and locales that inherit from pt_PT in Unicode CLDR.
+                    case "PT", "AO", "CH", "CV", "FR", "GQ", "GW", "LU", "MO", "MZ", "ST", "TL" -> "pt_PT";
+                    default -> "pt_BR";
+                };
             case "ru" -> "ru_RU";
             case "uk" -> "uk_UA";
             case "zh" -> {
