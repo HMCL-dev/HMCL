@@ -8,15 +8,17 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.Unzipper;
+import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import java.util.concurrent.locks.ReentrantLock;
 
 import static org.jackhuang.hmcl.addon.LocalAddonManager.DISABLED_EXTENSION;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -28,6 +30,8 @@ public class DataPackManager {
     protected final Set<DataPackFile> localFiles = new LinkedHashSet<>();
     private final ReentrantLock lock = new ReentrantLock();
 
+    private boolean loaded;
+
     public DataPackManager(World world) {
         this.world = world;
         directory = world.getFile().resolve("datapacks");
@@ -37,37 +41,37 @@ public class DataPackManager {
         lock.lock();
         try {
             boolean containsMultiplePacks;
-            Set<String> packs = new HashSet<>();
+            @Unmodifiable List<String> fileNames;
+            @Unmodifiable Set<String> packNames;
             try (FileSystem fs = CompressingUtils.readonly(sourcePackPath).build()) {
                 Path dataPacks = fs.getPath("datapacks");
-                Path mcmeta = fs.getPath("pack.mcmeta");
-
-                if (Files.exists(dataPacks)) {
-                    containsMultiplePacks = true;
-                } else if (Files.exists(mcmeta)) {
-                    containsMultiplePacks = false;
+                containsMultiplePacks = Files.exists(dataPacks);
+                if (containsMultiplePacks) {
+                    try (Stream<Path> stream = Files.list(dataPacks)) {
+                        @Unmodifiable List<Path> entries = stream.toList();
+                        fileNames = entries.stream().map(FileUtils::getName).toList();
+                        packNames = entries.stream().map(FileUtils::getNameWithoutExtension).collect(Collectors.toUnmodifiableSet());
+                    }
+                } else if (Files.exists(fs.getPath("pack.mcmeta"))) {
+                    fileNames = List.of(FileUtils.getName(sourcePackPath));
+                    packNames = Set.of(FileUtils.getNameWithoutExtension(sourcePackPath));
                 } else {
                     throw new IOException("Malformed datapack zip");
                 }
+            }
 
-                if (containsMultiplePacks) {
-                    try (Stream<Path> s = Files.list(dataPacks)) {
-                        packs = s.map(FileUtils::getNameWithoutExtension).collect(Collectors.toSet());
-                    }
-                } else {
-                    packs.add(FileUtils.getNameWithoutExtension(sourcePackPath));
-                }
+            if (!loaded)
+                refresh();
 
-                if (Files.isDirectory(directory)) {
-                    try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
-                        for (Path dir : stream) {
-                            String packName = FileUtils.getNameWithoutExtension(StringUtils.removeSuffix(FileUtils.getName(dir), DISABLED_EXTENSION));
-                            if (packs.contains(packName)) {
-                                if (Files.isDirectory(dir)) {
-                                    FileUtils.deleteDirectory(dir);
-                                } else if (Files.isRegularFile(dir)) {
-                                    Files.delete(dir);
-                                }
+            if (Files.isDirectory(directory)) {
+                try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
+                    for (Path dir : stream) {
+                        String packName = FileUtils.getNameWithoutExtension(StringUtils.removeSuffix(FileUtils.getName(dir), DISABLED_EXTENSION));
+                        if (packNames.contains(packName)) {
+                            if (Files.isDirectory(dir)) {
+                                FileUtils.deleteDirectory(dir);
+                            } else if (Files.isRegularFile(dir)) {
+                                Files.delete(dir);
                             }
                         }
                     }
@@ -81,11 +85,20 @@ public class DataPackManager {
                         .setReplaceExistentFile(true)
                         .setSubDirectory("/datapacks/")
                         .unzip();
+            }
 
+            for (String fileName : fileNames) {
+                Path target = directory.resolve(fileName);
+                if (Files.exists(target)) {
+                    addDataPackInfo(target);
+                }
+            }
+
+            if (containsMultiplePacks) {
                 Path targetResourceZipPath;
                 // When the version cannot be obtained, the old version logic is used by default.
-                boolean useNewResourcePath = world.getGameVersion() != null
-                        && world.getGameVersion().compareTo("26.1-snapshot-6") >= 0;
+                @Nullable GameVersionNumber gameVersion = world.getGameVersion();
+                boolean useNewResourcePath = gameVersion != null && gameVersion.compareTo("26.1-snapshot-6") >= 0;
 
                 if (useNewResourcePath) {
                     Files.createDirectories(directory.resolveSibling("resourcepacks"));
@@ -124,7 +137,6 @@ public class DataPackManager {
                         Files.delete(packPng);
                 }
             }
-            refresh();
         } finally {
             lock.unlock();
         }
@@ -146,9 +158,12 @@ public class DataPackManager {
         return directory;
     }
 
-    public @Unmodifiable List<DataPackFile> getLocalFiles() {
+    public @Unmodifiable List<DataPackFile> getLocalFiles() throws IOException {
         lock.lock();
         try {
+            if (!loaded) {
+                refresh();
+            }
             return localFiles.stream().sorted(getComparator()).toList();
         } finally {
             lock.unlock();
@@ -161,17 +176,21 @@ public class DataPackManager {
             localFiles.clear();
             if (Files.isDirectory(directory)) {
                 try (Stream<Path> stream = Files.list(directory)) {
-                    stream.forEach(packPath -> {
-                        try {
-                            localFiles.add(new DataPackFile(this, packPath));
-                        } catch (IOException | JsonParseException e) {
-                            LOG.warning("Failed to load pack " + packPath, e);
-                        }
-                    });
+                    stream.forEach(this::addDataPackInfo);
                 }
             }
+            loaded = true;
         } finally {
             lock.unlock();
+        }
+    }
+
+    /// Reads one pack into the local file cache, logging and skipping unreadable packs.
+    private void addDataPackInfo(Path path) {
+        try {
+            localFiles.add(new DataPackFile(this, path));
+        } catch (IOException | JsonParseException e) {
+            LOG.warning("Failed to load pack " + path, e);
         }
     }
 
