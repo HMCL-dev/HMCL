@@ -188,11 +188,8 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
 
     /// Removes the newly committed instance only if it is still the published target.
     private void removeFailedInstallation(DefaultGameInstance installed) {
-        try (DefaultGameRepositoryDraft cleanup = repository.openDraft()) {
-            if (cleanup.getBaseSnapshot().findInstance(instanceId) != installed)
-                return;
-            cleanup.remove(instanceId);
-            cleanup.commit();
+        try {
+            repository.removeFailedInstallation(installed);
         } catch (IOException | IllegalStateException e) {
             LOG.warning("Failed to remove incomplete MultiMC installation " + instanceId, e);
         }

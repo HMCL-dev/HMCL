@@ -206,7 +206,8 @@ public abstract class DefaultGameRepository implements GameRepository {
 
     /// Reloads and publishes repository state while the caller owns the direct-write session.
     private void refreshRepository() {
-        DefaultGameRepositorySnapshot newSnapshot = createSnapshot(getSnapshot().getLayout());
+        DefaultGameRepositorySnapshot previous = getSnapshot();
+        DefaultGameRepositorySnapshot newSnapshot = createSnapshot(previous.getLayout());
         DefaultGameRepositoryLayout layout = newSnapshot.getLayout();
 
         if (hasClassicInstance(layout.getBaseDirectory())) {
@@ -226,9 +227,9 @@ public abstract class DefaultGameRepository implements GameRepository {
 
                 for (CompletableFuture<@Nullable DefaultGameInstance> future : futures) {
                     try {
-                        DefaultGameInstance instance = future.join();
+                        @Nullable DefaultGameInstance instance = future.join();
                         if (instance != null) {
-                            newSnapshot.put(instance);
+                            newSnapshot.putReloaded(instance, previous);
                         }
                     } catch (Exception e) {
                         LOG.warning("Failed to load instance", e);
@@ -399,6 +400,23 @@ public abstract class DefaultGameRepository implements GameRepository {
         } catch (IOException | JsonParseException | NoSuchGameInstanceException | IllegalArgumentException e) {
             LOG.warning("Unable to rename instance " + from + " to " + to, e);
             return false;
+        }
+    }
+
+    /// Removes a failed new installation in one draft if its original manifest is still present.
+    /// Refreshing the repository or saving an unrelated instance preserves the installation identity.
+    /// A draft rewriting the manifest invalidates the installation even if the contents are identical.
+    /// If the original file attributes could not be recorded, the instance is left in place.
+    ///
+    /// @param installed the instance published by the creating draft
+    /// @throws IOException if the manifest cannot be checked or the removal cannot be committed
+    /// @throws IllegalStateException if another draft is active
+    public void removeFailedInstallation(DefaultGameInstance installed) throws IOException {
+        try (DefaultGameRepositoryDraft cleanup = openDraft()) {
+            if (cleanup.getBaseSnapshot().containsInstallation(installed)) {
+                cleanup.remove(installed.getId());
+                cleanup.commit();
+            }
         }
     }
 

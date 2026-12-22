@@ -216,12 +216,8 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
             return;
 
         if (buildGameTask.resultNowOrNull() instanceof DefaultGameInstance installed) {
-            try (DefaultGameRepositoryDraft cleanup = repository.openDraft()) {
-                DefaultGameRepositorySnapshot base = cleanup.getBaseSnapshot();
-                if (base.getLayout() != layout || base.findInstance(instanceId) != installed)
-                    return;
-                cleanup.remove(instanceId);
-                cleanup.commit();
+            try {
+                repository.removeFailedInstallation(installed);
             } catch (IOException | IllegalStateException e) {
                 LOG.warning("Failed to remove incomplete CurseForge installation " + instanceId, e);
             }

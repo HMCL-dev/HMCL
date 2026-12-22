@@ -54,6 +54,8 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         context.checkCancellation();
         try {
             context.run(updateTask);
+            // A child can publish success before a completion listener cancels the tree.
+            context.checkCancellation();
             // Keep backup game version for further repair.
             return null;
         } catch (Exception | Error failure) {

@@ -257,9 +257,12 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
                         throw new IllegalStateException("Modified manifest is missing: " + id);
                     }
                     applyManifest(id, manifest, currentRollbackDirectory, appliedFiles);
+                    if (createdIds.contains(id))
+                        committedSnapshot.recordInstallation(id);
                 }
             }
 
+            committedSnapshot.seal();
             repository.publishDraftSnapshot(this, committedSnapshot);
             state = GameRepositoryDraft.State.COMMITTED;
         } catch (IOException | RuntimeException e) {
@@ -333,9 +336,9 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         return committedSnapshot;
     }
 
-    /// Builds the immutable successor snapshot represented by the final manifest write set.
+    /// Builds the successor snapshot represented by the final manifest write set.
     ///
-    /// @return the sealed snapshot to publish after filesystem changes succeed
+    /// @return the unsealed snapshot to populate with installation identities after writing the files
     private DefaultGameRepositorySnapshot buildCommittedSnapshot() {
         DefaultGameRepositorySnapshot committedSnapshot = baseSnapshot.mutableCopy();
         for (RenameOperation rename : renames) {
@@ -356,7 +359,6 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
             committedSnapshot.put(updated);
         }
         committedSnapshot.removeInvalidInstances();
-        committedSnapshot.seal();
         return committedSnapshot;
     }
 

@@ -489,9 +489,10 @@ public final class DefaultGameRepositoryDraftTest {
         }
     }
 
-    /// A new publication for the same id must survive cancellation of the earlier install.
-    @Test
-    void multiMCCancellationPreservesReplacementInstance(@TempDir Path tempDirectory) throws Exception {
+    /// Cancelling a published MultiMC installation removes only the original installation.
+    @ParameterizedTest
+    @ValueSource(strings = {"refresh", "unrelated", "replace", "rewrite", "recreate"})
+    void multiMCCancellationAfterSnapshotChange(String change, @TempDir Path tempDirectory) throws Exception {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         GameInstanceID id = new GameInstanceID("instance");
         DefaultDependencyManager manager = createOfflineGameManager(repository, tempDirectory);
@@ -501,17 +502,11 @@ public final class DefaultGameRepositoryDraftTest {
         install.storeTo(result -> {
             if (result == null)
                 return;
-            try {
-                repository.save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+            changeSnapshot(repository, id, change);
             install.cancel();
         });
 
-        assertThrows(CancellationException.class, install::run);
-        assertEquals("replacement.Main", repository.getInstance(id).getManifest().mainClass());
-        assertTrue(repository.trashedNames.isEmpty());
+        assertInstallationCancelled(install, repository, id, change);
     }
 
     /// An update may follow a refresh but must never unpack over a namesake in a different layout.
@@ -659,33 +654,66 @@ public final class DefaultGameRepositoryDraftTest {
         assertFalse(Files.exists(layout.getInstanceRoot(id)));
     }
 
-    /// A new publication for the same id in the same layout must survive cancellation of the earlier install.
+    /// Cancelling during completion removes the original installation across unrelated snapshot changes.
     @ParameterizedTest
-    @ValueSource(strings = {"curse", "modrinth"})
-    void curseAndModrinthCancellationPreservesReplacementInstance(String type, @TempDir Path tempDirectory) throws Exception {
+    @CsvSource({"curse, refresh", "curse, unrelated", "curse, replace", "curse, rewrite", "curse, recreate",
+            "modrinth, refresh", "modrinth, unrelated", "modrinth, replace", "modrinth, rewrite", "modrinth, recreate"})
+    void curseAndModrinthCancellationAfterSnapshotChange(String type, String change, @TempDir Path tempDirectory) throws Exception {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         GameInstanceID id = new GameInstanceID("instance");
         DefaultDependencyManager manager = createOfflineGameManager(repository, tempDirectory);
         Path archive = tempDirectory.resolve(type + ".zip");
         Task<?> install = createMinimalInstallTask(type, manager, archive, id);
         install.addTaskListener(new TaskListener() {
-            /// Replaces the published instance once completion starts and then cancels the original install.
+            /// Publishes another snapshot before cancelling the install.
             @Override
             public void onTaskStarted(Task<?> task, TaskStage.@Nullable Scope scope) {
                 if (task instanceof CurseCompletionTask || task instanceof ModrinthCompletionTask) {
-                    try {
-                        repository.save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
-                    } catch (IOException e) {
-                        throw new UncheckedIOException(e);
-                    }
+                    changeSnapshot(repository, id, change);
                     install.cancel();
                 }
             }
         });
 
+        assertInstallationCancelled(install, repository, id, change);
+    }
+
+    /// Rebuilds the snapshot with or without a new write to the installation target.
+    private static void changeSnapshot(TestRepository repository, GameInstanceID id, String change) {
+        try {
+            switch (change) {
+                case "refresh" -> repository.refresh();
+                case "unrelated" -> repository.save(new GameInstanceManifest(new GameInstanceID("other")));
+                case "replace" -> repository.save(new GameInstanceManifest(id).withMainClass("replacement.Main"));
+                case "rewrite" -> {
+                    repository.save(repository.getInstance(id).getManifest());
+                    repository.refresh();
+                }
+                case "recreate" -> {
+                    Path root = repository.getLayout().getInstanceRoot(id);
+                    Path original = Files.move(root, repository.getBaseDirectory().resolve("original"));
+                    FileUtils.copyDirectory(original, root);
+                    repository.refresh();
+                }
+                default -> throw new IllegalArgumentException(change);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /// Checks both the published index and the instance directory after cancellation.
+    private static void assertInstallationCancelled(Task<?> install, TestRepository repository, GameInstanceID id, String change) {
         assertThrows(CancellationException.class, install::run);
-        assertEquals("replacement.Main", repository.getInstance(id).getManifest().mainClass());
-        assertTrue(repository.trashedNames.isEmpty());
+        boolean replaced = change.equals("replace") || change.equals("rewrite") || change.equals("recreate");
+        assertEquals(replaced, repository.hasInstance(id));
+        assertEquals(replaced, Files.exists(repository.getLayout().getInstanceRoot(id)));
+        if (replaced)
+            assertTrue(repository.trashedNames.isEmpty());
+        if (change.equals("replace"))
+            assertEquals("replacement.Main", repository.getInstance(id).getManifest().mainClass());
+        if (change.equals("unrelated"))
+            assertTrue(repository.hasInstance(new GameInstanceID("other")));
     }
 
     /// Cancelling an unreplaced installation during completion must remove the published incomplete instance.
@@ -711,6 +739,31 @@ public final class DefaultGameRepositoryDraftTest {
         assertThrows(CancellationException.class, install::run);
         assertFalse(repository.hasInstance(id));
         assertFalse(Files.exists(root));
+    }
+
+    /// A cancellation observed while the successful child notifies listeners still rolls back the update.
+    @Test
+    void modpackUpdateCancelledAtChildCompletionRestoresBackup(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id).withMainClass(GameComponentAnalyzer.VANILLA_MAIN));
+        DefaultGameInstance instance = repository.getInstance(id);
+        Path marker = Files.writeString(instance.getInstanceRoot().resolve("marker"), "original");
+        Task<?> child = Task.runAsync(() -> Files.writeString(marker, "updated"));
+        var update = new ModpackUpdateTask(instance, child);
+        update.addTaskListener(new TaskListener() {
+            /// Cancels after the child publishes its result and before control returns to the parent.
+            @Override
+            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                if (task == child && failure == null)
+                    update.cancel();
+            }
+        });
+
+        assertThrows(CancellationException.class, update::run);
+        assertEquals(Task.State.SUCCEEDED, child.getState());
+        assertEquals("original", Files.readString(marker));
+        assertTrue(repository.hasInstance(id));
     }
 
     /// Rollback failure must be attached as suppressed without masking the original update failure.
