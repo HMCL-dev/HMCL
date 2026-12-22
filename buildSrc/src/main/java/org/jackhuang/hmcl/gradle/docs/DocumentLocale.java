@@ -52,7 +52,7 @@ public enum DocumentLocale {
     GERMAN("de"),
     RUSSIAN("ru"),
     UKRAINIAN("uk"),
-    PORTUGUESE_BRAZIL("pt-BR"),
+    PORTUGUESE("pt"),
     ;
 
     public record LocaleAndName(DocumentLocale locale, String name) {

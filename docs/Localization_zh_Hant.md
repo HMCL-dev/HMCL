@@ -24,7 +24,7 @@ HMCL 為多種語言提供在地化支援。
 | 俄語            | `ru`      | `ru`           | `_ru`              | `ru_ru`                                           | 次要     | [3gf8jv4dv](https://github.com/3gf8jv4dv)               |
 | 烏克蘭語        | `uk`      | `uk`           | `_uk`              | `uk_ua`                                           | 次要     |                                                         |
 | 德語            | `de`      | `de`           | `_de`              | `de_de`                                           | 次要     | [BANSAFAn](https://github.com/BANSAFAn)                 |
-| 葡萄牙語 (巴西) | `pt-BR`   | `pt-BR`        | `_pt_BR`           | `pt_br`                                           | 次要     | [AstralunaProject](https://github.com/AstralunaProject) |
+| 葡萄牙語        | `pt`      | `pt`           | `_pt`              | `pt_br`                                           | 次要     | [AstralunaProject](https://github.com/AstralunaProject) |
 
 <details>
 <summary>關於語言標籤</summary>
