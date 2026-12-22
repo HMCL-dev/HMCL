@@ -54,8 +54,8 @@ public enum DocumentLocale {
 
     // Latin
     GERMAN("de"),
-    PORTUGUESE("pt"),
     SPANISH("es"),
+    PORTUGUESE("pt"),
 
     // Cyrillic
     RUSSIAN("ru"),
