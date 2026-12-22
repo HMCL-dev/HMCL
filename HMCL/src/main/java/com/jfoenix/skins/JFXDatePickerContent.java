@@ -29,8 +29,6 @@ import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
-import javafx.scene.text.Font;
-import javafx.scene.text.FontWeight;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
@@ -60,7 +58,6 @@ import java.util.stream.IntStream;
 
 public class JFXDatePickerContent extends VBox {
     private static final String SPINNER_LABEL = "spinner-label";
-    private static final String ROBOTO = "Roboto";
     protected JFXDatePicker datePicker;
     private JFXButton backMonthButton;
     private JFXButton forwardMonthButton;
@@ -279,7 +276,6 @@ public class JFXDatePickerContent extends VBox {
         for (int i = 0; i < this.daysPerWeek; ++i) {
             DateCell cell = new DateCell();
             cell.getStyleClass().add("day-name-cell");
-            cell.setFont(Font.font(ROBOTO, FontWeight.BOLD, 12.0F));
             cell.setAlignment(Pos.BASELINE_CENTER);
             this.weekDaysCells.add(cell);
         }
@@ -287,7 +283,6 @@ public class JFXDatePickerContent extends VBox {
         for (int i = 0; i < 6; ++i) {
             DateCell cell = new DateCell();
             cell.getStyleClass().add("week-number-cell");
-            cell.setFont(Font.font(ROBOTO, FontWeight.BOLD, 12.0F));
             this.weekNumberCells.add(cell);
         }
 
@@ -296,15 +291,13 @@ public class JFXDatePickerContent extends VBox {
     protected VBox createHeaderPane() {
         Label title = new Label(I18n.i18n("button.select_date"));
         title.getStyleClass().add("title");
-        title.setFont(Font.font(ROBOTO, FontWeight.NORMAL, 12.0F));
         HBox titleContainer = new HBox(title);
         titleContainer.setAlignment(Pos.CENTER_LEFT);
         titleContainer.setPadding(new Insets(0, 0, 5, 0));
         this.selectedYearLabel = new Label();
         this.selectedYearLabel.getStyleClass().add(SPINNER_LABEL);
-        this.selectedYearLabel.setFont(Font.font(ROBOTO, FontWeight.BOLD, 14.0F));
         HBox yearLabelContainer = new HBox();
-        yearLabelContainer.getStyleClass().add("spinner");
+        yearLabelContainer.getStyleClass().addAll("spinner", "year-spinner");
         yearLabelContainer.getChildren().addAll(this.selectedYearLabel);
         yearLabelContainer.setAlignment(Pos.CENTER_LEFT);
         yearLabelContainer.setFillHeight(false);
@@ -319,9 +312,8 @@ public class JFXDatePickerContent extends VBox {
         });
         this.selectedDateLabel = new Label();
         this.selectedDateLabel.getStyleClass().add(SPINNER_LABEL);
-        this.selectedDateLabel.setFont(Font.font(ROBOTO, FontWeight.BOLD, 32.0F));
         HBox selectedDateContainer = new HBox();
-        selectedDateContainer.getStyleClass().add("spinner");
+        selectedDateContainer.getStyleClass().addAll("spinner", "date-spinner");
         selectedDateContainer.getChildren().addAll(this.selectedDateLabel);
         selectedDateContainer.setAlignment(Pos.CENTER_LEFT);
         selectedDateContainer.setOnMouseClicked((click) -> {
@@ -368,7 +360,6 @@ public class JFXDatePickerContent extends VBox {
     protected BorderPane createCalendarMonthLabelPane() {
         this.monthYearLabel = new Label();
         this.monthYearLabel.getStyleClass().add(SPINNER_LABEL);
-        this.monthYearLabel.setFont(Font.font(ROBOTO, FontWeight.BOLD, 13.0F));
         SVGContainer svgContainer = new SVGContainer(13);
         HBox box = new HBox(monthYearLabel, svgContainer);
         box.setSpacing(3);
@@ -684,7 +675,6 @@ public class JFXDatePickerContent extends VBox {
                 dayCell.setOnMouseExited((event) -> dayCell.getStyleClass().removeAll("hovered"));
                 dayCell.setAlignment(Pos.BASELINE_CENTER);
                 dayCell.setBorder(new Border(new BorderStroke(Color.TRANSPARENT, BorderStrokeStyle.SOLID, CornerRadii.EMPTY, new BorderWidths(5.0F))));
-                dayCell.setFont(Font.font(ROBOTO, FontWeight.BOLD, 12.0F));
                 this.dayCells.add(dayCell);
             }
         }

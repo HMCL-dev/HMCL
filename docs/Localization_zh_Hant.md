@@ -12,18 +12,19 @@ HMCL 為多種語言提供在地化支援。
 
 目前，HMCL 為這些語言提供支援:
 
-| 語言        | 語言標籤  | 首選在地化機碼 | 首選在地化檔案後綴 | [遊戲語言檔案](https://minecraft.wiki/w/Language) | 支援狀態 | 志願者                                    | 
-|-------------|-----------|----------------|--------------------|---------------------------------------------------|----------|-------------------------------------------|
-| 英語        | `en`      | `default`      | (空)               | `en_us`                                           | **主要** | [Glavo](https://github.com/Glavo)         |  
-| 英語 (顛倒) | `en-Qabs` | `en-Qabs`      | `en_Qabs`          | `en_ud`                                           | 自動     |                                           |  
-| 中文 (簡體) | `zh-Hans` | `zh-Hans`      | `_zh_Hans`         | `zh_cn`                                           | **主要** | [Glavo](https://github.com/Glavo)         |
-| 中文 (繁體) | `zh-Hant` | `zh-Hant`      | `_zh_Hant`         | `zh_tw` <br/> `zh_hk`                             | **主要** | [Glavo](https://github.com/Glavo)         |
-| 中文 (文言) | `lzh`     | `lzh`          | `_lzh`             | `lzh`                                             | 次要     |                                           |
-| 日語        | `ja`      | `ja`           | `_ja`              | `ja_jp`                                           | 次要     |                                           |
-| 西班牙語    | `es`      | `es`           | `_es`              | `es_es`                                           | 次要     | [3gf8jv4dv](https://github.com/3gf8jv4dv) |
-| 俄語        | `ru`      | `ru`           | `_ru`              | `ru_ru`                                           | 次要     | [3gf8jv4dv](https://github.com/3gf8jv4dv) |
-| 烏克蘭語    | `uk`      | `uk`           | `_uk`              | `uk_ua`                                           | 次要     |                                           |
-| 德語        | `de`      | `de`           | `_de`              | `de_de`                                           | 次要     | [BANSAFAn](https://github.com/BANSAFAn)   |
+| 語言            | 語言標籤  | 首選在地化機碼 | 首選在地化檔案後綴 | [遊戲語言檔案](https://minecraft.wiki/w/Language) | 支援狀態 | 志願者                                                  | 
+|-----------------|-----------|----------------|--------------------|---------------------------------------------------|----------|---------------------------------------------------------|
+| 英語            | `en`      | `default`      | (空)               | `en_us`                                           | **主要** | [Glavo](https://github.com/Glavo)                       |  
+| 英語 (顛倒)     | `en-Qabs` | `en-Qabs`      | `en_Qabs`          | `en_ud`                                           | 自動     |                                                         |  
+| 中文 (簡體)     | `zh-Hans` | `zh-Hans`      | `_zh_Hans`         | `zh_cn`                                           | **主要** | [Glavo](https://github.com/Glavo)                       |
+| 中文 (繁體)     | `zh-Hant` | `zh-Hant`      | `_zh_Hant`         | `zh_tw` <br/> `zh_hk`                             | **主要** | [Glavo](https://github.com/Glavo)                       |
+| 中文 (文言)     | `lzh`     | `lzh`          | `_lzh`             | `lzh`                                             | 次要     |                                                         |
+| 日語            | `ja`      | `ja`           | `_ja`              | `ja_jp`                                           | 次要     |                                                         |
+| 西班牙語        | `es`      | `es`           | `_es`              | `es_es`                                           | 次要     | [3gf8jv4dv](https://github.com/3gf8jv4dv)               |
+| 俄語            | `ru`      | `ru`           | `_ru`              | `ru_ru`                                           | 次要     | [3gf8jv4dv](https://github.com/3gf8jv4dv)               |
+| 烏克蘭語        | `uk`      | `uk`           | `_uk`              | `uk_ua`                                           | 次要     |                                                         |
+| 德語            | `de`      | `de`           | `_de`              | `de_de`                                           | 次要     | [BANSAFAn](https://github.com/BANSAFAn)                 |
+| 葡萄牙語        | `pt`      | `pt`           | `_pt`              | `pt_br` <br/> `pt_pt`                                           | 次要     | [AstralunaProject](https://github.com/AstralunaProject) |
 
 <details>
 <summary>關於語言標籤</summary>
@@ -32,7 +33,7 @@ HMCL 使用符合 IETF BCP 47 規範的語言標籤。
 
 在選取語言標籤時，我們會遵循以下原則:
 
-1. 對於 ISO 639 標準中定義的語言，如果已經在 [IANA 語言子標籤登錄檔](https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry)中註冊，我們總是使用經過註冊的標籤。
+1. 對於 ISO 639 標準中定義的語言，如果已經在 [IANA 語言子標籤登錄檔](https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry)中登錄，我們總是使用經過登錄的標籤。
 
    例如，對於英語，我們使用 `en` 而不是 `eng` 作為語言代碼。
 
@@ -166,7 +167,7 @@ HMCL 的維護者會替你完成其他步驟。
 
 1. 歸一化語言代碼
 
-   如果目前語言標籤中的語言代碼子標籤未在 IANA 語言子標籤登錄檔中進行註冊，HMCL 會先嘗試將其映射為登錄檔中已註冊的標籤。
+   如果目前語言標籤中的語言代碼子標籤未在 IANA 語言子標籤登錄檔中進行登錄，HMCL 會先嘗試將其映射為登錄檔中已登錄的標籤。
 
    例如，HMCL 會將語言代碼 `eng` 取代為 `en`。
 

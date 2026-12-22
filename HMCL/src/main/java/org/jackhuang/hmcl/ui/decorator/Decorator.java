@@ -20,6 +20,7 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleDoubleProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ChangeListener;
+import javafx.beans.value.ObservableValue;
 import javafx.event.EventHandler;
 import javafx.geometry.Insets;
 import javafx.geometry.Rectangle2D;
@@ -32,6 +33,8 @@ import javafx.scene.effect.BlurType;
 import javafx.scene.effect.DropShadow;
 import javafx.scene.input.DragEvent;
 import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCodeCombination;
+import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
@@ -858,6 +861,9 @@ public final class Decorator {
         if (stage != newStage) {
             if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS) {
                 Themes.applyNativeDarkMode(newStage);
+            } else {
+                // Handle Escape before it reaches the navigator's back action.
+                newStage.setFullScreenExitKeyCombination(KeyCombination.NO_MATCH);
             }
             playRestoreMinimizeAnimation = false;
             updateWindowDecoration(false);
@@ -1102,7 +1108,29 @@ public final class Decorator {
 
     /// Installs keyboard, full-screen, and auxiliary mouse-button routing.
     private void setupInputRouting() {
+        if (SystemInfo.CURRENT_OS != OperatingSystem.MACOS) {
+            KeyCombination fullScreenExit = new KeyCodeCombination(KeyCode.ESCAPE);
+            EventHandler<KeyEvent> fullScreenExitFilter = event -> {
+                @Nullable Stage currentStage = getStage();
+                if (currentStage != null && currentStage.isFullScreen() && fullScreenExit.match(event)) {
+                    currentStage.setFullScreen(false);
+                    event.consume();
+                }
+            };
+            // Without a focus owner, keys target the Scene and never pass through the root.
+            root.sceneProperty().addListener((ObservableValue<? extends Scene> property,
+                                             @Nullable Scene oldScene, @Nullable Scene newScene) -> {
+                if (oldScene != null) {
+                    oldScene.removeEventFilter(KeyEvent.KEY_PRESSED, fullScreenExitFilter);
+                }
+                if (newScene != null) {
+                    newScene.addEventFilter(KeyEvent.KEY_PRESSED, fullScreenExitFilter);
+                }
+            });
+        }
+
         root.addEventFilter(KeyEvent.ANY, event -> {
+
             if (!(event.getTarget() instanceof Node target)) {
                 return;
             }

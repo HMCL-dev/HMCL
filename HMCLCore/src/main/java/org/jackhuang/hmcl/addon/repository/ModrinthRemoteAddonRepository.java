@@ -279,11 +279,27 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
 
     @Override
     public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id) throws IOException {
+        return getRemoteVersions(downloadProvider, id, List.of());
+    }
+
+    @Override
+    public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id, String gameVersion) throws IOException {
+        return getRemoteVersions(downloadProvider, id, List.of(gameVersion))
+                .filter(version -> version.gameVersions().contains(gameVersion));
+    }
+
+    private static Stream<RemoteAddon.Version> getRemoteVersions(DownloadProvider downloadProvider, String id, List<String> gameVersions) throws IOException {
         SEMAPHORE.acquireUninterruptibly();
         try {
             id = StringUtils.removePrefix(id, "local-");
 
-            DownloadCandidates candidates = downloadProvider.getVersionListCandidates(PREFIX + "/v2/project/" + id + "/version?include_changelog=false");
+            Map<String, String> query = new LinkedHashMap<>();
+            query.put("include_changelog", "false");
+            if (!gameVersions.isEmpty()) {
+                query.put("game_versions", JsonUtils.UGLY_GSON.toJson(gameVersions));
+            }
+            String url = NetworkUtils.withQuery(PREFIX + "/v2/project/" + id + "/version", query);
+            DownloadCandidates candidates = downloadProvider.getVersionListCandidates(url);
             IOException exception = null;
 
             for (DownloadCandidate candidate : candidates.getCandidates()) {

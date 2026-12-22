@@ -19,7 +19,10 @@ import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
-import javafx.scene.layout.*;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.ModpackHelper;
@@ -45,7 +48,8 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-import static org.jackhuang.hmcl.ui.FXUtils.*;
+import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
+import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage {
@@ -68,7 +72,7 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                                 () -> Controllers.navigate(new GameDirectoryPage(gameDirectory)),
                                 popup),
                         new IconedMenuItem(
-                                SVG.FOLDER,
+                                SVG.FOLDER_OPEN,
                                 i18n("button.reveal_dir"),
                                 () -> FXUtils.openFolder(gameDirectory.getPath().toPath()),
                                 popup));
@@ -89,7 +93,10 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         setSidebarBottom(new AdvancedListBox()
                 .addNavigationDrawerItem(i18n("settings.type.global.manage"), SVG.SETTINGS, this::modifyGlobalGameSettings));
 
-        setContent(new GameList());
+        GameList gameList = new GameList();
+        setContent(gameList);
+
+        addEventHandler(Navigator.NavigationEvent.NAVIGATED, e -> gameList.scrollToSelected());
 
         FXUtils.applyDragListener(this, file -> ModpackHelper.isFileModpackByExtension(file) || "json".equalsIgnoreCase(FileUtils.getNameWithoutExtension(file)), files -> {
             Path file = files.get(0);
@@ -215,6 +222,17 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
             }
 
             setLoading(false);
+            scrollToSelected();
+        }
+
+        /// Scrolls the list view to the currently selected instance.
+        public void scrollToSelected() {
+            for (int i = 0; i < filteredList.size(); i++) {
+                if (filteredList.get(i).selectedProperty().get()) {
+                    getListView().scrollTo(i);
+                    break;
+                }
+            }
         }
 
         private Predicate<GameListItem> createPredicate(String searchText) {

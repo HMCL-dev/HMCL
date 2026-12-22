@@ -7,15 +7,16 @@ import org.jackhuang.hmcl.game.GameComponentAnalyzer;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.modpack.ModAdviser;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.Zipper;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
@@ -23,12 +24,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Exports one registered game instance as an HMCL server modpack archive.
 @NotNullByDefault
-public class ServerModpackExportTask extends Task<Void> {
+public class ServerModpackExportTask extends Task<@Nullable Void> {
     /// The fixed instance snapshot exported by this task.
     private final DefaultGameInstance instance;
 
@@ -47,19 +49,12 @@ public class ServerModpackExportTask extends Task<Void> {
         this.instance = instance;
         this.exportInfo = exportInfo.validate();
         this.modpackFile = modpackFile;
-
-        onDone().register(event -> {
-            if (event.isFailed()) {
-                try {
-                    Files.deleteIfExists(modpackFile);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete modpack file: " + modpackFile, e);
-                }
-            }
-        });
     }
 
-    /// {@inheritDoc}
+    /// Replaces the destination only after the archive has closed and cancellation has been checked.
+    ///
+    /// @throws CancellationException if cancellation is detected during export
+    /// @throws Exception if the archive cannot be built or moved into place
     @Override
     public void execute() throws Exception {
         var instanceId = instance.getId();
@@ -67,12 +62,16 @@ public class ServerModpackExportTask extends Task<Void> {
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try (Zipper zip = new Zipper(modpackFile)) {
+        ModpackArchive.write(this::isExecutionCancelled, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
             List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
+                if (isExecutionCancelled())
+                    throw new CancellationException();
+                Path file = runDirectory.resolve(path);
+                if (isOutput.test(file))
+                    return false;
                 if (Modpack.acceptFile(path, blackList, exportInfo.getWhitelist())) {
-                    Path file = runDirectory.resolve(path);
                     if (Files.isRegularFile(file)) {
                         String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
                         files.add(new ModpackConfiguration.FileInformation(relativePath, DigestUtils.digestToString("SHA-1", file)));
@@ -100,7 +99,7 @@ public class ServerModpackExportTask extends Task<Void> {
 
             ServerModpackManifest manifest = new ServerModpackManifest(exportInfo.getName(), exportInfo.getAuthor(), exportInfo.getVersion(), exportInfo.getDescription(), StringUtils.removeSuffix(exportInfo.getFileApi(), "/"), files, addons);
             zip.putTextFile(JsonUtils.GSON.toJson(manifest), "server-manifest.json");
-        }
+        });
     }
 
     /// Export options supported by the server modpack format.

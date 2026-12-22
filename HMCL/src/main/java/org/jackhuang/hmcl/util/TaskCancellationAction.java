@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util;
 
-import org.jackhuang.hmcl.ui.construct.TaskExecutorDialogPane;
+import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jetbrains.annotations.NotNullByDefault;
 
 import java.util.function.Consumer;
 
 @NotNullByDefault
 @FunctionalInterface
-public interface TaskCancellationAction extends Consumer<TaskExecutorDialogPane> {
+public interface TaskCancellationAction extends Consumer<TaskDialogPane> {
 
     TaskCancellationAction NO_CANCEL = new TaskCancellationAction() {
         @Override
@@ -18,7 +18,7 @@ public interface TaskCancellationAction extends Consumer<TaskExecutorDialogPane>
         }
 
         @Override
-        public void accept(TaskExecutorDialogPane taskExecutorDialogPane) {
+        public void accept(TaskDialogPane pane) {
         }
     };
 

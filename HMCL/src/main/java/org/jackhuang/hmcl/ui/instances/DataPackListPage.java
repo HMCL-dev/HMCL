@@ -242,7 +242,7 @@ public final class DataPackListPage extends ListPaneBase<DataPackListPage.DataPa
         Task.supplyAsync(Schedulers.io(), () -> {
             dataPackManager.refresh();
             return dataPackManager.getLocalFiles().stream().map(DataPackInfoObject::new).toList();
-        }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (exception == null) {
                 sourceItems.setAll(result);
             } else {
