@@ -216,10 +216,15 @@ public final class PackageInfoTest {
         }
     }
 
-    /// Verifies the fallback when the launcher runs from a classes directory.
+    /// Verifies the configured directory or local fallback when running from a classes directory.
     @Test
-    public void installDataHomeFallback() {
-        assertEquals(Metadata.HMCL_LOCAL_HOME, Metadata.HMCL_INSTALL_DATA_HOME);
+    public void installDataHome() {
+        @Nullable String override = System.getProperty("hmcl.install.data.home", System.getenv("HMCL_INSTALL_DATA_HOME"));
+        if (override == null || override.isBlank()) {
+            assertEquals(Metadata.HMCL_LOCAL_HOME, Metadata.HMCL_INSTALL_DATA_HOME);
+        } else {
+            assertEquals(Path.of(override).toAbsolutePath().normalize(), Metadata.HMCL_INSTALL_DATA_HOME);
+        }
     }
 
     /// Verifies lookup precedence (system property > environment variable > `<jarDir>/.hmcl/config/package-info.json`) and standalone absence.

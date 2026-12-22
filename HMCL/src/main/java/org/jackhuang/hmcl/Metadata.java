@@ -61,7 +61,9 @@ public final class Metadata {
     /// Local data directory, defaulting to `.hmcl` in the working directory.
     public static final Path HMCL_LOCAL_HOME;
 
-    /// Directory for package metadata beside the launcher JAR (`.hmcl`), or [#HMCL_LOCAL_HOME]
+    /// Installation data directory for package metadata. The `hmcl.install.data.home` system
+    /// property takes precedence over the `HMCL_INSTALL_DATA_HOME` environment variable.
+    /// A missing or blank value selects `.hmcl` beside the launcher JAR, or [#HMCL_LOCAL_HOME]
     /// if the JAR location is unavailable. The directory may be absent or read-only.
     public static final Path HMCL_INSTALL_DATA_HOME;
 
@@ -89,10 +91,15 @@ public final class Metadata {
                 ? Path.of(hmclCurrentDir).toAbsolutePath().normalize()
                 : CURRENT_DIRECTORY.resolve(".hmcl");
 
-        @Nullable Path jarPath = JarUtils.thisJarPath();
-        HMCL_INSTALL_DATA_HOME = jarPath != null
-                ? jarPath.resolveSibling(".hmcl").normalize()
-                : HMCL_LOCAL_HOME;
+        @Nullable String hmclInstallDataHome = System.getProperty("hmcl.install.data.home", System.getenv("HMCL_INSTALL_DATA_HOME"));
+        if (StringUtils.isNotBlank(hmclInstallDataHome)) {
+            HMCL_INSTALL_DATA_HOME = Path.of(hmclInstallDataHome).toAbsolutePath().normalize();
+        } else {
+            @Nullable Path jarPath = JarUtils.thisJarPath();
+            HMCL_INSTALL_DATA_HOME = jarPath != null
+                    ? jarPath.resolveSibling(".hmcl").normalize()
+                    : HMCL_LOCAL_HOME;
+        }
 
         String hmclDependencies = System.getProperty("hmcl.dependencies.dir", System.getenv("HMCL_DEPENDENCIES_DIR"));
         DEPENDENCIES_DIRECTORY = StringUtils.isNotBlank(hmclDependencies)
