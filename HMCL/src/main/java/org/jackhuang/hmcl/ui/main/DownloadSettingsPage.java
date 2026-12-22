@@ -39,7 +39,17 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public class DownloadSettingsPage extends StackPane {
 
+    /// The maximum number of download threads that can be set on this page.
+    private static final int MAX_DOWNLOAD_THREADS = 256;
+
     private final WeakListenerHolder holder = new WeakListenerHolder();
+
+    /// Creates the converter that parses and validates the download thread count entered by the user.
+    static SafeStringConverter<Integer, Number> createDownloadThreadsConverter() {
+        return SafeStringConverter.fromInteger()
+                .restrict(it -> it > 0 && it <= MAX_DOWNLOAD_THREADS)
+                .fallbackTo(FetchTask.DEFAULT_CONCURRENCY);
+    }
 
     public DownloadSettingsPage() {
         VBox content = new VBox(10);
@@ -133,14 +143,12 @@ public class DownloadSettingsPage extends StackPane {
                                 // hbox.setPadding(new Insets(0, 0, 0, 30));
                                 hbox.disableProperty().bind(settings().autoDownloadThreadsProperty());
 
-                                JFXSlider slider = new JFXSlider(1, 256, 64);
+                                JFXSlider slider = new JFXSlider(1, MAX_DOWNLOAD_THREADS, 64);
                                 HBox.setHgrow(slider, Priority.ALWAYS);
 
                                 JFXTextField threadsField = new JFXTextField();
                                 FXUtils.setLimitWidth(threadsField, 60);
-                                FXUtils.bind(threadsField, settings().downloadThreadsProperty(), SafeStringConverter.fromInteger()
-                                        .restrict(it -> it > 0)
-                                        .fallbackTo(FetchTask.DEFAULT_CONCURRENCY)
+                                FXUtils.bind(threadsField, settings().downloadThreadsProperty(), createDownloadThreadsConverter()
                                         .asPredicate(Validator.addTo(threadsField)));
 
                                 var changedByTextField = new Holder<>(false);
