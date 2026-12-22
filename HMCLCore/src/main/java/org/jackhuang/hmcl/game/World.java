@@ -438,6 +438,27 @@ public final class World {
         }
     }
 
+    public static List<World> getWorlds(Path savesDir) {
+        if (Files.exists(savesDir)) {
+            try (Stream<Path> stream = Files.list(savesDir)) {
+                return stream
+                        .filter(Files::isDirectory)
+                        .flatMap(world -> {
+                            try {
+                                return Stream.of(new World(world.toAbsolutePath().normalize()));
+                            } catch (IOException e) {
+                                LOG.warning("Failed to read world " + world, e);
+                                return Stream.empty();
+                            }
+                        })
+                        .toList();
+            } catch (IOException e) {
+                LOG.warning("Failed to read saves", e);
+            }
+        }
+        return List.of();
+    }
+
     /// Returns the data pack manager for this world.
     public DataPackManager getDataPackManager() {
         if (dataPackManager == null) {
