@@ -44,6 +44,7 @@ import javafx.scene.paint.Color;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.animation.Motion;
+import org.jackhuang.hmcl.ui.construct.JFXDialogPane;
 import org.jackhuang.hmcl.util.Holder;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -69,13 +70,15 @@ public class JFXDialog extends StackPane {
         CENTER, NONE
     }
 
+    /// Scales the content and its shadow together during dialog transitions.
     private StackPane contentHolder;
 
     private double offsetX = 0;
     private double offsetY = 0;
 
     private StackPane dialogContainer;
-    private Region content;
+    /// Content installed by the last non-null call to [#setContent(Region)].
+    private @Nullable Region content;
     private Transition animation;
 
     @SuppressWarnings({"FieldCanBeLocal", "unused"})
@@ -175,7 +178,6 @@ public class JFXDialog extends StackPane {
         FXUtils.onChange(transitionType, t -> animation = getShowAnimation(transitionType.get()));
 
         contentHolder = new StackPane();
-        JFXDepthManager.setDepth(contentHolder, 4);
         contentHolder.setPickOnBounds(false);
         // ensure stackpane is never resized beyond it's preferred size
         contentHolder.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
@@ -219,16 +221,18 @@ public class JFXDialog extends StackPane {
         }
     }
 
-    /// @return dialog content node
-    public Region getContent() {
+    /// Returns the dialog content, or `null` if no content has been set.
+    public @Nullable Region getContent() {
         return content;
     }
 
-    /// set the content of the dialog
-    public void setContent(Region content) {
+    /// Replaces the dialog content. A null argument leaves the current content unchanged.
+    public void setContent(@Nullable Region content) {
         if (content != null) {
             this.content = content;
             this.content.setPickOnBounds(false);
+            // A dialog stack chooses the shadow source for each entry.
+            JFXDepthManager.setDepth(contentHolder, content instanceof JFXDialogPane ? 0 : 4);
             contentHolder.getChildren().setAll(content);
         }
     }

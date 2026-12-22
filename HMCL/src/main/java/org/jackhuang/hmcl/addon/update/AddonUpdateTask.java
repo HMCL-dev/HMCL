@@ -9,6 +9,7 @@ import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.StringUtils;
 
 import java.io.IOException;
@@ -21,13 +22,13 @@ import java.util.List;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public class AddonUpdateTask extends Task<Void> {
+    /// Installing selected addon updates.
+    private static final TaskStage STAGE = new TaskStage.Simple("addon.check_update.confirm");
+
     private final Collection<Task<?>> dependents = new ArrayList<>();
     private final List<LocalAddonFile<?>> failedAddons = new ArrayList<>();
 
     public AddonUpdateTask(DownloadProvider downloadProvider, Path addonDirectory, List<AddonUpdate> addons) {
-        setStage("addon.check_update.confirm");
-        getProperties().put("total", addons.size());
-
         for (AddonUpdate addon : addons) {
             LocalAddonFile<?> local = addon.localAddonFile();
             RemoteAddon.Version remote = addon.targetVersion();
@@ -45,7 +46,7 @@ public class AddonUpdateTask extends Task<Void> {
                                     .setName(remote.name())
                                     .thenRunAsync(Schedulers.javafx(), () -> local.setOld(true))
                                     .thenRunAsync(Schedulers.io(), () -> Files.move(tempFile, targetFile))
-                                    .whenComplete(Schedulers.javafx(), exception -> {
+                                    .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                                         try {
                                             Files.deleteIfExists(tempFile);
                                         } catch (Exception e) {
@@ -67,13 +68,19 @@ public class AddonUpdateTask extends Task<Void> {
                                             }
                                         }
                                     })
-                    ).whenComplete(Schedulers.javafx(), exception -> {
+                    ).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                         if (exception != null) {
                             LOG.warning("Failed to update addon", exception);
                             failedAddons.add(local);
                         }
-                    }).withCounter("addon.check_update.confirm"));
+                    }).withCounter());
         }
+    }
+
+    /// Returns the stage shared by this task and its counted items.
+    @Override
+    public TaskStage getStage() {
+        return STAGE;
     }
 
     public List<LocalAddonFile<?>> getFailedAddons() {
@@ -90,9 +97,10 @@ public class AddonUpdateTask extends Task<Void> {
         return true;
     }
 
+    /// Announces the item total before the executor runs the counted tasks.
     @Override
     public void preExecute() {
-        notifyPropertiesChanged();
+        addStageItems(dependents.size());
     }
 
     @Override

@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.util.platform.windows;
 
 import org.jackhuang.hmcl.util.KeyValuePairUtils;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.platform.OSVersion;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
 import org.jackhuang.hmcl.util.platform.hardware.GraphicsCard;
@@ -231,11 +232,16 @@ final class WindowsGPUDetector {
         }
     }
 
+    /// Reads native adapter data when available and accepts string-only registry readers.
+    private static @Nullable Object readAdapterValue(BasicWinReg reg, WinRegRoot root, String key, String name) {
+        return reg instanceof WinReg full ? full.queryValue(root, key, name) : reg.queryString(root, key, name);
+    }
+
     /// Reads graphics card information from the display adapter registry keys.
     /// Uses the driver description when the adapter name is missing or blank;
     /// if both are missing or blank, leaves the name to the builder's fallback.
-    private static List<GraphicsCard> detectByRegistry(WinReg reg) {
-        final WinReg.HKEY hkey = WinReg.HKEY.HKEY_LOCAL_MACHINE;
+    private static List<GraphicsCard> detectByRegistry(BasicWinReg reg) {
+        final WinRegRoot hkey = WinRegRoot.HKEY_LOCAL_MACHINE;
         final String displayDevices = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\";
         final Pattern graphicsCardPattern = Pattern.compile("\\\\[0-9]+\\\\?$");
 
@@ -244,15 +250,15 @@ final class WindowsGPUDetector {
             if (!graphicsCardPattern.matcher(subkey).find())
                 continue;
 
-            @Nullable String name = regValueToString(reg.queryValue(hkey, subkey, "HardwareInformation.AdapterString"));
+            @Nullable String name = regValueToString(readAdapterValue(reg, hkey, subkey, "HardwareInformation.AdapterString"));
             if (StringUtils.isBlank(name))
-                name = regValueToString(reg.queryValue(hkey, subkey, "DriverDesc"));
+                name = regValueToString(readAdapterValue(reg, hkey, subkey, "DriverDesc"));
             name = GraphicsCard.cleanName(name);
-            @Nullable HardwareVendor vendor = HardwareVendor.of(regValueToString(reg.queryValue(hkey, subkey, "ProviderName")));
-            @Nullable String driverVersion = regValueToString(reg.queryValue(hkey, subkey, "DriverVersion"));
-            @Nullable String dacType = regValueToString(reg.queryValue(hkey, subkey, "HardwareInformation.DacType"));
-            @Nullable Object vulkanDriverName = reg.queryValue(hkey, subkey, "VulkanDriverName");
-            @Nullable String matchingDeviceId = regValueToString(reg.queryValue(hkey, subkey, "MatchingDeviceId"));
+            @Nullable HardwareVendor vendor = HardwareVendor.of(regValueToString(readAdapterValue(reg, hkey, subkey, "ProviderName")));
+            @Nullable String driverVersion = regValueToString(readAdapterValue(reg, hkey, subkey, "DriverVersion"));
+            @Nullable String dacType = regValueToString(readAdapterValue(reg, hkey, subkey, "HardwareInformation.DacType"));
+            @Nullable Object vulkanDriverName = readAdapterValue(reg, hkey, subkey, "VulkanDriverName");
+            @Nullable String matchingDeviceId = regValueToString(readAdapterValue(reg, hkey, subkey, "MatchingDeviceId"));
 
             GraphicsCard.Builder builder = GraphicsCard.builder();
             if (StringUtils.isNotBlank(name))
@@ -269,16 +275,22 @@ final class WindowsGPUDetector {
         return result;
     }
 
-    /// Returns an immutable adapter list, empty if detection fails.
+    /// Prefers typed registry values, then CIM on Windows 7 and later, then string-only registry data.
+    /// Returns an empty list if detection fails.
     static @NotNull @Unmodifiable List<GraphicsCard> detect() {
         try {
-            @Nullable WinReg reg = WinReg.INSTANCE;
-            if (reg != null) {
+            @Nullable BasicWinReg reg = BasicWinReg.getInstance();
+            if (reg instanceof WinReg) {
                 List<GraphicsCard> res = detectByRegistry(reg);
                 if (!res.isEmpty())
                     return List.copyOf(res);
             }
-            return List.copyOf(detectByCim());
+            if (SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7)) {
+                List<GraphicsCard> cards = detectByCim();
+                if (!cards.isEmpty())
+                    return List.copyOf(cards);
+            }
+            return reg != null && !(reg instanceof WinReg) ? List.copyOf(detectByRegistry(reg)) : List.of();
         } catch (Throwable e) {
             LOG.warning("Failed to get graphics cards", e);
             return List.of();

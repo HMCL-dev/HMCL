@@ -9,9 +9,8 @@ import java.util.*;
  */
 public final class JavaFXPlatform {
 
-    public static final String LEGACY_JAVAFX_VERSION = "19.0.2.1";
-    public static final String CLASSIC_JAVAFX_VERSION = "21.0.8";
-    public static final String MODERN_JAVAFX_VERSION = "25";
+    public static final String CLASSIC_JAVAFX_VERSION = "21.0.13.1";
+    public static final String MODERN_JAVAFX_VERSION = "25.0.5.1";
 
     private static final String OFFICIAL_GROUP_ID = "org.openjfx";
     private static final String GLAVO_GROUP_ID = "org.glavo.hmcl.openjfx";
@@ -19,10 +18,9 @@ public final class JavaFXPlatform {
     public static final Map<String, JavaFXPlatform> ALL = new LinkedHashMap<>();
 
     static {
-        Map<JavaFXVersionType, String> legacyVersions = Map.of(JavaFXVersionType.CLASSIC, LEGACY_JAVAFX_VERSION);
 
         // Windows
-        ALL.put("windows-x86", new JavaFXPlatform("win-x86", legacyVersions));
+        ALL.put("windows-x86", new JavaFXPlatform("win-x86", OFFICIAL_GROUP_ID, "20.0.2"));
         ALL.put("windows-x86_64", new JavaFXPlatform("win"));
         ALL.put("windows-arm64", new JavaFXPlatform("win", GLAVO_GROUP_ID, "18.0.2+1-arm64"));
 
@@ -32,7 +30,7 @@ public final class JavaFXPlatform {
 
         // Linux
         ALL.put("linux-x86_64", new JavaFXPlatform("linux"));
-        ALL.put("linux-arm32", new JavaFXPlatform("linux-arm32-monocle", legacyVersions));
+        ALL.put("linux-arm32", new JavaFXPlatform("linux-arm32-monocle", OFFICIAL_GROUP_ID, "21.0.1"));
         ALL.put("linux-arm64", new JavaFXPlatform("linux-aarch64", Map.of(
                 JavaFXVersionType.CLASSIC, "21.0.1",
                 JavaFXVersionType.MODERN, MODERN_JAVAFX_VERSION

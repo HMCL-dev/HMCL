@@ -6,6 +6,7 @@ import org.glavo.uuid.UUIDs;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.auth.AuthInfo;
 import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.util.Base64Utils;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.ServerAddress;
 import org.jackhuang.hmcl.util.StringUtils;
@@ -23,6 +24,7 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.*;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -240,6 +242,11 @@ public class DefaultLauncher extends Launcher {
                     res.addUnstableDefault("UseCompactObjectHeaders", true);
                 }
 
+                // CVE-2026-114938
+                if (Base64Utils.shouldDisableBase64Intrinsics(options.getJava().getInfo())) {
+                    res.addUnstableDefault("UseBASE64Intrinsics", false);
+                }
+
                 // As 32-bit JVM allocate 320KB for stack by default rather than 64-bit version allocating 1MB,
                 // causing Minecraft 1.13 crashed accounting for java.lang.StackOverflowError.
                 if (!is64bit) {
@@ -274,12 +281,6 @@ public class DefaultLauncher extends Launcher {
 
         // Library classpath used both for -cp and for rewriting old BootstrapLauncher ignore lists.
         Set<String> libraryClasspath = getClasspath();
-
-        if (instance.hasComponent(GameComponentType.CLEANROOM)) {
-            libraryClasspath.removeIf(c -> c.contains("2.9.4-nightly-20150209"));
-            libraryClasspath.removeIf(c -> c.contains("platform-3.4.0"));
-            libraryClasspath.removeIf(c -> c.contains("icu4j-core-mojang"));
-        }
 
         Path jar = instance.getInstanceJarFile();
         if (!Files.isRegularFile(jar))
@@ -794,7 +795,7 @@ public class DefaultLauncher extends Launcher {
             }
         }
 
-        if (options.getRenderer() == Renderer.DEFAULT) {
+        if (options.getRenderer() == Renderer.DEFAULT && options.isUseHighPerformanceGPU()) {
             @Unmodifiable List<GraphicsCard> graphicsCards = SystemInfo.getGraphicsCards().stream()
                     .filter(it -> it.getType() != GraphicsCard.Type.DISPLAY_ONLY)
                     .toList();
@@ -900,6 +901,10 @@ public class DefaultLauncher extends Launcher {
             // https://learn.microsoft.com/troubleshoot/windows-client/shell-experience/command-line-string-limitation
             if (command.length() > 32767) {
                 throw new CommandTooLongException();
+            }
+
+            if (SystemInfo.NATIVE_CHARSET != StandardCharsets.UTF_8 && !SystemInfo.NATIVE_CHARSET.newEncoder().canEncode(command)) {
+                throw new CharacterCodingException();
             }
         }
 
