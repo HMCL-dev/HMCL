@@ -117,8 +117,6 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
             return null;
 
         Path runDirectory = FileUtils.toAbsolute(instance.getRunDirectory());
-        if (instance.getRepository().getLayout() != instance.getLayout())
-            throw new IllegalStateException("Game directory changed before modpack completion");
         Path modsDirectory = runDirectory.resolve("mods");
 
         if (excludedFiles != null) {

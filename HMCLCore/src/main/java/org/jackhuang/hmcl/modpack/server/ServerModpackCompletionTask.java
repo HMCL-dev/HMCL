@@ -27,8 +27,8 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.*;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -42,9 +42,6 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
 
     /// The fixed registered instance completed by this task.
     private final DefaultGameInstance instance;
-
-    /// The successor published by a component update, even if a file download subsequently fails.
-    @Nullable DefaultGameInstance committedInstance;
 
     /// The fixed configuration-file path for [#instance].
     private final Path configurationFile;
@@ -101,8 +98,6 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
     }
 
     /// Synchronizes the installed server modpack files and components with the remote manifest.
-    /// If the batch fails or is cancelled, attempts to save the hashes of files already installed
-    /// and the component versions actually committed, then propagates the original failure.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         if (manifest == null || StringUtils.isBlank(manifest.getManifest().getFileApi())) return null;
@@ -115,126 +110,81 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             throw new IOException(e);
         }
 
-        ServerModpackManifest local = manifest.getManifest();
-        Map<String, FileInformation> files = new LinkedHashMap<>();
-        for (FileInformation file : local.getFiles()) {
-            if (files.put(file.getPath(), file) != null)
-                throw new IOException("Duplicate file: " + file.getPath());
-        }
-        Map<FileDownloadTask, FileInformation> downloads = new LinkedHashMap<>();
-        Set<String> remoteFiles = new HashSet<>();
+        List<Task<?>> dependencies = new ArrayList<>();
         Path rootPath = instance.getInstanceRoot().toAbsolutePath().normalize();
+        Map<String, FileInformation> files = manifest.getManifest().getFiles().stream()
+                .collect(Collectors.toMap(FileInformation::getPath, Function.identity()));
+        Set<String> remoteFiles = remoteManifest.getFiles().stream()
+                .map(FileInformation::getPath)
+                .collect(Collectors.toSet());
         Path modsDirectory = instance.getRunDirectory().toAbsolutePath().normalize().resolve("mods");
+
+        // Compare remote entries against the previously recorded manifest.
         for (FileInformation file : remoteManifest.getFiles()) {
-            context.checkCancellation();
-            Path path = rootPath.resolve(file.getPath()).normalize();
-            if (!path.startsWith(rootPath))
+            Path actualPath = rootPath.resolve(file.getPath()).toAbsolutePath().normalize();
+            String fileName = actualPath.getFileName().toString();
+
+            if (!actualPath.startsWith(rootPath)) {
                 throw new IOException("Unsecure path: " + file.getPath());
-            if (!remoteFiles.add(file.getPath()))
-                throw new IOException("Duplicate file: " + file.getPath());
+            }
 
-            String name = path.getFileName().toString();
-            if (modsDirectory.equals(path.getParent()) &&
-                    (Files.exists(path.resolveSibling(name + LocalAddonManager.DISABLED_EXTENSION)) ||
-                            Files.exists(path.resolveSibling(name + LocalAddonManager.OLD_EXTENSION))))
-                continue;
+            boolean isModDisabled = modsDirectory.equals(actualPath.getParent()) &&
+                    (Files.exists(actualPath.resolveSibling(fileName + LocalAddonManager.DISABLED_EXTENSION)) ||
+                            Files.exists(actualPath.resolveSibling(fileName + LocalAddonManager.OLD_EXTENSION)));
 
-            // Only replace a tracked file if it still matches the last installed version.
-            @Nullable FileInformation old = files.get(file.getPath());
-            if (old != null && Files.exists(path)
-                    && (old.getHash().equalsIgnoreCase(file.getHash()) || !matches(path, old)))
-                continue;
+            boolean download;
+            if (isModDisabled) {
+                download = false;
+            } else if (!files.containsKey(file.getPath())) {
+                // If old modpack does not have this entry, download it.
+                download = true;
+            } else if (!Files.exists(actualPath)) {
+                // Re-download tracked files that are missing on disk.
+                download = true;
+            } else {
+                // Preserve user-modified files when the local hash no longer matches the recorded hash.
+                String oldHash = files.get(file.getPath()).getHash();
+                String fileHash = DigestUtils.digestToString(getHashAlgorithm(oldHash), actualPath);
+                download = !Objects.equals(oldHash, file.getHash()) && Objects.equals(oldHash, fileHash);
+            }
 
-            downloads.put(new FileDownloadTask(remoteManifest.getFileApi() + "/overrides/" + file.getPath(), path,
-                    new FileDownloadTask.IntegrityCheck(getHashAlgorithm(file.getHash()), file.getHash())), file);
+            if (download) {
+                dependencies.add(new FileDownloadTask(
+                        remoteManifest.getFileApi() + "/overrides/" + file.getPath(),
+                        actualPath,
+                        new FileDownloadTask.IntegrityCheck(getHashAlgorithm(file.getHash()), file.getHash()))
+                        .withCounter());
+            }
         }
 
-        context.checkCancellation();
-        boolean updateComponents = !componentVersions(local.getAddons()).equals(componentVersions(remoteManifest.getAddons()));
+        boolean updateComponents = !componentVersions(manifest.getManifest().getAddons())
+                .equals(componentVersions(remoteManifest.getAddons()));
         @Nullable DefaultGameBuilder builder = updateComponents ? dependencyManager.newGameBuilder(instance) : null;
-        try (@Nullable Closeable cleanup = builder == null ? null : builder::abort) {
-            List<Task<?>> dependencies = new ArrayList<>();
+        // Abort any draft transferred to a build task that fails or is cancelled before starting.
+        try (@Nullable Closeable ignored = builder == null ? null : builder::abort) {
             if (builder != null) {
                 for (ServerModpackManifest.Addon addon : remoteManifest.getAddons()) {
                     @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
                     if (componentType != null)
                         builder.component(componentType, addon.getVersion());
                 }
-                dependencies.add(builder.buildAsync());
+                dependencies.add(0, builder.buildAsync());
             }
-            for (FileDownloadTask download : downloads.keySet())
-                dependencies.add(download.withCounter());
+
+            // Delete files removed from the new remote manifest.
+            for (FileInformation file : manifest.getManifest().getFiles()) {
+                Path actualPath = rootPath.resolve(file.getPath());
+                if (Files.exists(actualPath) && !remoteFiles.contains(file.getPath()))
+                    Files.deleteIfExists(actualPath);
+            }
 
             context.addStageItems(dependencies.size());
-            try {
-                for (FileInformation file : local.getFiles()) {
-                    if (!remoteFiles.contains(file.getPath())) {
-                        context.checkCancellation();
-                        Files.deleteIfExists(rootPath.resolve(file.getPath()));
-                        files.remove(file.getPath());
-                    }
-                }
-                context.runAll(dependencies);
-            } catch (Throwable failure) {
-                saveProgress(manifest, files, downloads, builder != null && builder.isCommitted() ? remoteManifest : null, failure);
-                throw failure;
-            } finally {
-                if (builder != null)
-                    committedInstance = builder.getCommittedInstance();
-            }
+            context.runAll(dependencies);
         }
-        saveConfiguration(manifest, remoteManifest);
-        return null;
-    }
 
-    /// Records completed transfers after all admitted tasks have stopped. Unfinished files keep
-    /// their previous hashes. A committed component change survives failure of a sibling download.
-    private void saveProgress(ModpackConfiguration<ServerModpackManifest> previous,
-                              Map<String, FileInformation> files,
-                              Map<FileDownloadTask, FileInformation> downloads,
-                              @Nullable ServerModpackManifest committed,
-                              Throwable failure) {
-        ServerModpackManifest local = previous.getManifest();
-        boolean changed = committed != null || files.size() != local.getFiles().size();
-        for (var entry : downloads.entrySet()) {
-            FileDownloadTask download = entry.getKey();
-            FileInformation file = entry.getValue();
-            try {
-                // Cancellation can arrive after the transfer has already replaced its destination.
-                if (download.getState() == State.SUCCEEDED || (download.isCancelled() && matches(download.getPath(), file))) {
-                    files.put(file.getPath(), file);
-                    changed = true;
-                }
-            } catch (Exception e) {
-                failure.addSuppressed(e);
-            }
-        }
-        if (changed) {
-            try {
-                saveConfiguration(previous, new ServerModpackManifest(local.getName(), local.getAuthor(),
-                        local.getVersion(), local.getDescription(), local.getFileApi(), List.copyOf(files.values()),
-                        committed != null ? committed.getAddons() : local.getAddons()));
-            } catch (Exception e) {
-                failure.addSuppressed(e);
-            }
-        }
-    }
-
-    /// Returns whether the regular file at the destination has the recorded digest.
-    private static boolean matches(Path path, FileInformation file) throws IOException {
-        String hash = file.getHash();
-        return Files.isRegularFile(path) && hash.equalsIgnoreCase(DigestUtils.digestToString(getHashAlgorithm(hash), path));
-    }
-
-    /// Replaces the configuration only after the complete manifest and override list have been serialized.
-    private void saveConfiguration(ModpackConfiguration<ServerModpackManifest> previous, ServerModpackManifest installed) throws IOException {
         Files.createDirectories(configurationFile.getParent());
-        Path temp = Files.createTempFile(configurationFile.getParent(), ".hmcl-modpack-", ".tmp");
-        try (Closeable cleanup = () -> Files.deleteIfExists(temp)) {
-            JsonUtils.writeToJsonFile(temp, new ModpackConfiguration<>(installed, previous.getType(), previous.getName(),
-                    previous.getVersion(), installed.getFiles()));
-            Files.move(temp, configurationFile, StandardCopyOption.REPLACE_EXISTING);
-        }
+        JsonUtils.writeToJsonFile(configurationFile, new ModpackConfiguration<>(remoteManifest, this.manifest.getType(), this.manifest.getName(), this.manifest.getVersion(), remoteManifest.getFiles()));
+        return null;
     }
 
     /// Returns the digest algorithm of `hash` based on its length: SHA-512, SHA-256 or SHA-1.

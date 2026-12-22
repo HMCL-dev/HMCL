@@ -49,9 +49,6 @@ public class DefaultGameBuilder extends GameBuilder {
     /// Whether ownership of [#draft] has been transferred to the task returned by [#buildAsync()].
     private boolean draftTransferred;
 
-    /// The instance published by this builder, retained even if post-commit work fails.
-    private @Nullable DefaultGameInstance committedInstance;
-
     /// Whether instance isolation was requested for this build.
     protected boolean isolationEnabled;
 
@@ -161,7 +158,6 @@ public class DefaultGameBuilder extends GameBuilder {
                                     draft.put(resolved.withPatches(manifest.patches()));
                                     draft.putPrimaryJar(instanceId, minecraftJar);
                                     DefaultGameInstance instance = draft.commit().getInstance(instanceId);
-                                    committedInstance = instance;
                                     onInstanceCommitted(instance);
                                     return instance;
                                 });
@@ -194,18 +190,6 @@ public class DefaultGameBuilder extends GameBuilder {
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot abort game builder draft", e);
         }
-    }
-
-    /// Returns the instance published by this build, or `null` if it did not commit.
-    /// Call only after the build task has stopped. The repository may since have changed.
-    public @Nullable DefaultGameInstance getCommittedInstance() {
-        return committedInstance;
-    }
-
-    /// Returns whether the draft has published its instance, even if the build task subsequently
-    /// failed or was cancelled. Call only after the build task has stopped.
-    public boolean isCommitted() {
-        return draft.isCommitted();
     }
 
     /// Aborts this builder's open draft, including after ownership has passed to its build task.

@@ -4,24 +4,32 @@ package org.jackhuang.hmcl.modpack.server;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.GameBuilder;
+import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
-import org.jackhuang.hmcl.modpack.ModpackGameInstallTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 
 /// Installs or updates a remote server modpack using the mode selected at construction.
-public class ServerModpackRemoteInstallTask extends ModpackGameInstallTask {
+public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
+    /// Supplies component and mod downloads.
+    private final DefaultDependencyManager dependency;
+    /// Target game repository.
+    private final DefaultGameRepository repository;
     /// Modpack manifest used for completion.
     private final ServerModpackManifest manifest;
+    /// Target instance id.
+    private final GameInstanceID instanceId;
+    /// Existing instance selecting update mode, or `null` for a new installation.
+    private final @Nullable DefaultGameInstance updateTarget;
 
     /// Creates a task that installs a new remote server modpack instance.
     ///
@@ -55,16 +63,23 @@ public class ServerModpackRemoteInstallTask extends ModpackGameInstallTask {
     /// @param manifest          the remote server modpack manifest
     /// @param instanceId        the target instance id
     /// @param updateTarget      the existing instance selecting update mode, or `null` for install
-    /// @throws IllegalArgumentException if an update target has no compatible configuration
+    /// @throws IllegalArgumentException if an update target belongs to another repository or has
+    ///                                  no compatible configuration
     private ServerModpackRemoteInstallTask(
             DefaultDependencyManager dependencyManager,
             ServerModpackManifest manifest,
             GameInstanceID instanceId,
             @Nullable DefaultGameInstance updateTarget) {
-        super(dependencyManager, instanceId, updateTarget);
+        this.dependency = dependencyManager;
+        this.repository = dependencyManager.getGameRepository();
         this.manifest = manifest;
+        this.instanceId = instanceId;
+        this.updateTarget = updateTarget;
+        if (this.updateTarget != null) {
+            dependencyManager.validateGameInstance(this.updateTarget);
+        }
 
-        Path json = layout.getModpackConfigurationFile(instanceId);
+        Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
 
@@ -79,29 +94,38 @@ public class ServerModpackRemoteInstallTask extends ModpackGameInstallTask {
         }
     }
 
-    /// Schedules installation of the components declared by the remote manifest.
+    /// Reserves the target, installs the configured components, completes remote files,
+    /// and cleans up a failed new installation.
     @Override
-    protected Task<?> prepare(GameBuilder builder) {
-        for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
-            @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-            if (componentType != null)
-                builder.component(componentType, addon.getVersion());
-        }
-        return builder.buildAsync();
-    }
-
-    /// Synchronizes the remote files with the built instance.
-    @Override
-    protected void complete(TaskExecutionContext context, DefaultGameInstance instance) throws Exception {
-        var completion = new ServerModpackCompletionTask(
-                dependencyManager,
-                instance,
-                new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList()));
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        // Open the builder outside the cleanup catch so rejecting an existing id never deletes it.
+        DefaultGameBuilder builder = updateTarget == null
+                ? dependency.newGameBuilder(instanceId)
+                : dependency.newGameBuilder(updateTarget);
         try {
-            context.run(completion);
-        } finally {
-            if (completion.committedInstance != null)
-                rollbackTarget = completion.committedInstance;
+            try (Closeable ignored = builder::abort) {
+                builder.enableIsolation();
+                for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
+                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                    if (componentType != null)
+                        builder.component(componentType, addon.getVersion());
+                }
+                context.run(builder.buildAsync());
+            }
+            context.run(new ServerModpackCompletionTask(
+                    dependency,
+                    repository.getInstance(instanceId),
+                    new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList())));
+            return null;
+        } catch (Throwable failure) {
+            if (updateTarget == null) {
+                try {
+                    repository.removeInstanceFromDisk(instanceId);
+                } catch (Exception cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
         }
     }
 
