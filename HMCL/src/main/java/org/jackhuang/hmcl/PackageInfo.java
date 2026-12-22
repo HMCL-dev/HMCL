@@ -54,12 +54,6 @@ public record PackageInfo(
     /// Relative path under the launcher JAR directory where `package-info.json` is discovered automatically.
     public static final Path DEFAULT_RELATIVE_PATH = Path.of(".hmcl", "config", FILE_NAME);
 
-    /// JVM system property overriding the path to the packaging metadata file.
-    public static final String PROPERTY_PACKAGE_INFO = "hmcl.package.info";
-
-    /// Environment variable overriding the path to the packaging metadata file.
-    public static final String ENV_PACKAGE_INFO = "HMCL_PACKAGE_INFO";
-
     /// Sentinel format value used when a detected packaging metadata source cannot be parsed.
     public static final String UNKNOWN_FORMAT = "unknown";
 
@@ -78,7 +72,9 @@ public record PackageInfo(
         distributor = normalizeOptional(distributor);
     }
 
-    /// Returns the active packaging metadata for the current process, or `null` for standalone builds.
+    /// Returns the packaging metadata cached on first access. If no path is configured and
+    /// `config/package-info.json` is absent from [Metadata#HMCL_INSTALL_DATA_HOME], returns `null`.
+    /// An invalid path or unreadable or malformed file selects [#fallback()].
     public static @Nullable PackageInfo getCurrent() {
         return Holder.CURRENT;
     }
@@ -162,52 +158,6 @@ public record PackageInfo(
         );
     }
 
-    /// Loads the first nonblank override (system property before environment variable), otherwise
-    /// `config/package-info.json` under `installDataHome`. Returns `null` if the default file is absent
-    /// and no override is set, or [#fallback()] if the selected source cannot be read or parsed.
-    static @Nullable PackageInfo load(
-            @Nullable String propertyValue,
-            @Nullable String envValue,
-            Path installDataHome) {
-        @Nullable Path candidate;
-        if (StringUtils.isNotBlank(propertyValue)) {
-            candidate = tryResolveExplicitPath(PROPERTY_PACKAGE_INFO, propertyValue);
-            if (candidate == null) {
-                return fallback();
-            }
-        } else if (StringUtils.isNotBlank(envValue)) {
-            candidate = tryResolveExplicitPath(ENV_PACKAGE_INFO, envValue);
-            if (candidate == null) {
-                return fallback();
-            }
-        } else {
-            candidate = installDataHome.resolve("config").resolve(FILE_NAME);
-            if (Files.notExists(candidate, LinkOption.NOFOLLOW_LINKS)) {
-                return null;
-            }
-        }
-
-        if (!Files.isRegularFile(candidate)) {
-            LOG.warning("Package info file is missing or not a regular file: " + candidate
-                    + "; disabling in-place self-update as a precaution");
-            return fallback();
-        }
-
-        try {
-            @Nullable JsonObject jsonObject = JsonUtils.fromJsonFile(candidate, JsonObject.class);
-            if (jsonObject == null) {
-                LOG.warning("Package info file is empty: " + candidate
-                        + "; disabling in-place self-update as a precaution");
-                return fallback();
-            }
-            return parse(jsonObject);
-        } catch (IOException | JsonParseException e) {
-            LOG.warning("Failed to load package info from " + candidate
-                    + "; disabling in-place self-update as a precaution", e);
-            return fallback();
-        }
-    }
-
     /// Formats a single-line summary suitable for startup diagnostics in the launcher log.
     public String toLogSummary() {
         StringBuilder builder = new StringBuilder(format);
@@ -225,17 +175,6 @@ public record PackageInfo(
         builder.append(", update=").append(update.mode().modeName());
         builder.append(')');
         return builder.toString();
-    }
-
-    /// Resolves an explicit file path from a system property or environment variable.
-    private static @Nullable Path tryResolveExplicitPath(String sourceName, String rawPath) {
-        try {
-            return Path.of(rawPath.trim()).toAbsolutePath().normalize();
-        } catch (InvalidPathException e) {
-            LOG.warning("Invalid path in " + sourceName + ": " + rawPath
-                    + "; disabling in-place self-update as a precaution", e);
-            return null;
-        }
     }
 
     /// Parses the nested `update` JSON object into an [UpdatePolicy].
@@ -322,11 +261,32 @@ public record PackageInfo(
     @NotNullByDefault
     private static final class Holder {
         /// Cached process-wide packaging metadata, or `null` when running as a standalone build.
-        private static final @Nullable PackageInfo CURRENT = load(
-                System.getProperty(PROPERTY_PACKAGE_INFO),
-                System.getenv(ENV_PACKAGE_INFO),
-                Metadata.HMCL_INSTALL_DATA_HOME
-        );
+        private static final @Nullable PackageInfo CURRENT;
+
+        static {
+            @Nullable String override = System.getProperty("hmcl.package.info", System.getenv("HMCL_PACKAGE_INFO"));
+            @Nullable PackageInfo current = null;
+            try {
+                boolean explicit = StringUtils.isNotBlank(override);
+                Path file = explicit
+                        ? Path.of(override.trim()).toAbsolutePath().normalize()
+                        : Metadata.HMCL_INSTALL_DATA_HOME.resolve("config").resolve(FILE_NAME);
+                if (explicit || !Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+                    if (!Files.isRegularFile(file)) {
+                        throw new IOException("Missing or non-regular package info file: " + file);
+                    }
+                    @Nullable JsonObject json = JsonUtils.fromJsonFile(file, JsonObject.class);
+                    if (json == null) {
+                        throw new JsonParseException("Empty package info file: " + file);
+                    }
+                    current = parse(json);
+                }
+            } catch (InvalidPathException | IOException | JsonParseException e) {
+                LOG.warning("Failed to load package info; disabling in-place self-update as a precaution", e);
+                current = fallback();
+            }
+            CURRENT = current;
+        }
 
         /// Prevents instantiation.
         private Holder() {
