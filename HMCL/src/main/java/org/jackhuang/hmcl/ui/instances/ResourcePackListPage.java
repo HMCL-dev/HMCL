@@ -242,13 +242,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             placeholderContainer.getChildren().add(placeholderLabel);
             listView.setPlaceholder(placeholderContainer);
 
-            listView.setOnContextMenuRequested(event -> {
-                ResourcePackInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    showResourcePackInfo(selectedItem);
-                }
-            });
+            setOnItemContextMenuRequested(this::showResourcePackInfo);
         }
     }
 

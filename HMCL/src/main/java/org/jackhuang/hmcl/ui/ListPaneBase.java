@@ -16,6 +16,8 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -26,6 +28,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /// Displays a list with an optional toolbar and loading and failure indicators.
 ///
@@ -131,6 +134,42 @@ public abstract class ListPaneBase<T> extends StackPane {
     /// Returns the list view configured by this page.
     protected final JFXListView<T> getListView() {
         return listView;
+    }
+
+    /// Runs `action` on a row's item when the row is right-clicked, leaving the list selection unchanged.
+    ///
+    /// The clicked item is used whether or not it is selected. A context menu requested from the keyboard
+    /// has no clicked row, so it applies to the selected item when exactly one is selected.
+    /// Call this at most once, while configuring the page.
+    protected final void setOnItemContextMenuRequested(Consumer<T> action) {
+        listView.setCellFactory(view -> {
+            ItemCell<T> cell = createItemCell(view);
+            // ListView selects the pressed row for every mouse button, so stop the press before it reaches the cell.
+            // The popup trigger check covers Control-click on macOS, which is reported as a primary press.
+            cell.addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+                if (!cell.isEmpty() && (event.getButton() == MouseButton.SECONDARY || event.isPopupTrigger())) {
+                    view.requestFocus();
+                    event.consume();
+                }
+            });
+            cell.setOnContextMenuRequested(event -> {
+                @Nullable T item = cell.getItem();
+                if (item != null && !event.isKeyboardTrigger()) {
+                    action.accept(item);
+                    event.consume();
+                }
+            });
+            return cell;
+        });
+        listView.setOnContextMenuRequested(event -> {
+            if (event.isKeyboardTrigger() && listView.getSelectionModel().getSelectedItems().size() == 1) {
+                @Nullable T item = listView.getSelectionModel().getSelectedItem();
+                if (item != null) {
+                    action.accept(item);
+                    event.consume();
+                }
+            }
+        });
     }
 
     /// Replaces the toolbar, or removes it if the argument is null.

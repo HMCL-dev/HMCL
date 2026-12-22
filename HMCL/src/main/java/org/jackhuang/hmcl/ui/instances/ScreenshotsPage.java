@@ -132,13 +132,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         {
             listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
 
-            listView.setOnContextMenuRequested(event -> {
-                Screenshot selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    Controllers.dialog(new ScreenshotDialog(selectedItem));
-                }
-            });
+            setOnItemContextMenuRequested(screenshot -> Controllers.dialog(new ScreenshotDialog(screenshot)));
         }
     }
 

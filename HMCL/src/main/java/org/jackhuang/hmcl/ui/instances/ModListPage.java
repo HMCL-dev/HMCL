@@ -296,13 +296,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             placeholderContainer.getChildren().add(placeholderLabel);
             listView.setPlaceholder(placeholderContainer);
 
-            listView.setOnContextMenuRequested(event -> {
-                @Nullable ModInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    showModInfo(selectedItem);
-                }
-            });
+            setOnItemContextMenuRequested(this::showModInfo);
         }
     }
 
