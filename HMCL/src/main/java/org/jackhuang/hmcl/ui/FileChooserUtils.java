@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
+package org.jackhuang.hmcl.ui;
+
+import javafx.application.Platform;
+import javafx.event.Event;
+import javafx.event.EventHandler;
+import javafx.scene.input.InputEvent;
+import javafx.stage.DirectoryChooser;
+import javafx.stage.FileChooser;
+import javafx.stage.Window;
+import javafx.stage.WindowEvent;
+import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
+import org.jackhuang.hmcl.util.platform.linux.portal.XdgPortalFileChooser;
+import org.jackhuang.hmcl.util.platform.linux.portal.XdgPortalFileChooser.*;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
+
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
+
+/// Shows modal choosers on the JavaFX application thread. On Linux, the desktop
+/// portal is tried first for both `auto` (the default) and `portal`. Setting
+/// `hmcl.linux.file_chooser` to `javafx` bypasses the portal. A null owner
+/// leaves the dialog unparented. Cancellation never triggers a second chooser.
+@NotNullByDefault
+public final class FileChooserUtils {
+    /// Prevents instantiation.
+    private FileChooserUtils() {
+    }
+
+    /// Returns the selected directory, or null on cancellation.
+    public static @Nullable Path showDialog(@Nullable Window owner, DirectoryChooser chooser) {
+        FXUtils.checkFxUserThread();
+        if (usePortal()) {
+            Request request = new Request(NativeWindowUtils.portalParent(owner), chooser.getTitle(),
+                    FileUtils.toPath(chooser.getInitialDirectory()), null, false, false, true, List.of(), null);
+            @Nullable Result result = new PortalDialog().show(owner, request);
+            if (result != null)
+                return result instanceof Selected selected ? selected.paths().get(0) : null;
+        }
+        return FileUtils.toPath(chooser.showDialog(owner));
+    }
+
+    /// Returns the file selected for opening, or null on cancellation.
+    public static @Nullable Path showOpenDialog(@Nullable Window owner, FileChooser chooser) {
+        @Nullable Result result = showFiles(owner, chooser, false, false);
+        if (result == null)
+            return FileUtils.toPath(chooser.showOpenDialog(owner));
+        return result instanceof Selected selected ? selected.paths().get(0) : null;
+    }
+
+    /// Returns the selected save destination, or null on cancellation.
+    public static @Nullable Path showSaveDialog(@Nullable Window owner, FileChooser chooser) {
+        @Nullable Result result = showFiles(owner, chooser, true, false);
+        if (result == null)
+            return FileUtils.toPath(chooser.showSaveDialog(owner));
+        return result instanceof Selected selected ? selected.paths().get(0) : null;
+    }
+
+    /// Returns the files selected for opening in dialog order, or null on cancellation.
+    public static @Nullable @Unmodifiable List<Path> showOpenMultipleDialog(@Nullable Window owner, FileChooser chooser) {
+        @Nullable Result result = showFiles(owner, chooser, false, true);
+        if (result == null)
+            return FileUtils.toPaths(chooser.showOpenMultipleDialog(owner));
+        return result instanceof Selected selected ? selected.paths() : null;
+    }
+
+    /// Returns whether the platform and backend preference permit a portal attempt.
+    private static boolean usePortal() {
+        return SystemInfo.CURRENT_OS == OperatingSystem.LINUX
+                && !"javafx".equalsIgnoreCase(System.getProperty("hmcl.linux.file_chooser", "auto"));
+    }
+
+    /// Snapshots all JavaFX properties before scheduling I/O. Null requests JavaFX fallback.
+    private static @Nullable Result showFiles(@Nullable Window owner, FileChooser chooser, boolean save, boolean multiple) {
+        FXUtils.checkFxUserThread();
+        if (!usePortal())
+            return null;
+
+        @Unmodifiable List<Filter> filters = chooser.getExtensionFilters().stream()
+                .map(filter -> new Filter(filter.getDescription(), filter.getExtensions())).toList();
+        FileChooser.@Nullable ExtensionFilter selected = chooser.getSelectedExtensionFilter();
+        int index = selected == null ? -1 : chooser.getExtensionFilters().indexOf(selected);
+        Request request = new Request(NativeWindowUtils.portalParent(owner), chooser.getTitle(),
+                FileUtils.toPath(chooser.getInitialDirectory()), chooser.getInitialFileName(), save, multiple, false,
+                filters, index < 0 ? null : filters.get(index));
+        return new PortalDialog().show(owner, request);
+    }
+
+    /// Coordinates one worker and nested FX event loop. Only the FX thread changes loop state.
+    @NotNullByDefault
+    private static final class PortalDialog {
+        /// Cancellable worker operation.
+        private final XdgPortalFileChooser portal = new XdgPortalFileChooser();
+        /// Whether the nested loop can still accept a result.
+        private boolean running;
+
+        /// Waits while dispatching FX events and suppressing owner input. Returns null on failure.
+        @Nullable Result show(@Nullable Window owner, Request request) {
+            EventHandler<InputEvent> input = Event::consume;
+            EventHandler<WindowEvent> close = Event::consume;
+            EventHandler<WindowEvent> hidden = event -> {
+                portal.close();
+                finish(new Cancelled(), null);
+            };
+            if (owner != null) {
+                owner.addEventFilter(InputEvent.ANY, input);
+                owner.addEventFilter(WindowEvent.WINDOW_CLOSE_REQUEST, close);
+                owner.addEventFilter(WindowEvent.WINDOW_HIDDEN, hidden);
+            }
+            try {
+                CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return portal.show(request);
+                    } catch (IOException ex) {
+                        throw new CompletionException(ex);
+                    }
+                }, Schedulers.io()).whenCompleteAsync(this::finish, Platform::runLater);
+                running = true;
+                return (Result) Platform.enterNestedEventLoop(this);
+            } catch (RejectedExecutionException ex) {
+                LOG.warning("Cannot schedule portal file chooser, using JavaFX", ex);
+                return null;
+            } finally {
+                running = false;
+                if (owner != null) {
+                    owner.removeEventFilter(InputEvent.ANY, input);
+                    owner.removeEventFilter(WindowEvent.WINDOW_CLOSE_REQUEST, close);
+                    owner.removeEventFilter(WindowEvent.WINDOW_HIDDEN, hidden);
+                }
+                portal.close();
+            }
+        }
+
+        /// Exits once, ignoring late worker completion after the owner has been hidden.
+        private void finish(@Nullable Result result, @Nullable Throwable error) {
+            if (!running)
+                return;
+            running = false;
+            if (error != null)
+                LOG.warning("Portal file chooser unavailable, using JavaFX", error);
+            Platform.exitNestedEventLoop(this, result);
+        }
+    }
+}

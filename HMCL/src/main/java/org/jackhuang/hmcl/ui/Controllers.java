@@ -55,6 +55,7 @@ import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.net.URI;
@@ -713,7 +714,7 @@ public final class Controllers {
     /// @param directoryChooser the chooser to show
     /// @return the selected directory, or `null` if the chooser is cancelled
     public static @Nullable Path showDialog(DirectoryChooser directoryChooser) {
-        return FileUtils.toPath(directoryChooser.showDialog(getStage()));
+        return FileChooserUtils.showDialog(getStage(), directoryChooser);
     }
 
     /// Shows `fileChooser` for opening one file with the current main window as its owner.
@@ -721,7 +722,7 @@ public final class Controllers {
     /// @param fileChooser the chooser to show
     /// @return the selected file, or `null` if the chooser is cancelled
     public static @Nullable Path showOpenDialog(FileChooser fileChooser) {
-        return FileUtils.toPath(fileChooser.showOpenDialog(getStage()));
+        return FileChooserUtils.showOpenDialog(getStage(), fileChooser);
     }
 
     /// Shows `fileChooser` for saving one file with the current main window as its owner.
@@ -729,15 +730,15 @@ public final class Controllers {
     /// @param fileChooser the chooser to show
     /// @return the selected file, or `null` if the chooser is cancelled
     public static @Nullable Path showSaveDialog(FileChooser fileChooser) {
-        return FileUtils.toPath(fileChooser.showSaveDialog(getStage()));
+        return FileChooserUtils.showSaveDialog(getStage(), fileChooser);
     }
 
     /// Shows `fileChooser` for opening multiple files with the current main window as its owner.
     ///
     /// @param fileChooser the chooser to show
     /// @return the selected files, or `null` if the chooser is cancelled
-    public static @Nullable List<Path> showOpenMultipleDialog(FileChooser fileChooser) {
-        return FileUtils.toPaths(fileChooser.showOpenMultipleDialog(getStage()));
+    public static @Nullable @Unmodifiable List<Path> showOpenMultipleDialog(FileChooser fileChooser) {
+        return FileChooserUtils.showOpenMultipleDialog(getStage(), fileChooser);
     }
 
     /// Dispatches supported hmcl links or opens other links externally; ignores unknown internal links.

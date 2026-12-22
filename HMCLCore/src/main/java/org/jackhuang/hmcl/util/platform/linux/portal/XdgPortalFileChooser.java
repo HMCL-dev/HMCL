@@ -1,0 +1,278 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
+package org.jackhuang.hmcl.util.platform.linux.portal;
+
+import org.jackhuang.hmcl.util.platform.SystemInfo;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.CancelledKeyException;
+import java.nio.channels.ClosedSelectorException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
+import static org.jackhuang.hmcl.util.platform.linux.portal.DBusWire.*;
+
+/// Shows one desktop portal file chooser over a private session bus connection.
+/// Call [#show(Request)] on a worker thread. Another thread may call [#close()] to cancel.
+@NotNullByDefault
+public final class XdgPortalFileChooser implements AutoCloseable {
+    /// A named set of alternative filename patterns.
+    ///
+    /// @param label description displayed to the user
+    /// @param globPatterns snapshot of the glob patterns
+    @NotNullByDefault
+    public record Filter(String label, @Unmodifiable List<String> globPatterns) {
+        /// Copies the patterns in display order.
+        public Filter {
+            globPatterns = List.copyOf(globPatterns);
+        }
+
+        /// Writes one portal filter with glob pattern type zero.
+        private void encode(Encoder out) {
+            out.align(8);
+            out.string(label);
+            out.array(8, patterns -> {
+                for (String glob : globPatterns) {
+                    patterns.align(8);
+                    patterns.uint(0);
+                    patterns.string(glob);
+                }
+            });
+        }
+    }
+
+    /// Immutable dialog settings.
+    ///
+    /// @param parentWindow portal window identifier, or the empty string for no parent
+    /// @param title dialog title, or null for an empty title
+    /// @param initialDirectory suggested directory, or null to omit it. Ignored if missing or unsupported
+    /// @param initialFileName suggested save name, or null to omit it. Ignored when opening
+    /// @param save whether to request a save destination
+    /// @param multiple whether to allow multiple selections when opening
+    /// @param directory whether to open a directory instead of files
+    /// @param filters snapshot of the available filters, ignored for directories
+    /// @param selectedFilter initial filter, ignored if null or absent from the list
+    @NotNullByDefault
+    public record Request(String parentWindow, @Nullable String title, @Nullable Path initialDirectory,
+                          @Nullable String initialFileName, boolean save, boolean multiple, boolean directory,
+                          @Unmodifiable List<Filter> filters, @Nullable Filter selectedFilter) {
+        /// Copies the filters and rejects saving multiple files or a directory.
+        public Request {
+            filters = List.copyOf(filters);
+            if (save && (multiple || directory))
+                throw new IllegalArgumentException("SaveFile requires a single file");
+        }
+
+        /// Writes the options supported by the requested operation and interface version.
+        private void options(Encoder out, String token, int version) {
+            out.option("handle_token", "s", value -> value.string(token));
+            out.flag("modal", true);
+            if (!directory && !filters.isEmpty()) {
+                out.option("filters", "a(sa(us))", value -> value.array(8, array -> filters.forEach(f -> f.encode(array))));
+                if (selectedFilter != null && filters.contains(selectedFilter))
+                    out.option("current_filter", "(sa(us))", selectedFilter::encode);
+            }
+            if (save) {
+                if (initialFileName != null && !initialFileName.isEmpty())
+                    out.option("current_name", "s", value -> value.string(initialFileName));
+            } else {
+                out.flag("multiple", multiple);
+                out.flag("directory", directory);
+            }
+            if ((save || version >= 4) && initialDirectory != null && Files.isDirectory(initialDirectory)) {
+                String folder = initialDirectory.toAbsolutePath().normalize().toString();
+                out.option("current_folder", "ay", value -> value.array(1, bytes -> {
+                    bytes.writeBytes(folder.getBytes(SystemInfo.NATIVE_CHARSET));
+                    bytes.write(0);
+                }));
+            }
+        }
+    }
+
+    /// A completed interaction, including cancellation.
+    @NotNullByDefault
+    public sealed interface Result permits Selected, Cancelled {
+    }
+
+    /// A successful selection.
+    ///
+    /// @param paths nonempty snapshot of the selected paths in portal order
+    @NotNullByDefault
+    public record Selected(@Unmodifiable List<Path> paths) implements Result {
+        /// Copies the selection and rejects an empty list.
+        public Selected {
+            paths = List.copyOf(paths);
+            if (paths.isEmpty())
+                throw new IllegalArgumentException("Empty selection");
+        }
+    }
+
+    /// A dismissed dialog, an empty selection, or a locally cancelled request.
+    @NotNullByDefault
+    public record Cancelled() implements Result {
+    }
+
+    /// Well-known portal service name used for calls and bus match rules.
+    private static final String DESKTOP = "org.freedesktop.portal.Desktop";
+    /// Object exposing the portal interfaces.
+    private static final String OBJECT = "/org/freedesktop/portal/desktop";
+    /// File chooser interface name.
+    private static final String CHOOSER = "org.freedesktop.portal.FileChooser";
+    /// Interface emitting the final response.
+    private static final String REQUEST = "org.freedesktop.portal.Request";
+
+    /// Active connection, published under this object's monitor for cancellation.
+    private @Nullable DBusConnection connection;
+    /// Set by close, including when cancellation precedes setup.
+    private volatile boolean closed;
+    /// Request path currently subscribed to by the worker.
+    private String requestPath = "";
+    /// Response received while the worker was waiting for a method reply.
+    private @Nullable Message response;
+
+    /// Creates a chooser without connecting to the bus.
+    public XdgPortalFileChooser() {
+    }
+
+    /// Shows the chooser and waits without a user interaction timeout. The connection
+    /// is released on return or failure. A closed chooser returns [Cancelled].
+    ///
+    /// @param request dialog settings
+    /// @return the selection or cancellation
+    /// @throws IOException if the portal is unavailable, setup times out, or communication fails
+    /// @throws IllegalStateException if a call already started on this chooser
+    public Result show(Request request) throws IOException {
+        if (closed)
+            return new Cancelled();
+        @Nullable UnixDomainSocketAddress address = DBusAddress.resolve(
+                System.getenv("DBUS_SESSION_BUS_ADDRESS"), System.getenv("XDG_RUNTIME_DIR"));
+        if (address == null)
+            throw new IOException("No session bus socket available");
+        return show(request, address, DBusConnection.uid(), 3000);
+    }
+
+    /// Uses an explicit bus, decimal UID and setup timeout in milliseconds.
+    Result show(Request request, UnixDomainSocketAddress address, String uid, int timeoutMillis) throws IOException {
+        DBusConnection bus;
+        synchronized (this) {
+            if (closed)
+                return new Cancelled();
+            if (connection != null)
+                throw new IllegalStateException("Chooser already used");
+            bus = new DBusConnection(timeoutMillis);
+            connection = bus;
+        }
+        try (bus) {
+            String name = bus.connect(address, uid);
+            return choose(bus, name, request);
+        } catch (IOException | ClosedSelectorException | CancelledKeyException | IllegalArgumentException ex) {
+            if (closed)
+                return new Cancelled();
+            if (ex instanceof IOException io)
+                throw io;
+            throw new IOException("Portal request failed", ex);
+        }
+    }
+
+    /// Checks capabilities, subscribes before opening and waits for the matching response.
+    private Result choose(DBusConnection bus, String name, Request request) throws IOException {
+        Decoder property = bus.call(DESKTOP, OBJECT, "org.freedesktop.DBus.Properties", "Get", "ss", out -> {
+            out.string(CHOOSER);
+            out.string("version");
+        }).arguments("v");
+        int version = property.variant().require("u").uint();
+        property.end();
+        if (version < 1 || (request.directory && version < 3))
+            throw new IOException("Unsupported FileChooser version " + version);
+
+        String token = "hmcl_" + Long.toUnsignedString(ThreadLocalRandom.current().nextLong(), 36);
+        String expected = OBJECT + "/request/" + name.substring(1).replace('.', '_') + "/" + token;
+        bus.onSignal = this::receive;
+        subscribe(bus, expected);
+
+        Decoder reply = bus.call(DESKTOP, OBJECT, CHOOSER, request.save ? "SaveFile" : "OpenFile", "ssa{sv}", out -> {
+            out.string(request.parentWindow);
+            out.string(request.title == null ? "" : request.title);
+            out.array(8, options -> request.options(options, token, version));
+        }).arguments("o");
+        String actual = reply.string();
+        reply.end();
+        if (!expected.equals(actual)) {
+            if (!actual.matches("/[A-Za-z0-9_/]+") || actual.endsWith("/") || actual.contains("//"))
+                throw new IOException("Invalid portal request path");
+            subscribe(bus, actual);
+        }
+
+        while (response == null)
+            receive(bus.waitForSignal());
+        return result(response.arguments("ua{sv}"));
+    }
+
+    /// Registers a path-specific rule, replacing any cached result for another path.
+    private void subscribe(DBusConnection bus, String path) throws IOException {
+        requestPath = path;
+        response = null;
+        String rule = "type='signal',sender='" + DESKTOP + "',interface='" + REQUEST
+                + "',member='Response',path='" + path + "'";
+        bus.busCall("AddMatch", "s", out -> out.string(rule)).arguments("").end();
+    }
+
+    /// Retains the first matching response, including one preceding the method reply.
+    /// The bus matches the well-known name, but the wire sender is a unique name.
+    private void receive(Message signal) throws IOException {
+        if (response == null && requestPath.equals(signal.text(1, "o"))
+                && REQUEST.equals(signal.text(2, "s")) && "Response".equals(signal.text(3, "s")))
+            response = signal;
+    }
+
+    /// Converts local file URIs in order. Dismissal never requests a second dialog.
+    private static Result result(Decoder body) throws IOException {
+        int status = body.uint();
+        if (status == 1 || status == 2) {
+            if (status == 2)
+                LOG.debug("Portal file chooser ended without a selection");
+            return new Cancelled();
+        }
+        if (status != 0)
+            throw new IOException("Unexpected portal response code " + status);
+        @Unmodifiable Map<String, Variant> options = body.options();
+        body.end();
+        @Nullable Variant uris = options.get("uris");
+        if (uris == null)
+            throw new IOException("Missing portal URI list");
+        Decoder values = uris.require("as").array(4);
+        List<Path> paths = new ArrayList<>();
+        while (values.hasRemaining()) {
+            URI uri = URI.create(values.string());
+            if (!"file".equalsIgnoreCase(uri.getScheme()))
+                throw new IOException("Expected a local file URI");
+            paths.add(Path.of(uri));
+        }
+        return paths.isEmpty() ? new Cancelled() : new Selected(paths);
+    }
+
+    /// Cancels outstanding I/O and prevents subsequent connections. May be called repeatedly.
+    @Override
+    public synchronized void close() {
+        if (closed)
+            return;
+        closed = true;
+        if (connection != null) {
+            try {
+                connection.close();
+            } catch (IOException ex) {
+                LOG.warning("Failed to close portal connection", ex);
+            }
+        }
+    }
+}
