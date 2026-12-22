@@ -289,14 +289,16 @@ public class CacheRepository {
 
             if (cacheControl.contains("no-store")) {
                 index.remove(url);
-            } else {
-                long expires = expirationTime(cacheControl, expiresHeader);
-                if (expires == item.expires && cacheControl.equals(item.cacheControl)
-                        && Objects.equals(expiresHeader, item.expiresHeader))
-                    return;
-                index.put(url, new ETagItem(item.url, item.eTag, item.hash, item.localLastModified,
-                        item.remoteLastModified, expires, cacheControl, expiresHeader));
+                saveETagIndex(url);
+                return;
             }
+
+            long expires = expirationTime(cacheControl, expiresHeader);
+            if (expires == item.expires && cacheControl.equals(item.cacheControl)
+                    && Objects.equals(expiresHeader, item.expiresHeader))
+                return;
+            index.put(url, new ETagItem(item.url, item.eTag, item.hash, item.localLastModified,
+                    item.remoteLastModified, expires, cacheControl, expiresHeader));
             saveETagIndex();
         } catch (IOException e) {
             LOG.warning("Failed to save refreshed cache entry", e);
@@ -385,6 +387,10 @@ public class CacheRepository {
     }
 
     public void saveETagIndex() throws IOException {
+        saveETagIndex(null);
+    }
+
+    private void saveETagIndex(WebURL evictedUrl) throws IOException {
         try (FileChannel channel = FileChannel.open(indexFile, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
              @SuppressWarnings("unused") FileLock lock = channel.lock()) {
             @Nullable FileTime lastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
@@ -402,6 +408,9 @@ public class CacheRepository {
                 } catch (JsonSyntaxException ignored) {
                 }
             }
+
+            if (evictedUrl != null)
+                index.remove(evictedUrl);
 
             channel.truncate(0);
             BufferedWriter writer = new BufferedWriter(Channels.newWriter(channel, UTF_8));
