@@ -17,6 +17,8 @@ import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HexFormat;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -27,15 +29,10 @@ import static org.jackhuang.hmcl.util.platform.linux.portal.DBusWire.*;
 /// A single-threaded session bus connection. Another thread may close it to cancel I/O.
 @NotNullByDefault
 final class DBusConnection implements AutoCloseable {
-    /// Receives signals interleaved with method replies.
-    @NotNullByDefault
-    interface SignalHandler {
-        /// Inspects one signal before the next frame is read.
-        void accept(Message signal) throws IOException;
-    }
-
     /// Bus daemon destination and interface.
-    private static final String BUS = "org.freedesktop.DBus";
+    static final String BUS = "org.freedesktop.DBus";
+    /// Maximum number of signals retained while awaiting method replies.
+    private static final int MAX_PENDING_SIGNALS = 16;
     /// Transport for this request.
     private final SocketChannel socket;
     /// Waits for nonblocking I/O or cancellation.
@@ -44,8 +41,8 @@ final class DBusConnection implements AutoCloseable {
     private long deadline;
     /// Serial of the last call, initially zero.
     private int serial;
-    /// Handles early response signals during method calls.
-    @Nullable SignalHandler onSignal;
+    /// Signals in arrival order, including responses received before the request handle.
+    private final Deque<Message> pendingSignals = new ArrayDeque<>();
 
     /// Allocates an unconnected socket. The timeout covers the entire setup phase.
     DBusConnection(int timeoutMillis) throws IOException {
@@ -73,8 +70,8 @@ final class DBusConnection implements AutoCloseable {
         }
     }
 
-    /// Connects, authenticates and returns the bus-assigned unique name.
-    String connect(UnixDomainSocketAddress address, String uid) throws IOException {
+    /// Connects, authenticates and registers with the session bus.
+    void connect(UnixDomainSocketAddress address, String uid) throws IOException {
         if (!socket.connect(address)) {
             while (!socket.finishConnect())
                 await(SelectionKey.OP_CONNECT);
@@ -93,7 +90,6 @@ final class DBusConnection implements AutoCloseable {
         reply.end();
         if (!name.matches(":[A-Za-z0-9_.]+"))
             throw new IOException("Invalid D-Bus unique name");
-        return name;
     }
 
     /// Sends a complete ASCII authentication line.
@@ -120,8 +116,8 @@ final class DBusConnection implements AutoCloseable {
         return call(BUS, "/org/freedesktop/DBus", BUS, member, signature, body);
     }
 
-    /// Sends a method call and waits for its matching reply, dispatching intervening signals.
-    /// A matching error reply ends the call with an I/O error.
+    /// Sends a method call and queues intervening signals for [#waitForSignal()].
+    /// A matching error reply or a full signal queue ends the call with an I/O error.
     Message call(String destination, String path, String iface, String member,
                  String signature, Consumer<Encoder> body) throws IOException {
         ByteBuffer frame = encode(CALL, ++serial, headers -> {
@@ -133,8 +129,12 @@ final class DBusConnection implements AutoCloseable {
         transfer(frame, true);
         while (true) {
             Message reply = read();
-            if (reply.type() == SIGNAL && onSignal != null)
-                onSignal.accept(reply);
+            if (reply.type() == SIGNAL) {
+                if (pendingSignals.size() >= MAX_PENDING_SIGNALS)
+                    throw new IOException("Too many pending D-Bus signals");
+                pendingSignals.addLast(reply);
+                continue;
+            }
             if (reply.type() != RETURN && reply.type() != ERROR)
                 continue;
             @Nullable Variant number = reply.headers().get(5);
@@ -146,9 +146,11 @@ final class DBusConnection implements AutoCloseable {
         }
     }
 
-    /// Removes the setup deadline and waits for the next signal or disconnection.
+    /// Removes the setup deadline and returns the oldest queued signal, waiting if necessary.
     Message waitForSignal() throws IOException {
         deadline = 0;
+        if (!pendingSignals.isEmpty())
+            return pendingSignals.removeFirst();
         Message message;
         do {
             message = read();

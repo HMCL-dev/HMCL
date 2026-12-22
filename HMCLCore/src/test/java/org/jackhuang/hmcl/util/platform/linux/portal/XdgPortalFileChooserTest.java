@@ -56,7 +56,9 @@ class XdgPortalFileChooserTest {
     private int serial;
     /// Outgoing server serial.
     private int outgoing;
-    /// Subscribed path extracted from AddMatch.
+    /// Sender of the next reply, determined by the destination of the last call.
+    private String replySender = "";
+    /// Request path derived from the token unless overridden by the simulated portal.
     private String path = "";
 
     /// Skips platforms without Unix domain sockets.
@@ -134,6 +136,7 @@ class XdgPortalFileChooserTest {
         assertEquals(CALL, message.type());
         assertEquals(++serial, message.serial());
         boolean bus = method.equals("Hello") || method.equals("AddMatch");
+        replySender = bus ? "org.freedesktop.DBus" : ":1.77";
         assertEquals(bus ? "/org/freedesktop/DBus" : "/org/freedesktop/portal/desktop", message.text(1, "o"));
         assertEquals(bus ? "org.freedesktop.DBus" : "org.freedesktop.portal.Desktop", message.text(6, "s"));
         assertEquals(bus ? "org.freedesktop.DBus" : method.equals("Get")
@@ -144,7 +147,10 @@ class XdgPortalFileChooserTest {
 
     /// Replies to the last method call.
     private void reply(String signature, Consumer<Encoder> body) throws IOException {
-        send(encode(RETURN, ++outgoing, fields -> fields.field(5, "u", out -> out.uint(serial)), signature, body));
+        send(encode(RETURN, ++outgoing, fields -> {
+            fields.field(5, "u", out -> out.uint(serial));
+            fields.field(7, "s", out -> out.string(replySender));
+        }, signature, body));
     }
 
     /// Rejects the last method call as unavailable.
@@ -181,12 +187,10 @@ class XdgPortalFileChooserTest {
         });
     }
 
-    /// Validates the signal subscription and extracts the requested path.
-    private void match() throws IOException {
-        String rule = call("AddMatch", "s").string();
-        String prefix = "type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response',path='";
-        assertTrue(rule.startsWith(prefix) && rule.endsWith("'"));
-        path = rule.substring(prefix.length(), rule.length() - 1);
+    /// Validates and acknowledges a signal subscription.
+    private void match(String rule) throws IOException {
+        assertEquals(rule, call("AddMatch", "s").string());
+        reply("", out -> { });
     }
 
     /// Starts a dialog with the default setup timeout.
@@ -198,8 +202,9 @@ class XdgPortalFileChooserTest {
     private void open(boolean save, boolean multiple, boolean folder, int version, int timeout) throws IOException {
         start(save, multiple, folder, timeout);
         version(version);
-        match();
-        reply("", out -> { });
+        match("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+                + "member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'");
+        match("type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response'");
         Decoder body = call(save ? "SaveFile" : "OpenFile", "ssa{sv}");
         assertEquals("x11:abc", body.string());
         assertEquals("", body.string());
@@ -207,7 +212,7 @@ class XdgPortalFileChooserTest {
         body.end();
         String token = options.get("handle_token").require("s").string();
         assertTrue(token.matches("[A-Za-z0-9_]+"));
-        assertEquals("/org/freedesktop/portal/desktop/request/1_42/" + token, path);
+        path = "/org/freedesktop/portal/desktop/request/1_42/" + token;
         assertEquals(1, options.get("modal").require("b").uint());
         if (save) {
             assertEquals("output.txt", options.get("current_name").require("s").string());
@@ -250,15 +255,21 @@ class XdgPortalFileChooserTest {
 
     /// Emits a response with a unique sender name and optional URI list.
     private void respond(int status, String... uris) throws IOException {
+        respond(":1.77", status, options -> { }, uris);
+    }
+
+    /// Emits a response with optional extra results from the given sender.
+    private void respond(String sender, int status, Consumer<Encoder> extra, String... uris) throws IOException {
         send(encode(SIGNAL, ++outgoing, fields -> {
             fields.field(1, "o", out -> out.string(path));
             fields.field(2, "s", out -> out.string("org.freedesktop.portal.Request"));
             fields.field(3, "s", out -> out.string("Response"));
-            fields.field(7, "s", out -> out.string(":1.77"));
+            fields.field(7, "s", out -> out.string(sender));
         }, "ua{sv}", body -> {
             body.uint(status);
             body.array(8, options -> {
                 if (status == 0) {
+                    extra.accept(options);
                     options.flag("writable", true);
                     options.option("uris", "as", out -> out.array(4, array -> {
                         for (String uri : uris)
@@ -266,6 +277,20 @@ class XdgPortalFileChooserTest {
                     }));
                 }
             });
+        }));
+    }
+
+    /// Announces a change of the desktop portal's owner without closing the session bus.
+    private void ownerChanged(String previous, String current) throws IOException {
+        send(encode(SIGNAL, ++outgoing, fields -> {
+            fields.field(1, "o", out -> out.string("/org/freedesktop/DBus"));
+            fields.field(2, "s", out -> out.string("org.freedesktop.DBus"));
+            fields.field(3, "s", out -> out.string("NameOwnerChanged"));
+            fields.field(7, "s", out -> out.string("org.freedesktop.DBus"));
+        }, "sss", body -> {
+            body.string("org.freedesktop.portal.Desktop");
+            body.string(previous);
+            body.string(current);
         }));
     }
 
@@ -293,16 +318,61 @@ class XdgPortalFileChooserTest {
         assertEquals(new Selected(List.of(Path.of("/tmp/b"), Path.of("/tmp/a"))), result.get());
     }
 
-    /// Accepts an older service's alternate request path during the second AddMatch.
+    /// Accepts an early response on the actual path, ignoring other paths and senders.
     @Test
     void save() throws Exception {
         open(true, false, false, 2);
-        reply("o", out -> out.string("/request/old"));
-        match();
-        assertEquals("/request/old", path);
+        respond(1);
+        path = "/request/old";
+        respond(":1.78", 1, options -> { });
         respond(0, "file:///tmp/output.txt");
-        reply("", out -> { });
+        reply("o", out -> out.string(path));
         assertEquals(new Selected(List.of(Path.of("/tmp/output.txt"))), result.get());
+    }
+
+    /// Losing or replacing the service terminates the wait even if the bus stays connected.
+    @ParameterizedTest
+    @ValueSource(strings = {"", ":1.78"})
+    void ownerLost(String replacement) throws IOException {
+        open(false, false, false, 4);
+        reply("o", out -> out.string(path));
+        ownerChanged(":1.77", replacement);
+        assertTrue(failure().getMessage().contains("lost its bus name"));
+    }
+
+    /// A previous owner's departure does not cancel a request accepted by its successor.
+    @Test
+    void previousOwnerLost() throws Exception {
+        open(false, false, false, 4);
+        ownerChanged(":1.76", ":1.77");
+        reply("o", out -> out.string(path));
+        respond(1);
+        assertEquals(new Cancelled(), result.get());
+    }
+
+    /// Preserves glob order and keeps the selected file even if the filter contains a MIME type.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void selectedFilter(boolean includeMimeType) throws Exception {
+        open(false, false, false, 4);
+        reply("o", out -> out.string(path));
+        respond(":1.77", 0, options -> options.option("current_filter", "(sa(us))", value -> {
+            value.align(8);
+            value.string("Text");
+            value.array(8, patterns -> {
+                for (String glob : FILTER.globPatterns()) {
+                    patterns.align(8);
+                    patterns.uint(0);
+                    patterns.string(glob);
+                }
+                if (includeMimeType) {
+                    patterns.align(8);
+                    patterns.uint(1);
+                    patterns.string("text/plain");
+                }
+            });
+        }), "file:///tmp/readme.md");
+        assertEquals(new Selected(List.of(Path.of("/tmp/readme.md")), includeMimeType ? null : FILTER), result.get());
     }
 
     /// Version three supports directory selection but no initial open folder.

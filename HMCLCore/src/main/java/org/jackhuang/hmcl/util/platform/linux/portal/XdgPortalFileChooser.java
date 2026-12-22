@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
+import static org.jackhuang.hmcl.util.platform.linux.portal.DBusConnection.BUS;
 import static org.jackhuang.hmcl.util.platform.linux.portal.DBusWire.*;
 
 /// Shows one desktop portal file chooser over a private session bus connection.
@@ -48,6 +49,25 @@ public final class XdgPortalFileChooser implements AutoCloseable {
                     patterns.string(glob);
                 }
             });
+        }
+
+        /// Reads a glob-only filter, returning null if the portal omitted it or used another pattern type.
+        private static @Nullable Filter decode(@Nullable Variant value) throws IOException {
+            if (value == null)
+                return null;
+            Decoder in = value.require("(sa(us))");
+            in.align(8);
+            String label = in.string();
+            Decoder patterns = in.array(8);
+            in.end();
+            List<String> globs = new ArrayList<>();
+            while (patterns.hasRemaining()) {
+                patterns.align(8);
+                if (patterns.uint() != 0)
+                    return null;
+                globs.add(patterns.string());
+            }
+            return new Filter(label, globs);
         }
     }
 
@@ -107,8 +127,14 @@ public final class XdgPortalFileChooser implements AutoCloseable {
     /// A successful selection.
     ///
     /// @param paths nonempty snapshot of the selected paths in portal order
+    /// @param selectedFilter the glob filter reported by the portal, or null if absent or unsupported
     @NotNullByDefault
-    public record Selected(@Unmodifiable List<Path> paths) implements Result {
+    public record Selected(@Unmodifiable List<Path> paths, @Nullable Filter selectedFilter) implements Result {
+        /// Creates a selection without a reported filter.
+        public Selected(List<Path> paths) {
+            this(paths, null);
+        }
+
         /// Copies the selection and rejects an empty list.
         public Selected {
             paths = List.copyOf(paths);
@@ -135,10 +161,6 @@ public final class XdgPortalFileChooser implements AutoCloseable {
     private @Nullable DBusConnection connection;
     /// Set by close, including when cancellation precedes setup.
     private volatile boolean closed;
-    /// Request path currently subscribed to by the worker.
-    private String requestPath = "";
-    /// Response received while the worker was waiting for a method reply.
-    private @Nullable Message response;
 
     /// Creates a chooser without connecting to the bus.
     public XdgPortalFileChooser() {
@@ -149,7 +171,8 @@ public final class XdgPortalFileChooser implements AutoCloseable {
     ///
     /// @param request dialog settings
     /// @return the selection or cancellation
-    /// @throws IOException if the portal is unavailable, setup times out, or communication fails
+    /// @throws IOException if the portal is unavailable, loses its bus name before responding,
+    ///                     setup times out, or communication fails
     /// @throws IllegalStateException if a call already started on this chooser
     public Result show(Request request) throws IOException {
         if (closed)
@@ -173,8 +196,8 @@ public final class XdgPortalFileChooser implements AutoCloseable {
             connection = bus;
         }
         try (bus) {
-            String name = bus.connect(address, uid);
-            return choose(bus, name, request);
+            bus.connect(address, uid);
+            return choose(bus, request);
         } catch (IOException | ClosedSelectorException | CancelledKeyException | IllegalArgumentException ex) {
             if (closed)
                 return new Cancelled();
@@ -185,7 +208,7 @@ public final class XdgPortalFileChooser implements AutoCloseable {
     }
 
     /// Checks capabilities, subscribes before opening and waits for the matching response.
-    private Result choose(DBusConnection bus, String name, Request request) throws IOException {
+    private static Result choose(DBusConnection bus, Request request) throws IOException {
         Decoder property = bus.call(DESKTOP, OBJECT, "org.freedesktop.DBus.Properties", "Get", "ss", out -> {
             out.string(CHOOSER);
             out.string("version");
@@ -195,44 +218,48 @@ public final class XdgPortalFileChooser implements AutoCloseable {
         if (version < 1 || (request.directory && version < 3))
             throw new IOException("Unsupported FileChooser version " + version);
 
-        String token = "hmcl_" + Long.toUnsignedString(ThreadLocalRandom.current().nextLong(), 36);
-        String expected = OBJECT + "/request/" + name.substring(1).replace('.', '_') + "/" + token;
-        bus.onSignal = this::receive;
-        subscribe(bus, expected);
+        subscribe(bus, "type='signal',sender='" + BUS + "',interface='" + BUS
+                + "',member='NameOwnerChanged',arg0='" + DESKTOP + "'");
+        // Older portals may emit Response on an unpredictable path before returning the handle.
+        subscribe(bus, "type='signal',sender='" + DESKTOP + "',interface='" + REQUEST + "',member='Response'");
 
-        Decoder reply = bus.call(DESKTOP, OBJECT, CHOOSER, request.save ? "SaveFile" : "OpenFile", "ssa{sv}", out -> {
+        String token = "hmcl_" + Long.toUnsignedString(ThreadLocalRandom.current().nextLong(), 36);
+        Message reply = bus.call(DESKTOP, OBJECT, CHOOSER, request.save ? "SaveFile" : "OpenFile", "ssa{sv}", out -> {
             out.string(request.parentWindow);
             out.string(request.title == null ? "" : request.title);
             out.array(8, options -> request.options(options, token, version));
-        }).arguments("o");
-        String actual = reply.string();
-        reply.end();
-        if (!expected.equals(actual)) {
-            if (!actual.matches("/[A-Za-z0-9_/]+") || actual.endsWith("/") || actual.contains("//"))
-                throw new IOException("Invalid portal request path");
-            subscribe(bus, actual);
-        }
-
-        while (response == null)
-            receive(bus.waitForSignal());
-        return result(response.arguments("ua{sv}"));
+        });
+        String owner = reply.text(7, "s");
+        if (!owner.startsWith(":"))
+            throw new IOException("Missing unique portal sender");
+        Decoder handle = reply.arguments("o");
+        String path = handle.string();
+        handle.end();
+        if (!path.matches("/[A-Za-z0-9_/]+") || path.endsWith("/") || path.contains("//"))
+            throw new IOException("Invalid portal request path");
+        return awaitResponse(bus, owner, path);
     }
 
-    /// Registers a path-specific rule, replacing any cached result for another path.
-    private void subscribe(DBusConnection bus, String path) throws IOException {
-        requestPath = path;
-        response = null;
-        String rule = "type='signal',sender='" + DESKTOP + "',interface='" + REQUEST
-                + "',member='Response',path='" + path + "'";
+    /// Registers a signal match for the lifetime of this private connection.
+    private static void subscribe(DBusConnection bus, String rule) throws IOException {
         bus.busCall("AddMatch", "s", out -> out.string(rule)).arguments("").end();
     }
 
-    /// Retains the first matching response, including one preceding the method reply.
-    /// The bus matches the well-known name, but the wire sender is a unique name.
-    private void receive(Message signal) throws IOException {
-        if (response == null && requestPath.equals(signal.text(1, "o"))
-                && REQUEST.equals(signal.text(2, "s")) && "Response".equals(signal.text(3, "s")))
-            response = signal;
+    /// Waits for the request's response or loss of the service that returned the handle.
+    private static Result awaitResponse(DBusConnection bus, String owner, String path) throws IOException {
+        while (true) {
+            Message signal = bus.waitForSignal();
+            String sender = signal.text(7, "s");
+            if (owner.equals(sender) && REQUEST.equals(signal.text(2, "s"))
+                    && "Response".equals(signal.text(3, "s")) && path.equals(signal.text(1, "o")))
+                return result(signal.arguments("ua{sv}"));
+
+            if (BUS.equals(sender) && BUS.equals(signal.text(2, "s")) && "NameOwnerChanged".equals(signal.text(3, "s"))) {
+                Decoder change = signal.arguments("sss");
+                if (DESKTOP.equals(change.string()) && owner.equals(change.string()))
+                    throw new IOException("Portal service lost its bus name");
+            }
+        }
     }
 
     /// Converts local file URIs in order. Dismissal never requests a second dialog.
@@ -258,7 +285,7 @@ public final class XdgPortalFileChooser implements AutoCloseable {
                 throw new IOException("Expected a local file URI");
             paths.add(Path.of(uri));
         }
-        return paths.isEmpty() ? new Cancelled() : new Selected(paths);
+        return paths.isEmpty() ? new Cancelled() : new Selected(paths, Filter.decode(options.get("current_filter")));
     }
 
     /// Cancels outstanding I/O and prevents subsequent connections. May be called repeatedly.

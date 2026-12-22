@@ -82,7 +82,8 @@ public final class FileChooserUtils {
                 && !"javafx".equalsIgnoreCase(System.getProperty("hmcl.linux.file_chooser", "auto"));
     }
 
-    /// Snapshots all JavaFX properties before scheduling I/O. Null requests JavaFX fallback.
+    /// Snapshots JavaFX properties before scheduling I/O and applies a reported filter on success.
+    /// A null result requests JavaFX fallback.
     private static @Nullable Result showFiles(@Nullable Window owner, FileChooser chooser, boolean save, boolean multiple) {
         FXUtils.checkFxUserThread();
         if (!usePortal())
@@ -95,7 +96,22 @@ public final class FileChooserUtils {
         Request request = new Request(NativeWindowUtils.portalParent(owner), chooser.getTitle(),
                 FileUtils.toPath(chooser.getInitialDirectory()), chooser.getInitialFileName(), save, multiple, false,
                 filters, index < 0 ? null : filters.get(index));
-        return new PortalDialog().show(owner, request);
+        @Nullable Result result = new PortalDialog().show(owner, request);
+        if (result instanceof Selected selection && selection.selectedFilter() != null)
+            applySelectedFilter(chooser, selection.selectedFilter());
+        return result;
+    }
+
+    /// Selects the first matching JavaFX filter, or clears the selection if it is no longer available.
+    static void applySelectedFilter(FileChooser chooser, Filter selected) {
+        // The nested event loop may have changed the list since the request was created.
+        for (FileChooser.ExtensionFilter filter : chooser.getExtensionFilters()) {
+            if (filter.getDescription().equals(selected.label()) && filter.getExtensions().equals(selected.globPatterns())) {
+                chooser.setSelectedExtensionFilter(filter);
+                return;
+            }
+        }
+        chooser.setSelectedExtensionFilter(null);
     }
 
     /// Coordinates one worker and nested FX event loop. Only the FX thread changes loop state.
