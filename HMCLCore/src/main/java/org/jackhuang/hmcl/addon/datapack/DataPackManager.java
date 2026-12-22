@@ -58,14 +58,16 @@ public class DataPackManager {
                     packs.add(FileUtils.getNameWithoutExtension(sourcePackPath));
                 }
 
-                try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
-                    for (Path dir : stream) {
-                        String packName = FileUtils.getNameWithoutExtension(StringUtils.removeSuffix(FileUtils.getName(dir), DISABLED_EXTENSION));
-                        if (packs.contains(packName)) {
-                            if (Files.isDirectory(dir)) {
-                                FileUtils.deleteDirectory(dir);
-                            } else if (Files.isRegularFile(dir)) {
-                                Files.delete(dir);
+                if (Files.isDirectory(directory)) {
+                    try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
+                        for (Path dir : stream) {
+                            String packName = FileUtils.getNameWithoutExtension(StringUtils.removeSuffix(FileUtils.getName(dir), DISABLED_EXTENSION));
+                            if (packs.contains(packName)) {
+                                if (Files.isDirectory(dir)) {
+                                    FileUtils.deleteDirectory(dir);
+                                } else if (Files.isRegularFile(dir)) {
+                                    Files.delete(dir);
+                                }
                             }
                         }
                     }
@@ -157,14 +159,16 @@ public class DataPackManager {
         lock.lock();
         try {
             localFiles.clear();
-            try (Stream<Path> stream = Files.list(directory)) {
-                stream.forEach(packPath -> {
-                    try {
-                        localFiles.add(new DataPackFile(this, packPath));
-                    } catch (IOException | JsonParseException e) {
-                        LOG.warning("Failed to load pack " + packPath, e);
-                    }
-                });
+            if (Files.isDirectory(directory)) {
+                try (Stream<Path> stream = Files.list(directory)) {
+                    stream.forEach(packPath -> {
+                        try {
+                            localFiles.add(new DataPackFile(this, packPath));
+                        } catch (IOException | JsonParseException e) {
+                            LOG.warning("Failed to load pack " + packPath, e);
+                        }
+                    });
+                }
             }
         } finally {
             lock.unlock();
