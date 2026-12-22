@@ -7,15 +7,20 @@ import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,30 +37,24 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// Downloads game libraries after the game and its loader installation tasks have finished.
 ///
 /// @author huangyuhui
-public final class GameLibrariesTask extends Task<Void> {
+@NotNullByDefault
+public final class GameLibrariesTask extends Task<@Nullable Void> {
 
+    /// Provides the repository layout, download candidates, and cache.
     private final AbstractDependencyManager dependencyManager;
+    /// Manifest used to locate libraries and detect loader compatibility issues.
     private final GameInstanceManifest manifest;
+    /// Whether to check existing libraries for checksum and archive errors.
     private final boolean integrityCheck;
+    /// Libraries to consider before filtering by the current environment.
     private final List<Library> libraries;
-    private final List<Task<?>> dependencies = new ArrayList<>();
 
-    /**
-     * Constructor.
-     *
-     * @param dependencyManager the dependency manager that can provides {@link GameRepository}
-     * @param manifest          the game version
-     */
+    /// Creates a task for all libraries in the manifest.
     public GameLibrariesTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest, boolean integrityCheck) {
         this(dependencyManager, manifest, integrityCheck, manifest.getLibraries());
     }
 
-    /**
-     * Constructor.
-     *
-     * @param dependencyManager the dependency manager that can provides {@link GameRepository}
-     * @param manifest          the game version
-     */
+    /// Creates a task for the supplied libraries, retaining the list without copying it.
     public GameLibrariesTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest, boolean integrityCheck, List<Library> libraries) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
@@ -69,11 +68,6 @@ public final class GameLibrariesTask extends Task<Void> {
     @Override
     public TaskStage getStage() {
         return InstallStage.LIBRARIES;
-    }
-
-    @Override
-    public List<Task<?>> getDependencies() {
-        return dependencies;
     }
 
     /// Checks whether a library is absent or fails the requested checksum and archive integrity checks.
@@ -106,6 +100,7 @@ public final class GameLibrariesTask extends Task<Void> {
         return false;
     }
 
+    /// Returns whether the file is missing, unreadable, or has an unexpected SHA-1 digest.
     private static boolean shouldDownloadFMLLib(FMLLib fmlLib, Path file) {
         if (!Files.isRegularFile(file))
             return true;
@@ -118,10 +113,12 @@ public final class GameLibrariesTask extends Task<Void> {
         }
     }
 
-    /// {@inheritDoc}
+    /// Checks applicable libraries and downloads missing or invalid files in parallel.
     @Override
-    public void execute() throws IOException {
-        int progress = 0;
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        List<Task<?>> dependencies = new ArrayList<>();
+        TaskProgress progress = context.progress();
+        int completed = 0;
         GameRepository gameRepository = dependencyManager.getGameRepository();
         for (Library library : libraries) {
             if (!library.appliesToCurrentEnvironment()) {
@@ -131,7 +128,7 @@ public final class GameLibrariesTask extends Task<Void> {
             // https://github.com/HMCL-dev/HMCL/issues/3975
             if (library.is("net.minecraftforge", "minecraftforge")
                     && gameRepository instanceof DefaultGameRepository defaultGameRepository) {
-                List<FMLLib> fmlLibs = getFMLLibs(library.version());
+                @Nullable @Unmodifiable List<FMLLib> fmlLibs = getFMLLibs(library.version());
                 if (fmlLibs != null) {
                     Path libDir = defaultGameRepository.getBaseDirectory().resolve("lib")
                             .toAbsolutePath().normalize();
@@ -188,13 +185,16 @@ public final class GameLibrariesTask extends Task<Void> {
                 dependencyManager.getCacheRepository().tryCacheLibrary(library, file);
             }
 
-            updateProgress(++progress, libraries.size());
+            progress.update(++completed, libraries.size());
         }
 
-        addStageItems(dependencies.size());
+        context.addStageItems(dependencies.size());
+        context.runAll(dependencies, FetchTask.getDownloadExecutorConcurrency());
+        return null;
     }
 
-    private static @Nullable List<FMLLib> getFMLLibs(String forgeVersion) {
+    /// Returns additional FML libraries, or `null` for a missing or unrecognized Forge version.
+    private static @Nullable @Unmodifiable List<FMLLib> getFMLLibs(@Nullable String forgeVersion) {
         if (forgeVersion == null)
             return null;
 
@@ -216,7 +216,14 @@ public final class GameLibrariesTask extends Task<Void> {
         return null;
     }
 
+    /// Describes an additional library required by legacy Forge.
+    ///
+    /// @param name file name in the legacy library directory
+    /// @param sha1 expected hexadecimal SHA-1 digest
+    /// @param downloadUrl source URL for the file
+    @NotNullByDefault
     private record FMLLib(String name, String sha1, String downloadUrl) {
+        /// Uses the HMCL mirror for the named file.
         FMLLib(String name, String sha1) {
             this(name, sha1, "https://hmcl.glavo.site/metadata/fmllibs/" + name);
         }

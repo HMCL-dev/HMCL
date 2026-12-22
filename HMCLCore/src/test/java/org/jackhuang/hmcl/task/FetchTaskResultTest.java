@@ -33,6 +33,42 @@ import static org.junit.jupiter.api.Assertions.*;
 /// Verifies result publication and cleanup for streamed downloads and cache hits.
 @NotNullByDefault
 class FetchTaskResultTest {
+    @Test
+    void reuseFullResponseOnResume(@TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        var resumed = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                if (requests.incrementAndGet() == 1) {
+                    exchange.getResponseHeaders().set("ETag", "\"old\"");
+                    exchange.getResponseHeaders().set("Connection", "close");
+                    exchange.sendResponseHeaders(200, 10);
+                    exchange.getResponseBody().write("old".getBytes(StandardCharsets.UTF_8));
+                    exchange.getResponseBody().flush();
+                    return;
+                }
+                if ("bytes=3-".equals(exchange.getRequestHeaders().getFirst("Range"))
+                        && "\"old\"".equals(exchange.getRequestHeaders().getFirst("If-Range")))
+                    resumed.incrementAndGet();
+                exchange.getResponseHeaders().set("ETag", "\"new\"");
+                exchange.sendResponseHeaders(200, 3);
+                exchange.getResponseBody().write("new".getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        server.start();
+        try {
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            assertEquals("new", runWithCache(new GetTask(url), repository));
+            assertEquals(1, resumed.get());
+            assertEquals(2, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /// Runs a fresh task against the test's cache repository.
     private static <T extends @Nullable Object> T runWithCache(FetchTask<T> task, CacheRepository repository) throws Exception {
         task.setCacheRepository(repository);
