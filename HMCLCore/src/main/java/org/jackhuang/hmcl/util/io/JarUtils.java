@@ -36,8 +36,8 @@ public final class JarUtils {
         } else {
             Path path;
             try {
-                path = Path.of(cs.getLocation().toURI()).toAbsolutePath();
-            } catch (FileSystemNotFoundException | IllegalArgumentException | URISyntaxException e) {
+                path = Path.of(cs.getLocation().toURI()).toRealPath();
+            } catch (IOException | IllegalArgumentException | URISyntaxException e) {
                 path = null;
             }
             THIS_JAR = path != null && Files.isRegularFile(path) ? path : null;
