@@ -28,7 +28,7 @@ import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Installs or updates a CurseForge modpack in the layout captured at construction.
+/// Installs or updates a CurseForge modpack in the layout selected for the installation or update target.
 ///
 /// @author huangyuhui
 @NotNullByDefault
@@ -38,7 +38,7 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
     private final DefaultDependencyManager dependencyManager;
     /// Repository in which the builder reserves the instance.
     private final DefaultGameRepository repository;
-    /// Layout owning the installation and its failure cleanup.
+    /// Layout owning the installation files and failure cleanup; captured from the repository for installs or from the update target.
     private final DefaultGameRepositoryLayout layout;
     /// Archive containing the overrides.
     private final Path zipFile;
@@ -61,6 +61,8 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
 
     /// Scheduled icon download corresponding to [#iconExt], or `null` when absent.
     private @Nullable Task<Path> downloadIconTask;
+    /// Builds and publishes the game instance before completion begins.
+    private final Task<?> buildGameTask;
     /// Game build, overrides, configuration, and optional icon download.
     private final List<Task<?>> dependents = new ArrayList<>(4);
     /// Completion work scheduled after the manifest is written.
@@ -144,7 +146,10 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
         this.updateTarget = updateTarget;
         this.excludedFiles = excludedFiles == null ? null : Set.copyOf(excludedFiles);
         this.repository = dependencyManager.getGameRepository();
-        this.layout = repository.getLayout();
+        if (this.updateTarget != null) {
+            dependencyManager.validateGameInstance(this.updateTarget);
+        }
+        this.layout = updateTarget == null ? repository.getLayout() : updateTarget.getLayout();
 
         Path json = layout.getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
@@ -161,13 +166,6 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
         } catch (JsonParseException | IOException ignore) {
         }
         this.config = config;
-
-        if (updateTarget == null) {
-            onDone().register(event -> {
-                if (event.isFailed() && !(getException() instanceof ModpackCompletionException))
-                    repository.removeInstanceFromDisk(instanceId, layout);
-            });
-        }
 
         @Unmodifiable List<String> overrides = Collections.singletonList(manifest.overrides());
         dependents.add(new ModpackInstallTask<>(zipFile, layout.getInstanceRoot(instanceId), overrides, any -> true, config).withStage(InstallStage.MODPACK));
@@ -199,7 +197,41 @@ public final class CurseInstallTask extends Task<@Nullable Void> {
                     builder.component(GameComponentType.NEO_FORGE, modLoader.id().substring("neoforge-".length()));
                 }
             }
-            dependents.add(0, builder.buildAsync());
+            this.buildGameTask = builder.buildAsync();
+            dependents.add(0, this.buildGameTask);
+        }
+
+        if (updateTarget == null) {
+            onDone().register(event -> {
+                if (event.isFailed() && !(getException() instanceof ModpackCompletionException)) {
+                    cleanupFailedInstallation();
+                }
+            });
+        }
+    }
+
+    /// Removes an incomplete new installation only if it still owns the instance entry in its layout.
+    private void cleanupFailedInstallation() {
+        if (repository.getLayout() != layout)
+            return;
+
+        if (buildGameTask.resultNowOrNull() instanceof DefaultGameInstance installed) {
+            try (DefaultGameRepositoryDraft cleanup = repository.openDraft()) {
+                DefaultGameRepositorySnapshot base = cleanup.getBaseSnapshot();
+                if (base.getLayout() != layout || base.findInstance(instanceId) != installed)
+                    return;
+                cleanup.remove(instanceId);
+                cleanup.commit();
+            } catch (IOException | IllegalStateException e) {
+                LOG.warning("Failed to remove incomplete CurseForge installation " + instanceId, e);
+            }
+            return;
+        }
+
+        try {
+            repository.removeInstanceFromDisk(instanceId, layout);
+        } catch (IllegalStateException e) {
+            LOG.warning("Failed to remove incomplete CurseForge installation " + instanceId, e);
         }
     }
 

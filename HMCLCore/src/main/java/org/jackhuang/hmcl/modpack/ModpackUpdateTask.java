@@ -5,16 +5,14 @@ package org.jackhuang.hmcl.modpack;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.game.DefaultGameRepository;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collection;
-import java.util.Collections;
 
 /// Backs up an instance before updating it and attempts rollback on failure in the original layout.
 @NotNullByDefault
@@ -48,37 +46,33 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         }
     }
 
-    /// Returns the update task that runs after this task creates the backup.
-    ///
-    /// @return a singleton containing the update task
+    /// Backs up the instance, runs the update task, and restores the backup on failure
+    /// while preserving the original update failure if rollback also fails.
     @Override
-    public @Unmodifiable Collection<Task<?>> getDependencies() {
-        return Collections.singleton(updateTask);
-    }
-
-    /// Copies the instance directory into the backup directory.
-    @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
-    }
-
-    /// Requests post-execution cleanup or rollback after the update task terminates.
-    ///
-    /// @return `true`
-    @Override
-    public boolean doPostExecute() {
-        return true;
-    }
-
-    /// Restores the backup after failure if the original layout is still active.
-    /// If the layout has changed, retains the backup and leaves the replacement layout untouched.
-    @Override
-    public void postExecute() throws Exception {
-        if (isDependenciesSucceeded()) {
+        context.checkCancellation();
+        try {
+            context.run(updateTask);
             // Keep backup game version for further repair.
-            return;
+            return null;
+        } catch (Exception | Error failure) {
+            try {
+                restoreBackup();
+            } catch (Exception | Error rollbackFailure) {
+                if (rollbackFailure != failure)
+                    failure.addSuppressed(rollbackFailure);
+            }
+            throw failure;
         }
+    }
 
+    /// Restores the backup if the original layout is still active.
+    /// If the layout has changed, retains the backup and leaves the replacement layout untouched.
+    ///
+    /// @throws IOException if the existing instance cannot be removed or the backup cannot be copied back
+    /// @throws IllegalStateException if another repository draft prevents removal
+    private void restoreBackup() throws IOException {
         DefaultGameRepository repository = instance.getRepository();
         if (!repository.removeInstanceFromDisk(instance.getId(), instance.getLayout())) {
             // Preserve the update failure when rollback no longer owns the active directory.

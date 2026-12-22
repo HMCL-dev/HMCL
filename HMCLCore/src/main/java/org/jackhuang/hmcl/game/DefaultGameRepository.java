@@ -432,15 +432,20 @@ public abstract class DefaultGameRepository implements GameRepository {
 
         if (snapshot.get(id) != null) {
             try (DefaultGameRepositoryDraft draft = openDraft()) {
-                if (draft.getBaseSnapshot().getLayout() != expectedLayout)
+                DefaultGameRepositorySnapshot baseSnapshot = draft.getBaseSnapshot();
+                if (baseSnapshot.getLayout() != expectedLayout)
                     return false;
-                draft.remove(id);
-                draft.commit();
-                return true;
+                if (baseSnapshot.get(id) != null) {
+                    draft.remove(id);
+                    draft.commit();
+                    return true;
+                }
             } catch (IOException e) {
                 LOG.warning("Unable to remove instance " + id, e);
                 return false;
             }
+            if (getLayout() != expectedLayout)
+                return false;
         }
 
         checkNoActiveDraft("remove instance");

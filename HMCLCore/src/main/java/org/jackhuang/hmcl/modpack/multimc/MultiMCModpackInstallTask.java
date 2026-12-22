@@ -172,11 +172,13 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             DefaultGameRepositorySnapshot committed = draft.commit();
             if (updateTarget == null) {
                 // The scheduler can still observe cancellation after publication.
-                DefaultGameInstance installed = committed.getInstance(instanceId);
-                onDone().register(event -> {
-                    if (event.isFailed())
-                        removeFailedInstallation(installed);
-                });
+                @Nullable DefaultGameInstance installed = committed.findInstance(instanceId);
+                if (installed != null) {
+                    onDone().register(event -> {
+                        if (event.isFailed())
+                            removeFailedInstallation(installed);
+                    });
+                }
             }
             return artifact;
         } finally {

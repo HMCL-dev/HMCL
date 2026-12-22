@@ -111,16 +111,21 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
         return InstallStage.MODPACK_DOWNLOAD;
     }
 
+    /// Downloads missing files listed in the manifest for the instance's original layout.
+    ///
+    /// @throws IllegalStateException if the layout has changed before reading paths or dispatching downloads
+    /// @throws ModpackCompletionException if required files remain unavailable or a download fails
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         if (manifest == null)
             return null;
 
+        checkLayout();
         Path runDirectory = FileUtils.toAbsolute(instance.getRunDirectory());
-        if (instance.getRepository().getLayout() != instance.getLayout())
-            throw new IllegalStateException("Game directory changed before modpack completion");
+        checkLayout();
         Path modsDirectory = runDirectory.resolve("mods");
 
+        context.checkCancellation();
         if (excludedFiles != null) {
             JsonUtils.writeToJsonFile(
                     instance.getInstanceRoot().resolve("excluded.json"),
@@ -129,6 +134,7 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
 
         List<Task<?>> dependencies = new ArrayList<>();
         for (ModrinthManifest.File file : manifest.getFiles()) {
+            context.checkCancellation();
             if (file.env() != null && file.env().getOrDefault("client", "required").equals("unsupported"))
                 continue;
             if (file.downloads().isEmpty())
@@ -154,6 +160,9 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
             dependencies.add(task.withCounter());
         }
 
+        // The mod manager can resolve paths through the repository's current run directory.
+        context.checkCancellation();
+        checkLayout();
         context.addStageItems(dependencies.size());
 
         boolean dependenciesSucceeded = context.tryRunAll(dependencies);
@@ -165,5 +174,11 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
         if (!allNameKnown.get() || !dependenciesSucceeded)
             throw new ModpackCompletionException();
         return null;
+    }
+
+    /// Rejects a replacement game directory, including one whose instances have not been loaded yet.
+    private void checkLayout() {
+        if (instance.getRepository().getLayout() != instance.getLayout())
+            throw new IllegalStateException("Game directory changed before modpack completion");
     }
 }
