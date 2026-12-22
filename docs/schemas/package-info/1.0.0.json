@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.glavo.site/hmcl/package-info/1.0.0",
+  "title": "HMCL Package Info",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "$schema",
+    "format"
+  ],
+  "patternProperties": {
+    "^\\$schema$": {
+      "enum": [
+        "https://schemas.glavo.site/hmcl/package-info/1.0.0"
+      ]
+    }
+  },
+  "properties": {
+    "format": {
+      "$ref": "#/$defs/packageFormat"
+    },
+    "packageName": {
+      "$ref": "#/$defs/nonEmptyString"
+    },
+    "packageVersion": {
+      "$ref": "#/$defs/nonEmptyString"
+    },
+    "distributor": {
+      "$ref": "#/$defs/nonEmptyString"
+    },
+    "update": {
+      "$ref": "#/$defs/updatePolicy"
+    }
+  },
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "packageFormat": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        {
+          "not": {
+            "type": "string",
+            "pattern": "^\\s*unknown\\s*$"
+          }
+        }
+      ]
+    },
+    "singleLineString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$"
+    },
+    "httpUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/\\s]\\S*$"
+    },
+    "updatePolicy": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "mode": {
+          "enum": [
+            "manual",
+            "managed",
+            "disabled"
+          ]
+        },
+        "check": {
+          "type": "boolean"
+        },
+        "autoPrompt": {
+          "type": "boolean"
+        },
+        "channelLocked": {
+          "type": "boolean"
+        },
+        "downloadUrl": {
+          "$ref": "#/$defs/httpUrl"
+        },
+        "command": {
+          "$ref": "#/$defs/singleLineString"
+        }
+      }
+    }
+  }
+}
