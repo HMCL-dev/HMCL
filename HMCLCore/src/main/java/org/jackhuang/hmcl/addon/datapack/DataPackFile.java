@@ -127,7 +127,13 @@ public class DataPackFile extends LocalAddonFile<DataPackFile> {
     }
 
     @Override
-    public void markDisabled() {
+    public void markDisabled() throws IOException {
+        setActive(false);
+    }
+
+    @Override
+    public boolean isDisabled() {
+        return !isActive();
     }
 
     @Override
