@@ -100,20 +100,15 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     protected abstract Context<T> getContext(@Nullable UrlResponseInfo response, boolean checkETag,
                                              @Nullable String bmclapiHash) throws IOException;
 
-    /// Publishes the result of a cache hit or a completed download.
+    /// Returns the result of a cache hit or a completed download.
     ///
     /// @throws DownloadException if all candidates fail
     /// @throws InterruptedException if interrupted while waiting for a permit or retry,
-    ///         or if cancellation is detected during the download
-    /// @throws CancellationException if a download hook or response sink signals cancellation,
-    ///         in which case no further attempts are made
+    ///         or if cancellation is detected during a transfer or before an attempt
+    /// @throws CancellationException if the execution context, a download hook, or a response
+    ///         sink signals cancellation, in which case no further attempts are made
     @Override
-    public void execute() throws Exception {
-        setResult(fetch());
-    }
-
-    /// Obtains a result without notifying result consumers during an attempt.
-    private T fetch() throws IOException, InterruptedException {
+    public T execute(TaskExecutionContext execution) throws Exception {
         @Nullable Path cached = findCachedFile();
         if (cached != null) {
             try {
@@ -128,8 +123,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         if (SEMAPHORE != null)
             SEMAPHORE.acquire();
         try {
-            if (isCancelled())
-                throw new InterruptedException();
+            execution.checkCancellation();
             for (DownloadCandidate candidate : candidates.getCandidates()) {
                 @Nullable WebURL url = candidate.url();
                 if (url == null) {
@@ -145,8 +139,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                 try {
                     if (NetworkUtils.isHttpUri(url))
-                        return downloadHttp(url, retry, connectTimeout, readTimeout, checkETag);
-                    return downloadNotHttp(url, retry, connectTimeout, readTimeout);
+                        return downloadHttp(execution, url, retry, connectTimeout, readTimeout, checkETag);
+                    return downloadNotHttp(execution, url, retry, connectTimeout, readTimeout);
                 } catch (DownloadException e) {
                     if (exceptions == null)
                         exceptions = new ArrayList<>();
@@ -184,8 +178,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             if (response.responseCode() != HttpURLConnection.HTTP_OK)
                 return null;
 
-            boolean acceptRanges = response.headers().firstValue("accept-ranges").orElse("").equalsIgnoreCase("bytes");
-            if (!acceptRanges)
+            var acceptRanges = response.headers().firstValue("accept-ranges");
+            if (acceptRanges.isPresent() && !acceptRanges.get().equalsIgnoreCase("bytes"))
                 return null;
 
             var contentEncoding = ContentEncoding.fromHeaders(response.headers());
@@ -282,17 +276,17 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
     /// Copies the decoded response to the sink, closing the input and reporting cancellation as an interruption.
-    private void download(Context<T> context,
+    private void download(TaskExecutionContext execution, Context<T> context,
                           @Nullable FetchTask.HttpResumeContext resume, InputStream inputStream,
                           long contentLength,
                           ContentEncoding contentEncoding) throws IOException, InterruptedException {
         try (var counter = new CounterInputStream(inputStream);
              var input = contentEncoding.wrap(counter)) {
-            TaskProgress progress = progress();
             long lastDownloaded = 0L;
+            TaskProgress progress = execution.progress();
             byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
             while (true) {
-                if (isCancelled()) break;
+                if (execution.isCancelled()) break;
 
                 int len = input.read(buffer);
                 if (len == -1) break;
@@ -314,7 +308,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 lastDownloaded = counter.downloaded;
             }
 
-            if (isCancelled())
+            if (execution.isCancelled())
                 throw new InterruptedException();
 
             updateDownloadSpeed(counter.downloaded - lastDownloaded);
@@ -325,7 +319,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
     /// Downloads an HTTP candidate, following HTTP(S) redirects and retrying recoverable failures.
-    private T downloadHttp(WebURL url, int retry, Duration connectTimeout,
+    private T downloadHttp(TaskExecutionContext execution, WebURL url, int retry, Duration connectTimeout,
                            Duration readTimeout, boolean checkETag) throws DownloadException, InterruptedException {
         boolean useETag = checkETag;
         if (checkETag) {
@@ -346,14 +340,14 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
         try {
             for (int attempts = 0, attemptsLimit = retry + 1; attempts < attemptsLimit; attempts++) {
-                if (isCancelled()) {
+                if (execution.isCancelled()) {
                     throw new InterruptedException();
                 }
 
                 @Nullable List<WebURL> redirects = null;
                 try {
                     beforeDownload(url);
-                    updateProgress(0);
+                    execution.progress().update(0);
 
                     @Nullable HttpURLConnection connection;
                     UrlResponseInfo responseInfo;
@@ -462,7 +456,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         long contentLength = responseInfo.headers().firstValueAsLong("content-length").orElse(-1L);
                         var contentEncoding = ContentEncoding.fromHeaders(responseInfo.headers());
 
-                        if (context != null && resumeRequested) {
+                        if (context != null && resumeRequested && responseCode != HttpURLConnection.HTTP_OK) {
                             if (resumeContext.canResume(responseCode, responseInfo)) {
                                 // Resume download
                                 LOG.info("Resuming " + resumeContext.url + " from " + resumeContext.countUncompressed);
@@ -484,7 +478,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                         try {
                             inputStream = connection.getInputStream();
-                            download(context,
+                            download(execution, context,
                                     resumeContext, inputStream,
                                     contentLength,
                                     contentEncoding);
@@ -547,23 +541,23 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
     /// Downloads a non-HTTP candidate through its installed URL handler, retrying I/O failures.
-    private T downloadNotHttp(WebURL url, int retry, Duration connectTimeout,
+    private T downloadNotHttp(TaskExecutionContext execution, WebURL url, int retry, Duration connectTimeout,
                               Duration readTimeout) throws DownloadException, InterruptedException {
         @Nullable ArrayList<Exception> exceptions = null;
         for (int attempts = 0, attemptsLimit = retry + 1; attempts < attemptsLimit; attempts++) {
-            if (isCancelled()) {
+            if (execution.isCancelled()) {
                 throw new InterruptedException();
             }
 
             try {
                 beforeDownload(url);
-                updateProgress(0);
+                execution.progress().update(0);
 
                 URLConnection conn = NetworkUtils.createConnection(url);
                 conn.setConnectTimeout((int) connectTimeout.toMillis());
                 conn.setReadTimeout((int) readTimeout.toMillis());
                 try (Context<T> context = getContext(null, false, null)) {
-                    download(context,
+                    download(execution, context,
                             null, conn.getInputStream(),
                             conn.getContentLengthLong(),
                             ContentEncoding.fromConnection(conn));
@@ -698,7 +692,9 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
     public static int DEFAULT_CONCURRENCY = Math.min(Runtime.getRuntime().availableProcessors() * 4, 64);
-    private static int downloadExecutorConcurrency = DEFAULT_CONCURRENCY;
+
+    /// The configured download limit shared by the settings thread and download batches.
+    private static volatile int downloadExecutorConcurrency = DEFAULT_CONCURRENCY;
 
     // For Java 21 or later, DOWNLOAD_EXECUTOR dispatches tasks to virtual threads, and concurrency is controlled by SEMAPHORE.
     // For versions earlier than Java 21, DOWNLOAD_EXECUTOR is a ThreadPoolExecutor, SEMAPHORE is null, and concurrency is controlled by the thread pool size.
@@ -757,6 +753,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
+    /// Returns the current limit on concurrent downloads.
     public static int getDownloadExecutorConcurrency() {
         return downloadExecutorConcurrency;
     }

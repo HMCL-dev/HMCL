@@ -17,7 +17,7 @@ import javafx.scene.shape.SVGPath;
 import org.jackhuang.hmcl.setting.LauncherSettings;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.DialogUtils;
@@ -151,7 +151,7 @@ final class TaskDialogPaneTest {
                         .map(ButtonBase.class::cast).findFirst().orElseThrow();
                 tasksButtonRef.set(tasksButton);
                 iconRef.set(Objects.requireNonNull(tasksButton.getGraphic()));
-                pane.setExecutor(firstTask.executor, false);
+                pane.setTask(firstTask, false);
                 return true;
             });
             firstTask.startAndAwait();
@@ -183,7 +183,7 @@ final class TaskDialogPaneTest {
                 assertSame(pane, stack.peek().orElseThrow());
                 assertEquals(1, firstTask.starts.get());
 
-                second.setExecutor(secondTask.executor, false);
+                second.setTask(secondTask, false);
                 return true;
             });
             secondTask.startAndAwait();
@@ -225,7 +225,7 @@ final class TaskDialogPaneTest {
                 assertFalse(second.runOrDeferCompletionAction("Install", "Ready to install", actions::incrementAndGet));
                 assertEquals(TaskManager.Status.PENDING, TaskManager.getInstance().statusProperty().get());
                 assertEquals(SVG.PENDING.getPath(), assertInstanceOf(SVGPath.class, tasksButton.getGraphic()).getContent());
-                second.setExecutor(null);
+                second.setTask(null);
                 assertEquals(TaskManager.Status.IDLE, TaskManager.getInstance().statusProperty().get());
                 assertSame(icon, tasksButton.getGraphic());
                 return true;
@@ -237,12 +237,12 @@ final class TaskDialogPaneTest {
                 @Nullable TaskDialogPane pane = paneRef.get();
                 if (pane != null) {
                     DialogUtils.close(pane);
-                    pane.setExecutor(null);
+                    pane.setTask(null);
                 }
                 @Nullable TaskDialogPane second = secondRef.get();
                 if (second != null) {
                     DialogUtils.close(second);
-                    second.setExecutor(null);
+                    second.setTask(null);
                 }
                 field.set(null, previous.get());
                 return true;
@@ -256,7 +256,7 @@ final class TaskDialogPaneTest {
         ControlledTask task = new ControlledTask();
         TaskDialogPane pane = onFxThread(() -> {
             TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NO_CANCEL);
-            dialog.setExecutor(task.executor, false);
+            dialog.setTask(task, false);
             return dialog;
         });
         try {
@@ -266,7 +266,7 @@ final class TaskDialogPaneTest {
                 assertNotNull(cancel);
                 assertTrue(cancel.isDisabled());
                 cancel.fire();
-                assertFalse(task.executor.isCancelled());
+                assertFalse(task.isCancellationRequested());
                 pane.setCancel(null);
                 assertTrue(cancel.isDisabled());
                 AtomicInteger cancellations = new AtomicInteger();
@@ -274,7 +274,7 @@ final class TaskDialogPaneTest {
                 assertFalse(cancel.isDisabled());
                 cancel.fire();
                 cancel.fire();
-                assertTrue(task.executor.isCancelled());
+                assertTrue(task.isCancellationRequested());
                 assertEquals(1, cancellations.get());
                 assertTrue(TaskManager.getInstance().getTasks().contains(pane));
                 return true;
@@ -296,25 +296,25 @@ final class TaskDialogPaneTest {
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch stopped = new CountDownLatch(1);
         AtomicInteger executions = new AtomicInteger();
-        TaskExecutor executor = Task.runAsync(() -> {
+        Task<?> task = Task.runAsync(() -> {
             executions.incrementAndGet();
             entered.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS));
-        }).executor();
+        });
         TaskDialogPane pane = onFxThread(() -> {
             TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NORMAL);
-            dialog.setExecutor(executor);
-            executor.addTaskListener(new TaskListener() {
+            dialog.setTask(task);
+            task.addTaskListener(new TaskListener() {
                 /// Signals after the pane's completion callback has been queued.
                 @Override
-                public void onStop(boolean success, TaskExecutor completed) {
+                public void onExecutionFinished(Task<?> completed, boolean success) {
                     stopped.countDown();
                 }
             });
             StackPane container = new StackPane();
             new Scene(container);
             DialogUtils.show(container, dialog);
-            executor.start();
+            task.start();
             return dialog;
         });
         try {
@@ -330,7 +330,7 @@ final class TaskDialogPaneTest {
                     pane.runInBackground();
                     assertEquals(TaskManager.Status.RUNNING, TaskManager.getInstance().statusProperty().get());
                     assertFalse(DialogUtils.isShowing(pane));
-                    assertFalse(executor.isCancelled());
+                    assertFalse(task.isCancellationRequested());
                     assertTrue(TaskManager.getInstance().getTasks().contains(pane));
                     // Reuse the same pane through the dialog stack used by Controllers.dialog.
                     DialogUtils.show(container, pane);
@@ -362,7 +362,7 @@ final class TaskDialogPaneTest {
             return true;
         });
         assertEquals(1, executions.get());
-        assertNull(executor.getException());
+        assertNull(task.exceptionNowOrNull());
     }
 
     /// Verifies hiding or restoring a queued dialog cannot start it ahead of background work.
@@ -382,13 +382,13 @@ final class TaskDialogPaneTest {
                 TaskDialogPane first = new TaskDialogPane(TaskCancellationAction.NORMAL);
                 TaskDialogPane second = new TaskDialogPane(TaskCancellationAction.NORMAL);
                 try {
-                    first.setExecutor(Task.runAsync(() -> assertTrue(release.await(10, TimeUnit.SECONDS))).executor());
+                    first.setTask(Task.runAsync(() -> assertTrue(release.await(10, TimeUnit.SECONDS))));
                     Controllers.dialog(first);
-                    completions.add(first.startExecutor());
+                    completions.add(first.startTask());
                     first.runInBackground();
-                    second.setExecutor(Task.runAsync(executions::incrementAndGet).executor());
+                    second.setTask(Task.runAsync(executions::incrementAndGet));
                     Controllers.dialog(second);
-                    completions.add(second.startExecutor());
+                    completions.add(second.startTask());
                     assertTrue(second.queuedProperty().get());
                     assertEquals(TaskManager.Status.RUNNING, TaskManager.getInstance().statusProperty().get());
                     second.runInBackground();
@@ -400,13 +400,13 @@ final class TaskDialogPaneTest {
                     assertTrue(second.queuedProperty().get());
                     assertEquals(0, executions.get());
                     second.runInBackground();
-                    first.setExecutor(null);
+                    first.setTask(null);
                     assertEquals(TaskManager.Status.PENDING, TaskManager.getInstance().statusProperty().get());
                 } finally {
                     DialogUtils.close(first);
                     DialogUtils.close(second);
-                    first.setExecutor(null);
-                    second.setExecutor(null);
+                    first.setTask(null);
+                    second.setTask(null);
                     field.set(null, previous);
                 }
                 return true;
@@ -426,7 +426,7 @@ final class TaskDialogPaneTest {
         ControlledTask task = new ControlledTask();
         TaskDialogPane pane = onFxThread(() -> {
             TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NO_CANCEL);
-            dialog.setExecutor(task.executor, false);
+            dialog.setTask(task, false);
             return dialog;
         });
         try {
@@ -466,7 +466,7 @@ final class TaskDialogPaneTest {
         TaskDialogPane pane = onFxThread(() -> {
             TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NORMAL);
             dialog.setTitle("Example modpack");
-            dialog.setExecutor(task.executor);
+            dialog.setTask(task);
             StackPane container = new StackPane();
             new Scene(container);
             DialogUtils.show(container, dialog);
@@ -506,7 +506,7 @@ final class TaskDialogPaneTest {
                     assertNull(pane.pendingActionProperty().get());
                     assertFalse(TaskManager.getInstance().getTasks().contains(pane));
                 } finally {
-                    pane.setExecutor(null);
+                    pane.setTask(null);
                 }
                 return true;
             });
@@ -523,7 +523,7 @@ final class TaskDialogPaneTest {
         AtomicReference<@Nullable StackPane> containerRef = new AtomicReference<>();
         TaskDialogPane pane = onFxThread(() -> {
             TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NORMAL);
-            dialog.setExecutor(task.executor);
+            dialog.setTask(task);
             StackPane container = new StackPane();
             new Scene(container);
             containerRef.set(container);
@@ -562,7 +562,7 @@ final class TaskDialogPaneTest {
         ControlledTask task = new ControlledTask();
         TaskDialogPane pane = onFxThread(() -> {
             TaskDialogPane dialog = new TaskDialogPane(TaskCancellationAction.NORMAL);
-            dialog.setExecutor(task.executor);
+            dialog.setTask(task);
             StackPane container = new StackPane();
             new Scene(container);
             DialogUtils.show(container, dialog);
@@ -574,7 +574,7 @@ final class TaskDialogPaneTest {
                 pane.runInBackground();
                 assertFalse(pane.runOrDeferCompletionAction("Install", "Ready to install", installations::incrementAndGet));
                 if (detach)
-                    pane.setExecutor(null);
+                    pane.setTask(null);
                 return true;
             });
             task.finish(false);
@@ -598,7 +598,7 @@ final class TaskDialogPaneTest {
         ControlledTask replacement = new ControlledTask();
         TaskDialogPane pane = onFxThread(() -> {
             TaskDialogPane dialog = new TaskDialogPane(null);
-            dialog.setExecutor(previous.executor, false);
+            dialog.setTask(previous, false);
             return dialog;
         });
         try {
@@ -606,15 +606,15 @@ final class TaskDialogPaneTest {
             onFxThread(() -> {
                 // Register the replacement synchronously before the queued stop callback can run.
                 previous.finish(true);
-                pane.setExecutor(replacement.executor, false);
+                pane.setTask(replacement, false);
                 replacement.startExecution();
                 assertTrue(TaskManager.getInstance().getTasks().contains(pane));
-                pane.setExecutor(replacement.executor, false);
+                pane.setTask(replacement, false);
                 return true;
             });
             onFxThread(() -> {
                 assertEquals(1, TaskManager.getInstance().getTasks().stream().filter(it -> it == pane).count());
-                pane.setExecutor(null);
+                pane.setTask(null);
                 assertFalse(TaskManager.getInstance().getTasks().contains(pane));
                 return true;
             });
@@ -655,9 +655,7 @@ final class TaskDialogPaneTest {
     @NotNullByDefault
     private static final class ControlledTask extends Task<@Nullable Void> {
 
-        /// The execution shared by the dialog and the test's lifecycle controls.
-        private final TaskExecutor executor = executor();
-        /// The number of start notifications delivered by the executor.
+        /// The number of execution start notifications delivered for this task.
         private final AtomicInteger starts = new AtomicInteger();
         /// Signaled once the task body has entered after start listeners ran.
         private final CountDownLatch entered = new CountDownLatch(1);
@@ -670,7 +668,7 @@ final class TaskDialogPaneTest {
 
         /// Waits for release even if interrupted, restoring the interrupt status before exiting.
         @Override
-        public void execute() throws Exception {
+        public @Nullable Void execute(TaskExecutionContext context) throws Exception {
             entered.countDown();
             boolean interrupted = false;
             try {
@@ -692,24 +690,25 @@ final class TaskDialogPaneTest {
             }
             if (fail)
                 throw new IOException("Expected failure");
+            return null;
         }
 
-        /// Starts the attached executor after installing the test listener last.
+        /// Starts this task after installing the test listener last.
         private void startExecution() {
-            executor.addTaskListener(new TaskListener() {
+            addTaskListener(new TaskListener() {
                 /// Counts starts synchronously, even if the worker has not yet entered the task body.
                 @Override
-                public void onStart() {
+                public void onExecutionStarted(Task<?> root) {
                     starts.incrementAndGet();
                 }
 
                 /// Signals after previously registered completion listeners have queued their FX callbacks.
                 @Override
-                public void onStop(boolean success, TaskExecutor completed) {
+                public void onExecutionFinished(Task<?> task, boolean success) {
                     finished.countDown();
                 }
             });
-            executor.start();
+            assertTrue(start());
         }
 
         /// Starts execution and waits for the task body to enter.

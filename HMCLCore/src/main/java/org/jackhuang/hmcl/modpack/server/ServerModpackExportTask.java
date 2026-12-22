@@ -62,11 +62,11 @@ public class ServerModpackExportTask extends Task<@Nullable Void> {
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        ModpackArchive.write(this::isCancelled, modpackFile, (zip, isOutput) -> {
+        ModpackArchive.write(this::isExecutionCancelled, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
             List<ModpackConfiguration.FileInformation> files = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
-                if (isCancelled())
+                if (isExecutionCancelled())
                     throw new CancellationException();
                 Path file = runDirectory.resolve(path);
                 if (isOutput.test(file))
