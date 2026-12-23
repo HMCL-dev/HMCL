@@ -8,6 +8,7 @@ import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
+import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -37,11 +38,14 @@ import java.util.Objects;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -337,6 +341,54 @@ public final class DefaultGameRepositoryDraftTest {
         assertFalse(repository.hasInstance(id));
         assertFalse(Files.exists(root));
         assertEquals(List.of("instance_removed"), repository.trashedNames);
+    }
+
+    /// Restores the backup and rethrows the original failure when a modpack update fails.
+    @Test
+    void modpackUpdateRestoresBackupOnFailure(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id).withMainClass(GameComponentAnalyzer.VANILLA_MAIN));
+        DefaultGameInstance instance = repository.getInstance(id);
+        Path marker = Files.writeString(instance.getInstanceRoot().resolve("marker"), "original");
+        IOException failure = new IOException("Simulated update failure");
+        var update = new ModpackUpdateTask(instance, Task.runAsync(() -> {
+            Files.writeString(marker, "updated");
+            throw failure;
+        }));
+
+        assertSame(failure, assertThrows(IOException.class, update::run));
+        assertEquals("original", Files.readString(marker));
+        assertTrue(repository.hasInstance(id));
+    }
+
+    /// Rollback failure must be attached as suppressed without masking the original update failure.
+    @Test
+    void modpackUpdatePreservesOriginalFailureWhenRollbackFails(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id).withMainClass(GameComponentAnalyzer.VANILLA_MAIN));
+        DefaultGameInstance instance = repository.getInstance(id);
+        Path marker = Files.writeString(instance.getInstanceRoot().resolve("marker"), "original");
+        IOException failure = new IOException("Simulated update failure");
+        AtomicReference<@Nullable DefaultGameRepositoryDraft> blocker = new AtomicReference<>();
+        var update = new ModpackUpdateTask(instance, Task.runAsync(() -> {
+            Files.writeString(marker, "updated");
+            blocker.set(repository.openDraft());
+            throw failure;
+        }));
+
+        try {
+            IOException thrown = assertThrows(IOException.class, update::run);
+            assertSame(failure, thrown);
+            assertEquals(1, thrown.getSuppressed().length);
+            assertInstanceOf(IllegalStateException.class, thrown.getSuppressed()[0]);
+        } finally {
+            @Nullable DefaultGameRepositoryDraft draft = blocker.getAndSet(null);
+            if (draft != null) {
+                draft.abort();
+            }
+        }
     }
 
     /// Adds a suffix when `<name>_removed` already exists, instead of skipping the trash.

@@ -10,6 +10,7 @@ import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FileL
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.Pair;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -71,40 +72,18 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
         return STAGE;
     }
 
-    /// Enables progress reporting before the addon checks start.
-    @Override
-    public boolean doPreExecute() {
-        return true;
-    }
-
-    /// Announces the item total before the executor runs the counted tasks.
-    @Override
-    public void preExecute() {
-        addStageItems(dependents.size());
-    }
-
-    /// Returns one counted check per addon.
-    @Override
-    public @Unmodifiable Collection<? extends Task<?>> getDependents() {
-        return dependents;
-    }
-
-    /// Allows successful checks to contribute updates even when others fail.
-    @Override
-    public boolean isRelyingOnDependents() {
-        return false;
-    }
-
     /// Collects available updates from all checks that completed successfully.
     @Override
-    public void execute() {
+    public AddonUpdates execute(TaskExecutionContext context) {
+        context.addStageItems(dependents.size());
+        context.tryRunAll(dependents);
         List<AddonUpdate> commonUpdates = new ArrayList<>(), releaseUpdates = new ArrayList<>();
-        dependents.stream().map(Task::getResult).filter(Objects::nonNull)
+        dependents.stream().map(Task::resultNowOrNull).filter(Objects::nonNull)
                 .forEachOrdered(pair -> {
                     commonUpdates.add(pair.key());
                     if (pair.value() != null) releaseUpdates.add(pair.value());
                 });
-        setResult(new AddonUpdates(commonUpdates, releaseUpdates));
+        return new AddonUpdates(commonUpdates, releaseUpdates);
     }
 
     /// Shares one fingerprint lookup among the CurseForge checks for a group of mod files.
@@ -148,22 +127,21 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
                 return Schedulers.io();
             }
 
-            /// Stores the overall and release candidates, or null if no update was found.
+            /// Returns the overall and release candidates, or null if no update was found.
             @Override
-            public void execute() throws Exception {
-                if (isExecutionCancelled()) throw new CancellationException();
+            public @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> execute(TaskExecutionContext context) throws Exception {
+                context.checkCancellation();
                 try {
                     if (source == RemoteAddon.Source.CURSEFORGE) {
                         @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> versions = batch == null
-                                ? Map.of() : batch.lookup(AddonCheckUpdatesTask.this::isExecutionCancelled);
-                        if (isExecutionCancelled()) throw new CancellationException();
-                        setResult(addon.checkUpdates(downloadProvider, gameVersion, source, versions, AddonCheckUpdatesTask.this::getCurseForgeFileList));
-                    } else {
-                        setResult(addon.checkUpdates(downloadProvider, gameVersion, source));
+                                ? Map.of() : batch.lookup(context::isCancelled);
+                        context.checkCancellation();
+                        return addon.checkUpdates(downloadProvider, gameVersion, source, versions, AddonCheckUpdatesTask.this::getCurseForgeFileList);
                     }
+                    return addon.checkUpdates(downloadProvider, gameVersion, source);
                 } catch (IOException e) {
                     LOG.warning(String.format("Cannot check update for addon %s.", addon.getFileName()), e);
-                    setResult(null);
+                    return null;
                 }
             }
         };
