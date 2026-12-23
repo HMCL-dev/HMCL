@@ -905,6 +905,7 @@ public final class DefaultGameRepositoryDraftTest {
         assertThrows(IllegalStateException.class, update::run);
         assertEquals("replacement", repository.getInstanceManifest(id).mainClass());
         assertTrue(repository.trashedNames.isEmpty());
+        assertTrue(Files.notExists(repository.getBaseDirectory().resolve("backup")));
     }
 
     /// Only a failure writing the index after commit should restore the original instance.
