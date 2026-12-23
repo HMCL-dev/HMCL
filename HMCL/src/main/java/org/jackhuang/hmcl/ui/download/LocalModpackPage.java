@@ -108,10 +108,21 @@ public final class LocalModpackPage extends ModpackPage {
         }
 
         showSpinner();
-        Task.supplyAsync(() -> controller.getSettings().getOrDefault(ModpackSelectionPage.CHANGE_OPTIONAL_FILES, false)
-                ? Objects.requireNonNull(controller.getSettings().get(MODPACK_MANIFEST))
-                : ModpackHelper.readModpackManifest(selectedFile))
-                .whenComplete(Schedulers.javafx(), (manifest, exception) -> {
+        Task.supplyAsync(() -> {
+            Modpack modpack = controller.getSettings().getOrDefault(ModpackSelectionPage.CHANGE_OPTIONAL_FILES, false)
+                    ? Objects.requireNonNull(controller.getSettings().get(MODPACK_MANIFEST))
+                    : ModpackHelper.readModpackManifest(selectedFile);
+            // Recover persisted exclusions from the installed pack before the install button is enabled;
+            // this only reads local files and must not wait for remote metadata.
+            Set<String> excluded = Set.of();
+            if (name != null && modpack.getManifest() instanceof ModpackManifest.SupportOptional supportOptional) {
+                HMCLGameRepository instanceRepository = controller.getSettings().get(ModpackPage.REPOSITORY);
+                Path instanceRoot = instanceRepository.getLayout().getInstanceRoot(new GameInstanceID(name));
+                excluded = supportOptional.getProvider().recoverExcludedFiles(instanceRoot, supportOptional).getValue();
+            }
+            return Pair.pair(modpack, excluded);
+        })
+                .whenComplete(Schedulers.javafx(), (pair, exception) -> {
                     if (exception instanceof ManuallyCreatedModpackException) {
                         hideSpinner();
                         nameProperty.set(FileUtils.getName(selectedFile));
@@ -132,12 +143,13 @@ public final class LocalModpackPage extends ModpackPage {
                         LOG.warning("Failed to read modpack manifest", exception);
                         Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
                         Platform.runLater(controller::onEnd);
-                    } else if (manifest == null) {
+                    } else if (pair == null || pair.getKey() == null) {
                         Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
                         Platform.runLater(controller::onEnd);
                     } else {
+                        Modpack manifest = pair.getKey();
+                        Set<String> excluded = pair.getValue();
                         this.manifest = manifest;
-                        hideSpinner();
                         controller.getSettings().put(MODPACK_MANIFEST, manifest);
                         nameProperty.set(manifest.getName());
                         versionProperty.set(manifest.getVersion());
@@ -152,11 +164,18 @@ public final class LocalModpackPage extends ModpackPage {
 
                         if (manifest.getManifest() instanceof ModpackManifest.SupportOptional supportOptional) {
                             allFiles.setAll(supportOptional.getFiles());
-                            if (allFiles.stream().anyMatch(ModpackFile::optional)) {
-                                loadOptionalFiles(name);
-                                btnOptionalFiles.setVisible(true);
-                                btnOptionalFiles.setManaged(true);
-                            }
+                        }
+
+                        // Populate exclusions and the file list before enabling install, so a direct
+                        // install preserves the previously excluded optional files.
+                        excludedFiles.addAll(excluded);
+                        hideSpinner();
+
+                        if (manifest.getManifest() instanceof ModpackManifest.SupportOptional
+                                && allFiles.stream().anyMatch(ModpackFile::optional)) {
+                            loadOptionalFiles(name);
+                            btnOptionalFiles.setVisible(true);
+                            btnOptionalFiles.setManaged(true);
                         }
                     }
                 }).start();
@@ -167,33 +186,22 @@ public final class LocalModpackPage extends ModpackPage {
         ModpackManifest.SupportOptional supportOptional = (ModpackManifest.SupportOptional) Objects.requireNonNull(manifest).getManifest();
         loadingOptionalFiles.set(true);
         loadedOptionalFiles.set(false);
-        @Nullable Path root;
-        if (instanceId != null) {
-            GameInstanceID instanceID = new GameInstanceID(instanceId);
-            HMCLGameRepository repository = controller.getSettings().get(ModpackPage.REPOSITORY);
-            root = repository.getLayout().getInstanceRoot(instanceID);
-        } else {
-            root = null;
-        }
-        Task.supplyAsync(() -> {
-                ModpackManifest.SupportOptional manifest1 = supportOptional.getProvider().loadFiles(DownloadProviders.getDownloadProvider(), supportOptional);
-                Set<String> excluded = root != null ? manifest1.getProvider().recoverExcludedFiles(root, manifest1).getValue() : Set.of();
-                return Pair.pair(manifest1, excluded);
-            })
-            .whenComplete(Schedulers.javafx(), (pair, exception) -> {
-                loadingOptionalFiles.set(false);
-                ModpackManifest.SupportOptional manifest1 = pair.getKey();
-                Set<String> excluded = pair.getValue();
-                List<? extends ModpackFile> files = manifest1.getFiles();
-                manifest.setManifest(manifest1);
-                allFiles.setAll(files);
-                excludedFiles.addAll(excluded);
-                if (files.stream().anyMatch(s -> s.optional() && (!s.addonQueried() || s.fileName() == null))) {
-                    LOG.warning("Failed to load optional files");
-                } else {
-                    loadedOptionalFiles.set(true);
-                }
-            }).start();
+        Task.supplyAsync(() -> supportOptional.getProvider().loadFiles(DownloadProviders.getDownloadProvider(), supportOptional))
+                .whenComplete(Schedulers.javafx(), (manifest1, exception) -> {
+                    loadingOptionalFiles.set(false);
+                    if (exception != null || manifest1 == null) {
+                        LOG.warning("Failed to load optional files", exception);
+                        return;
+                    }
+                    List<? extends ModpackFile> files = manifest1.getFiles();
+                    manifest.setManifest(manifest1);
+                    allFiles.setAll(files);
+                    if (files.stream().anyMatch(s -> s.optional() && (!s.addonQueried() || s.fileName() == null))) {
+                        LOG.warning("Failed to load optional files");
+                    } else {
+                        loadedOptionalFiles.set(true);
+                    }
+                }).start();
     }
 
     /// Clears source and optional-only mode when returning to source selection.

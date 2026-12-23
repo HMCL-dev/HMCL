@@ -89,7 +89,7 @@ public final class ModrinthModpackProvider implements ModpackProvider.SupportOpt
                         GameInstanceID instanceId,
                         String iconUrl,
                         @Nullable Set<String> excludedFiles) {
-                    return new ModrinthInstallTask(dependencyManager, zipFile, this, manifest, instanceId, iconUrl, excludedFiles);
+                    return new ModrinthInstallTask(dependencyManager, zipFile, this, (ModrinthManifest) getManifest(), instanceId, iconUrl, excludedFiles);
                 }
             };
         } catch (IOException | JsonParseException ex) {
@@ -153,6 +153,8 @@ public final class ModrinthModpackProvider implements ModpackProvider.SupportOpt
         Set<String> oldExcluded = new HashSet<>();
         try {
             oldExcluded = JsonUtils.fromNonNullJson(Files.readString(oldExcludedFilesPath), new TypeToken<Set<String>>(){});
+            if (oldExcluded.contains(null))
+                throw new IOException("Optional-file exclusions contain null value");
         } catch (IOException | JsonParseException e) {
             throw new IOException("Unable to read installed optional-file exclusions", e);
         }

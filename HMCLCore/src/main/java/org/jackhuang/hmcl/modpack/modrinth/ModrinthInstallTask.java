@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -246,10 +247,13 @@ public class ModrinthInstallTask extends Task<Void> {
     public void execute() throws Exception {
         if (config != null) {
             // For update, remove mods not listed in new manifest
+            Set<ModrinthManifest.File> retainedFiles = manifest.getFiles().stream()
+                    .filter(f -> excludedFiles == null || !excludedFiles.contains(f.key()))
+                    .collect(Collectors.toSet());
             for (ModrinthManifest.File oldManifestFile : config.getManifest().getFiles()) {
                 Path oldFile = run.resolve(oldManifestFile.path());
                 if (!Files.exists(oldFile)) continue;
-                if (manifest.getFiles().stream().filter(f -> (excludedFiles == null || !excludedFiles.contains(f.key()))).noneMatch(oldManifestFile::equals)) {
+                if (!retainedFiles.contains(oldManifestFile)) {
                     Files.deleteIfExists(oldFile);
                 }
             }

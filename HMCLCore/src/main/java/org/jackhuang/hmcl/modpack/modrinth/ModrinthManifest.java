@@ -246,29 +246,35 @@ public class ModrinthManifest implements ModpackManifest.SupportOptional, Valida
                 .map(File::describeUrl)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-            if (file.downloads.stream().map(File::describeUrl).anyMatch(descriptions::contains))
+            if (!descriptions.isEmpty()
+                    && file.downloads.stream().map(File::describeUrl).filter(Objects::nonNull).anyMatch(descriptions::contains))
                 return true;
 
             return false;
         }
 
-        /// Matches `<name>-<version>.<extension>`, retaining the first name segment and final extension.
-        /// Optional query strings and fragments are ignored.
+        /// Matches `<name><separator><version>.<extension>`, retaining the first name segment and final extension.
+        /// Separators `-`, `_` and spaces are accepted, repository names may contain `.`, and raw URLs may
+        /// point directly at files in the repository root. Optional query strings and fragments are ignored.
         private static final @Unmodifiable List<Pattern> URL_PATTERNS = Stream.of(
-            "^https://cdn\\.modrinth\\.com/data/([a-zA-Z0-9]+)/versions/[a-zA-Z0-9]+/([^/?#-]+)-[^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
-            "^https://github\\.com/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)/releases/download/[^/?#]+/([^/?#-]+)-[^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
-            "^https://github\\.com/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)/releases/latest/download/([^/?#-]+)-[^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
-            "^https://raw\\.githubusercontent\\.com/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)/[^/?#]+/([^?#]+?)/([^/?#-]+)-[^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
-            "^https://gitlab\\.com/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)/-/releases/[^/?#]+/downloads/([^/?#-]+)-[^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
-            "^https://gitlab\\.com/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)/-/releases/permalink/latest/downloads/([^/?#-]+)-[^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
-            "^https://gitlab\\.com/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_-]+)/-/raw/[^/?#]+/([^?#]+?)/([^/?#-]+)-[^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$"
+            "^https://cdn\\.modrinth\\.com/data/([a-zA-Z0-9]+)/versions/[a-zA-Z0-9]+/([^/?#\\-_ ]+)[-_ ][^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
+            "^https://github\\.com/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)/releases/download/[^/?#]+/([^/?#\\-_ ]+)[-_ ][^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
+            "^https://github\\.com/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)/releases/latest/download/([^/?#\\-_ ]+)[-_ ][^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
+            "^https://raw\\.githubusercontent\\.com/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)/[^/?#]+/(?:([^?#]+?)/)?([^/?#\\-_ ]+)[-_ ][^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
+            "^https://gitlab\\.com/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)/-/releases/[^/?#]+/downloads/([^/?#\\-_ ]+)[-_ ][^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
+            "^https://gitlab\\.com/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)/-/releases/permalink/latest/downloads/([^/?#\\-_ ]+)[-_ ][^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$",
+            "^https://gitlab\\.com/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)/-/raw/[^/?#]+/(?:([^?#]+?)/)?([^/?#\\-_ ]+)[-_ ][^/?#]+\\.([^./?#]+)(?:\\?[^#]*)?(?:#.*)?$"
         ).map(Pattern::compile).toList();
 
         // Strip the version infomation and describe the URL components
         private static Object describeUrl(String url) {
+            if (url == null) return null;
+            // Percent-encoded spaces are common in released artifact names; treat them as literal spaces
+            // so the separator heuristics see the same shape as unescaped file names.
+            String normalized = url.replace("%20", " ");
             // Format: [matched_url_pattern, captured_group_1, captured_group_2, ...]
-            return url == null ? null : URL_PATTERNS.stream()
-                .map(p -> p.matcher(url))
+            return URL_PATTERNS.stream()
+                .map(p -> p.matcher(normalized))
                 .filter(Matcher::matches)
                 .findFirst()
                 .map(m -> Stream.concat(

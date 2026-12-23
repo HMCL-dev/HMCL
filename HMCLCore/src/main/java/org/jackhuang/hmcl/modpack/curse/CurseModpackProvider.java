@@ -59,7 +59,7 @@ public final class CurseModpackProvider implements ModpackProvider.SupportOption
             public Task<?> getInstallTask(DefaultDependencyManager dependency, Path file, GameInstanceID id,
                                           @Nullable String iconUrl, @Nullable Set<String> excludedFiles) {
                 var instance = dependency.getGameRepository().getInstance(id);
-                return new ModpackUpdateTask(instance, new CurseInstallTask(dependency, manifest, instance,
+                return new ModpackUpdateTask(instance, new CurseInstallTask(dependency, (CurseManifest) manifest, instance,
                         Objects.requireNonNull(excludedFiles), previousExcluded));
             }
         };
@@ -159,6 +159,8 @@ public final class CurseModpackProvider implements ModpackProvider.SupportOption
         Set<String> oldExcluded = new HashSet<>();
         try {
             oldExcluded = JsonUtils.fromNonNullJson(Files.readString(oldExcludedFilesPath), new TypeToken<Set<String>>(){});
+            if (oldExcluded.contains(null))
+                throw new IOException("Optional-file exclusions contain null value");
         } catch (IOException | JsonParseException e) {
             throw new IOException("Unable to read installed optional-file exclusions", e);
         }

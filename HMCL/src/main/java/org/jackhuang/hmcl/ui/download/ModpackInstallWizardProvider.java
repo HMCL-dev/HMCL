@@ -22,6 +22,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
@@ -93,7 +94,10 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
             }
             try {
                 if (settings.getOrDefault(ModpackSelectionPage.CHANGE_OPTIONAL_FILES, false)) {
-                    return modpack.getInstallTask(repository.getDependency(), selected, instanceId, null, excludedFiles);
+                    return modpack.getInstallTask(repository.getDependency(), selected, instanceId, null, excludedFiles)
+                            .thenComposeAsync(repository.refreshAsync())
+                            .withStage("hmcl.modpack")
+                            .withStagesHints(new Task.StagesHint("hmcl.modpack"), new Task.StagesHint("hmcl.modpack.download", List.of("hmcl.install.assets", "hmcl.install.libraries")));
                 } else if (serverModpackManifest != null) {
                     return ModpackHelper.getUpdateTask(repository, serverModpackManifest, instanceId, ModpackHelper.readModpackConfiguration(repository.getLayout().getModpackConfigurationFile(instanceId)));
                 } else {

@@ -112,8 +112,6 @@ public final class ModrinthManifestFileTest {
                         "https://cdn.modrinth.com/data/ProjectB/versions/New456/example-2.jar"),
                 Arguments.of(MODRINTH_URL,
                         "https://cdn.modrinth.com/data/ProjectA/versions/New456/other-2.jar"),
-                Arguments.of(MODRINTH_URL,
-                        "https://cdn.modrinth.com/data/ProjectB/versions/New456/example-2.jar"),
                 Arguments.of("https://github.com/owner/repo/releases/download/v1/mod-1.jar",
                         "https://github.com/other/repo/releases/download/v2/mod-2.jar"),
                 Arguments.of("https://github.com/owner/repo/releases/download/v1/mod-1.jar",
@@ -156,7 +154,7 @@ public final class ModrinthManifestFileTest {
         assertUrlMatch(true, left + "?name=old.zip#old", right + "?name=new.tar.gz#new");
     }
 
-    /// Tagged and latest release URLs still identify artifacts in the same hosting project.
+    /// Synthetic URLs mixing tagged and latest release endpoints for the same repository.
     private static Stream<Arguments> taggedAndLatestUrls() {
         return Stream.of(
                 Arguments.of("https://github.com/owner/repo/releases/download/v1/mod-1.jar",
@@ -223,5 +221,98 @@ public final class ModrinthManifestFileTest {
         assertUrlMatch(false, left, right.replace(".jar", ".jar.zip") + "?filename=mod.jar#mod.jar");
         assertUrlMatch(true, left.replace(".jar", ".tar.gz"), right.replace(".jar", ".tar.gz"));
         assertUrlMatch(false, left.replace(".jar", ".tar.gz"), right.replace(".jar", ".tar.xz"));
+    }
+
+    /// Underscore, space, and hyphen separators all identify the same artifact across versions.
+    @ParameterizedTest
+    @MethodSource("separatorUrls")
+    void artifactSeparatorsMatchAcrossVersions(String left, String right) {
+        assertUrlMatch(true, left, right);
+    }
+
+    /// Synthetic URLs covering underscore, space, and hyphen separated artifact names.
+    private static Stream<Arguments> separatorUrls() {
+        return Stream.of(
+                Arguments.of("https://cdn.modrinth.com/data/ProjectA/versions/Old123/ComplementaryReimagined_r5.2.2.zip",
+                        "https://cdn.modrinth.com/data/ProjectA/versions/New456/ComplementaryReimagined_r5.3.zip"),
+                Arguments.of("https://cdn.modrinth.com/data/ProjectA/versions/Old123/BSL_v8.2.09p1.zip",
+                        "https://cdn.modrinth.com/data/ProjectA/versions/New456/BSL_v8.3.zip"),
+                Arguments.of("https://cdn.modrinth.com/data/ProjectA/versions/Old123/FreshAnimations_v1.9.2.zip",
+                        "https://cdn.modrinth.com/data/ProjectA/versions/New456/FreshAnimations_v1.10.zip"),
+                Arguments.of("https://github.com/owner/repo/releases/download/v1/Example%20Mod%201.0.jar",
+                        "https://github.com/owner/repo/releases/download/v2/Example%20Mod%202.0.jar"),
+                Arguments.of("https://github.com/owner/repo/releases/download/v1/Example_Mod-1.0.jar",
+                        "https://github.com/owner/repo/releases/download/v2/Example_Mod-2.0.jar"));
+    }
+
+    /// Different artifact names before the separator must not collapse.
+    @Test
+    void differentArtifactNamesWithSeparatorDoNotMatch() {
+        assertUrlMatch(false,
+                "https://cdn.modrinth.com/data/ProjectA/versions/Old123/ComplementaryReimagined_r5.2.2.zip",
+                "https://cdn.modrinth.com/data/ProjectA/versions/New456/ComplementaryUnbound_r5.2.2.zip");
+    }
+
+    /// Repository names containing dots are recognized and remain distinct.
+    @ParameterizedTest
+    @MethodSource("dottedRepositoryUrls")
+    void dottedRepositoryNamesMatchAcrossVersions(String left, String right) {
+        assertUrlMatch(true, left, right);
+    }
+
+    /// Synthetic URLs exercising dotted repository names for GitHub and GitLab.
+    private static Stream<Arguments> dottedRepositoryUrls() {
+        return Stream.of(
+                Arguments.of("https://github.com/owner/mod.fabric/releases/download/v1/mod-1.jar",
+                        "https://github.com/owner/mod.fabric/releases/download/v2/mod-2.jar"),
+                Arguments.of("https://github.com/owner/mod.fabric/releases/latest/download/mod-1.jar",
+                        "https://github.com/owner/mod.fabric/releases/latest/download/mod-2.jar"),
+                Arguments.of("https://raw.githubusercontent.com/owner/mod.fabric/main/sub/mod-1.jar",
+                        "https://raw.githubusercontent.com/owner/mod.fabric/v2/sub/mod-2.jar"),
+                Arguments.of("https://gitlab.com/owner/mod.fabric/-/releases/v1/downloads/mod-1.jar",
+                        "https://gitlab.com/owner/mod.fabric/-/releases/v2/downloads/mod-2.jar"),
+                Arguments.of("https://gitlab.com/owner/mod.fabric/-/raw/main/mod-1.jar",
+                        "https://gitlab.com/owner/mod.fabric/-/raw/v2/mod-2.jar"));
+    }
+
+    /// Dotted repository names still distinguish different owners and repositories.
+    @Test
+    void dottedRepositoryNamesRemainDistinct() {
+        assertUrlMatch(false,
+                "https://github.com/owner/mod.fabric/releases/download/v1/mod-1.jar",
+                "https://github.com/owner/mod.forge/releases/download/v2/mod-2.jar");
+        assertUrlMatch(false,
+                "https://raw.githubusercontent.com/owner/mod.fabric/main/sub/mod-1.jar",
+                "https://raw.githubusercontent.com/other/mod.fabric/main/sub/mod-2.jar");
+    }
+
+    /// Raw URLs pointing directly at repository root files are recognized.
+    @ParameterizedTest
+    @MethodSource("rootRawUrls")
+    void rawRootFilesMatchAcrossVersions(String left, String right) {
+        assertUrlMatch(true, left, right);
+    }
+
+    /// Synthetic root-level raw URLs for GitHub and GitLab.
+    private static Stream<Arguments> rootRawUrls() {
+        return Stream.of(
+                Arguments.of("https://raw.githubusercontent.com/owner/repo/main/mod-1.jar",
+                        "https://raw.githubusercontent.com/owner/repo/v2/mod-2.jar"),
+                Arguments.of("https://gitlab.com/owner/repo/-/raw/main/mod-1.jar",
+                        "https://gitlab.com/owner/repo/-/raw/v2/mod-2.jar"));
+    }
+
+    /// Root-level raw files stay distinct from files in a subdirectory and from other repositories.
+    @Test
+    void rawRootFilesRemainDistinct() {
+        assertUrlMatch(false,
+                "https://raw.githubusercontent.com/owner/repo/main/mod-1.jar",
+                "https://raw.githubusercontent.com/owner/repo/main/sub/mod-2.jar");
+        assertUrlMatch(false,
+                "https://raw.githubusercontent.com/owner/repo/main/mod-1.jar",
+                "https://raw.githubusercontent.com/owner/other/main/mod-2.jar");
+        assertUrlMatch(false,
+                "https://gitlab.com/owner/repo/-/raw/main/mod-1.jar",
+                "https://gitlab.com/owner/repo/-/raw/main/sub/mod-2.jar");
     }
 }

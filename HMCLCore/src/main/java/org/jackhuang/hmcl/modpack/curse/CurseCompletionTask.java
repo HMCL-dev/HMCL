@@ -141,12 +141,15 @@ public final class CurseCompletionTask extends Task<Void> {
 
         // Because in China, Curse is too difficult to visit,
         // if failed, ignore it and retry next time.
+        int filesToProcess = filesToDownload == null
+                ? manifest.files().size()
+                : (int) manifest.files().stream().filter(file -> filesToDownload.contains(file.key())).count();
         CurseManifest newManifest = manifest.setFiles(
                 manifest.files().parallelStream()
                         .map(file -> {
                             if (filesToDownload != null && !filesToDownload.contains(file.key()))
                                 return file;
-                            updateProgress(finished.incrementAndGet(), manifest.files().size());
+                            updateProgress(finished.incrementAndGet(), filesToProcess);
                             if (StringUtils.isBlank(file.fileName()) || file.url() == null) {
                                 try {
                                     RemoteAddon.File remoteFile = CurseForgeRemoteAddonRepository.getInstance().getAddonFile(Integer.toString(file.projectID()), Integer.toString(file.fileID()));
@@ -179,6 +182,11 @@ public final class CurseCompletionTask extends Task<Void> {
         Path resourcePacksRoot = versionRoot.resolve("resourcepacks");
         Path shaderPacksRoot = versionRoot.resolve("shaderpacks");
         finished.set(0);
+        int filesToDownloadCount = (int) newManifest.files().stream()
+                .filter(f -> f.fileName() != null)
+                .filter(f -> excludedFiles == null || !excludedFiles.contains(f.key()))
+                .filter(f -> filesToDownload == null || filesToDownload.contains(f.key()))
+                .count();
         dependencies = newManifest.files()
                 .stream().parallel()
                 .filter(f -> f.fileName() != null)
@@ -199,7 +207,7 @@ public final class CurseCompletionTask extends Task<Void> {
                         LOG.warning("Could not query api.curseforge.com for mod: " + f.projectID() + ", " + f.fileID(), e);
                         return Stream.empty(); // Ignore this file.
                     } finally {
-                        updateProgress(finished.incrementAndGet(), newManifest.files().size());
+                        updateProgress(finished.incrementAndGet(), filesToDownloadCount);
                     }
                 })
                 .toList();
@@ -228,7 +236,7 @@ public final class CurseCompletionTask extends Task<Void> {
 
     /// Resolves a CurseForge file's destination by its project class, even if it already exists.
     /// Reuses queried addon metadata when available.
-    public static Path resolveFilePath(CurseManifestFile file, DownloadProvider downloadProvider,
+    private static Path resolveFilePath(CurseManifestFile file, DownloadProvider downloadProvider,
                                        Path modsRoot, Path resourcePacksRoot, Path shaderPacksRoot) throws IOException {
         @Nullable String fileName = file.fileName();
         if (StringUtils.isBlank(fileName))

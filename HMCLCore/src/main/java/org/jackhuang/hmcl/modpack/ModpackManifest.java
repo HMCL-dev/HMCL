@@ -31,17 +31,19 @@ public interface ModpackManifest {
         ModpackProvider.SupportOptional getProvider();
 
         default Set<String> getExcludedFilesFromAnother(ModpackManifest.SupportOptional other, Set<String> otherExcluded) {
-            // The new manifest is the superset of the old manifest, so we return the exact set of excluded files from the old manifest.
-            if (this == other)
-                return otherExcluded;
-            Set<String> otherKeyList = other.getFiles().stream().map(ModpackFile::key).collect(Collectors.toSet());
-            if (getFiles().stream().map(ModpackFile::key).allMatch(otherKeyList::contains))
-                return getFiles().stream().filter(ModpackFile::optional).map(ModpackFile::key).filter(otherExcluded::contains).collect(Collectors.toSet());
+            Set<String> otherKeys = other.getFiles().stream().map(ModpackFile::key).collect(Collectors.toSet());
             List<? extends ModpackFile> otherExcludedFiles = other.getFiles().stream().filter(f -> otherExcluded.contains(f.key())).toList();
 
-            // Otherwise, fuzzy match the excluded files based on similarity.
+            // Files whose key is unchanged keep their exact exclusion state; only files with a new key
+            // fall back to fuzzy matching against the previously excluded entries.
             return getFiles().stream()
-                    .filter(f -> f.optional() && otherExcludedFiles.stream().anyMatch(of -> of.looksLike(f)))
+                    .filter(ModpackFile::optional)
+                    .filter(f -> {
+                        String key = f.key();
+                        if (otherKeys.contains(key))
+                            return otherExcluded.contains(key);
+                        return otherExcludedFiles.stream().anyMatch(of -> of.looksLike(f));
+                    })
                     .map(ModpackFile::key)
                     .collect(Collectors.toSet());
         }

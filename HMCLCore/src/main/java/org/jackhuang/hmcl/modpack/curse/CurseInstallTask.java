@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -286,12 +287,15 @@ public final class CurseInstallTask extends Task<Void> {
             if (oldFiles == null) {
                 oldFiles = Collections.emptyList();
             }
+            Set<CurseManifestFile> retainedFiles = newManifestFiles.stream()
+                    .filter(f -> excludedFiles == null || !excludedFiles.contains(f.key()))
+                    .collect(Collectors.toSet());
             for (CurseManifestFile oldCurseManifestFile : oldFiles) {
                 if (StringUtils.isBlank(oldCurseManifestFile.fileName())) continue;
                 String relativePath = "mods/" + oldCurseManifestFile.fileName();
                 Path oldFile = run.resolve(relativePath);
                 if (Files.notExists(oldFile)) continue;
-                if (newManifestFiles.stream().filter(f -> (excludedFiles == null || !excludedFiles.contains(f.key()))).noneMatch(oldCurseManifestFile::equals) && !newOverridesMods.contains(relativePath))
+                if (!retainedFiles.contains(oldCurseManifestFile) && !newOverridesMods.contains(relativePath))
                     Files.deleteIfExists(oldFile);
             }
         }
@@ -313,6 +317,12 @@ public final class CurseInstallTask extends Task<Void> {
         }
 
         // The game builder runs as a dependent and registers the instance before this phase.
-        dependencies.add(new CurseCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles, previousExcludedFiles));
+        @Nullable Set<String> filesToDownload = null;
+        if (previousExcludedFiles != null) {
+            filesToDownload = excludedFiles == null
+                    ? previousExcludedFiles
+                    : previousExcludedFiles.stream().filter(key -> !excludedFiles.contains(key)).collect(Collectors.toSet());
+        }
+        dependencies.add(new CurseCompletionTask(dependencyManager, repository.getInstance(instanceId), manifest, excludedFiles, filesToDownload));
     }
 }
