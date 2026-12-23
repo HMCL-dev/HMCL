@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.platform.linux.portal;
 
-import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -12,6 +11,10 @@ import java.net.URI;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.CancelledKeyException;
 import java.nio.channels.ClosedSelectorException;
+import java.nio.charset.Charset;
+import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.StandardCharsets;
+import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -120,9 +123,11 @@ public final class XdgPortalFileChooser implements AutoCloseable {
                     out.flag("directory", directory);
             }
             if ((save || version >= 4) && initialDirectory != null && Files.isDirectory(initialDirectory)) {
-                String folder = initialDirectory.toAbsolutePath().normalize().toString();
+                String normalized = initialDirectory.toAbsolutePath().normalize().toString();
+                // Append a trailing slash to avoid xdg-desktop-portal 1.21+ truncating the final segment (#1899).
+                String folder = normalized.endsWith("/") ? normalized : normalized + "/";
                 out.option("current_folder", "ay", value -> value.array(1, bytes -> {
-                    bytes.writeBytes(folder.getBytes(SystemInfo.NATIVE_CHARSET));
+                    bytes.writeBytes(folder.getBytes(PATH_CHARSET));
                     bytes.write(0);
                 }));
             }
@@ -166,6 +171,22 @@ public final class XdgPortalFileChooser implements AutoCloseable {
     private static final String CHOOSER = "org.freedesktop.portal.FileChooser";
     /// Interface emitting the final response.
     private static final String REQUEST = "org.freedesktop.portal.Request";
+    /// Charset used to encode POSIX filesystem paths, independent of `hmcl.native.encoding`.
+    static final Charset PATH_CHARSET = detectPathCharset();
+
+    /// Resolves the JVM filename encoding, upgrading US-ASCII to UTF-8 and falling back to UTF-8.
+    private static Charset detectPathCharset() {
+        @Nullable String encoding = System.getProperty("sun.jnu.encoding");
+        if (encoding != null && !encoding.isEmpty()) {
+            try {
+                Charset charset = Charset.forName(encoding);
+                return charset == StandardCharsets.US_ASCII ? StandardCharsets.UTF_8 : charset;
+            } catch (IllegalCharsetNameException | UnsupportedCharsetException ignore) {
+                // Fall back to UTF-8 when the JVM path encoding property cannot be resolved.
+            }
+        }
+        return StandardCharsets.UTF_8;
+    }
 
     /// Active connection, published under this object's monitor for cancellation.
     private @Nullable DBusConnection connection;

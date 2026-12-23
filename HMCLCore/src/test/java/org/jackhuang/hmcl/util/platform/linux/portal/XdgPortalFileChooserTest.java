@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.platform.linux.portal;
 
-import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -238,7 +237,10 @@ class XdgPortalFileChooserTest {
         }
         if (save || version >= 4) {
             Decoder bytes = options.get("current_folder").require("ay").array(1);
-            for (byte b : directory.toString().getBytes(SystemInfo.NATIVE_CHARSET))
+            String expectedFolder = directory.toAbsolutePath().normalize().toString();
+            if (!expectedFolder.endsWith("/"))
+                expectedFolder += "/";
+            for (byte b : expectedFolder.getBytes(XdgPortalFileChooser.PATH_CHARSET))
                 assertEquals(Byte.toUnsignedInt(b), bytes.octet());
             assertEquals(0, bytes.octet());
             bytes.end();
@@ -509,13 +511,49 @@ class XdgPortalFileChooserTest {
         assertInstanceOf(SocketTimeoutException.class, failure());
     }
 
-    /// Authentication refusal requests fallback without sending BEGIN.
+    /// Authentication refusal retries empty EXTERNAL once and fails without sending BEGIN.
     @Test
     void rejected() throws IOException {
         start(false, false, false, 3000);
         send(ByteBuffer.wrap("REJECTED EXTERNAL\r\n".getBytes(US_ASCII)));
-        failure();
+        expect("AUTH EXTERNAL\r\n");
+        send(ByteBuffer.wrap("REJECTED EXTERNAL\r\n".getBytes(US_ASCII)));
+        assertTrue(failure().getMessage().contains("REJECTED EXTERNAL"));
         assertEquals(-1, peer().read(ByteBuffer.allocate(1)));
+    }
+
+    /// Authentication refusal without EXTERNAL fails immediately without retrying or sending BEGIN.
+    @Test
+    void rejectedWithoutExternal() throws IOException {
+        start(false, false, false, 3000);
+        send(ByteBuffer.wrap("REJECTED DBUS_COOKIE_SHA1\r\n".getBytes(US_ASCII)));
+        assertTrue(failure().getMessage().contains("DBUS_COOKIE_SHA1"));
+        assertEquals(-1, peer().read(ByteBuffer.allocate(1)));
+    }
+
+    /// Retries EXTERNAL with an empty authorization identity when the explicit UID is rejected.
+    @Test
+    void emptyExternalAuthFallback() throws Exception {
+        start(false, false, false, 3000);
+        send(ByteBuffer.wrap("REJECTED EXTERNAL\r\n".getBytes(US_ASCII)));
+        expect("AUTH EXTERNAL\r\n");
+        handshake();
+        reply("v", out -> {
+            out.signature("u");
+            out.uint(4);
+        });
+        match("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+                + "member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'");
+        match("type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response'");
+        Decoder body = call("OpenFile", "ssa{sv}");
+        assertEquals("x11:abc", body.string());
+        assertEquals("", body.string());
+        @Unmodifiable Map<String, Variant> options = body.options();
+        body.end();
+        path = "/org/freedesktop/portal/desktop/request/1_42/" + options.get("handle_token").require("s").string();
+        reply("o", out -> out.string(path));
+        respond(0, "file:///tmp/container.txt");
+        assertEquals(new Selected(List.of(Path.of("/tmp/container.txt"))), result.get());
     }
 
     /// The initial method reply remains subject to the setup deadline.

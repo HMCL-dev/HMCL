@@ -38,8 +38,10 @@ final class DBusConnection implements AutoCloseable {
     private final SocketChannel socket;
     /// Waits for nonblocking I/O or cancellation.
     private final Selector selector;
-    /// Absolute setup deadline in nanoseconds, or zero during user interaction.
+    /// Absolute setup deadline in nanoseconds, valid while [#hasDeadline] is true.
     private long deadline;
+    /// Whether [#deadline] bounds the current operation.
+    private boolean hasDeadline;
     /// Serial of the last call, initially zero.
     private int serial;
     /// Signals in arrival order, including responses received before the request handle.
@@ -48,6 +50,7 @@ final class DBusConnection implements AutoCloseable {
     /// Allocates an unconnected socket. The timeout covers the entire setup phase.
     DBusConnection(int timeoutMillis) throws IOException {
         deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        hasDeadline = true;
         socket = SocketChannel.open(StandardProtocolFamily.UNIX);
         try {
             socket.configureBlocking(false);
@@ -91,20 +94,41 @@ final class DBusConnection implements AutoCloseable {
             while (!socket.finishConnect())
                 await(SelectionKey.OP_CONNECT);
         }
-        send("\0AUTH EXTERNAL " + HexFormat.of().formatHex(uid.getBytes(US_ASCII)) + "\r\n");
-        String response = line();
-        if (response.equals("DATA") || response.startsWith("DATA ")) {
-            send("DATA\r\n");
-            response = line();
-        }
+        String response = authenticateExternal("\0AUTH EXTERNAL " + HexFormat.of().formatHex(uid.getBytes(US_ASCII)) + "\r\n");
+        if (allowsExternal(response))
+            response = authenticateExternal("AUTH EXTERNAL\r\n");
         if (!response.startsWith("OK "))
-            throw new IOException("D-Bus EXTERNAL authentication failed");
+            throw new IOException("D-Bus EXTERNAL authentication failed: " + response);
         send("BEGIN\r\n");
         Decoder reply = busCall("Hello", "", out -> { }).arguments("s");
         String name = reply.string();
         reply.end();
         if (!name.matches(":[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)+"))
             throw new IOException("Invalid D-Bus unique name");
+    }
+
+    /// Sends one EXTERNAL authentication command and answers an optional DATA challenge.
+    private String authenticateExternal(String command) throws IOException {
+        send(command);
+        String response = line();
+        if (response.equals("DATA") || response.startsWith("DATA ")) {
+            send("DATA\r\n");
+            response = line();
+        }
+        return response;
+    }
+
+    /// Returns whether a rejection permits retrying EXTERNAL with an empty authorization identity.
+    private static boolean allowsExternal(String response) {
+        if (response.equals("REJECTED"))
+            return true;
+        if (!response.startsWith("REJECTED "))
+            return false;
+        for (String mechanism : response.substring(9).trim().split("\\s+")) {
+            if (mechanism.equals("EXTERNAL"))
+                return true;
+        }
+        return false;
     }
 
     /// Sends a complete ASCII authentication line.
@@ -118,7 +142,7 @@ final class DBusConnection implements AutoCloseable {
         ByteBuffer one = ByteBuffer.allocate(1);
         while (text.length() < 4096) {
             transfer(one.clear(), false);
-            char c = (char) one.get(0);
+            char c = (char) (one.get(0) & 0xff);
             if (c == '\n' && !text.isEmpty() && text.charAt(text.length() - 1) == '\r')
                 return text.substring(0, text.length() - 1);
             text.append(c);
@@ -179,7 +203,7 @@ final class DBusConnection implements AutoCloseable {
 
     /// Removes the setup deadline and returns the oldest queued signal, waiting if necessary.
     Message waitForSignal() throws IOException {
-        deadline = 0;
+        hasDeadline = false;
         if (!pendingSignals.isEmpty())
             return pendingSignals.removeFirst();
         Message message;
@@ -215,7 +239,7 @@ final class DBusConnection implements AutoCloseable {
     private long remainingMillis() throws IOException {
         if (Thread.currentThread().isInterrupted())
             throw new InterruptedIOException("D-Bus operation interrupted");
-        if (deadline == 0)
+        if (!hasDeadline)
             return 0;
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0)

@@ -43,38 +43,41 @@ public final class FileChooserUtils {
     /// Returns the selected directory, or null on cancellation.
     public static @Nullable Path showDialog(@Nullable Window owner, DirectoryChooser chooser) {
         FXUtils.checkFxUserThread();
+        @Nullable Window resolvedOwner = resolveOwner(owner);
         if (usePortal()) {
-            @Nullable Window resolvedOwner = resolveOwner(owner);
             Request request = new Request(NativeWindowUtils.portalParent(resolvedOwner), chooser.getTitle(),
                     FileUtils.toPath(chooser.getInitialDirectory()), null, false, false, true, List.of(), null);
             @Nullable Result result = new PortalDialog().show(resolvedOwner, request);
             if (result != null)
                 return result instanceof Selected selected ? selected.paths().get(0) : null;
         }
-        return FileUtils.toPath(chooser.showDialog(owner));
+        return FileUtils.toPath(chooser.showDialog(resolvedOwner));
     }
 
     /// Returns the file selected for opening, or null on cancellation.
     public static @Nullable Path showOpenDialog(@Nullable Window owner, FileChooser chooser) {
-        @Nullable Result result = showFiles(owner, chooser, false, false);
+        @Nullable Window resolvedOwner = resolveOwner(owner);
+        @Nullable Result result = showFiles(resolvedOwner, chooser, false, false);
         if (result == null)
-            return FileUtils.toPath(chooser.showOpenDialog(owner));
+            return FileUtils.toPath(chooser.showOpenDialog(resolvedOwner));
         return result instanceof Selected selected ? selected.paths().get(0) : null;
     }
 
     /// Returns the selected save destination, or null on cancellation.
     public static @Nullable Path showSaveDialog(@Nullable Window owner, FileChooser chooser) {
-        @Nullable Result result = showFiles(owner, chooser, true, false);
+        @Nullable Window resolvedOwner = resolveOwner(owner);
+        @Nullable Result result = showFiles(resolvedOwner, chooser, true, false);
         if (result == null)
-            return FileUtils.toPath(chooser.showSaveDialog(owner));
+            return FileUtils.toPath(chooser.showSaveDialog(resolvedOwner));
         return result instanceof Selected selected ? selected.paths().get(0) : null;
     }
 
     /// Returns the files selected for opening in dialog order, or null on cancellation.
     public static @Nullable @Unmodifiable List<Path> showOpenMultipleDialog(@Nullable Window owner, FileChooser chooser) {
-        @Nullable Result result = showFiles(owner, chooser, false, true);
+        @Nullable Window resolvedOwner = resolveOwner(owner);
+        @Nullable Result result = showFiles(resolvedOwner, chooser, false, true);
         if (result == null)
-            return FileUtils.toPaths(chooser.showOpenMultipleDialog(owner));
+            return FileUtils.toPaths(chooser.showOpenMultipleDialog(resolvedOwner));
         return result instanceof Selected selected ? selected.paths() : null;
     }
 
@@ -86,7 +89,7 @@ public final class FileChooserUtils {
 
     /// Snapshots JavaFX properties before scheduling I/O and applies a reported filter on success.
     /// A null result requests JavaFX fallback.
-    private static @Nullable Result showFiles(@Nullable Window owner, FileChooser chooser, boolean save, boolean multiple) {
+    private static @Nullable Result showFiles(@Nullable Window resolvedOwner, FileChooser chooser, boolean save, boolean multiple) {
         FXUtils.checkFxUserThread();
         if (!usePortal())
             return null;
@@ -95,7 +98,6 @@ public final class FileChooserUtils {
                 .map(filter -> new Filter(filter.getDescription(), filter.getExtensions())).toList();
         FileChooser.@Nullable ExtensionFilter selected = chooser.getSelectedExtensionFilter();
         int index = selected == null ? -1 : chooser.getExtensionFilters().indexOf(selected);
-        @Nullable Window resolvedOwner = resolveOwner(owner);
         Request request = new Request(NativeWindowUtils.portalParent(resolvedOwner), chooser.getTitle(),
                 FileUtils.toPath(chooser.getInitialDirectory()), chooser.getInitialFileName(), save, multiple, false,
                 filters, index < 0 ? null : filters.get(index));
@@ -135,6 +137,8 @@ public final class FileChooserUtils {
 
         /// Waits while dispatching FX events and suppressing owner input. Returns null on failure.
         @Nullable Result show(@Nullable Window owner, Request request) {
+            if (!Platform.canStartNestedEventLoop())
+                return (Result) Platform.enterNestedEventLoop(this);
             EventHandler<InputEvent> input = Event::consume;
             EventHandler<WindowEvent> close = Event::consume;
             EventHandler<WindowEvent> hidden = event -> {
@@ -155,7 +159,9 @@ public final class FileChooserUtils {
                     }
                 }, Schedulers.io()).whenCompleteAsync(this::finish, Platform::runLater);
                 running = true;
-                return (Result) Platform.enterNestedEventLoop(this);
+                @Nullable Result result = (Result) Platform.enterNestedEventLoop(this);
+                // If running is still true, the toolkit terminated all nested loops during shutdown.
+                return running ? new Cancelled() : result;
             } catch (RejectedExecutionException ex) {
                 LOG.warning("Cannot schedule portal file chooser, using JavaFX", ex);
                 return null;
