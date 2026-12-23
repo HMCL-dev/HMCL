@@ -930,6 +930,7 @@ public record GameInstanceManifest(
 
         /// Applies the patch to this builder, placing its library declarations before the
         /// accumulated libraries and preserving the order within each list.
+        /// Only a nonempty download map replaces the accumulated download metadata.
         public void merge(GameInstancePatch patch) {
             if (patch.minecraftArguments() != null)
                 this.minecraftArguments = patch.minecraftArguments();
@@ -946,7 +947,7 @@ public record GameInstanceManifest(
                 this.javaVersion = patch.javaVersion();
             this.libraries = Lang.merge(patch.libraries(), this.libraries);
             this.compatibilityRules = Lang.merge(this.compatibilityRules, patch.compatibilityRules());
-            if (patch.downloads() != null)
+            if (patch.downloads() != null && !patch.downloads().isEmpty())
                 this.downloads = patch.downloads();
             if (patch.logging() != null)
                 this.logging = patch.logging();

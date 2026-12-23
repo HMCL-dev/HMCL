@@ -106,6 +106,25 @@ public final class DefaultGameInstanceTest {
         assertEquals(expected, manifest.withPatches(List.of(game, loader)).reconstructByPatches().getLibraries());
     }
 
+    /// Component analysis reads BootstrapLauncher from the resolved libraries and retains
+    /// the stored Forge patch's version and removal eligibility.
+    @Test
+    public void testNonRootBootstrapLauncherVersion(@TempDir Path tempDirectory) {
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceID id = new GameInstanceID("instance");
+        GameInstancePatch game = new GameInstancePatch("game", "1.17.1", GameInstancePatch.PRIORITY_MC,
+                null, GameComponentAnalyzer.VANILLA_MAIN, List.of());
+        GameInstancePatch forge = new GameInstancePatch("forge", "37.0.1", GameInstancePatch.PRIORITY_LOADER,
+                null, GameComponentAnalyzer.BOOTSTRAP_LAUNCHER_MAIN,
+                List.of(new Library("cpw.mods", "bootstraplauncher", "0.1.16")));
+        GameInstanceManifest manifest = new GameInstanceManifest(id).withRoot(false).withPatches(List.of(game, forge));
+        GameComponentAnalyzer analyzer = repository.publish(id, manifest).getAnalyzer();
+
+        assertEquals("0.1.16", analyzer.getBootstrapVersion());
+        assertEquals("37.0.1", analyzer.getVersion(GameComponentType.FORGE));
+        assertTrue(analyzer.isClear(GameComponentType.FORGE));
+    }
+
     /// Repairs a missing patch-installed OptiFine library using the patch's self version.
     @Test
     public void testPatchCompletionUsesStoredOptiFineVersion(@TempDir Path tempDirectory) throws IOException {

@@ -152,10 +152,13 @@ public abstract class DefaultGameInstance implements GameInstance {
         return resolvedManifest;
     }
 
+    /// Returns the component analysis of the resolved libraries, retaining patch information
+    /// from the stored manifest when the instance supports component edits.
     @Override
     public GameComponentAnalyzer getAnalyzer() {
         if (analyzer == null) {
-            analyzer = GameComponentAnalyzer.analyze(manifest.isModifiable() ? manifest : getResolvedManifest(), getVersion());
+            GameInstanceManifest resolved = getResolvedManifest();
+            analyzer = GameComponentAnalyzer.analyze(manifest.isModifiable() ? manifest : resolved, resolved, getVersion());
         }
         return analyzer;
     }

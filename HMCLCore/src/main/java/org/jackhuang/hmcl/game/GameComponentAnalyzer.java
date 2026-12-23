@@ -16,7 +16,13 @@ import java.util.regex.Pattern;
 @NotNullByDefault
 public final class GameComponentAnalyzer implements Iterable<GameComponentAnalyzer.Mark> {
 
-    private static GameComponentAnalyzer analyze(
+    /// Identifies components from the standalone manifest's visible patches, then scans
+    /// the launch libraries for additional components and the BootstrapLauncher version.
+    ///
+    /// @param standaloneManifest the independent manifest used for patch and version lookup
+    /// @param launchManifest the manifest supplying libraries in launch order
+    /// @param gameVersion the detected Minecraft version, or `null` if unavailable
+    static GameComponentAnalyzer analyze(
             GameInstanceManifest standaloneManifest,
             GameInstanceManifest launchManifest,
             @Nullable GameVersionNumber gameVersion) {

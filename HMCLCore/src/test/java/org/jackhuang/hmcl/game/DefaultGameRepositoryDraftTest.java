@@ -410,21 +410,26 @@ public final class DefaultGameRepositoryDraftTest {
         assertEquals("custom client", Files.readString(target));
     }
 
-    /// Removing a patch from a non-root manifest preserves its base metadata and the remaining patches.
+    /// Removing and reinstalling OptiFine preserves the base JSON while the installer sees
+    /// the game patch's client download and Forge's main class.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    public void testRemoveOptiFineFromNonRootManifest(boolean explicitRoot, @TempDir Path tempDirectory) throws Exception {
+    public void testReinstallOptiFineOnNonRootManifest(boolean explicitRoot, @TempDir Path tempDirectory) throws Exception {
         TestRepository repository = new TestRepository(tempDirectory);
         JsonObject json = JsonParser.parseString("""
                 {
                     "id": "PvPack",
+                    "jar": "PvPack",
+                    "downloads": {"client": {"url": "https://example.invalid/old.jar"}},
                     "libraries": [{"name": "example:base:1"}],
                     "custom": "preserved",
                     "patches": [
-                        {"id": "game", "version": "1.8.9", "mainClass": "net.minecraft.client.main.Main"},
-                        {"id": "forge", "version": "11.15.1.2318", "inheritsFrom": "1.8.9",
-                         "mainClass": "net.minecraft.launchwrapper.Launch"},
-                        {"id": "optifine", "version": "HD_U_M5", "priority": 10000,
+                        {"id": "game", "version": "1.8.9", "priority": 0, "mainClass": "net.minecraft.client.main.Main",
+                         "downloads": {"client": {"url": "https://example.invalid/1.8.9.jar",
+                                                  "sha1": "3870888a6c3d349d3771a3e9d16c9bf5e076b908"}}},
+                        {"id": "forge", "version": "11.15.1.2318", "inheritsFrom": "1.8.9", "priority": 30000,
+                         "mainClass": "net.minecraft.launchwrapper.Launch", "downloads": {}},
+                        {"id": "optifine", "version": "HD_U_M5", "priority": 10000, "downloads": {},
                          "minecraftArguments": "--tweakClass optifine.OptiFineTweaker", "libraries": []}
                     ]
                 }
@@ -441,13 +446,34 @@ public final class DefaultGameRepositoryDraftTest {
         assertTrue(manager.updateInstanceAsync(id, instance ->
                 manager.removeComponentAsync(instance, GameComponentType.OPTIFINE)).executor().test());
 
-        json.getAsJsonArray("patches").remove(2);
-        assertEquals(json, JsonParser.parseString(Files.readString(repository.getLayout().getInstanceJson(id))));
+        JsonObject removed = json.deepCopy();
+        removed.getAsJsonArray("patches").remove(2);
+        Path manifestFile = repository.getLayout().getInstanceJson(id);
+        assertEquals(removed, JsonParser.parseString(Files.readString(manifestFile)));
         DefaultGameInstance updated = repository.getInstance(id);
         assertFalse(updated.getAnalyzer().has(GameComponentType.OPTIFINE));
         assertEquals("11.15.1.2318", updated.getComponentVersion(GameComponentType.FORGE));
         assertEquals(manifest.getLibraries(), updated.getResolvedManifest().getLibraries());
         assertEquals(GameComponentAnalyzer.LAUNCH_WRAPPER_MAIN, updated.getResolvedManifest().mainClass());
+        assertEquals("https://example.invalid/1.8.9.jar", updated.getResolvedManifest().getDownloadInfo().getUrl());
+
+        ComponentRemoteVersion optiFine = new ComponentRemoteVersion(GameComponentType.OPTIFINE,
+                GameVersionNumber.asGameVersion("1.8.9"), "HD_U_M5", null, ComponentRemoteVersion.Type.RELEASE, List.of()) {
+            /// Checks the input used for patching and returns the original OptiFine patch without network access.
+            @Override
+            public Task<GameInstancePatch> getInstallTask(
+                    DefaultDependencyManager dependencyManager, GameInstanceManifest baseManifest, Path modsDirectory) {
+                assertTrue(baseManifest.isModifiable());
+                assertTrue(baseManifest.hasPatch(GameComponentType.FORGE));
+                assertEquals(GameComponentAnalyzer.LAUNCH_WRAPPER_MAIN, baseManifest.mainClass());
+                assertEquals("https://example.invalid/1.8.9.jar", baseManifest.getDownloadInfo().getUrl());
+                assertEquals("3870888a6c3d349d3771a3e9d16c9bf5e076b908", baseManifest.getDownloadInfo().getSha1());
+                return Task.completed(Objects.requireNonNull(manifest.findPatch(GameComponentType.OPTIFINE)));
+            }
+        };
+        assertTrue(manager.updateInstanceAsync(id, instance ->
+                manager.installComponentRemoteAsync(instance, instance.getManifest(), optiFine)).executor().test());
+        assertEquals(json, JsonParser.parseString(Files.readString(manifestFile)));
     }
 
     /// A version change replaces an existing client JAR with the file selected by the new manifest.
