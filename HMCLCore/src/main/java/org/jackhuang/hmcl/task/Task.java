@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
-import org.jackhuang.hmcl.event.EventManager;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.Result;
@@ -27,9 +26,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
-
-import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// A unit of work that runs at most once. A completed task's outcome can be reused
 /// as a root or child. Adding a listener or requesting cancellation before submission
@@ -147,209 +143,7 @@ public abstract class Task<T extends @Nullable Object> {
     /// Acquire resources in the body and release them before returning or throwing. Cancellation
     /// or dispatch failure may prevent the body from running. Cancellation may also be observed
     /// after the body returns, so check it before committing irreversible changes.
-    ///
-    /// @implSpec Until all subclasses use the context API, the default implementation
-    /// runs the legacy hooks and their child batches in this execution tree.
-    public T execute(TaskExecutionContext context) throws Exception {
-        legacyContext = context;
-        try {
-            if (doPreExecute())
-                preExecute();
-
-            childFailure = runLegacyChildren(context, getDependents());
-            dependentsSucceeded = childFailure == null;
-            if (childFailure != null && isRelyingOnDependents())
-                throw childFailure;
-
-            context.checkCancellation();
-            execute();
-
-            // Cleanup and rollback hooks need the batch outcome even on failure.
-            childFailure = runLegacyChildren(context, getDependencies());
-            dependenciesSucceeded = childFailure == null;
-            if (doPostExecute())
-                postExecute();
-            if (childFailure != null && isRelyingOnDependencies())
-                throw childFailure;
-
-            // Legacy tasks with no explicit result return null.
-            //noinspection DataFlowIssue
-            return legacyResult;
-        } finally {
-            legacyContext = null;
-            childFailure = null;
-            // Legacy setters already forwarded each provisional value.
-            resultConsumer = null;
-        }
-    }
-
-    /// Runs one legacy batch, leaving its failure policy to the enclosing task.
-    private static @Nullable Exception runLegacyChildren(TaskExecutionContext context, Collection<? extends Task<?>> children) {
-        try {
-            if (children.isEmpty())
-                context.checkCancellation();
-            else
-                context.runAll(children);
-            return null;
-        } catch (Exception failure) {
-            return failure;
-        }
-    }
-
-    /// Execution shared with workers that report progress through legacy hooks.
-    private volatile @Nullable TaskExecutionContext legacyContext;
-
-    /// Value supplied by a legacy hook or one of its children.
-    private @Nullable T legacyResult;
-
-    /// Failure visible to a legacy hook that handles a child batch.
-    private @Nullable Exception childFailure;
-
-    /// Whether all children scheduled before the body succeeded.
-    private boolean dependentsSucceeded;
-
-    /// Whether all children scheduled after the body succeeded.
-    private boolean dependenciesSucceeded;
-
-    /// Receives results forwarded by legacy task chains.
-    private @Nullable Consumer<? super @Nullable T> resultConsumer;
-
-    /// Completion handlers registered on this individual task, including when it runs as a child.
-    private volatile @Nullable EventManager<TaskEvent> onDone;
-
-    /// Returns whether to invoke [#preExecute()] before reading [#getDependents()].
-    public boolean doPreExecute() {
-        return false;
-    }
-
-    /// Prepares the first child batch.
-    public void preExecute() throws Exception {
-    }
-
-    /// Returns the children to run before [#execute()].
-    public Collection<? extends Task<?>> getDependents() {
-        return List.of();
-    }
-
-    /// Returns whether failure of the first batch prevents the body from running.
-    public boolean isRelyingOnDependents() {
-        return true;
-    }
-
-    /// Returns whether the first batch completed successfully.
-    public boolean isDependentsSucceeded() {
-        return dependentsSucceeded;
-    }
-
-    /// Runs the legacy body. New tasks should override [#execute(TaskExecutionContext)].
-    public void execute() throws Exception {
-        throw new UnsupportedOperationException("Task must implement an execute method");
-    }
-
-    /// Returns the children to run after [#execute()] succeeds.
-    public Collection<? extends Task<?>> getDependencies() {
-        return List.of();
-    }
-
-    /// Returns whether a failed second batch fails this task after [#postExecute()].
-    public boolean isRelyingOnDependencies() {
-        return true;
-    }
-
-    /// Returns whether the second batch completed successfully.
-    public boolean isDependenciesSucceeded() {
-        return dependenciesSucceeded;
-    }
-
-    /// Returns whether to invoke [#postExecute()] after the second batch.
-    public boolean doPostExecute() {
-        return false;
-    }
-
-    /// Finishes the legacy body, including cleanup after a failed second batch.
-    public void postExecute() throws Exception {
-    }
-
-    /// Returns the pending legacy result or the published result of a successful task.
-    public @Nullable T getResult() {
-        return state == State.SUCCEEDED ? successfulResult() : legacyResult;
-    }
-
-    /// Sets the provisional result, which later hooks may replace.
-    protected void setResult(@Nullable T result) {
-        legacyResult = result;
-        forwardResult(result);
-    }
-
-    /// Forwards the current value and subsequent legacy writes or the result of a context-based body.
-    @Contract("_ -> this")
-    public Task<T> storeTo(Consumer<? super @Nullable T> action) {
-        resultConsumer = action;
-        action.accept(getResult());
-        return this;
-    }
-
-    /// Forwards a body result before publication so a failing consumer fails its source.
-    final void forwardResult(@Nullable T result) {
-        @Nullable Consumer<? super @Nullable T> consumer = resultConsumer;
-        if (consumer != null)
-            consumer.accept(result);
-    }
-
-    /// Returns the current child failure or the published failure in the legacy exception format.
-    public final @Nullable Exception getException() {
-        @Nullable Throwable failure = exceptionNowOrNull();
-        if (failure == null)
-            return childFailure;
-        return failure instanceof Exception e ? e : new Exception(failure);
-    }
-
-    /// Observes cancellation from a running legacy body, including cancellation of an ancestor.
-    protected final boolean isExecutionCancelled() {
-        @Nullable TaskExecutionContext context = legacyContext;
-        return context != null ? context.isCancelled() : Thread.currentThread().isInterrupted();
-    }
-
-    /// Returns this legacy task's reporter while its hooks are running.
-    protected final TaskProgress progress() {
-        return Objects.requireNonNull(legacyContext).progress();
-    }
-
-    /// Reports the number of completed units from a legacy hook.
-    protected final void updateProgress(long count, long total) {
-        progress().update(count, total);
-    }
-
-    /// Reports the fraction completed from a legacy hook.
-    protected final void updateProgress(double fraction) {
-        progress().update(fraction);
-    }
-
-    /// Adds items to the declared or inherited stage.
-    protected final void addStageItems(int count) {
-        Objects.requireNonNull(legacyContext).addStageItems(count);
-    }
-
-    /// Registers cleanup for this task without reserving it as a root.
-    public synchronized EventManager<TaskEvent> onDone() {
-        if (onDone == null)
-            onDone = new EventManager<>();
-        return onDone;
-    }
-
-    /// Runs the given tasks in order and returns the last result, or null for an empty sequence.
-    public static Task<?> runSequentially(Task<?>... tasks) {
-        return new Task<@Nullable Object>() {
-            /// {@inheritDoc}
-            @Override
-            public @Nullable Object execute(TaskExecutionContext context) throws Exception {
-                @Nullable Object result = null;
-                for (Task<?> task : tasks)
-                    result = context.run(task);
-                return result;
-            }
-        }.setSignificance(Significance.MODERATE);
-    }
+    public abstract T execute(TaskExecutionContext context) throws Exception;
 
     /// Runs this task as a root or reuses its completed outcome. An interrupted caller
     /// waits for its own submission to finish before reporting the interruption.
@@ -1034,22 +828,12 @@ public abstract class Task<T extends @Nullable Object> {
     /// Publishes the outcome with the terminal state.
     /// A null failure denotes success, including when the result is null.
     final void finish(@Nullable T result, @Nullable Throwable failure) {
-        resultConsumer = null;
-        legacyResult = null;
         if (failure == null) {
             outcome = result;
             state = State.SUCCEEDED;
         } else {
             outcome = failure;
             state = failure instanceof CancellationException ? State.CANCELLED : State.FAILED;
-        }
-        @Nullable EventManager<TaskEvent> handlers = onDone;
-        if (handlers != null) {
-            try {
-                handlers.fireEvent(new TaskEvent(this, this, failure != null));
-            } catch (Throwable e) {
-                LOG.warning("Task completion handler failed", e);
-            }
         }
     }
 
