@@ -15,7 +15,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Map;
-import java.util.function.Consumer;
 
 /// Installs a new game instance or replaces an existing instance in an exclusive
 /// [GameRepositoryDraft], then publishes the completed instance once.
@@ -102,15 +101,6 @@ public class DefaultGameBuilder extends GameBuilder {
     ///                               closed, or this method has already returned a task
     @Override
     public Task<?> buildAsync() {
-        return buildAsync(null);
-    }
-
-    /// Creates a build task as in [#buildAsync()], reporting the exact committed instance
-    /// before repository-specific initialization. A callback failure fails the task without
-    /// undoing the commit.
-    ///
-    /// @param onCommit receives the published instance on the build thread, or `null` to omit notification
-    public Task<?> buildAsync(@Nullable Consumer<DefaultGameInstance> onCommit) {
         checkOpen();
         try {
             @Nullable String gameVersion = (String) components.get(GameComponentType.GAME);
@@ -168,8 +158,6 @@ public class DefaultGameBuilder extends GameBuilder {
                                     draft.put(resolved.withPatches(manifest.patches()));
                                     draft.putPrimaryJar(instanceId, minecraftJar);
                                     DefaultGameInstance instance = draft.commit().getInstance(instanceId);
-                                    if (onCommit != null)
-                                        onCommit.accept(instance);
                                     onInstanceCommitted(instance);
                                     return instance;
                                 });

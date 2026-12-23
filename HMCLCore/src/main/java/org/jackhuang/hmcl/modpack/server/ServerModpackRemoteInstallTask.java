@@ -7,7 +7,7 @@ import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
-import org.jackhuang.hmcl.modpack.ModpackInstaller;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
@@ -19,9 +19,17 @@ import java.nio.file.Path;
 import java.util.Collections;
 
 /// Installs or updates a remote server modpack using the mode selected at construction.
-public class ServerModpackRemoteInstallTask extends ModpackInstaller<@Nullable Void> {
+public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
+    /// Supplies component and mod downloads.
+    private final DefaultDependencyManager dependency;
+    /// Target game repository.
+    private final DefaultGameRepository repository;
     /// Modpack manifest used for completion.
     private final ServerModpackManifest manifest;
+    /// Target instance id.
+    private final GameInstanceID instanceId;
+    /// Existing instance selecting update mode, or `null` for a new installation.
+    private final @Nullable DefaultGameInstance updateTarget;
 
     /// Creates a task that installs a new remote server modpack instance.
     ///
@@ -62,8 +70,14 @@ public class ServerModpackRemoteInstallTask extends ModpackInstaller<@Nullable V
             ServerModpackManifest manifest,
             GameInstanceID instanceId,
             @Nullable DefaultGameInstance updateTarget) {
-        super(dependencyManager, instanceId, updateTarget);
+        this.dependency = dependencyManager;
+        this.repository = dependencyManager.getGameRepository();
         this.manifest = manifest;
+        this.instanceId = instanceId;
+        this.updateTarget = updateTarget;
+        if (this.updateTarget != null) {
+            dependencyManager.validateGameInstance(this.updateTarget);
+        }
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
@@ -84,22 +98,35 @@ public class ServerModpackRemoteInstallTask extends ModpackInstaller<@Nullable V
     /// and cleans up a failed new installation.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        DefaultGameBuilder builder = newGameBuilder();
-        try (Closeable ignored = builder::abort) {
-            builder.enableIsolation();
-            for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
-                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                if (componentType != null)
-                    builder.component(componentType, addon.getVersion());
+        // Open the builder outside the cleanup catch so rejecting an existing id never deletes it.
+        DefaultGameBuilder builder = updateTarget == null
+                ? dependency.newGameBuilder(instanceId)
+                : dependency.newGameBuilder(updateTarget);
+        try {
+            try (Closeable ignored = builder::abort) {
+                builder.enableIsolation();
+                for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
+                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                    if (componentType != null)
+                        builder.component(componentType, addon.getVersion());
+                }
+                context.run(builder.buildAsync());
             }
-            context.run(prepareBuild(context, builder));
+            context.run(new ServerModpackCompletionTask(
+                    dependency,
+                    repository.getInstance(instanceId),
+                    new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList())));
+            return null;
+        } catch (Throwable failure) {
+            if (updateTarget == null) {
+                try {
+                    repository.removeInstanceFromDisk(instanceId);
+                } catch (Exception cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
         }
-        context.run(new ServerModpackCompletionTask(
-                dependencyManager,
-                getInstalledInstance(),
-                new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList()),
-                this::recordCommit));
-        return null;
     }
 
     /// Provider name stored in remote server modpack configurations.

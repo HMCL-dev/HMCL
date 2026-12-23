@@ -28,7 +28,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -46,9 +45,6 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
 
     /// The fixed configuration-file path for [#instance].
     private final Path configurationFile;
-
-    /// Reports a second component commit to the enclosing installer, if present.
-    private final @Nullable Consumer<DefaultGameInstance> onCommit;
 
     /// The installed configuration supplied by the caller or loaded from disk.
     private @Nullable ModpackConfiguration<ServerModpackManifest> manifest;
@@ -70,17 +66,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
             DefaultDependencyManager dependencyManager,
             DefaultGameInstance instance,
             @Nullable ModpackConfiguration<ServerModpackManifest> manifest) {
-        this(dependencyManager, instance, manifest, null);
-    }
-
-    /// Creates a completion task that reports component replacements to the installer.
-    ServerModpackCompletionTask(
-            DefaultDependencyManager dependencyManager,
-            DefaultGameInstance instance,
-            @Nullable ModpackConfiguration<ServerModpackManifest> manifest,
-            @Nullable Consumer<DefaultGameInstance> onCommit) {
         dependencyManager.validateGameInstance(instance);
-        this.onCommit = onCommit;
         this.dependencyManager = dependencyManager;
         this.instance = instance;
         this.configurationFile = instance.getModpackConfigurationFile();
@@ -182,7 +168,7 @@ public class ServerModpackCompletionTask extends Task<@Nullable Void> {
                     if (componentType != null)
                         builder.component(componentType, addon.getVersion());
                 }
-                dependencies.add(0, builder.buildAsync(onCommit));
+                dependencies.add(0, builder.buildAsync());
             }
 
             // Delete files removed from the new remote manifest.

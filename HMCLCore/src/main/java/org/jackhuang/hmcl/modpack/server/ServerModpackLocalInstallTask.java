@@ -11,7 +11,7 @@ import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
-import org.jackhuang.hmcl.modpack.ModpackInstaller;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.Nullable;
@@ -24,13 +24,21 @@ import java.util.Collections;
 import java.util.List;
 
 /// Installs or updates a local server modpack using the mode selected at construction.
-public class ServerModpackLocalInstallTask extends ModpackInstaller<@Nullable Void> {
+public class ServerModpackLocalInstallTask extends Task<@Nullable Void> {
+    /// Supplies component and mod downloads.
+    private final DefaultDependencyManager dependencyManager;
+    /// Target game repository.
+    private final DefaultGameRepository repository;
     /// Archive containing the overrides.
     private final Path zipFile;
     /// Parsed modpack metadata.
     private final Modpack modpack;
     /// Components declared by the local archive.
     private final ServerModpackManifest manifest;
+    /// Target instance id.
+    private final GameInstanceID instanceId;
+    /// Existing instance selecting update mode, or `null` for a new installation.
+    private final @Nullable DefaultGameInstance updateTarget;
     /// Previous modpack configuration when updating, or `null` for a new installation.
     private final @Nullable ModpackConfiguration<ServerModpackManifest> config;
 
@@ -85,10 +93,16 @@ public class ServerModpackLocalInstallTask extends ModpackInstaller<@Nullable Vo
             ServerModpackManifest manifest,
             GameInstanceID instanceId,
             @Nullable DefaultGameInstance updateTarget) {
-        super(dependencyManager, instanceId, updateTarget);
+        this.dependencyManager = dependencyManager;
+        this.repository = dependencyManager.getGameRepository();
         this.zipFile = zipFile;
         this.modpack = modpack;
         this.manifest = manifest;
+        this.instanceId = instanceId;
+        this.updateTarget = updateTarget;
+        if (this.updateTarget != null) {
+            dependencyManager.validateGameInstance(this.updateTarget);
+        }
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
@@ -110,22 +124,36 @@ public class ServerModpackLocalInstallTask extends ModpackInstaller<@Nullable Vo
     /// Reserves the target, installs game components and overrides, and cleans up a failed new installation.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
-        DefaultGameBuilder builder = newGameBuilder();
-        try (Closeable ignored = builder::abort) {
-            builder.enableIsolation();
-            for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
-                @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
-                if (componentType != null)
-                    builder.component(componentType, addon.getVersion());
-            }
+        // Open the builder outside the cleanup catch so rejecting an existing id never deletes it.
+        DefaultGameBuilder builder = updateTarget == null
+                ? dependencyManager.newGameBuilder(instanceId)
+                : dependencyManager.newGameBuilder(updateTarget);
+        try {
+            try (Closeable ignored = builder::abort) {
+                builder.enableIsolation();
+                for (ServerModpackManifest.Addon addon : manifest.getAddons()) {
+                    @Nullable GameComponentType componentType = GameComponentType.fromPatchId(addon.getId());
+                    if (componentType != null)
+                        builder.component(componentType, addon.getVersion());
+                }
 
-            Path run = repository.getLayout().getInstanceRoot(instanceId);
-            Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
-            context.runAll(List.of(
-                    prepareBuild(context, builder),
-                    new ModpackInstallTask<>(zipFile, run, Collections.singletonList("/overrides"), any -> true, config).withStage(InstallStage.MODPACK),
-                    new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, ServerModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK)));
+                Path run = repository.getLayout().getInstanceRoot(instanceId);
+                Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
+                context.runAll(List.of(
+                        builder.buildAsync(),
+                        new ModpackInstallTask<>(zipFile, run, Collections.singletonList("/overrides"), any -> true, config).withStage(InstallStage.MODPACK),
+                        new MinecraftInstanceTask<>(zipFile, Collections.singletonList("/overrides"), manifest, ServerModpackProvider.INSTANCE, modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK)));
+            }
+            return null;
+        } catch (Throwable failure) {
+            if (updateTarget == null) {
+                try {
+                    repository.removeInstanceFromDisk(instanceId);
+                } catch (Exception cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
         }
-        return null;
     }
 }

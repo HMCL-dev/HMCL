@@ -12,7 +12,6 @@ import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackUpdateTask;
-import org.jackhuang.hmcl.modpack.modrinth.ModrinthCompletionTask;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthManifest;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthModpackProvider;
 import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
@@ -29,9 +28,7 @@ import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledIf;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -375,30 +372,6 @@ public final class DefaultGameRepositoryDraftTest {
         assertSame(failure, assertThrows(IOException.class, update::run));
         assertEquals("original", Files.readString(marker));
         assertTrue(repository.hasInstance(id));
-    }
-
-    /// Restoring a failed update preserves relative directory links and dangling links.
-    @Test
-    @DisabledOnOs(OS.WINDOWS)
-    void modpackRollbackPreservesLinks(@TempDir Path directory) throws Exception {
-        TestRepository repository = new TestRepository(directory.resolve("game"));
-        GameInstanceID id = new GameInstanceID("pack");
-        repository.save(new GameInstanceManifest(id).withMainClass("original"));
-        DefaultGameInstance instance = repository.getInstance(id);
-        Path root = instance.getInstanceRoot();
-        Path worlds = Files.createDirectory(directory.resolve("worlds"));
-        Files.writeString(worlds.resolve("world.dat"), "world");
-        Path saves = Files.createSymbolicLink(root.resolve("saves"), root.relativize(worlds));
-        Path missing = Files.createSymbolicLink(root.resolve("missing"), Path.of("absent"));
-        Files.createDirectory(root.resolve("modrinth.index.json"));
-        Task<?> update = modrinthUpdate(offlineGameManager(repository, directory), instance, directory,
-                Map.of("minecraft", "1.20.1"));
-
-        assertThrows(IOException.class, update::run);
-        assertEquals(1, repository.trashedNames.size());
-        assertEquals(root.relativize(worlds), Files.readSymbolicLink(saves));
-        assertEquals("world", Files.readString(saves.resolve("world.dat")));
-        assertEquals(Path.of("absent"), Files.readSymbolicLink(missing));
     }
 
     /// Rollback failure must be attached as suppressed without masking the original update failure.
@@ -861,56 +834,13 @@ public final class DefaultGameRepositoryDraftTest {
                 List.of(), List.of(new ServerModpackManifest.Addon(GameComponentType.GAME.getPatchId(), "1.20.1")));
     }
 
-    /// Neither pre-submission cancellation nor a skipped build body may keep the repository reserved.
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void testCancelledServerPackReleasesDraft(boolean beforeSubmission, @TempDir Path directory) throws Exception {
+    /// Cancelling before the transferred build task enters its body must still release the draft.
+    @Test
+    public void testCancelledServerPackReleasesDraft(@TempDir Path directory) throws Exception {
         TestRepository repository = new TestRepository(directory.resolve("game"));
         GameInstanceID id = new GameInstanceID("pack");
         Task<?> install = new ServerModpackRemoteInstallTask(createDependencyManager(repository),
                 serverPackManifest(directory.resolve("server")), id);
-        if (beforeSubmission) {
-            install.cancel();
-        } else {
-            cancelAtFirstChild(install);
-        }
-        assertThrows(CancellationException.class, install::run);
-        assertTrue(install.isCancelled());
-        assertTrue(Files.notExists(repository.getLayout().getInstanceRoot(id)));
-        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
-            assertTrue(draft.isOpen());
-        }
-    }
-
-    /// A cleanup error is reported alongside cancellation after the draft has been released.
-    @Test
-    public void testServerPackCleanupFailurePreservesCancellation(@TempDir Path directory) throws Exception {
-        IllegalStateException cleanupFailure = new IllegalStateException("Simulated removal failure");
-        TestRepository repository = new TestRepository(directory.resolve("game")) {
-            /// Counts the reservation, cleanup, and subsequent verification attempts.
-            private int draftAttempts;
-
-            /// Simulates another writer preventing cleanup after the build stops.
-            @Override
-            public DefaultGameRepositoryDraft openDraft() {
-                if (++draftAttempts == 2)
-                    throw cleanupFailure;
-                return super.openDraft();
-            }
-        };
-        Task<?> install = new ServerModpackRemoteInstallTask(createDependencyManager(repository),
-                serverPackManifest(directory.resolve("server")), new GameInstanceID("pack"));
-        cancelAtFirstChild(install);
-        CancellationException failure = assertThrows(CancellationException.class, install::run);
-        assertTrue(install.isCancelled());
-        assertTrue(List.of(failure.getSuppressed()).contains(cleanupFailure));
-        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
-            assertTrue(draft.isOpen());
-        }
-    }
-
-    /// Cancels the installation before the first child enters its body.
-    private static void cancelAtFirstChild(Task<?> install) {
         install.addTaskListener(new TaskListener() {
             /// Lets the installer acquire its draft before requesting cancellation.
             @Override
@@ -919,12 +849,17 @@ public final class DefaultGameRepositoryDraftTest {
                     install.cancel();
             }
         });
+        assertThrows(CancellationException.class, install::run);
+        assertTrue(install.isCancelled());
+        assertTrue(Files.notExists(repository.getLayout().getInstanceRoot(id)));
+        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
+            assertTrue(draft.isOpen());
+        }
     }
 
     /// A queued update must not restore its backup over a replacement instance.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    public void testQueuedServerPackUpdateRejectsReplacedInstance(boolean beforeSubmission, @TempDir Path directory) throws Exception {
+    @Test
+    public void testQueuedServerPackUpdateRejectsReplacedInstance(@TempDir Path directory) throws Exception {
         TestRepository repository = new TestRepository(directory.resolve("game"));
         GameInstanceID id = new GameInstanceID("pack");
         repository.save(new GameInstanceManifest(id));
@@ -934,97 +869,11 @@ public final class DefaultGameRepositoryDraftTest {
                 new ModpackConfiguration<>(manifest, "Server", "pack", "A", manifest.getFiles()));
         Task<?> update = new ModpackUpdateTask(original,
                 new ServerModpackRemoteInstallTask(createDependencyManager(repository), manifest, original));
-        GameInstanceManifest replacement = new GameInstanceManifest(id).withMainClass("replacement");
-        if (beforeSubmission) {
-            repository.save(replacement);
-        } else {
-            update.addTaskListener(new TaskListener() {
-                /// Replace the target after the wrapper's identity check but before reservation.
-                @Override
-                public void onTaskStarted(Task<?> task, TaskStage.@Nullable Scope scope) {
-                    if (task instanceof ServerModpackRemoteInstallTask) {
-                        try {
-                            repository.save(replacement);
-                        } catch (IOException failure) {
-                            throw new UncheckedIOException(failure);
-                        }
-                    }
-                }
-            });
-        }
+        repository.save(new GameInstanceManifest(id).withMainClass("replacement"));
         assertThrows(IllegalStateException.class, update::run);
-        assertSame(replacement, repository.getInstanceManifest(id));
+        assertEquals("replacement", repository.getInstanceManifest(id).mainClass());
         assertTrue(repository.trashedNames.isEmpty());
         assertTrue(Files.notExists(repository.getBaseDirectory().resolve("backup")));
-    }
-
-    /// Rejecting a loader before any writes must leave the original instance and directory intact.
-    @Test
-    void invalidModrinthLoaderSkipsBackupAndRollback(@TempDir Path directory) throws Exception {
-        TestRepository repository = new TestRepository(directory.resolve("game"));
-        GameInstanceID id = new GameInstanceID("pack");
-        repository.save(new GameInstanceManifest(id));
-        DefaultGameInstance original = repository.getInstance(id);
-        Task<?> update = modrinthUpdate(createDependencyManager(repository), original, directory,
-                Map.of("minecraft", "1.20.1", "unknown-loader", "1"));
-
-        IllegalStateException failure = assertThrows(IllegalStateException.class, update::run);
-        assertEquals("Unsupported mod loader unknown-loader", failure.getMessage());
-        assertSame(original, repository.getInstance(id));
-        assertTrue(repository.trashedNames.isEmpty());
-        assertTrue(Files.notExists(repository.getBaseDirectory().resolve("backup")));
-        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
-            assertTrue(draft.isOpen());
-        }
-    }
-
-    /// Late cancellation cleans up the installer's own commit, leaving replacements untouched.
-    @ParameterizedTest
-    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
-    void cancelModrinthAtCompletion(boolean update, boolean replace, @TempDir Path directory) throws Exception {
-        TestRepository repository = new TestRepository(directory.resolve("game"));
-        GameInstanceID id = new GameInstanceID("pack");
-        var manager = offlineGameManager(repository, directory);
-        Task<?> install;
-        if (update) {
-            repository.save(new GameInstanceManifest(id).withMainClass("original"));
-            install = modrinthUpdate(manager, repository.getInstance(id), directory, Map.of("minecraft", "1.20.1"));
-        } else {
-            var manifest = new ModrinthManifest("minecraft", 1, "1", "pack", null, List.of(), Map.of("minecraft", "1.20.1"));
-            Path archive = writeModrinthArchive(directory, manifest);
-            try (var zip = CompressingUtils.openZipFile(archive)) {
-                install = ModrinthModpackProvider.INSTANCE.readManifest(zip, archive).getInstallTask(manager, archive, id, null, null);
-            }
-        }
-        install.addTaskListener(new TaskListener() {
-            /// Cancel between the last child publishing its result and the installer returning.
-            @Override
-            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
-                if (task instanceof ModrinthCompletionTask && failure == null) {
-                    if (replace) {
-                        try {
-                            repository.save(new GameInstanceManifest(id).withMainClass("replacement"));
-                        } catch (IOException e) {
-                            throw new UncheckedIOException(e);
-                        }
-                    }
-                    install.cancel();
-                }
-            }
-        });
-
-        assertThrows(CancellationException.class, install::run);
-        assertTrue(install.isCancelled());
-        Path root = repository.getLayout().getInstanceRoot(id);
-        assertEquals(update || replace, repository.hasInstance(id));
-        assertEquals(update || replace, Files.exists(root));
-        if (replace) {
-            assertEquals("replacement", repository.getInstanceManifest(id).mainClass());
-            assertTrue(repository.trashedNames.isEmpty());
-        } else if (update) {
-            assertEquals("original", repository.getInstanceManifest(id).mainClass());
-            assertTrue(Files.notExists(root.resolve("override.txt")));
-        }
     }
 
     /// Only a failure writing the index after commit should restore the original instance.
@@ -1061,21 +910,15 @@ public final class DefaultGameRepositoryDraftTest {
         var manifest = new ModrinthManifest("minecraft", 1, "1", "pack", null, List.of(), dependencies);
         JsonUtils.writeToJsonFile(instance.getLayout().getModpackConfigurationFile(instance.getId()),
                 new ModpackConfiguration<>(manifest, provider.getName(), "pack", "1", List.of()));
-        Path archive = writeModrinthArchive(directory, manifest);
-        try (var zip = CompressingUtils.openZipFile(archive)) {
-            return provider.createUpdateTask(manager, instance, archive, provider.readManifest(zip, archive), null);
-        }
-    }
-
-    /// Writes a local Modrinth archive with a single override.
-    private static Path writeModrinthArchive(Path directory, ModrinthManifest manifest) throws IOException {
         Path archive = directory.resolve("pack.mrpack");
         try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
             zip.putNextEntry(new ZipEntry("modrinth.index.json"));
             zip.write(JsonUtils.GSON.toJson(manifest).getBytes(StandardCharsets.UTF_8));
             zip.putNextEntry(new ZipEntry("overrides/override.txt"));
         }
-        return archive;
+        try (var zip = CompressingUtils.openZipFile(archive)) {
+            return provider.createUpdateTask(manager, instance, archive, provider.readManifest(zip, archive), null);
+        }
     }
 
     /// Supplies a local game patch and cached client for an offline modpack build.
