@@ -834,13 +834,51 @@ public final class DefaultGameRepositoryDraftTest {
                 List.of(), List.of(new ServerModpackManifest.Addon(GameComponentType.GAME.getPatchId(), "1.20.1")));
     }
 
-    /// Cancelling before the transferred build task enters its body must still release the draft.
-    @Test
-    public void testCancelledServerPackReleasesDraft(@TempDir Path directory) throws Exception {
+    /// Neither pre-submission cancellation nor a skipped build body may keep the repository reserved.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testCancelledServerPackReleasesDraft(boolean beforeSubmission, @TempDir Path directory) throws Exception {
         TestRepository repository = new TestRepository(directory.resolve("game"));
         GameInstanceID id = new GameInstanceID("pack");
         Task<?> install = new ServerModpackRemoteInstallTask(createDependencyManager(repository),
                 serverPackManifest(directory.resolve("server")), id);
+        if (beforeSubmission) {
+            install.cancel();
+        } else {
+            cancelAtFirstChild(install);
+        }
+        assertThrows(CancellationException.class, install::run);
+        assertTrue(install.isCancelled());
+        assertTrue(Files.notExists(repository.getLayout().getInstanceRoot(id)));
+        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
+            assertTrue(draft.isOpen());
+        }
+    }
+
+    /// A cleanup error is reported alongside cancellation after the draft has been released.
+    @Test
+    public void testServerPackCleanupFailurePreservesCancellation(@TempDir Path directory) throws Exception {
+        IllegalStateException cleanupFailure = new IllegalStateException("Simulated removal failure");
+        TestRepository repository = new TestRepository(directory.resolve("game")) {
+            /// Simulates a failure to remove the installation after the build stops.
+            @Override
+            public boolean removeInstanceFromDisk(GameInstanceID id) {
+                throw cleanupFailure;
+            }
+        };
+        Task<?> install = new ServerModpackRemoteInstallTask(createDependencyManager(repository),
+                serverPackManifest(directory.resolve("server")), new GameInstanceID("pack"));
+        cancelAtFirstChild(install);
+        CancellationException failure = assertThrows(CancellationException.class, install::run);
+        assertTrue(install.isCancelled());
+        assertTrue(List.of(failure.getSuppressed()).contains(cleanupFailure));
+        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
+            assertTrue(draft.isOpen());
+        }
+    }
+
+    /// Cancels the installation before the first child enters its body.
+    private static void cancelAtFirstChild(Task<?> install) {
         install.addTaskListener(new TaskListener() {
             /// Lets the installer acquire its draft before requesting cancellation.
             @Override
@@ -849,12 +887,6 @@ public final class DefaultGameRepositoryDraftTest {
                     install.cancel();
             }
         });
-        assertThrows(CancellationException.class, install::run);
-        assertTrue(install.isCancelled());
-        assertTrue(Files.notExists(repository.getLayout().getInstanceRoot(id)));
-        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
-            assertTrue(draft.isOpen());
-        }
     }
 
     /// A queued update must not restore its backup over a replacement instance.
