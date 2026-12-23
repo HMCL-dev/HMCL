@@ -374,11 +374,12 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         boolean keepConnection = false;
                         try {
                             headers.forEach(connection::setRequestProperty);
-                            responseCode = connection.getResponseCode();
                             responseInfo = UrlResponseInfo.of(connection);
+                            responseCode = responseInfo.responseCode();
 
                             bmclapiHash = responseInfo.headers().firstValue("x-bmclapi-hash").orElse(null);
-                            if (DigestUtils.isSha1Digest(bmclapiHash)) {
+                            // A 304 must validate and refresh the URL entry even on a BMCLAPI cache hit.
+                            if (responseCode != HttpURLConnection.HTTP_NOT_MODIFIED && DigestUtils.isSha1Digest(bmclapiHash)) {
                                 Optional<Path> cache = repository.checkExistentFile(null, CacheRepository.SHA1, bmclapiHash);
                                 if (cache.isPresent()) {
                                     try {
@@ -432,16 +433,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         }
 
                         if (useETag && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
-                            // Handle cache
                             try {
-                                Path cache = repository.getCachedRemoteFile(responseInfo.url(), false);
-                                repository.refreshRemoteCache(responseInfo, headers);
-                                return useRemoteCachedResult(url, cache);
-                            } catch (CacheRepository.CacheExpiredException e) {
-                                LOG.info("Cache expired for " + NetworkUtils.dropQuery(url));
+                                return repository.useRevalidatedFile(responseInfo, headers, cache -> useRemoteCachedResult(url, cache));
                             } catch (IOException e) {
                                 LOG.warning("Unable to use cached file, redownload " + NetworkUtils.dropQuery(url), e);
-                                repository.removeRemoteEntry(currentURI);
                                 useETag = false;
                                 // Now we must reconnect the server since 304 may result in empty content,
                                 // if we want to redownload the file, we must reconnect the server without etag settings.

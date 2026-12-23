@@ -12,9 +12,11 @@ import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -106,6 +108,98 @@ class FetchTaskResultTest {
             reloaded.changeDirectory(directory);
             assertEquals("cached content", runWithCache(new GetTask(url), reloaded));
             assertEquals(hasLastModified ? 1 : 0, conditionalRequests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Checks whether a conditional response permits reuse after reopening the on-disk index.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "max-age=3600                              | 0    | false | true  | true",
+            "max-age=3600                              | 0    | true  | true  | true",
+            "Max-Age=3600                              | 0    | false | true  | true",
+            "max-age=3600                              | 3600 | false | false | true",
+            "s-maxage=3600, max-age=0                  | 0    | false | false | true",
+            "foo-max-age=3600, max-age=0               | 0    | false | false | true",
+            "No-Store, max-age=3600                    | 0    | false | false | false",
+            "no-cache, max-age=3600                    | 0    | false | false | true",
+            "ext=\"a, no-store, max-age=0\", max-age=3600 | 0    | false | true  | true"
+    })
+    void revalidatedCache(String policy, long age, boolean bmclapi, boolean fresh, boolean retained,
+                          @TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        byte @Unmodifiable [] body = "old".getBytes(StandardCharsets.UTF_8);
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, body);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                var headers = exchange.getResponseHeaders();
+                if (request == 2 && "\"old\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                    headers.set("ETag", "\"old\"");
+                    headers.set("Cache-Control", policy);
+                    headers.set("Age", Long.toString(age));
+                    if (bmclapi)
+                        headers.set("X-BMCLAPI-Hash", hash);
+                    exchange.sendResponseHeaders(304, -1);
+                    return;
+                }
+                headers.set("Cache-Control", "no-cache");
+                headers.set("ETag", request == 1 ? "\"old\"" : "\"new\"");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(request == 1 ? body : "new".getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+            var reloaded = new CacheRepository();
+            reloaded.changeDirectory(directory);
+            assertEquals(retained, !reloaded.injectConnection(url).isEmpty());
+            assertEquals(fresh ? "old" : "new", runWithCache(new GetTask(url), reloaded));
+            assertEquals(fresh ? 2 : 3, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Retries without a condition when the 304 identifies a different representation.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void conflictingResponseValidator(boolean useETag, @TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                var headers = exchange.getResponseHeaders();
+                if (useETag)
+                    headers.set("ETag", request == 1 ? "\"old\"" : "\"new\"");
+                else
+                    headers.set("Last-Modified", request == 1 ? "Thu, 27 Oct 2022 07:23:58 GMT" : "Fri, 28 Oct 2022 07:23:58 GMT");
+                if (exchange.getRequestHeaders().containsKey(useETag ? "If-None-Match" : "If-Modified-Since")) {
+                    headers.set("Cache-Control", "max-age=3600");
+                    exchange.sendResponseHeaders(304, -1);
+                    return;
+                }
+                byte @Unmodifiable [] body = (request == 1 ? "old" : "new").getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+            assertEquals("new", runWithCache(new GetTask(url), repository));
+            assertEquals(3, requests.get());
         } finally {
             server.stop(0);
         }
@@ -250,6 +344,7 @@ class FetchTaskResultTest {
             try (exchange) {
                 int request = requests.incrementAndGet();
                 if (exchange.getRequestHeaders().containsKey("If-None-Match")) {
+                    exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
                     exchange.sendResponseHeaders(304, -1);
                     return;
                 }
@@ -257,6 +352,8 @@ class FetchTaskResultTest {
                 exchange.getResponseHeaders().set("ETag", request == 1 ? "\"old\"" : "\"new\"");
                 if (fresh)
                     exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                else if (request > 1)
+                    exchange.getResponseHeaders().set("Cache-Control", "no-store");
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);
             }
@@ -271,6 +368,11 @@ class FetchTaskResultTest {
             runWithCache(new FileDownloadTask(candidates, destination, check), repository);
             assertArrayEquals(body, Files.readAllBytes(destination));
             assertEquals(fresh ? 2 : 3, requests.get());
+            var reloaded = new CacheRepository();
+            reloaded.changeDirectory(directory);
+            if (!fresh)
+                assertTrue(reloaded.injectConnection(url).isEmpty());
+            assertEquals("new", runWithCache(new GetTask(url), reloaded));
         } finally {
             server.stop(0);
         }

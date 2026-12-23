@@ -12,16 +12,26 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/// Captures the status, URL, and headers of an HTTP response.
+/// Captures request timing and the status, URL, and headers of an HTTP response.
 ///
 /// @param responseCode the HTTP response status code
 /// @param url the response URL
 /// @param headers the response headers
+/// @param requestTimeMillis the estimated request start time in milliseconds since the Unix epoch
 /// @author Glavo
-public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers) {
-    /// Creates response metadata from a URL connection.
+public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers, long requestTimeMillis) {
+    /// Uses the current time as the request start when timing information is unavailable.
+    public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers) {
+        this(responseCode, url, headers, System.currentTimeMillis());
+    }
+
+    /// Records the time before requesting the response code and reads the response metadata.
+    ///
+    /// @throws IOException if the response code or URL cannot be read
     public static UrlResponseInfo of(HttpURLConnection connection) throws IOException {
-        return new UrlResponseInfo(connection.getResponseCode(), toWebURL(connection.getURL()), headers(connection));
+        long requestTime = System.currentTimeMillis();
+        int status = connection.getResponseCode();
+        return new UrlResponseInfo(status, toWebURL(connection.getURL()), headers(connection), requestTime);
     }
 
     /// Parses a response URL, reporting invalid response addresses as I/O failures.
