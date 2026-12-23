@@ -46,10 +46,16 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         }
     }
 
-    /// Backs up the instance, runs the update task, and restores the backup on failure,
-    /// preserving the original failure if rollback also fails.
+    /// Backs up the current instance and runs the update. If the update fails, attempts
+    /// to restore the backup and rethrows the update failure with any distinct rollback
+    /// failure suppressed.
+    ///
+    /// @throws IllegalStateException if the instance is no longer current before backup
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        if (instance.getRepository().getSnapshot().findInstance(instance.getId()) != instance) {
+            throw new IllegalStateException("Game instance has changed: " + instance.getId());
+        }
         FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
         context.checkCancellation();
         try {
