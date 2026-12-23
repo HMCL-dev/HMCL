@@ -26,28 +26,45 @@ final class NativeWindowUtils {
     static String portalParent(@Nullable Window owner) {
         // A Wayland desktop may still run Glass on XWayland.
         if (!(owner instanceof Stage stage) || !stage.isShowing()
-                || isWaylandBackend(System.getenv("DISPLAY"), System.getenv("GDK_BACKEND"), System.getProperty("glass.platform")))
+                || !isX11GtkBackend(System.getenv("DISPLAY"), System.getenv("WAYLAND_DISPLAY"),
+                System.getenv("GDK_BACKEND"), System.getProperty("glass.platform")))
             return "";
-        long handle = getWindowHandle(stage).orElse(0);
+        long handle = getWindowHandle(stage, true).orElse(0);
         return handle > 0 && handle <= 0xffff_ffffL ? "x11:" + Long.toHexString(handle) : "";
     }
 
-    /// Returns whether X11 window handles should be skipped for the given display environment.
-    static boolean isWaylandBackend(@Nullable String display, @Nullable String gdkBackend, @Nullable String glassPlatform) {
-        if (display == null || display.isEmpty() || "wayland".equalsIgnoreCase(glassPlatform))
+    /// Returns whether the environment indicates an X11/XWayland GTK Glass backend.
+    static boolean isX11GtkBackend(@Nullable String display, @Nullable String waylandDisplay,
+                                   @Nullable String gdkBackend, @Nullable String glassPlatform) {
+        if (display == null || display.isEmpty())
+            return false;
+        if (glassPlatform != null && !glassPlatform.isEmpty()
+                && !"gtk".equalsIgnoreCase(glassPlatform) && !"linux".equalsIgnoreCase(glassPlatform))
+            return false;
+        if (gdkBackend == null)
             return true;
-        if (gdkBackend != null) {
-            for (String backend : gdkBackend.split(",")) {
-                String trimmed = backend.trim();
-                if (!trimmed.isEmpty())
-                    return "wayland".equalsIgnoreCase(trimmed);
-            }
+        boolean hasWaylandDisplay = waylandDisplay != null && !waylandDisplay.isEmpty();
+        boolean sawAnyBackend = false;
+        for (String backend : gdkBackend.split(",")) {
+            String trimmed = backend.trim();
+            if (trimmed.isEmpty())
+                continue;
+            sawAnyBackend = true;
+            if ("x11".equalsIgnoreCase(trimmed) || "*".equals(trimmed))
+                return true;
+            if ("wayland".equalsIgnoreCase(trimmed) && hasWaylandDisplay)
+                return false;
         }
-        return false;
+        return !sawAnyBackend;
     }
 
     /// Returns the current Glass handle, or an empty value if the peer is inaccessible.
     static OptionalLong getWindowHandle(Stage stage) {
+        return getWindowHandle(stage, false);
+    }
+
+    /// Returns the current Glass handle, optionally restricting results to GTK windows.
+    private static OptionalLong getWindowHandle(Stage stage, boolean requireGtkWindow) {
         try {
             Class<?> windowStageClass = Class.forName("com.sun.javafx.tk.quantum.WindowStage");
             Class<?> glassWindowClass = Class.forName("com.sun.glass.ui.Window");
@@ -63,6 +80,8 @@ final class NativeWindowUtils {
             MethodHandle getPlatformWindow = windowStageLookup.findVirtual(windowStageClass, "getPlatformWindow", MethodType.methodType(glassWindowClass));
             @Nullable Object platformWindow = getPlatformWindow.invoke(tkStage);
             if (platformWindow == null)
+                return OptionalLong.empty();
+            if (requireGtkWindow && !"com.sun.glass.ui.gtk.GtkWindow".equals(platformWindow.getClass().getName()))
                 return OptionalLong.empty();
 
             long handle = (long) MethodHandles.privateLookupIn(glassWindowClass, MethodHandles.lookup())

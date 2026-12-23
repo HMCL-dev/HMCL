@@ -4,12 +4,15 @@ package org.jackhuang.hmcl.util.platform.linux.portal;
 
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.net.URLDecoder;
 import java.net.UnixDomainSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -20,9 +23,9 @@ final class DBusAddress {
     private DBusAddress() {
     }
 
-    /// Returns the first usable filesystem address, or null if none is available.
+    /// Returns all usable filesystem addresses in declaration order.
     /// Only an absent or empty address permits probing the runtime directory.
-    static @Nullable UnixDomainSocketAddress resolve(@Nullable String address, @Nullable String runtimeDirectory) {
+    static @Unmodifiable List<UnixDomainSocketAddress> resolve(@Nullable String address, @Nullable String runtimeDirectory) {
         if (address == null || address.isEmpty()) {
             if (runtimeDirectory != null && !runtimeDirectory.isEmpty()) {
                 try {
@@ -30,15 +33,16 @@ final class DBusAddress {
                     if (dir.isAbsolute()) {
                         Path bus = dir.resolve("bus");
                         if (Files.exists(bus))
-                            return UnixDomainSocketAddress.of(bus);
+                            return List.of(UnixDomainSocketAddress.of(bus));
                     }
                 } catch (InvalidPathException ignored) {
-                    return null;
+                    return List.of();
                 }
             }
-            return null;
+            return List.of();
         }
 
+        List<UnixDomainSocketAddress> candidates = new ArrayList<>();
         for (String entry : address.split(";")) {
             if (!entry.startsWith("unix:"))
                 continue;
@@ -46,13 +50,14 @@ final class DBusAddress {
                 if (option.startsWith("path=") && option.length() > 5) {
                     try {
                         // D-Bus leaves literal plus signs unchanged.
-                        return UnixDomainSocketAddress.of(URLDecoder.decode(option.substring(5).replace("+", "%2B"), UTF_8));
+                        candidates.add(UnixDomainSocketAddress.of(URLDecoder.decode(option.substring(5).replace("+", "%2B"), UTF_8)));
                     } catch (IllegalArgumentException ignored) {
-                        break;
+                        // Skip entries with malformed path encodings and keep checking later addresses.
                     }
+                    break;
                 }
             }
         }
-        return null;
+        return List.copyOf(candidates);
     }
 }

@@ -10,38 +10,41 @@ import java.io.IOException;
 import java.net.UnixDomainSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /// Checks filesystem address selection independently of the host session.
 @NotNullByDefault
 class DBusAddressTest {
-    /// Skips unsupported transports and preserves escaped delimiters within paths.
+    /// Skips unsupported or malformed transports and preserves all valid filesystem paths in order.
     @Test
     void filesystemPaths() {
         var bus = UnixDomainSocketAddress.of("/run/user/1000/bus");
-        assertEquals(bus, DBusAddress.resolve("unix:path=/run/user/1000/bus", null));
-        assertEquals(bus, DBusAddress.resolve("tcp:host=test;unix:abstract=test;unix:path=/run/user/1000/bus,guid=123", null));
-        assertEquals(UnixDomainSocketAddress.of("/tmp/my bus,1+"),
+        assertEquals(List.of(bus), DBusAddress.resolve("unix:path=/run/user/1000/bus", null));
+        assertEquals(List.of(bus),
+                DBusAddress.resolve("tcp:host=test;unix:abstract=test;unix:path=/run/user/1000/bus,guid=123", null));
+        assertEquals(List.of(UnixDomainSocketAddress.of("/tmp/my bus,1+"), UnixDomainSocketAddress.of("/tmp/other")),
                 DBusAddress.resolve("unix:guid=123,path=/tmp/my%20bus%2C1+;unix:path=/tmp/other", null));
-        assertNull(DBusAddress.resolve("unix:path=%xx", null));
-        assertNull(DBusAddress.resolve("unix:path=", null));
+        assertEquals(List.of(bus), DBusAddress.resolve("unix:path=%xx;unix:path=/run/user/1000/bus", null));
+        assertEquals(List.of(), DBusAddress.resolve("unix:path=%xx", null));
+        assertEquals(List.of(), DBusAddress.resolve("unix:path=", null));
     }
 
     /// Probes the runtime directory only if no address was supplied and ignores relative paths.
     @Test
     void runtimeFallback(@TempDir Path directory) throws IOException {
-        assertNull(DBusAddress.resolve("", directory.toString()));
+        assertEquals(List.of(), DBusAddress.resolve("", directory.toString()));
         Path bus = Files.createFile(directory.resolve("bus"));
-        assertEquals(UnixDomainSocketAddress.of(bus), DBusAddress.resolve(null, directory.toString()));
-        assertEquals(UnixDomainSocketAddress.of(bus), DBusAddress.resolve("", directory.toString()));
-        assertNull(DBusAddress.resolve("unix:abstract=bus", directory.toString()));
-        assertNull(DBusAddress.resolve(null, "."));
+        assertEquals(List.of(UnixDomainSocketAddress.of(bus)), DBusAddress.resolve(null, directory.toString()));
+        assertEquals(List.of(UnixDomainSocketAddress.of(bus)), DBusAddress.resolve("", directory.toString()));
+        assertEquals(List.of(), DBusAddress.resolve("unix:abstract=bus", directory.toString()));
+        assertEquals(List.of(), DBusAddress.resolve(null, "."));
         Path cwd = Path.of("").toAbsolutePath().normalize();
         if (java.util.Objects.equals(cwd.getRoot(), directory.getRoot())) {
             Path relative = cwd.relativize(directory.toAbsolutePath().normalize());
             assertFalse(relative.isAbsolute());
-            assertNull(DBusAddress.resolve(null, relative.toString()));
+            assertEquals(List.of(), DBusAddress.resolve(null, relative.toString()));
         }
     }
 }

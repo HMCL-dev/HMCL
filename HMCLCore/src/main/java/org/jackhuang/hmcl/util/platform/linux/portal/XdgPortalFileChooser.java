@@ -7,6 +7,8 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.CancelledKeyException;
@@ -21,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 import static org.jackhuang.hmcl.util.platform.linux.portal.DBusConnection.BUS;
@@ -88,7 +91,8 @@ public final class XdgPortalFileChooser implements AutoCloseable {
     /// @param parentWindow portal window identifier, or the empty string for no parent
     /// @param title dialog title, or null for an empty title
     /// @param initialDirectory suggested directory, or null to omit it. Ignored if missing or unsupported
-    /// @param initialFileName suggested save name, or null to omit it. Ignored when opening
+    /// @param initialFileName suggested save name, or null to omit it. Non-single-segment names (empty, `.`, `..`,
+    ///                        or containing `/` or NUL) and open dialogs omit it
     /// @param save whether to request a save destination
     /// @param multiple whether to allow multiple selections when opening
     /// @param directory whether to open a directory instead of files
@@ -115,7 +119,7 @@ public final class XdgPortalFileChooser implements AutoCloseable {
                     out.option("current_filter", "(sa(us))", selectedFilter::encode);
             }
             if (save) {
-                if (initialFileName != null && !initialFileName.isEmpty())
+                if (initialFileName != null && isValidFileName(initialFileName))
                     out.option("current_name", "s", value -> value.string(initialFileName));
             } else {
                 out.flag("multiple", multiple);
@@ -131,6 +135,12 @@ public final class XdgPortalFileChooser implements AutoCloseable {
                     bytes.write(0);
                 }));
             }
+        }
+
+        /// Returns whether `name` is a single path segment acceptable for portal `current_name`.
+        private static boolean isValidFileName(String name) {
+            return !name.isEmpty() && !name.equals(".") && !name.equals("..")
+                    && name.indexOf('/') < 0 && name.indexOf('\0') < 0;
         }
     }
 
@@ -190,6 +200,8 @@ public final class XdgPortalFileChooser implements AutoCloseable {
 
     /// Active connection, published under this object's monitor for cancellation.
     private @Nullable DBusConnection connection;
+    /// Whether [#show(Request)] has already started on this chooser.
+    private boolean used;
     /// Set by close, including when cancellation precedes setup.
     private volatile boolean closed;
 
@@ -208,34 +220,74 @@ public final class XdgPortalFileChooser implements AutoCloseable {
     public Result show(Request request) throws IOException {
         if (closed)
             return new Cancelled();
-        @Nullable UnixDomainSocketAddress address = DBusAddress.resolve(
+        @Unmodifiable List<UnixDomainSocketAddress> addresses = DBusAddress.resolve(
                 System.getenv("DBUS_SESSION_BUS_ADDRESS"), System.getenv("XDG_RUNTIME_DIR"));
-        if (address == null)
+        if (addresses.isEmpty())
             throw new IOException("No session bus socket available");
-        return show(request, address, DBusConnection.uid(), 3000);
+        return show(request, addresses, DBusConnection.tryUid(), 3000);
     }
 
-    /// Uses an explicit bus, decimal UID and setup timeout in milliseconds.
-    Result show(Request request, UnixDomainSocketAddress address, String uid, int timeoutMillis) throws IOException {
-        DBusConnection bus;
+    /// Uses an explicit bus, optional decimal UID and setup timeout in milliseconds.
+    Result show(Request request, UnixDomainSocketAddress address, @Nullable String uid, int timeoutMillis) throws IOException {
+        return show(request, List.of(address), uid, timeoutMillis);
+    }
+
+    /// Tries candidate buses in order under one shared setup deadline until one connects,
+    /// then performs the portal dialog exchange on that connection.
+    Result show(Request request, @Unmodifiable List<UnixDomainSocketAddress> addresses, @Nullable String uid,
+                int timeoutMillis) throws IOException {
+        if (addresses.isEmpty())
+            throw new IOException("No session bus socket available");
         synchronized (this) {
             if (closed)
                 return new Cancelled();
-            if (connection != null)
+            if (used)
                 throw new IllegalStateException("Chooser already used");
-            bus = new DBusConnection(timeoutMillis);
-            connection = bus;
+            used = true;
         }
-        try (bus) {
-            bus.connect(address, uid);
-            return choose(bus, request);
-        } catch (IOException | ClosedSelectorException | CancelledKeyException | IllegalArgumentException ex) {
-            if (closed)
-                return new Cancelled();
-            if (ex instanceof IOException io)
-                throw io;
-            throw new IOException("Portal request failed", ex);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        @Nullable IOException lastConnectFailure = null;
+        for (UnixDomainSocketAddress address : addresses) {
+            if (deadline - System.nanoTime() <= 0) {
+                SocketTimeoutException timeout = new SocketTimeoutException("D-Bus setup timed out");
+                if (lastConnectFailure != null)
+                    timeout.addSuppressed(lastConnectFailure);
+                throw timeout;
+            }
+            DBusConnection bus;
+            synchronized (this) {
+                if (closed)
+                    return new Cancelled();
+                bus = DBusConnection.withDeadline(deadline);
+                connection = bus;
+            }
+            boolean connected = false;
+            try (bus) {
+                bus.connect(address, uid);
+                connected = true;
+                return choose(bus, request);
+            } catch (IOException | ClosedSelectorException | CancelledKeyException | IllegalArgumentException ex) {
+                if (closed)
+                    return new Cancelled();
+                if (!connected && ex instanceof IOException io
+                        && !(io instanceof SocketTimeoutException) && !(io instanceof InterruptedIOException)) {
+                    if (lastConnectFailure != null)
+                        io.addSuppressed(lastConnectFailure);
+                    lastConnectFailure = io;
+                    continue;
+                }
+                if (ex instanceof IOException io) {
+                    if (lastConnectFailure != null)
+                        io.addSuppressed(lastConnectFailure);
+                    throw io;
+                }
+                IOException wrapped = new IOException("Portal request failed", ex);
+                if (lastConnectFailure != null)
+                    wrapped.addSuppressed(lastConnectFailure);
+                throw wrapped;
+            }
         }
+        throw java.util.Objects.requireNonNull(lastConnectFailure);
     }
 
     /// Checks capabilities, subscribes before opening and waits for the matching response.

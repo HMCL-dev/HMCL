@@ -38,17 +38,31 @@ final class FileChooserUtilsTest {
         assertNull(FileChooserUtils.resolveOwner(null));
     }
 
-    /// Treats missing DISPLAY, Wayland glass platform, or leading Wayland GDK backend as non-X11.
+    /// Returns an empty list when collecting the owner chain of an absent window.
     @Test
-    void isWaylandBackend() {
-        assertTrue(NativeWindowUtils.isWaylandBackend(null, null, null));
-        assertTrue(NativeWindowUtils.isWaylandBackend("", null, null));
-        assertTrue(NativeWindowUtils.isWaylandBackend(":0", null, "wayland"));
-        assertTrue(NativeWindowUtils.isWaylandBackend(":0", "wayland", "gtk"));
-        assertTrue(NativeWindowUtils.isWaylandBackend(":0", "wayland,x11", "gtk"));
-        assertTrue(NativeWindowUtils.isWaylandBackend(":0", " , WAYLAND , x11", "gtk"));
-        assertFalse(NativeWindowUtils.isWaylandBackend(":0", "x11,wayland", "gtk"));
-        assertFalse(NativeWindowUtils.isWaylandBackend(":0", "x11", "gtk"));
-        assertFalse(NativeWindowUtils.isWaylandBackend(":0", null, "gtk"));
+    void collectOwnerChainNull() {
+        assertEquals(List.of(), FileChooserUtils.collectOwnerChain(null));
+    }
+
+    /// Selects X11/XWayland GTK Glass only when DISPLAY is set and the environment allows X11.
+    @Test
+    void isX11GtkBackend() {
+        assertFalse(NativeWindowUtils.isX11GtkBackend(null, null, null, null));
+        assertFalse(NativeWindowUtils.isX11GtkBackend("", null, null, null));
+        assertFalse(NativeWindowUtils.isX11GtkBackend(":0", null, null, "wayland"));
+        assertFalse(NativeWindowUtils.isX11GtkBackend(":0", null, null, "Monocle"));
+        assertTrue(NativeWindowUtils.isX11GtkBackend(":0", null, null, null));
+        assertTrue(NativeWindowUtils.isX11GtkBackend(":0", null, null, "gtk"));
+        assertTrue(NativeWindowUtils.isX11GtkBackend(":0", null, null, "linux"));
+        assertTrue(NativeWindowUtils.isX11GtkBackend(":0", "wayland-0", null, "gtk"));
+        assertFalse(NativeWindowUtils.isX11GtkBackend(":0", "wayland-0", "wayland", "gtk"));
+        assertFalse(NativeWindowUtils.isX11GtkBackend(":0", "wayland-0", "wayland,x11", "gtk"));
+        assertFalse(NativeWindowUtils.isX11GtkBackend(":0", "wayland-0", " , WAYLAND , x11", "gtk"));
+        assertTrue(NativeWindowUtils.isX11GtkBackend(":0", null, "wayland,x11", "gtk"));
+        assertFalse(NativeWindowUtils.isX11GtkBackend(":0", null, "wayland", "gtk"));
+        assertFalse(NativeWindowUtils.isX11GtkBackend(":0", "wayland-0", "wayland,*", "gtk"));
+        assertTrue(NativeWindowUtils.isX11GtkBackend(":0", null, "wayland,*", "gtk"));
+        assertTrue(NativeWindowUtils.isX11GtkBackend(":0", "wayland-0", "x11,wayland", "gtk"));
+        assertTrue(NativeWindowUtils.isX11GtkBackend(":0", "wayland-0", " , ", "gtk"));
     }
 }

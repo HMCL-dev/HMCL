@@ -47,9 +47,9 @@ final class DBusConnection implements AutoCloseable {
     /// Signals in arrival order, including responses received before the request handle.
     private final Deque<Message> pendingSignals = new ArrayDeque<>();
 
-    /// Allocates an unconnected socket. The timeout covers the entire setup phase.
-    DBusConnection(int timeoutMillis) throws IOException {
-        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+    /// Allocates an unconnected socket bounded by the given `System.nanoTime()` setup deadline.
+    private DBusConnection(long deadlineNanos) throws IOException {
+        deadline = deadlineNanos;
         hasDeadline = true;
         socket = SocketChannel.open(StandardProtocolFamily.UNIX);
         try {
@@ -61,15 +61,21 @@ final class DBusConnection implements AutoCloseable {
         }
     }
 
-    /// Returns the decimal Linux UID used for EXTERNAL authentication.
-    static String uid() throws IOException {
+    /// Creates an unconnected connection sharing the given `System.nanoTime()` setup deadline.
+    static DBusConnection withDeadline(long deadlineNanos) throws IOException {
+        return new DBusConnection(deadlineNanos);
+    }
+
+    /// Returns the decimal Linux UID used for EXTERNAL authentication, or null if `/proc/self` is unreadable.
+    static @Nullable String tryUid() {
         try {
             return Integer.toUnsignedString((int) Files.getAttribute(Path.of("/proc/self"), "unix:uid"));
         } catch (IOException | UnsupportedOperationException ex) {
-            @Nullable String uid = parseUidFromStatus(Files.readAllLines(Path.of("/proc/self/status")));
-            if (uid != null)
-                return uid;
-            throw new IOException("Cannot determine Linux UID", ex);
+            try {
+                return parseUidFromStatus(Files.readAllLines(Path.of("/proc/self/status")));
+            } catch (IOException ignore) {
+                return null;
+            }
         }
     }
 
@@ -89,14 +95,19 @@ final class DBusConnection implements AutoCloseable {
     }
 
     /// Connects, authenticates and registers with the session bus.
-    void connect(UnixDomainSocketAddress address, String uid) throws IOException {
+    void connect(UnixDomainSocketAddress address, @Nullable String uid) throws IOException {
         if (!socket.connect(address)) {
             while (!socket.finishConnect())
                 await(SelectionKey.OP_CONNECT);
         }
-        String response = authenticateExternal("\0AUTH EXTERNAL " + HexFormat.of().formatHex(uid.getBytes(US_ASCII)) + "\r\n");
-        if (allowsExternal(response))
-            response = authenticateExternal("AUTH EXTERNAL\r\n");
+        String response;
+        if (uid != null && !uid.isEmpty()) {
+            response = authenticateExternal("\0AUTH EXTERNAL " + HexFormat.of().formatHex(uid.getBytes(US_ASCII)) + "\r\n");
+            if (allowsExternal(response))
+                response = authenticateExternal("AUTH EXTERNAL\r\n");
+        } else {
+            response = authenticateExternal("\0AUTH EXTERNAL\r\n");
+        }
         if (!response.startsWith("OK "))
             throw new IOException("D-Bus EXTERNAL authentication failed: " + response);
         send("BEGIN\r\n");

@@ -82,16 +82,24 @@ class XdgPortalFileChooserTest {
     private void start(boolean save, boolean multiple, boolean folder, int timeout) throws IOException {
         Request request = new Request("x11:abc", null, directory, "output.txt", save, multiple, folder,
                 List.of(FILTER), FILTER);
+        start(request, List.of(), "1000", timeout, "\0AUTH EXTERNAL 31303030\r\n");
+    }
+
+    /// Starts the client against optional preceding addresses and verifies the initial auth line.
+    private void start(Request request, @Unmodifiable List<UnixDomainSocketAddress> precedingAddresses,
+                       @Nullable String uid, int timeout, String expectedAuth) throws IOException {
         try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
             UnixDomainSocketAddress address = UnixDomainSocketAddress.of(directory.resolve("bus"));
             server.bind(address);
-            result = new FutureTask<>(() -> chooser.show(request, address, "1000", timeout));
+            List<UnixDomainSocketAddress> addresses = new java.util.ArrayList<>(precedingAddresses);
+            addresses.add(address);
+            result = new FutureTask<>(() -> chooser.show(request, addresses, uid, timeout));
             Thread thread = new Thread(result, "Portal client");
             thread.setDaemon(true);
             thread.start();
             peer = server.accept();
         }
-        expect("\0AUTH EXTERNAL 31303030\r\n");
+        expect(expectedAuth);
     }
 
     /// Returns the server endpoint after the client connects.
@@ -554,6 +562,72 @@ class XdgPortalFileChooserTest {
         reply("o", out -> out.string(path));
         respond(0, "file:///tmp/container.txt");
         assertEquals(new Selected(List.of(Path.of("/tmp/container.txt"))), result.get());
+    }
+
+    /// Omits invalid single-segment SaveFile names instead of letting the portal reject the call.
+    @ParameterizedTest
+    @ValueSource(strings = {"a/b.zip", ".", "..", "bad\0name.zip"})
+    void invalidSaveFileNameIgnored(String fileName) throws Exception {
+        Request request = new Request("x11:abc", null, directory, fileName, true, false, false,
+                List.of(FILTER), FILTER);
+        start(request, List.of(), "1000", 3000, "\0AUTH EXTERNAL 31303030\r\n");
+        version(4);
+        match("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+                + "member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'");
+        match("type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response'");
+        Decoder body = call("SaveFile", "ssa{sv}");
+        assertEquals("x11:abc", body.string());
+        assertEquals("", body.string());
+        @Unmodifiable Map<String, Variant> options = body.options();
+        body.end();
+        assertFalse(options.containsKey("current_name"));
+        path = "/org/freedesktop/portal/desktop/request/1_42/" + options.get("handle_token").require("s").string();
+        reply("o", out -> out.string(path));
+        respond(0, "file:///tmp/saved.zip");
+        assertEquals(new Selected(List.of(Path.of("/tmp/saved.zip"))), result.get());
+    }
+
+    /// Uses an empty EXTERNAL authorization identity directly when no UID is available.
+    @Test
+    void nullUidEmptyExternalAuth() throws Exception {
+        Request request = new Request("x11:abc", null, directory, "output.txt", false, false, false,
+                List.of(FILTER), FILTER);
+        start(request, List.of(), null, 3000, "\0AUTH EXTERNAL\r\n");
+        version(4);
+        match("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+                + "member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'");
+        match("type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response'");
+        Decoder body = call("OpenFile", "ssa{sv}");
+        assertEquals("x11:abc", body.string());
+        assertEquals("", body.string());
+        @Unmodifiable Map<String, Variant> options = body.options();
+        body.end();
+        path = "/org/freedesktop/portal/desktop/request/1_42/" + options.get("handle_token").require("s").string();
+        reply("o", out -> out.string(path));
+        respond(0, "file:///tmp/no-uid.txt");
+        assertEquals(new Selected(List.of(Path.of("/tmp/no-uid.txt"))), result.get());
+    }
+
+    /// Falls back to later candidate addresses when an earlier socket cannot be connected.
+    @Test
+    void multiAddressFallback() throws Exception {
+        Request request = new Request("x11:abc", null, directory, "output.txt", false, false, false,
+                List.of(FILTER), FILTER);
+        UnixDomainSocketAddress missing = UnixDomainSocketAddress.of(directory.resolve("missing"));
+        start(request, List.of(missing), "1000", 3000, "\0AUTH EXTERNAL 31303030\r\n");
+        version(4);
+        match("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+                + "member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'");
+        match("type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response'");
+        Decoder body = call("OpenFile", "ssa{sv}");
+        assertEquals("x11:abc", body.string());
+        assertEquals("", body.string());
+        @Unmodifiable Map<String, Variant> options = body.options();
+        body.end();
+        path = "/org/freedesktop/portal/desktop/request/1_42/" + options.get("handle_token").require("s").string();
+        reply("o", out -> out.string(path));
+        respond(0, "file:///tmp/fallback.txt");
+        assertEquals(new Selected(List.of(Path.of("/tmp/fallback.txt"))), result.get());
     }
 
     /// The initial method reply remains subject to the setup deadline.

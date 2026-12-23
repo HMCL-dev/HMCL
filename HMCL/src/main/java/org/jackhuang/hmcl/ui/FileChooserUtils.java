@@ -9,6 +9,7 @@ import javafx.scene.input.InputEvent;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.PopupWindow;
+import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
 import org.jackhuang.hmcl.task.Schedulers;
@@ -23,6 +24,7 @@ import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -115,6 +117,17 @@ public final class FileChooserUtils {
         return current;
     }
 
+    /// Collects `owner` and its ancestor owner windows in nearest-first order, unwrapping popups.
+    static @Unmodifiable List<Window> collectOwnerChain(@Nullable Window owner) {
+        List<Window> chain = new ArrayList<>();
+        @Nullable Window current = resolveOwner(owner);
+        while (current != null && !chain.contains(current)) {
+            chain.add(current);
+            current = current instanceof Stage stage ? resolveOwner(stage.getOwner()) : null;
+        }
+        return List.copyOf(chain);
+    }
+
     /// Selects the first matching JavaFX filter, or clears the selection if it is no longer available.
     static void applySelectedFilter(FileChooser chooser, Filter selected) {
         // The nested event loop may have changed the list since the request was created.
@@ -137,19 +150,23 @@ public final class FileChooserUtils {
 
         /// Waits while dispatching FX events and suppressing owner input. Returns null on failure.
         @Nullable Result show(@Nullable Window owner, Request request) {
-            if (!Platform.canStartNestedEventLoop())
-                return (Result) Platform.enterNestedEventLoop(this);
+            if (!Platform.canStartNestedEventLoop()) {
+                LOG.warning("Cannot start nested event loop for portal file chooser, using JavaFX");
+                return null;
+            }
+            @Unmodifiable List<Window> ownerChain = collectOwnerChain(owner);
             EventHandler<InputEvent> input = Event::consume;
             EventHandler<WindowEvent> close = Event::consume;
             EventHandler<WindowEvent> hidden = event -> {
                 portal.close();
                 finish(new Cancelled(), null);
             };
-            if (owner != null) {
-                owner.addEventFilter(InputEvent.ANY, input);
-                owner.addEventFilter(WindowEvent.WINDOW_CLOSE_REQUEST, close);
-                owner.addEventFilter(WindowEvent.WINDOW_HIDDEN, hidden);
+            for (Window window : ownerChain) {
+                window.addEventFilter(InputEvent.ANY, input);
+                window.addEventFilter(WindowEvent.WINDOW_CLOSE_REQUEST, close);
             }
+            if (owner != null)
+                owner.addEventFilter(WindowEvent.WINDOW_HIDDEN, hidden);
             try {
                 CompletableFuture.supplyAsync(() -> {
                     try {
@@ -167,23 +184,28 @@ public final class FileChooserUtils {
                 return null;
             } finally {
                 running = false;
-                if (owner != null) {
-                    owner.removeEventFilter(InputEvent.ANY, input);
-                    owner.removeEventFilter(WindowEvent.WINDOW_CLOSE_REQUEST, close);
-                    owner.removeEventFilter(WindowEvent.WINDOW_HIDDEN, hidden);
+                for (Window window : ownerChain) {
+                    window.removeEventFilter(InputEvent.ANY, input);
+                    window.removeEventFilter(WindowEvent.WINDOW_CLOSE_REQUEST, close);
                 }
+                if (owner != null)
+                    owner.removeEventFilter(WindowEvent.WINDOW_HIDDEN, hidden);
                 portal.close();
             }
         }
 
         /// Exits once, ignoring late worker completion after the owner has been hidden.
         private void finish(@Nullable Result result, @Nullable Throwable error) {
-            if (!running)
+            if (!running || !Platform.isNestedLoopRunning())
                 return;
-            running = false;
             if (error != null)
                 LOG.warning("Portal file chooser unavailable, using JavaFX", error);
-            Platform.exitNestedEventLoop(this, result);
+            try {
+                Platform.exitNestedEventLoop(this, result);
+                running = false;
+            } catch (IllegalArgumentException ignore) {
+                // Toolkit shutdown already terminated this loop; keep running true so show() returns Cancelled.
+            }
         }
     }
 }
