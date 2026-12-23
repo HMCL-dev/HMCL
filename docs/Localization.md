@@ -326,3 +326,10 @@ After running `./gradlew updateDocuments`, these two lines will be automatically
 
 For more about macros, see [MacroProcessor.java](../buildSrc/src/main/java/org/jackhuang/hmcl/gradle/docs/MacroProcessor.java).
 <!-- #END BLOCK -->
+
+## Automatic Synchronization of Localization Keys
+
+If you added, renamed, or removed localization keys in the PR, run the following command in the terminal to sync the keys across all localization files.
+
+```bash
+./gradlew syncTranslations

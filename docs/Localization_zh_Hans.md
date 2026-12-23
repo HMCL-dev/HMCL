@@ -308,3 +308,11 @@ HMCL 总是会将 `zh-CN` 加入所有中文环境的搜索列表中，将 `zh-T
 
 关于宏的更多内容，请见 [MacroProcessor.java](../buildSrc/src/main/java/org/jackhuang/hmcl/gradle/docs/MacroProcessor.java)。
 <!-- #END BLOCK -->
+
+## 自动同步翻译内容
+
+如果 PR 中新增、重命名或删除了本地化键，请在命令行中执行如下命令，以将本地化键同步到所有本地化文件中。
+
+```bash
+./gradlew syncTranslations
+```
