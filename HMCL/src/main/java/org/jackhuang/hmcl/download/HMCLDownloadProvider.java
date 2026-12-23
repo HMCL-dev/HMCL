@@ -267,8 +267,7 @@ public final class HMCLDownloadProvider extends DownloadProvider {
             setSignificance(Task.Significance.MODERATE);
         }
 
-        /// Tries the alternate source if the primary source fails, preserving the primary failure
-        /// as suppressed when the fallback also fails without cancellation or interruption.
+        /// Tries the alternate source if the primary source fails.
         @Override
         public T execute(TaskExecutionContext context) throws Exception {
             try {
@@ -276,16 +275,7 @@ public final class HMCLDownloadProvider extends DownloadProvider {
             } catch (Exception failure) {
                 if (context.isCancelled() || failure instanceof InterruptedException || failure instanceof CancellationException)
                     throw failure;
-                try {
-                    return context.run(fallback);
-                } catch (Exception | Error fallbackFailure) {
-                    if (!(fallbackFailure instanceof CancellationException)
-                            && !(fallbackFailure instanceof InterruptedException)
-                            && fallbackFailure != failure) {
-                        fallbackFailure.addSuppressed(failure);
-                    }
-                    throw fallbackFailure;
-                }
+                return context.run(fallback);
             }
         }
     }

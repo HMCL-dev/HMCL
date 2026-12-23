@@ -116,16 +116,14 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
         return InstallStage.MODPACK_DOWNLOAD;
     }
 
-    /// Resolves file metadata and downloads missing files for the original layout.
+    /// Resolves file metadata and downloads missing files.
     ///
-    /// @throws IllegalStateException if the layout has changed before completion or download dispatch
     /// @throws ModpackCompletionException if file names remain unresolved or a download fails
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         if (manifest == null)
             return null;
 
-        checkLayout();
         TaskProgress progress = context.progress();
         Path root = instance.getInstanceRoot();
 
@@ -157,7 +155,6 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
                         })
                         .toList());
         context.checkCancellation();
-        checkLayout();
         JsonUtils.writeToJsonFile(root.resolve("manifest.json"), newManifest);
         if (excludedFiles != null) {
             JsonUtils.writeToJsonFile(
@@ -193,9 +190,6 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
                 })
                 .toList();
 
-        // The mod manager can resolve paths through the repository's current run directory.
-        context.checkCancellation();
-        checkLayout();
         context.addStageItems(dependencies.size());
 
         boolean dependenciesSucceeded = context.tryRunAll(dependencies);
@@ -207,12 +201,6 @@ public final class CurseCompletionTask extends Task<@Nullable Void> {
         if (!allNameKnown.get() || !dependenciesSucceeded)
             throw new ModpackCompletionException();
         return null;
-    }
-
-    /// Rejects a replacement game directory, including one whose instances have not been loaded yet.
-    private void checkLayout() {
-        if (instance.getRepository().getLayout() != instance.getLayout())
-            throw new IllegalStateException("Game directory changed before CurseForge completion");
     }
 
     /// Returns the destination for a missing CurseForge file based on its project class.

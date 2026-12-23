@@ -206,8 +206,7 @@ public abstract class DefaultGameRepository implements GameRepository {
 
     /// Reloads and publishes repository state while the caller owns the direct-write session.
     private void refreshRepository() {
-        DefaultGameRepositorySnapshot previous = getSnapshot();
-        DefaultGameRepositorySnapshot newSnapshot = createSnapshot(previous.getLayout());
+        DefaultGameRepositorySnapshot newSnapshot = createSnapshot(getSnapshot().getLayout());
         DefaultGameRepositoryLayout layout = newSnapshot.getLayout();
 
         if (hasClassicInstance(layout.getBaseDirectory())) {
@@ -227,9 +226,9 @@ public abstract class DefaultGameRepository implements GameRepository {
 
                 for (CompletableFuture<@Nullable DefaultGameInstance> future : futures) {
                     try {
-                        @Nullable DefaultGameInstance instance = future.join();
+                        DefaultGameInstance instance = future.join();
                         if (instance != null) {
-                            newSnapshot.putReloaded(instance, previous);
+                            newSnapshot.put(instance);
                         }
                     } catch (Exception e) {
                         LOG.warning("Failed to load instance", e);
@@ -403,23 +402,6 @@ public abstract class DefaultGameRepository implements GameRepository {
         }
     }
 
-    /// Removes a failed new installation in one draft if its original manifest is still present.
-    /// Refreshing the repository or saving an unrelated instance preserves the installation identity.
-    /// A draft rewriting the manifest invalidates the installation even if the contents are identical.
-    /// If the original file attributes could not be recorded, the instance is left in place.
-    ///
-    /// @param installed the instance published by the creating draft
-    /// @throws IOException if the manifest cannot be checked or the removal cannot be committed
-    /// @throws IllegalStateException if another draft is active
-    public void removeFailedInstallation(DefaultGameInstance installed) throws IOException {
-        try (DefaultGameRepositoryDraft cleanup = openDraft()) {
-            if (cleanup.getBaseSnapshot().containsInstallation(installed)) {
-                cleanup.remove(installed.getId());
-                cleanup.commit();
-            }
-        }
-    }
-
     /// Removes an instance from the published index and attempts to remove its backing directory.
     ///
     /// Registered instances are removed through an exclusive draft: their roots are first moved to
@@ -431,44 +413,20 @@ public abstract class DefaultGameRepository implements GameRepository {
     /// @return `false` if removal is denied or the instance directory cannot be staged; `true` if
     ///         the directory is absent or staging succeeds
     public boolean removeInstanceFromDisk(GameInstanceID id) {
-        return removeInstanceFromDisk(id, getLayout());
-    }
-
-    /// Removes an instance as in [#removeInstanceFromDisk(GameInstanceID)], limiting removal
-    /// to the layout captured by the caller. A refresh can replace the snapshot without
-    /// changing its layout.
-    ///
-    /// @param id the instance id
-    /// @param expectedLayout the layout that owns the target directory, compared by identity
-    /// @return `false` if the snapshot or removal draft has a different layout, otherwise
-    ///         the result of the removal
-    /// @throws IllegalStateException if another draft is active when removal is attempted
-    public boolean removeInstanceFromDisk(GameInstanceID id, DefaultGameRepositoryLayout expectedLayout) {
-        DefaultGameRepositorySnapshot snapshot = getSnapshot();
-        if (snapshot.getLayout() != expectedLayout)
-            return false;
-
-        if (snapshot.get(id) != null) {
+        if (getSnapshot().get(id) != null) {
             try (DefaultGameRepositoryDraft draft = openDraft()) {
-                DefaultGameRepositorySnapshot baseSnapshot = draft.getBaseSnapshot();
-                if (baseSnapshot.getLayout() != expectedLayout)
-                    return false;
-                if (baseSnapshot.get(id) != null) {
-                    draft.remove(id);
-                    draft.commit();
-                    return true;
-                }
+                draft.remove(id);
+                draft.commit();
+                return true;
             } catch (IOException e) {
                 LOG.warning("Unable to remove instance " + id, e);
                 return false;
             }
-            if (getLayout() != expectedLayout)
-                return false;
         }
 
         checkNoActiveDraft("remove instance");
         try {
-            Path file = expectedLayout.getInstanceRoot(id);
+            Path file = getLayout().getInstanceRoot(id);
             if (Files.notExists(file)) {
                 return true;
             }
@@ -488,8 +446,7 @@ public abstract class DefaultGameRepository implements GameRepository {
             deleteRemovedInstanceDirectory(removedFile);
             return true;
         } finally {
-            if (getLayout() == expectedLayout)
-                refreshRepository();
+            refreshRepository();
         }
     }
 

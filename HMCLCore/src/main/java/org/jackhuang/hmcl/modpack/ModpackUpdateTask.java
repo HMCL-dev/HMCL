@@ -14,7 +14,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-/// Backs up an instance before updating it and attempts rollback on failure in the original layout.
+/// Runs a modpack update with an instance-directory backup and rollback on failure.
 @NotNullByDefault
 public class ModpackUpdateTask extends Task<@Nullable Void> {
 
@@ -46,16 +46,14 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         }
     }
 
-    /// Backs up the instance, runs the update task, and restores the backup on failure
-    /// while preserving the original update failure if rollback also fails.
+    /// Backs up the instance, runs the update task, and restores the backup on failure,
+    /// preserving the original failure if rollback also fails.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
         context.checkCancellation();
         try {
             context.run(updateTask);
-            // A child can publish success before a completion listener cancels the tree.
-            context.checkCancellation();
             // Keep backup game version for further repair.
             return null;
         } catch (Exception | Error failure) {
@@ -69,22 +67,17 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         }
     }
 
-    /// Restores the backup if the original layout is still active.
-    /// If the layout has changed, retains the backup and leaves the replacement layout untouched.
+    /// Restores the backup directory and refreshes the repository.
     ///
     /// @throws IOException if the existing instance cannot be removed or the backup cannot be copied back
     /// @throws IllegalStateException if another repository draft prevents removal
     private void restoreBackup() throws IOException {
         DefaultGameRepository repository = instance.getRepository();
-        if (!repository.removeInstanceFromDisk(instance.getId(), instance.getLayout())) {
-            // Preserve the update failure when rollback no longer owns the active directory.
-            if (repository.getLayout() != instance.getLayout())
-                return;
+        if (!repository.removeInstanceFromDisk(instance.getId())) {
             throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
         }
 
         FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
-        if (repository.getLayout() == instance.getLayout())
-            repository.refresh();
+        repository.refresh();
     }
 }
