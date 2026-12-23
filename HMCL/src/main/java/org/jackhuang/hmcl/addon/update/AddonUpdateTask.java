@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -23,13 +24,18 @@ import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Downloads selected addon updates and records failures for each addon.
+@NotNullByDefault
 public class AddonUpdateTask extends Task<@Nullable Void> {
     /// Installing selected addon updates.
     private static final TaskStage STAGE = new TaskStage.Simple("addon.check_update.confirm");
 
+    /// Counted update tasks, one per selected addon.
     private final Collection<Task<?>> dependents = new ArrayList<>();
+    /// Local addons whose update tasks reported a failure.
     private final List<LocalAddonFile<?>> failedAddons = new ArrayList<>();
 
+    /// Prepares updates in the target directory, preserving each addon's disabled state.
     public AddonUpdateTask(DownloadProvider downloadProvider, Path addonDirectory, List<AddonUpdate> addons) {
         for (AddonUpdate addon : addons) {
             LocalAddonFile<?> local = addon.localAddonFile();
@@ -85,10 +91,12 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
         return STAGE;
     }
 
+    /// Returns the live, mutable list of local addons whose updates failed.
     public List<LocalAddonFile<?>> getFailedAddons() {
         return failedAddons;
     }
 
+    /// Runs the updates as a batch and returns `null` on success.
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         context.addStageItems(dependents.size());

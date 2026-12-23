@@ -16,6 +16,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -47,7 +48,7 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
     private @Nullable ModrinthManifest manifest;
 
     /// Keys of optional files the user chose not to install; `null` means install all.
-    private @Nullable Set<String> excludedFiles;
+    private @Nullable @Unmodifiable Set<String> excludedFiles;
 
     /// Whether every required download has at least one usable URL.
     private final AtomicBoolean allNameKnown = new AtomicBoolean(true);
@@ -111,6 +112,9 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
         return InstallStage.MODPACK_DOWNLOAD;
     }
 
+    /// Downloads missing files listed in the manifest.
+    ///
+    /// @throws ModpackCompletionException if required files remain unavailable or a download fails
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         if (manifest == null)

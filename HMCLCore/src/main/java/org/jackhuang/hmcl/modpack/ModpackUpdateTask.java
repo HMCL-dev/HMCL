@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.modpack;
 
 import org.jackhuang.hmcl.game.DefaultGameInstance;
+import org.jackhuang.hmcl.game.DefaultGameRepository;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -45,10 +46,11 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         }
     }
 
-    /// Backs up the current instance and runs the update. A failed update restores the backup
-    /// only while the expected instance is still registered.
+    /// Backs up the current instance and runs the update. If the update fails, attempts
+    /// to restore the backup and rethrows the update failure with any distinct rollback
+    /// failure suppressed.
     ///
-    /// @throws IllegalStateException if the instance has been replaced before backup
+    /// @throws IllegalStateException if the instance is no longer current before backup
     @Override
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         if (instance.getRepository().getSnapshot().findInstance(instance.getId()) != instance) {
@@ -60,17 +62,28 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
             context.run(updateTask);
             // Keep backup game version for further repair.
             return null;
-        } catch (Throwable failure) {
+        } catch (Exception | Error failure) {
             try {
-                if (!instance.getRepository().removeInstanceFromDisk(instance.getId())) {
-                    throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
-                }
-                FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
-                instance.getRepository().refresh();
-            } catch (Exception rollbackFailure) {
-                failure.addSuppressed(rollbackFailure);
+                restoreBackup();
+            } catch (Exception | Error rollbackFailure) {
+                if (rollbackFailure != failure)
+                    failure.addSuppressed(rollbackFailure);
             }
             throw failure;
         }
+    }
+
+    /// Restores the backup directory and refreshes the repository.
+    ///
+    /// @throws IOException if the existing instance cannot be removed or the backup cannot be copied back
+    /// @throws IllegalStateException if another repository draft prevents removal
+    private void restoreBackup() throws IOException {
+        DefaultGameRepository repository = instance.getRepository();
+        if (!repository.removeInstanceFromDisk(instance.getId())) {
+            throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
+        }
+
+        FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
+        repository.refresh();
     }
 }

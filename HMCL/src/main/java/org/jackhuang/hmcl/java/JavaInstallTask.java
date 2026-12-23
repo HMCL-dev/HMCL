@@ -9,6 +9,8 @@ import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jackhuang.hmcl.util.tree.ArchiveFileTree;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,21 +25,30 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * @author Glavo
- */
+/// Installs a Java runtime from an archive and builds its file manifest.
+///
+/// @author Glavo
+@NotNullByDefault
 public final class JavaInstallTask extends Task<JavaManifest> {
 
+    /// Directory receiving the contents of the runtime archive's top-level directory.
     private final Path targetDir;
-    private final Map<String, Object> update;
+    /// Update metadata retained in the manifest, or `null` if unavailable.
+    private final @Nullable Map<String, Object> update;
+    /// Archive containing the Java runtime.
     private final Path archiveFile;
 
+    /// Manifest entries keyed by paths relative to the installation directory.
     private final Map<String, JavaLocalFiles.Local> files = new LinkedHashMap<>();
+    /// Path segments of the entry being copied, relative to the runtime root.
     private final ArrayList<String> nameStack = new ArrayList<>();
+    /// Reusable buffer for copying and hashing file contents.
     private final byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
+    /// SHA-1 digest reset before each regular file is copied.
     private final MessageDigest messageDigest = DigestUtils.getDigest("SHA-1");
 
-    public JavaInstallTask(Path targetDir, Map<String, Object> update, Path archiveFile) {
+    /// Creates an installation task with optional update metadata for the resulting manifest.
+    public JavaInstallTask(Path targetDir, @Nullable Map<String, Object> update, Path archiveFile) {
         this.targetDir = targetDir;
         this.update = update;
         this.archiveFile = archiveFile;
@@ -56,10 +67,12 @@ public final class JavaInstallTask extends Task<JavaManifest> {
         return new JavaManifest(info, update, files);
     }
 
+    /// Copies the contents of the validated archive's single top-level directory.
     private <F, E extends ArchiveEntry> void copyDirContent(ArchiveFileTree<F, E> tree, Path targetDir) throws IOException {
         copyDirContent(tree, tree.getRoot().getSubDirs().values().iterator().next(), targetDir);
     }
 
+    /// Recursively copies entries and records directories, symbolic links, and file hashes.
     private <F, E extends ArchiveEntry> void copyDirContent(ArchiveFileTree<F, E> tree, ArchiveFileTree.Dir<E> dir, Path targetDir) throws IOException {
         Files.createDirectories(targetDir);
 

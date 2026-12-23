@@ -21,6 +21,7 @@ import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -47,19 +48,25 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// @implNote To guarantee all features of MultiMC Modpack Scheme is super hard.
 /// As f\*\*\* MMC never provides a detailed API docs, most codes below is guessed from its source code.
 /// **FUNCTIONS OF GAMES MIGHT NOT BE COMPLETELY THE SAME WITH MMC.**
+@NotNullByDefault
 public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.ResolvedInstance> {
 
+    /// Source MultiMC archive.
     private final Path zipFile;
+    /// Instance settings and component metadata from the archive.
     private final MultiMCInstanceConfiguration manifest;
+    /// Identifier of the instance to install or update.
     private final GameInstanceID instanceId;
 
     /// Existing instance selecting update mode, or `null` for a new installation.
     private final @Nullable DefaultGameInstance updateTarget;
 
+    /// Repository in which the task reserves and commits the instance.
     private final DefaultGameRepository repository;
+    /// Resolves game files for the target repository.
     private final DefaultDependencyManager dependencyManager;
 
-    /// Previous modpack configuration when updating, or `null` for a new installation.
+    /// Previous modpack configuration, or `null` for a new installation or if reading it failed.
     private final @Nullable ModpackConfiguration<MultiMCInstanceConfiguration> config;
 
     /// Creates a MultiMC modpack installation task.
@@ -140,6 +147,8 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
 
     /// Reserves the instance in a repository draft, resolves patches, downloads game files,
     /// applies JAR mods, and commits the completed manifest.
+    ///
+    /// @throws IllegalStateException if the target no longer matches the installation mode
     @Override
     public MultiMCInstancePatch.ResolvedInstance execute(TaskExecutionContext context) throws Exception {
         Map<Library, Path> remoteJarMods = new IdentityHashMap<>();
@@ -331,15 +340,21 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         return artifact;
     }
 
+    /// Resolves the initial component patches and their transitive requirements.
+    @NotNullByDefault
     private static final class MMCInstancePatchesAssembleTask extends Task<List<MultiMCInstancePatch>> {
+        /// Tasks that load the components declared by the modpack.
         private final List<Task<MultiMCInstancePatch>> patches;
+        /// Minecraft version used to locate required component metadata.
         private final String mcVersion;
 
+        /// Creates a resolver for the given patch tasks and Minecraft version.
         public MMCInstancePatchesAssembleTask(List<Task<MultiMCInstancePatch>> patches, String mcVersion) {
             this.patches = patches;
             this.mcVersion = mcVersion;
         }
 
+        /// Loads missing requirements until every required component ID has a patch.
         @Override
         public List<MultiMCInstancePatch> execute(TaskExecutionContext context) throws Exception {
             List<MultiMCInstancePatch> resolved = context.runAll(patches);
@@ -386,6 +401,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         return manifestFile.resolveSibling(FileUtils.getNameWithoutExtension(manifestFile) + ".jar");
     }
 
+    /// Opens the archive for reading. The caller must close the returned file system.
     private FileSystem openModpack() throws IOException {
         return CompressingUtils.readonly(zipFile).build();
     }
@@ -401,10 +417,14 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         }
     }
 
+    /// Returns whether the candidate directory contains `instance.cfg`.
     private static boolean testPath(Path root) {
         return Files.exists(root.resolve("instance.cfg"));
     }
 
+    /// Finds the instance directory at the archive root or one level below it.
+    ///
+    /// @throws IOException if the directory cannot be found or the root cannot be read
     private static Path getRootPath(FileSystem fs) throws IOException {
         Path root = fs.getPath("/");
 
