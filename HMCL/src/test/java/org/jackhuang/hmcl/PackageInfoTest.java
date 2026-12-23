@@ -7,17 +7,10 @@ import com.google.gson.JsonParser;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledOnOs;
-import org.junit.jupiter.api.condition.OS;
-import org.junit.jupiter.api.io.TempDir;
-
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/// Unit tests for [PackageInfo] schema validation, update policies, and adjacent package markers.
+/// Unit tests for [PackageInfo] schema validation and update policies.
 @NotNullByDefault
 public final class PackageInfoTest {
 
@@ -189,6 +182,46 @@ public final class PackageInfoTest {
                   "$schema": "https://schemas.glavo.site/hmcl/package-info/1.0.0",
                   "format": "deb",
                   "update": {
+                    "mode": "disabled",
+                    "check": "true"
+                  }
+                }
+                """,
+                """
+                {
+                  "$schema": "https://schemas.glavo.site/hmcl/package-info/1.0.0",
+                  "format": "deb",
+                  "update": {
+                    "mode": "disabled",
+                    "autoPrompt": 1
+                  }
+                }
+                """,
+                """
+                {
+                  "$schema": "https://schemas.glavo.site/hmcl/package-info/1.0.0",
+                  "format": "deb",
+                  "update": {
+                    "mode": "managed",
+                    "autoPrompt": "true"
+                  }
+                }
+                """,
+                """
+                {
+                  "$schema": "https://schemas.glavo.site/hmcl/package-info/1.0.0",
+                  "format": "deb",
+                  "update": {
+                    "mode": "manual",
+                    "downloadUrl": "https://example.com/download\\nfoo"
+                  }
+                }
+                """,
+                """
+                {
+                  "$schema": "https://schemas.glavo.site/hmcl/package-info/1.0.0",
+                  "format": "deb",
+                  "update": {
                     "mode": "manual",
                     "downloadUrl": "file:///etc/passwd"
                   }
@@ -215,14 +248,22 @@ public final class PackageInfoTest {
         }
     }
 
-    /// A dangling metadata link still marks the adjacent launcher as packaged.
+    /// Verifies that uppercase hosts and default ports in `downloadUrl` are canonicalized.
     @Test
-    @DisabledOnOs(value = OS.WINDOWS, disabledReason = "Creating symbolic links may require elevated privileges")
-    public void danglingMetadataLinkKeepsPackageProtection(@TempDir Path tempDir) throws IOException {
-        Path jar = tempDir.resolve("HMCL.jar");
-        Path link = tempDir.resolve(PackageInfo.DEFAULT_RELATIVE_PATH);
-        Files.createDirectories(link.getParent());
-        Files.createSymbolicLink(link, tempDir.resolve("missing.json"));
-        assertEquals(link, PackageInfo.findAdjacentFile(jar));
+    public void normalizesDownloadUrl() {
+        String json = """
+                {
+                  "$schema": "https://schemas.glavo.site/hmcl/package-info/1.0.0",
+                  "format": "deb",
+                  "update": {
+                    "mode": "manual",
+                    "downloadUrl": "HTTPS://EXAMPLE.COM:443/download/"
+                  }
+                }
+                """;
+
+        PackageInfo info = PackageInfo.parse(JsonParser.parseString(json).getAsJsonObject());
+        assertEquals("https://example.com/download/", info.update().downloadUrl());
+        assertEquals("https://example.com/download/", info.update().resolveDownloadUrl());
     }
 }

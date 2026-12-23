@@ -18,7 +18,6 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.PackageInfo;
-import org.jackhuang.hmcl.setting.LauncherSettings;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
@@ -65,11 +64,7 @@ public final class SettingsPage extends ScrollPane {
 
     /// Builds the launcher settings page according to the active packaging update policy.
     public SettingsPage() {
-        this(settings(), PackageInfo.getCurrent());
-    }
-
-    /// Binds the page to the given settings, using standalone update controls when `packageInfo` is `null`.
-    SettingsPage(LauncherSettings settings, @Nullable PackageInfo packageInfo) {
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
         this.setFitToWidth(true);
 
         VBox rootPane = new VBox(10);
@@ -207,7 +202,7 @@ public final class SettingsPage extends ScrollPane {
                     LineSwitch previewPane = new LineSwitch();
                     previewPane.setTitle(i18n("update.preview"));
                     previewPane.setSubtitle(i18n("update.preview.subtitle"));
-                    previewPane.selectedProperty().bindBidirectional(settings.acceptPreviewUpdateProperty());
+                    previewPane.selectedProperty().bindBidirectional(settings().acceptPreviewUpdateProperty());
 
                     InvalidationListener checkUpdateListener = e -> {
                         UpdateChannel channel = updateChannel != null ? updateChannel.get() : UpdateChannel.getChannel();
@@ -224,7 +219,7 @@ public final class SettingsPage extends ScrollPane {
                     LineSwitch disableAutoShowUpdateDialogPane = new LineSwitch();
                     disableAutoShowUpdateDialogPane.setTitle(i18n("update.disable_auto_show_update_dialog"));
                     disableAutoShowUpdateDialogPane.setSubtitle(i18n("update.disable_auto_show_update_dialog.subtitle"));
-                    disableAutoShowUpdateDialogPane.selectedProperty().bindBidirectional(settings.disableAutoShowUpdateDialogProperty());
+                    disableAutoShowUpdateDialogPane.selectedProperty().bindBidirectional(settings().disableAutoShowUpdateDialogProperty());
                     updatePaneList.getContent().add(disableAutoShowUpdateDialogPane);
                 }
 
@@ -249,7 +244,7 @@ public final class SettingsPage extends ScrollPane {
                             return locale.getDisplayName(currentLocale) + " - " + locale.getDisplayName(locale);
                     });
                     chooseLanguagePane.setItems(SupportedLocale.getSupportedLocales());
-                    chooseLanguagePane.valueProperty().bindBidirectional(settings.languageProperty());
+                    chooseLanguagePane.valueProperty().bindBidirectional(settings().languageProperty());
 
                     languagePaneList.getContent().add(chooseLanguagePane);
 
@@ -265,7 +260,7 @@ public final class SettingsPage extends ScrollPane {
                     LineSwitch disableAprilFools = new LineSwitch();
                     disableAprilFools.setTitle(i18n("settings.launcher.disable_april_fools"));
                     disableAprilFools.setSubtitle(i18n("settings.take_effect_after_restart"));
-                    disableAprilFools.selectedProperty().bindBidirectional(settings.disableAprilFoolsProperty());
+                    disableAprilFools.selectedProperty().bindBidirectional(settings().disableAprilFoolsProperty());
                     miscPaneList.getContent().add(disableAprilFools);
                 }
 

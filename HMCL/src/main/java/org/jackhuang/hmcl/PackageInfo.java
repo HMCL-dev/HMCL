@@ -30,7 +30,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 ///
 /// @param schema the validated JSON schema marker read from the file
 /// @param format the package format identifier (for example `deb`, `rpm`, `pacman`, `flatpak`, `scoop`),
-///               or [PackageInfo#UNKNOWN_FORMAT] when a conservative fallback policy is active
+///               or `"unknown"` when a conservative fallback policy is active
 /// @param packageName the package name in the target package manager, or `null` when unspecified
 /// @param packageVersion the package version including any distribution revision, or `null` when unspecified
 /// @param distributor the organization or repository distributing the package, or `null` when unspecified
@@ -49,13 +49,21 @@ public record PackageInfo(
             new JsonSchema("package-info", new JsonSchema.Version(1, 0, 0));
 
     /// Default filename for the packaging metadata file.
-    public static final String FILE_NAME = "package-info.json";
-
-    /// Relative path under the launcher JAR directory where `package-info.json` is discovered automatically.
-    public static final Path DEFAULT_RELATIVE_PATH = Path.of(".hmcl", "config", FILE_NAME);
+    private static final String FILE_NAME = "package-info.json";
 
     /// Sentinel format value used when a detected packaging metadata source cannot be parsed.
-    public static final String UNKNOWN_FORMAT = "unknown";
+    private static final String UNKNOWN_FORMAT = "unknown";
+
+    /// Conservative fallback policy that disables in-place self-updates when a detected
+    /// packaging metadata file is unreadable or invalid.
+    private static final PackageInfo FALLBACK = new PackageInfo(
+            CURRENT_SCHEMA,
+            UNKNOWN_FORMAT,
+            null,
+            null,
+            null,
+            UpdatePolicy.MANAGED_DEFAULT
+    );
 
     /// Validates record components and normalizes blank optional strings to `null`.
     public PackageInfo {
@@ -74,44 +82,14 @@ public record PackageInfo(
 
     /// Returns the packaging metadata cached on first access. If no path is configured and
     /// `config/package-info.json` is absent from [Metadata#HMCL_INSTALL_DATA_HOME], returns `null`.
-    /// An invalid path or unreadable or malformed file selects [#fallback()].
+    /// An invalid path or unreadable or malformed file selects the conservative fallback policy.
     public static @Nullable PackageInfo getCurrent() {
         return Holder.CURRENT;
-    }
-
-    /// Creates a conservative fallback policy that disables in-place self-updates when a detected
-    /// packaging metadata file is unreadable or invalid.
-    public static PackageInfo fallback() {
-        return new PackageInfo(
-                CURRENT_SCHEMA,
-                UNKNOWN_FORMAT,
-                null,
-                null,
-                null,
-                UpdatePolicy.managedDefault()
-        );
     }
 
     /// Returns whether this instance represents the conservative fallback for an unreadable metadata file.
     public boolean isFallback() {
         return UNKNOWN_FORMAT.equals(format);
-    }
-
-    /// Locates the adjacent metadata entry, including a symbolic link with a missing target.
-    /// If the entry's existence cannot be determined, callers must still treat it as a possible package marker.
-    ///
-    /// @param executableOrJar the launcher JAR or executable path to inspect
-    /// @return the candidate path, or `null` if there is no launcher directory or the entry is known to be absent
-    public static @Nullable Path findAdjacentFile(@Nullable Path executableOrJar) {
-        if (executableOrJar == null) {
-            return null;
-        }
-        @Nullable Path parent = executableOrJar.toAbsolutePath().normalize().getParent();
-        if (parent == null) {
-            return null;
-        }
-        Path candidate = parent.resolve(DEFAULT_RELATIVE_PATH);
-        return Files.notExists(candidate, LinkOption.NOFOLLOW_LINKS) ? null : candidate;
     }
 
     /// Parses a validated [PackageInfo] from a JSON object.
@@ -129,7 +107,10 @@ public record PackageInfo(
         }
 
         JsonSchema actualSchema = Objects.requireNonNull(compatibility.actual());
-        String format = readRequiredString(jsonObject, "format");
+        @Nullable String format = readOptionalString(jsonObject, "format");
+        if (format == null) {
+            throw new JsonParseException("Missing or blank required string member 'format'");
+        }
         if (UNKNOWN_FORMAT.equals(format)) {
             throw new JsonParseException("Package format 'unknown' is reserved");
         }
@@ -141,7 +122,7 @@ public record PackageInfo(
         UpdatePolicy updatePolicy;
         @Nullable JsonElement updateElement = jsonObject.get("update");
         if (updateElement == null || updateElement.isJsonNull()) {
-            updatePolicy = UpdatePolicy.managedDefault();
+            updatePolicy = UpdatePolicy.MANAGED_DEFAULT;
         } else if (updateElement instanceof JsonObject updateObject) {
             updatePolicy = parseUpdatePolicy(updateObject);
         } else {
@@ -192,18 +173,28 @@ public record PackageInfo(
         }
 
         boolean defaultCheck = mode == UpdateMode.MANUAL;
-        boolean check = mode != UpdateMode.DISABLED && readOptionalBoolean(updateObject, "check", defaultCheck);
+        boolean check = readOptionalBoolean(updateObject, "check", defaultCheck);
+        if (mode == UpdateMode.DISABLED) {
+            check = false;
+        }
 
         boolean defaultAutoPrompt = mode == UpdateMode.MANUAL && check;
-        boolean autoPrompt = check && readOptionalBoolean(updateObject, "autoPrompt", defaultAutoPrompt);
+        boolean autoPrompt = readOptionalBoolean(updateObject, "autoPrompt", defaultAutoPrompt);
+        if (!check) {
+            autoPrompt = false;
+        }
         boolean channelLocked = readOptionalBoolean(updateObject, "channelLocked", true);
 
         @Nullable String downloadUrl = readOptionalString(updateObject, "downloadUrl");
         if (downloadUrl != null) {
+            if (downloadUrl.indexOf('\n') >= 0 || downloadUrl.indexOf('\r') >= 0) {
+                throw new JsonParseException("Invalid update downloadUrl (must be a single line): " + downloadUrl);
+            }
             @Nullable WebURL parsedUrl = NetworkUtils.toWebURLOrNull(downloadUrl);
             if (parsedUrl == null || !NetworkUtils.isHttpUri(parsedUrl)) {
                 throw new JsonParseException("Invalid update downloadUrl (must be an HTTP or HTTPS URL): " + downloadUrl);
             }
+            downloadUrl = parsedUrl.toString();
         }
 
         @Nullable String command = readOptionalString(updateObject, "command");
@@ -212,15 +203,6 @@ public record PackageInfo(
         }
 
         return new UpdatePolicy(mode, check, autoPrompt, channelLocked, downloadUrl, command);
-    }
-
-    /// Reads a required non-blank string property from `object`.
-    private static String readRequiredString(JsonObject object, String memberName) throws JsonParseException {
-        @Nullable String value = readOptionalString(object, memberName);
-        if (value == null) {
-            throw new JsonParseException("Missing or blank required string member '" + memberName + "'");
-        }
-        return value;
     }
 
     /// Reads an optional string property from `object`, normalizing blank values to `null`.
@@ -266,9 +248,10 @@ public record PackageInfo(
         static {
             @Nullable String override = System.getProperty("hmcl.package.info", System.getenv("HMCL_PACKAGE_INFO"));
             @Nullable PackageInfo current = null;
+            @Nullable Path file = null;
             try {
                 boolean explicit = StringUtils.isNotBlank(override);
-                Path file = explicit
+                file = explicit
                         ? Path.of(override.trim()).toAbsolutePath().normalize()
                         : Metadata.HMCL_INSTALL_DATA_HOME.resolve("config").resolve(FILE_NAME);
                 if (explicit || !Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -282,8 +265,9 @@ public record PackageInfo(
                     current = parse(json);
                 }
             } catch (InvalidPathException | IOException | JsonParseException e) {
-                LOG.warning("Failed to load package info; disabling in-place self-update as a precaution", e);
-                current = fallback();
+                String source = file != null ? file.toString() : Objects.requireNonNullElse(override, "<default>");
+                LOG.warning("Failed to load package info from " + source + "; disabling in-place self-update as a precaution", e);
+                current = FALLBACK;
             }
             CURRENT = current;
         }
@@ -347,6 +331,10 @@ public record PackageInfo(
             @Nullable String downloadUrl,
             @Nullable String command
     ) {
+        /// Default policy for package-manager-managed installations.
+        static final UpdatePolicy MANAGED_DEFAULT =
+                new UpdatePolicy(UpdateMode.MANAGED, false, false, true, null, null);
+
         /// Enforces consistency between `mode`, `check`, and `autoPrompt`, and normalizes optional strings.
         public UpdatePolicy {
             Objects.requireNonNull(mode, "mode");
@@ -358,11 +346,6 @@ public record PackageInfo(
             }
             downloadUrl = normalizeOptional(downloadUrl);
             command = normalizeOptional(command);
-        }
-
-        /// Returns the default policy for package-manager-managed installations.
-        public static UpdatePolicy managedDefault() {
-            return new UpdatePolicy(UpdateMode.MANAGED, false, false, true, null, null);
         }
 
         /// Returns the external download URL to open, falling back to [Metadata#DOWNLOAD_URL].

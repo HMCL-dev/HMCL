@@ -45,31 +45,9 @@ public final class UpdateChecker {
     private static final ReadOnlyBooleanWrapper checkingUpdate = new ReadOnlyBooleanWrapper(false);
     private static final ReadOnlyObjectWrapper<@Nullable Throwable> error = new ReadOnlyObjectWrapper<>();
 
-    /// Returns whether background update checking is enabled under the active packaging policy.
-    public static boolean isCheckEnabled() {
-        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
-        return packageInfo == null || packageInfo.update().check();
-    }
-
-    /// Returns whether startup update bubbles and automatic update dialogs are allowed.
-    public static boolean isAutoPromptEnabled() {
-        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
-        return packageInfo == null || packageInfo.update().autoPrompt();
-    }
-
-    /// Returns whether switching update channels is locked by the active packaging policy.
-    public static boolean isChannelLocked() {
-        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
-        return packageInfo != null && packageInfo.update().channelLocked();
-    }
-
     /// Triggers the initial update check when permitted by the active packaging policy.
     public static void init() {
-        if (!isCheckEnabled()) {
-            return;
-        }
-        boolean preview = !isChannelLocked() && settings().acceptPreviewUpdateProperty().get();
-        requestCheckUpdate(UpdateChannel.getChannel(), preview);
+        requestCheckUpdate(UpdateChannel.getChannel(), settings().acceptPreviewUpdateProperty().get());
     }
 
     /// Returns the most recently fetched remote version, or `null` if none is available.
@@ -122,14 +100,16 @@ public final class UpdateChecker {
 
     /// Asynchronously checks for updates on `channel` when update checking is enabled.
     ///
-    /// When [#isChannelLocked()] is `true`, the build's own channel is enforced and preview builds
-    /// are excluded regardless of the supplied arguments.
+    /// When the active packaging policy locks the update channel, the build's own channel is
+    /// enforced and preview builds are excluded regardless of the supplied arguments.
     public static void requestCheckUpdate(UpdateChannel channel, boolean preview) {
-        if (!isCheckEnabled()) {
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+        if (packageInfo != null && !packageInfo.update().check()) {
             return;
         }
-        UpdateChannel effectiveChannel = isChannelLocked() ? UpdateChannel.getChannel() : channel;
-        boolean effectivePreview = !isChannelLocked() && preview;
+        boolean channelLocked = packageInfo != null && packageInfo.update().channelLocked();
+        UpdateChannel effectiveChannel = channelLocked ? UpdateChannel.getChannel() : channel;
+        boolean effectivePreview = !channelLocked && preview;
 
         Platform.runLater(() -> {
             if (isCheckingUpdate() || error.get() instanceof SelfVerificationException)

@@ -2042,7 +2042,7 @@
     -fx-opacity: 0.4;
 }
 
-.line-button .trailing-label {
+.line-component .trailing-label {
     -fx-text-fill: -monet-on-surface-variant;
 }
 

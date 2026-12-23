@@ -21,6 +21,7 @@ import javafx.stage.*;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.Launcher;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.PackageInfo;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.LauncherHelper;
@@ -311,7 +312,8 @@ public final class Controllers {
 
         decorator = new Decorator(getRootPage(), Controllers::configureMainStage);
         Scene mainScene = decorator.attachStage(stage);
-        if (UpdateChecker.isAutoPromptEnabled()) {
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+        if (packageInfo == null || packageInfo.update().autoPrompt()) {
             getRootPage().getMainPage().showUpdateProperty().bind(UpdateChecker.checkingUpdateProperty().not().and(UpdateChecker.outdatedProperty()));
             getRootPage().getMainPage().showUpdateDialogProperty().bind(
                     decorator.backableProperty().not()
