@@ -165,7 +165,7 @@ public final class HMCLDownloadProvider extends DownloadProvider {
                 Task<ComponentRemoteVersionList<ForgeRemoteVersion>> fetchOfficial = ForgeRemoteVersion.fetchAsync(this, gameVersion);
 
                 DownloadSource source = versionListSource;
-                if (source == DownloadSource.DEFAULT || source == DownloadSource.OFFICIAL) {
+                if (!"CN".equals(RegionUtils.MACHINE_REGION) && (source == DownloadSource.DEFAULT || source == DownloadSource.OFFICIAL)) {
                     return fetchOfficial;
                 }
 
@@ -180,7 +180,7 @@ public final class HMCLDownloadProvider extends DownloadProvider {
                 Task<ComponentRemoteVersionList<NeoForgeRemoteVersion>> fetchOfficial = NeoForgeRemoteVersion.fetchAsync(this, gameVersion);
 
                 DownloadSource source = versionListSource;
-                if (source == DownloadSource.DEFAULT || source == DownloadSource.OFFICIAL) {
+                if (!"CN".equals(RegionUtils.MACHINE_REGION) && (source == DownloadSource.DEFAULT || source == DownloadSource.OFFICIAL)) {
                     return fetchOfficial;
                 }
                 Task<ComponentRemoteVersionList<NeoForgeRemoteVersion>> fetchBMCL = NeoForgeRemoteVersion.fetchBMCLAsync(bmclRoot, gameVersion);
@@ -234,6 +234,13 @@ public final class HMCLDownloadProvider extends DownloadProvider {
         return "CN".equals(RegionUtils.MACHINE_REGION)
                 ? DownloadCandidates.of(CleanroomRemoteVersion.LOADER_LIST_URL, WebURL.parse("https://alist.8mi.tech/d/mirror/HMCL-Metadata/Auto/cleanroom/index.json"))
                 : DownloadCandidates.of(CleanroomRemoteVersion.LOADER_LIST_URL);
+    }
+
+    @Override
+    public DownloadCandidates getNeoForgeVersionListCandidates() {
+        return "CN".equals(RegionUtils.MACHINE_REGION) && versionListSource != DownloadSource.OFFICIAL
+                ? DownloadCandidates.of(NeoForgeRemoteVersion.MIRROR_META_URL, NeoForgeRemoteVersion.META_URL)
+                : DownloadCandidates.of(NeoForgeRemoteVersion.META_URL, NeoForgeRemoteVersion.MIRROR_META_URL);
     }
 
     @Override
