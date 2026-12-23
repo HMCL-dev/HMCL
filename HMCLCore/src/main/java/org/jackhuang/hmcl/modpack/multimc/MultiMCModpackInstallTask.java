@@ -14,6 +14,7 @@ import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
+import org.jackhuang.hmcl.modpack.ModpackInstaller;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
@@ -49,22 +50,12 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// As f\*\*\* MMC never provides a detailed API docs, most codes below is guessed from its source code.
 /// **FUNCTIONS OF GAMES MIGHT NOT BE COMPLETELY THE SAME WITH MMC.**
 @NotNullByDefault
-public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.ResolvedInstance> {
+public final class MultiMCModpackInstallTask extends ModpackInstaller<MultiMCInstancePatch.ResolvedInstance> {
 
     /// Source MultiMC archive.
     private final Path zipFile;
     /// Instance settings and component metadata from the archive.
     private final MultiMCInstanceConfiguration manifest;
-    /// Identifier of the instance to install or update.
-    private final GameInstanceID instanceId;
-
-    /// Existing instance selecting update mode, or `null` for a new installation.
-    private final @Nullable DefaultGameInstance updateTarget;
-
-    /// Repository in which the task reserves and commits the instance.
-    private final DefaultGameRepository repository;
-    /// Resolves game files for the target repository.
-    private final DefaultDependencyManager dependencyManager;
 
     /// Previous modpack configuration, or `null` for a new installation or if reading it failed.
     private final @Nullable ModpackConfiguration<MultiMCInstanceConfiguration> config;
@@ -118,15 +109,9 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             MultiMCInstanceConfiguration manifest,
             GameInstanceID instanceId,
             @Nullable DefaultGameInstance updateTarget) {
+        super(dependencyManager, instanceId, updateTarget);
         this.zipFile = zipFile;
         this.manifest = manifest;
-        this.instanceId = instanceId;
-        this.updateTarget = updateTarget;
-        this.dependencyManager = dependencyManager;
-        this.repository = dependencyManager.getGameRepository();
-        if (this.updateTarget != null) {
-            dependencyManager.validateGameInstance(this.updateTarget);
-        }
 
         Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
         if (this.updateTarget != null && Files.notExists(json))
@@ -158,13 +143,13 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
             if (this.updateTarget == null && targetExists) {
                 throw new IllegalStateException("Game instance already exists: " + instanceId);
             }
-            if (this.updateTarget != null && !targetExists) {
-                throw new IllegalStateException("Game instance no longer exists: " + instanceId);
+            if (updateTarget != null && draft.getBaseSnapshot().findInstance(instanceId) != updateTarget) {
+                throw new IllegalStateException("Game instance has changed: " + instanceId);
             }
             draft.put(new GameInstanceManifest(instanceId));
             MultiMCInstancePatch.ResolvedInstance artifact = install(context, draft, remoteJarMods);
             context.checkCancellation();
-            draft.commit();
+            recordCommit(draft.commit().getInstance(instanceId));
             return artifact;
         } finally {
             cleanupDownloadedJarmods(remoteJarMods.values());
@@ -233,6 +218,7 @@ public final class MultiMCModpackInstallTask extends Task<MultiMCInstancePatch.R
         }
 
         // Stage #2: Resolve all Json-Patch
+        beginInstallation(context);
         context.runAll(dependents);
 
         // Stage #3: Build Json-Patch artifact.

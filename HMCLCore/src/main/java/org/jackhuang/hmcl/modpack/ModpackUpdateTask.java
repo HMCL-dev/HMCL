@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.modpack;
 
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.game.DefaultGameRepository;
+import org.jackhuang.hmcl.game.DefaultGameRepositoryDraft;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -12,6 +13,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
 /// Runs a modpack update with an instance-directory backup and rollback on failure.
@@ -31,6 +33,8 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
     ///
     /// @param instance   the registered instance to update
     /// @param updateTask the task that performs the update
+    /// @throws IllegalArgumentException if the installer targets a different instance
+    /// @throws IllegalStateException if the installer is already submitted or assigned to another update
     public ModpackUpdateTask(DefaultGameInstance instance, Task<?> updateTask) {
         this.instance = instance;
         this.updateTask = updateTask;
@@ -44,11 +48,15 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
                 break;
             }
         }
+        if (updateTask instanceof ModpackInstaller<?> installer)
+            installer.requestBackup(instance, backupFolder);
     }
 
-    /// Backs up the current instance and runs the update. If the update fails, attempts
-    /// to restore the backup and rethrows the update failure with any distinct rollback
-    /// failure suppressed.
+    /// Runs the update with a backup. A [ModpackInstaller] creates its backup after reserving
+    /// and validating the target. Other tasks are backed up before submission.
+    /// If the update fails after writes may have started, attempts to restore the backup
+    /// only while the original instance or the installer's own replacement is current.
+    /// Any distinct rollback failure is suppressed on the update failure.
     ///
     /// @throws IllegalStateException if the instance is no longer current before backup
     @Override
@@ -56,8 +64,10 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
         if (instance.getRepository().getSnapshot().findInstance(instance.getId()) != instance) {
             throw new IllegalStateException("Game instance has changed: " + instance.getId());
         }
-        FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
-        context.checkCancellation();
+        if (!(updateTask instanceof ModpackInstaller<?>)) {
+            FileUtils.copyDirectoryPreservingLinks(instance.getInstanceRoot(), backupFolder);
+            context.checkCancellation();
+        }
         try {
             context.run(updateTask);
             // Keep backup game version for further repair.
@@ -76,14 +86,25 @@ public class ModpackUpdateTask extends Task<@Nullable Void> {
     /// Restores the backup directory and refreshes the repository.
     ///
     /// @throws IOException if the existing instance cannot be removed or the backup cannot be copied back
-    /// @throws IllegalStateException if another repository draft prevents removal
+    /// @throws IllegalStateException if a replacement instance or an active draft prevents removal
     private void restoreBackup() throws IOException {
         DefaultGameRepository repository = instance.getRepository();
-        if (!repository.removeInstanceFromDisk(instance.getId())) {
-            throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
-        }
+        @Nullable DefaultGameInstance target = updateTask instanceof ModpackInstaller<?> installer
+                ? installer.rollbackTarget() : instance;
+        if (target == null)
+            return;
+        ModpackInstaller.removeIfCurrent(target);
 
-        FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
+        // Removal releases its draft. Refuse to merge the backup into a newly claimed root.
+        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
+            Path root = instance.getInstanceRoot();
+            if (draft.getBaseSnapshot().hasInstance(instance.getId())
+                    || !root.equals(draft.getBaseSnapshot().getLayout().getInstanceRoot(instance.getId()))
+                    || !Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalStateException("Game instance has changed: " + instance.getId());
+            }
+            FileUtils.copyDirectoryPreservingLinks(backupFolder, root);
+        }
         repository.refresh();
     }
 }

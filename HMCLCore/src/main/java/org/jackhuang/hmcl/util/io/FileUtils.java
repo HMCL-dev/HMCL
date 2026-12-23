@@ -10,6 +10,7 @@ import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.*;
 import java.nio.charset.Charset;
@@ -306,8 +307,26 @@ public final class FileUtils {
         copyDirectory(src, dest, path -> true);
     }
 
+    /// Copies entries selected by their paths relative to `src`, skipping rejected subtrees.
+    /// Existing destination files are replaced.
     public static void copyDirectory(Path src, Path dest, Predicate<String> filePredicate) throws IOException {
+        copyDirectory(src, dest, filePredicate, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /// Copies the directory tree, copying symbolic links themselves without traversing their targets.
+    /// Relative links retain their target text and may resolve differently at the destination.
+    ///
+    /// @throws IOException if an entry cannot be copied, including when a destination file already
+    ///                     exists. Entries already copied may remain at the destination.
+    public static void copyDirectoryPreservingLinks(Path src, Path dest) throws IOException {
+        copyDirectory(src, dest, path -> true, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /// Creates selected directories and applies `options` when copying non-directory entries.
+    private static void copyDirectory(Path src, Path dest, Predicate<String> filePredicate,
+                                      CopyOption @Unmodifiable ... options) throws IOException {
         Files.walkFileTree(src, new SimpleFileVisitor<>() {
+            /// Copies an accepted entry to the corresponding destination path.
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 if (!filePredicate.test(src.relativize(file).toString())) {
@@ -315,10 +334,11 @@ public final class FileUtils {
                 }
 
                 Path destFile = dest.resolve(src.relativize(file).toString());
-                Files.copy(file, destFile, StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(file, destFile, options);
                 return FileVisitResult.CONTINUE;
             }
 
+            /// Creates the destination directory before copying its children.
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
                 if (!filePredicate.test(src.relativize(dir).toString())) {

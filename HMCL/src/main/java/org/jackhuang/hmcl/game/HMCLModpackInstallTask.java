@@ -3,13 +3,13 @@
 package org.jackhuang.hmcl.game;
 
 import com.google.gson.JsonParseException;
-import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
+import org.jackhuang.hmcl.modpack.ModpackInstaller;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -26,17 +26,9 @@ import java.util.regex.Matcher;
 
 /// Installs or updates an HMCL modpack by rebuilding its recognized game components.
 @NotNullByDefault
-public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
+public final class HMCLModpackInstallTask extends ModpackInstaller<@Nullable Void> {
     /// Archive containing the legacy manifest and overrides.
     private final Path zipFile;
-    /// Target id used to normalize the legacy manifest.
-    private final GameInstanceID instanceId;
-    /// Existing instance selecting update mode, or `null` for a new installation.
-    private final @Nullable DefaultGameInstance updateTarget;
-    /// Target HMCL game repository.
-    private final HMCLGameRepository repository;
-    /// Dependency manager used to create the game builder.
-    private final DefaultDependencyManager dependency;
     /// Metadata for the selected pack.
     private final Modpack modpack;
     /// Previous modpack configuration when updating, or `null` for a new installation.
@@ -87,15 +79,9 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
             Modpack modpack,
             GameInstanceID instanceId,
             @Nullable DefaultGameInstance updateTarget) {
-        this.repository = repository;
-        this.dependency = repository.getDependency();
+        super(repository.getDependency(), instanceId, updateTarget);
         this.zipFile = zipFile;
-        this.instanceId = instanceId;
-        this.updateTarget = updateTarget;
         this.modpack = modpack;
-        if (this.updateTarget != null) {
-            dependency.validateGameInstance(this.updateTarget);
-        }
 
         Path json = repository.getLayout().getModpackConfigurationFile(this.instanceId);
         if (this.updateTarget != null && Files.notExists(json))
@@ -127,52 +113,38 @@ public final class HMCLModpackInstallTask extends Task<@Nullable Void> {
                 .withJar(null);
         GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(originalManifest, null);
 
-        // Open the builder outside the cleanup catch so rejecting an existing id never deletes it.
-        DefaultGameBuilder builder = updateTarget == null
-                ? dependency.newGameBuilder(instanceId)
-                : dependency.newGameBuilder(updateTarget);
-        try {
-            // Reserve the draft before extracting overrides so draft.put does not see a pre-created root.
-            try (Closeable ignored = builder::abort) {
-                builder.enableIsolation();
-                builder.component(GameComponentType.GAME, modpack.getGameVersion());
-                for (GameComponentAnalyzer.Mark mark : analyzer) {
-                    if (mark.componentType() == GameComponentType.GAME) {
-                        continue;
-                    }
+        DefaultGameBuilder builder = newGameBuilder();
+        // Reserve the draft before extracting overrides so draft.put does not see a pre-created root.
+        try (Closeable ignored = builder::abort) {
+            builder.enableIsolation();
+            builder.component(GameComponentType.GAME, modpack.getGameVersion());
+            for (GameComponentAnalyzer.Mark mark : analyzer) {
+                if (mark.componentType() == GameComponentType.GAME) {
+                    continue;
+                }
 
-                    @Nullable String componentVersion = mark.version();
-                    if (componentVersion != null) {
-                        if (mark.componentType() == GameComponentType.OPTIFINE) {
-                            Matcher matcher = GameComponentAnalyzer.OPTIFINE_VERSION_PATTERN.matcher(componentVersion);
-                            if (matcher.matches()) {
-                                componentVersion = matcher.group("optifine");
-                            }
+                @Nullable String componentVersion = mark.version();
+                if (componentVersion != null) {
+                    if (mark.componentType() == GameComponentType.OPTIFINE) {
+                        Matcher matcher = GameComponentAnalyzer.OPTIFINE_VERSION_PATTERN.matcher(componentVersion);
+                        if (matcher.matches()) {
+                            componentVersion = matcher.group("optifine");
                         }
-                        builder.component(mark.componentType(), componentVersion);
                     }
+                    builder.component(mark.componentType(), componentVersion);
                 }
-                Task<?> buildTask = builder.buildAsync();
+            }
+            Task<?> buildTask = prepareBuild(context, builder);
 
-                DefaultGameRepositoryLayout layout = repository.getLayout();
-                Path run = layout.getInstanceRoot(instanceId);
-                Path json = layout.getModpackConfigurationFile(instanceId);
-                context.runAll(List.of(
-                        new ModpackInstallTask<>(zipFile, run, List.of("/minecraft"), it -> !"pack.json".equals(it), config),
-                        new MinecraftInstanceTask<>(zipFile, List.of("/minecraft"), modpack, HMCLModpackProvider.INSTANCE,
-                                modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK)));
-                context.run(buildTask);
-            }
-            return null;
-        } catch (Throwable failure) {
-            if (updateTarget == null) {
-                try {
-                    repository.removeInstanceFromDisk(instanceId);
-                } catch (Exception cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
-            throw failure;
+            DefaultGameRepositoryLayout layout = repository.getLayout();
+            Path run = layout.getInstanceRoot(instanceId);
+            Path json = layout.getModpackConfigurationFile(instanceId);
+            context.runAll(List.of(
+                    new ModpackInstallTask<>(zipFile, run, List.of("/minecraft"), it -> !"pack.json".equals(it), config),
+                    new MinecraftInstanceTask<>(zipFile, List.of("/minecraft"), modpack, HMCLModpackProvider.INSTANCE,
+                            modpack.getName(), modpack.getVersion(), json).withStage(InstallStage.MODPACK)));
+            context.run(buildTask);
         }
+        return null;
     }
 }
