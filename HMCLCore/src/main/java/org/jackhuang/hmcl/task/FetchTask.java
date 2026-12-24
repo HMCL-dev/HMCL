@@ -434,9 +434,13 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                         if (useETag && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
                             try {
-                                return repository.useRevalidatedFile(responseInfo, headers, cache -> useRemoteCachedResult(url, cache));
+                                Path cache = repository.getCachedRemoteFile(responseInfo, headers);
+                                T result = useRemoteCachedResult(url, cache);
+                                repository.refreshRemoteCache(responseInfo, headers);
+                                return result;
                             } catch (IOException e) {
                                 LOG.warning("Unable to use cached file, redownload " + NetworkUtils.dropQuery(url), e);
+                                repository.removeRemoteEntry(responseInfo.url());
                                 useETag = false;
                                 // Now we must reconnect the server since 304 may result in empty content,
                                 // if we want to redownload the file, we must reconnect the server without etag settings.

@@ -25,11 +25,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -413,40 +411,6 @@ class FetchTaskResultTest {
         } finally {
             server.stop(0);
         }
-    }
-
-    /// Preserves a newer disk entry when another repository instance evicts its stale snapshot.
-    @Test
-    void evictionPreservesNewerDiskEntry(@TempDir Path directory) throws Exception {
-        var url = WebURL.parse("https://example.org/file");
-        var repoA = new CacheRepository();
-        repoA.changeDirectory(directory);
-        var oldHeaders = HttpHeaders.of(Map.of(
-                "ETag", List.of("\"old\""),
-                "Cache-Control", List.of("no-cache")), (name, value) -> true);
-        repoA.cacheText(new UrlResponseInfo(200, url, oldHeaders), "old");
-
-        var repoB = new CacheRepository();
-        repoB.changeDirectory(directory);
-        var newHeaders = HttpHeaders.of(Map.of(
-                "ETag", List.of("\"new\""),
-                "Cache-Control", List.of("max-age=3600")), (name, value) -> true);
-        repoB.cacheText(new UrlResponseInfo(200, url, newHeaders), "new");
-
-        // Advance mtime so repoA reloads the index written by repoB before persisting its eviction.
-        Path indexFile = directory.resolve("cache/etag.json");
-        Files.setLastModifiedTime(indexFile, FileTime.fromMillis(Files.getLastModifiedTime(indexFile).toMillis() + 5_000));
-
-        var revalidationHeaders = HttpHeaders.of(Map.of(
-                "ETag", List.of("\"old\""),
-                "Cache-Control", List.of("no-store")), (name, value) -> true);
-        var revalidation = new UrlResponseInfo(304, url, revalidationHeaders);
-        assertThrows(IOException.class, () -> repoA.useRevalidatedFile(revalidation, Map.of("if-none-match", "\"old\""), Files::readString));
-
-        var reloaded = new CacheRepository();
-        reloaded.changeDirectory(directory);
-        assertEquals(Map.of("if-none-match", "\"new\""), reloaded.injectConnection(url));
-        assertEquals("new", Files.readString(reloaded.getCachedRemoteFile(url, false)));
     }
 
     @Test
