@@ -9,6 +9,8 @@ import javafx.beans.property.IntegerProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleIntegerProperty;
 import javafx.beans.property.SimpleObjectProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableMap;
 import org.jackhuang.hmcl.util.gson.JsonSchema;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -25,7 +27,7 @@ import java.util.Objects;
 public final class UserState extends ObservableSetting implements JsonSchemaSetting {
     /// The JSON schema supported by this user state store.
     public static final JsonSchema CURRENT_SCHEMA =
-            new JsonSchema("user-state", new JsonSchema.Version(1, 0, 0));
+            new JsonSchema("user-state", new JsonSchema.Version(1, 0, 1));
 
     /// Deserializes user state from JSON.
     ///
@@ -122,6 +124,15 @@ public final class UserState extends ObservableSetting implements JsonSchemaSett
     /// Returns the platform prompt version property.
     public IntegerProperty platformPromptVersionProperty() {
         return platformPromptVersion;
+    }
+
+    /// The last-used directory path for each file chooser context.
+    @SerializedName("recentFileChooserPaths")
+    private final ObservableMap<String, String> recentFileChooserPaths = FXCollections.observableHashMap();
+
+    /// Returns the mutable map of last-used directory paths keyed by file chooser context name.
+    public ObservableMap<String, String> getRecentFileChooserPaths() {
+        return recentFileChooserPaths;
     }
 
     /// Gson adapter for observable user state.
