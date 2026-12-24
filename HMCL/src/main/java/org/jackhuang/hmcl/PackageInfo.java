@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl;
 
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
-import com.google.gson.JsonPrimitive;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonSchema;
@@ -107,7 +105,7 @@ public record PackageInfo(
         }
 
         JsonSchema actualSchema = Objects.requireNonNull(compatibility.actual());
-        @Nullable String format = readOptionalString(jsonObject, "format");
+        @Nullable String format = normalizeOptional(JsonUtils.readOptionalString(jsonObject, "format"));
         if (format == null) {
             throw new JsonParseException("Missing or blank required string member 'format'");
         }
@@ -115,19 +113,14 @@ public record PackageInfo(
             throw new JsonParseException("Package format 'unknown' is reserved");
         }
 
-        @Nullable String packageName = readOptionalString(jsonObject, "packageName");
-        @Nullable String packageVersion = readOptionalString(jsonObject, "packageVersion");
-        @Nullable String distributor = readOptionalString(jsonObject, "distributor");
+        @Nullable String packageName = JsonUtils.readOptionalString(jsonObject, "packageName");
+        @Nullable String packageVersion = JsonUtils.readOptionalString(jsonObject, "packageVersion");
+        @Nullable String distributor = JsonUtils.readOptionalString(jsonObject, "distributor");
 
-        UpdatePolicy updatePolicy;
-        @Nullable JsonElement updateElement = jsonObject.get("update");
-        if (updateElement == null || updateElement.isJsonNull()) {
-            updatePolicy = UpdatePolicy.MANAGED_DEFAULT;
-        } else if (updateElement instanceof JsonObject updateObject) {
-            updatePolicy = parseUpdatePolicy(updateObject);
-        } else {
-            throw new JsonParseException("Expected 'update' to be a JSON object, got: " + updateElement);
-        }
+        @Nullable JsonObject updateObject = JsonUtils.readOptionalObject(jsonObject, "update");
+        UpdatePolicy updatePolicy = updateObject != null
+                ? parseUpdatePolicy(updateObject)
+                : UpdatePolicy.MANAGED_DEFAULT;
 
         return new PackageInfo(
                 actualSchema,
@@ -160,7 +153,7 @@ public record PackageInfo(
 
     /// Parses the nested `update` JSON object into an [UpdatePolicy].
     private static UpdatePolicy parseUpdatePolicy(JsonObject updateObject) throws JsonParseException {
-        @Nullable String modeName = readOptionalString(updateObject, "mode");
+        @Nullable String modeName = normalizeOptional(JsonUtils.readOptionalString(updateObject, "mode"));
         UpdateMode mode;
         if (modeName == null) {
             mode = UpdateMode.MANAGED;
@@ -173,19 +166,19 @@ public record PackageInfo(
         }
 
         boolean defaultCheck = mode == UpdateMode.MANUAL;
-        boolean check = readOptionalBoolean(updateObject, "check", defaultCheck);
+        boolean check = JsonUtils.readOptionalBoolean(updateObject, "check", defaultCheck);
         if (mode == UpdateMode.DISABLED) {
             check = false;
         }
 
         boolean defaultAutoPrompt = mode == UpdateMode.MANUAL && check;
-        boolean autoPrompt = readOptionalBoolean(updateObject, "autoPrompt", defaultAutoPrompt);
+        boolean autoPrompt = JsonUtils.readOptionalBoolean(updateObject, "autoPrompt", defaultAutoPrompt);
         if (!check) {
             autoPrompt = false;
         }
-        boolean channelLocked = readOptionalBoolean(updateObject, "channelLocked", true);
+        boolean channelLocked = JsonUtils.readOptionalBoolean(updateObject, "channelLocked", true);
 
-        @Nullable String downloadUrl = readOptionalString(updateObject, "downloadUrl");
+        @Nullable String downloadUrl = normalizeOptional(JsonUtils.readOptionalString(updateObject, "downloadUrl"));
         if (downloadUrl != null) {
             if (downloadUrl.indexOf('\n') >= 0 || downloadUrl.indexOf('\r') >= 0) {
                 throw new JsonParseException("Invalid update downloadUrl (must be a single line): " + downloadUrl);
@@ -197,37 +190,12 @@ public record PackageInfo(
             downloadUrl = parsedUrl.toString();
         }
 
-        @Nullable String command = readOptionalString(updateObject, "command");
+        @Nullable String command = normalizeOptional(JsonUtils.readOptionalString(updateObject, "command"));
         if (command != null && (command.indexOf('\n') >= 0 || command.indexOf('\r') >= 0)) {
             throw new JsonParseException("Update command must be a single line");
         }
 
         return new UpdatePolicy(mode, check, autoPrompt, channelLocked, downloadUrl, command);
-    }
-
-    /// Reads an optional string property from `object`, normalizing blank values to `null`.
-    private static @Nullable String readOptionalString(JsonObject object, String memberName) throws JsonParseException {
-        @Nullable JsonElement element = object.get(memberName);
-        if (element == null || element.isJsonNull()) {
-            return null;
-        }
-        if (!(element instanceof JsonPrimitive primitive) || !primitive.isString()) {
-            throw new JsonParseException("Expected '" + memberName + "' to be a string, got: " + element);
-        }
-        return normalizeOptional(primitive.getAsString());
-    }
-
-    /// Reads an optional boolean property from `object`.
-    private static boolean readOptionalBoolean(JsonObject object, String memberName, boolean defaultValue)
-            throws JsonParseException {
-        @Nullable JsonElement element = object.get(memberName);
-        if (element == null || element.isJsonNull()) {
-            return defaultValue;
-        }
-        if (!(element instanceof JsonPrimitive primitive) || !primitive.isBoolean()) {
-            throw new JsonParseException("Expected '" + memberName + "' to be a boolean, got: " + element);
-        }
-        return primitive.getAsBoolean();
     }
 
     /// Trims an optional string and converts empty or whitespace-only strings to `null`.
@@ -258,10 +226,7 @@ public record PackageInfo(
                     if (!Files.isRegularFile(file)) {
                         throw new IOException("Missing or non-regular package info file: " + file);
                     }
-                    @Nullable JsonObject json = JsonUtils.fromJsonFile(file, JsonObject.class);
-                    if (json == null) {
-                        throw new JsonParseException("Empty package info file: " + file);
-                    }
+                    JsonObject json = JsonUtils.fromNonNullJsonFile(file, JsonObject.class);
                     current = parse(json);
                 }
             } catch (InvalidPathException | IOException | JsonParseException e) {
