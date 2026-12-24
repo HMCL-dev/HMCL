@@ -6,7 +6,6 @@ import com.google.gson.JsonSyntaxException;
 import com.google.gson.annotations.SerializedName;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
-import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNull;
@@ -34,6 +33,7 @@ import java.util.*;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.jackhuang.hmcl.util.gson.JsonUtils.GSON;
@@ -43,11 +43,14 @@ public class CacheRepository {
     private Path commonDirectory;
     private Path cacheDirectory;
     private Path indexFile;
-    private FileTime indexFileLastModified;
+    /// Timestamp of the last index snapshot, or null if unavailable.
+    private @Nullable FileTime indexFileLastModified;
     /// Remote entries keyed by URLs without fragments; initialized by [#changeDirectory(Path)].
     private @Nullable LinkedHashMap<WebURL, ETagItem> index;
     protected final ReadWriteLock lock = new ReentrantReadWriteLock();
 
+    /// Selects the cache under the given directory and loads its remote index.
+    /// A missing or unreadable index leaves the in-memory index empty.
     public void changeDirectory(Path commonDir) {
         commonDirectory = commonDir;
         cacheDirectory = commonDir.resolve("cache");
@@ -57,9 +60,9 @@ public class CacheRepository {
         try {
             if (Files.isRegularFile(indexFile)) {
                 try (FileChannel channel = FileChannel.open(indexFile, StandardOpenOption.READ);
-                     @SuppressWarnings("unused") FileLock lock = channel.tryLock(0, Long.MAX_VALUE, true)) {
-                    FileTime lastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
-                    ETagIndex raw = JsonUtils.GSON.fromJson(new BufferedReader(Channels.newReader(channel, UTF_8)), ETagIndex.class);
+                     @SuppressWarnings("unused") @Nullable FileLock lock = channel.tryLock(0, Long.MAX_VALUE, true)) {
+                    @Nullable FileTime lastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
+                    @Nullable ETagIndex raw = readIndex(channel);
                     index = raw != null ? joinETagIndexes(raw.eTag) : new LinkedHashMap<>();
                     indexFileLastModified = lastModified;
                 }
@@ -200,7 +203,8 @@ public class CacheRepository {
         return file;
     }
 
-    /// Removes the URL's index entry (ignoring its fragment) and persists the eviction; the cache file is retained.
+    /// Removes the URL's index entry (ignoring its fragment) if it has not been replaced on disk.
+    /// The cache file is retained.
     /// I/O failures while saving the index are logged.
     public void removeRemoteEntry(WebURL url) {
         WebURL key = remoteCacheKey(url);
@@ -210,7 +214,7 @@ public class CacheRepository {
         try {
             @Nullable ETagItem removed = index.remove(key);
             if (removed != null)
-                saveETagIndex(key, removed);
+                saveETagIndex(entries -> entries.remove(key, removed));
         } catch (IOException e) {
             LOG.warning("Failed to update remote cache index", e);
         } finally {
@@ -281,7 +285,7 @@ public class CacheRepository {
         return url.getRawFragment() == null ? url : WebURL.newBuilder(url).setRawFragment(null).build();
     }
 
-    /// Updates cached freshness metadata and missing validators from a 304 response.
+    /// Refreshes metadata only if the 304 identifies the stored response and its index entry is unchanged.
     /// Evicts the entry when the response specifies `no-store`; I/O failures while saving are logged.
     ///
     /// @param info the 304 response metadata
@@ -312,7 +316,7 @@ public class CacheRepository {
                 CachePolicy policy = CachePolicy.parse(info, cacheControl, expiresHeader);
                 if (policy.noStore()) {
                     index.remove(url);
-                    saveETagIndex(url, item);
+                    saveETagIndex(entries -> entries.remove(url, item));
                     return;
                 }
                 expires = policy.expires();
@@ -326,10 +330,8 @@ public class CacheRepository {
 
             ETagItem updated = new ETagItem(item.url, eTag, item.hash, item.localLastModified,
                     remoteLastModified, expires, cacheControl, expiresHeader);
-            if (!updated.equals(item)) {
-                index.put(url, updated);
-                saveETagIndex();
-            }
+            if (!updated.equals(item) && item.canRefresh(responseTag, responseLastModified))
+                saveETagIndex(entries -> entries.replace(url, item, updated));
         } catch (IOException e) {
             LOG.warning("Failed to update remote cache index", e);
         } finally {
@@ -421,41 +423,52 @@ public class CacheRepository {
         return eTags;
     }
 
+    /// Saves the in-memory index, merging changes detected on disk.
+    ///
+    /// @throws IOException if the index cannot be read or written
     public void saveETagIndex() throws IOException {
-        saveETagIndex(null, null);
+        saveETagIndex(null);
     }
 
-    /// Merges disk changes before removing the evicted snapshot, if it is still present, from the saved index.
-    private void saveETagIndex(@Nullable WebURL evictedUrl, @Nullable ETagItem evictedItem) throws IOException {
+    /// Applies a conditional change to the locked disk snapshot, skipping the write on a mismatch.
+    /// A null change saves pending in-memory updates using the normal merge policy.
+    private void saveETagIndex(@Nullable Predicate<Map<WebURL, ETagItem>> change) throws IOException {
         try (FileChannel channel = FileChannel.open(indexFile, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
              @SuppressWarnings("unused") FileLock lock = channel.lock()) {
             @Nullable FileTime lastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
-            if (lastModified == null || indexFileLastModified == null || indexFileLastModified.compareTo(lastModified) < 0) {
+            if (change != null) {
+                // A concurrent write can have the same timestamp as our snapshot.
                 try {
-                    ETagIndex indexOnDisk = GSON.fromJson(
-                            // Should not be closed
-                            new BufferedReader(Channels.newReader(channel, UTF_8)),
-                            ETagIndex.class
-                    );
-                    if (indexOnDisk != null) {
-                        index = joinETagIndexes(index.values(), indexOnDisk.eTag);
-                        indexFileLastModified = lastModified;
-                    }
+                    @Nullable ETagIndex disk = readIndex(channel);
+                    index = disk == null ? new LinkedHashMap<>() : joinETagIndexes(disk.eTag);
+                } catch (JsonSyntaxException e) {
+                    throw new IOException("Cannot read the remote cache index", e);
+                }
+                indexFileLastModified = lastModified;
+                if (!change.test(index))
+                    return;
+            } else if (lastModified == null || indexFileLastModified == null || indexFileLastModified.compareTo(lastModified) < 0) {
+                try {
+                    @Nullable ETagIndex disk = readIndex(channel);
+                    if (disk != null)
+                        index = joinETagIndexes(index.values(), disk.eTag);
                 } catch (JsonSyntaxException ignored) {
                 }
             }
 
-            if (evictedUrl != null && evictedItem != null)
-                index.remove(evictedUrl, evictedItem);
-
             channel.truncate(0);
             BufferedWriter writer = new BufferedWriter(Channels.newWriter(channel, UTF_8));
-            JsonUtils.GSON.toJson(new ETagIndex(index.values()), writer);
+            GSON.toJson(new ETagIndex(index.values()), writer);
             writer.flush();
             channel.force(true);
 
             this.indexFileLastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
         }
+    }
+
+    /// Reads an index at the current channel position without closing the channel. An empty file yields null.
+    private static @Nullable ETagIndex readIndex(FileChannel channel) {
+        return GSON.fromJson(new BufferedReader(Channels.newReader(channel, UTF_8)), ETagIndex.class);
     }
 
     private record ETagIndex(Collection<ETagItem> eTag) {
@@ -603,6 +616,14 @@ public class CacheRepository {
                 return eTag.equals(requestHeaders.get("if-none-match"));
             return StringUtils.isNotBlank(remoteLastModified)
                     && remoteLastModified.equals(requestHeaders.get("if-modified-since"));
+        }
+
+        /// Checks whether a matching 304 also identifies this entry for update (RFC 9111 §4.3.4).
+        private boolean canRefresh(@Nullable String responseTag, @Nullable String responseLastModified) {
+            if (responseTag != null && !responseTag.startsWith("W/"))
+                return responseTag.equals(eTag);
+            return (responseTag != null && StringUtils.isNotBlank(eTag) && weakETag(responseTag).equals(weakETag(eTag)))
+                    || (responseLastModified != null && responseLastModified.equals(remoteLastModified));
         }
 
         /// Normalizes an entity tag for weak comparison by trimming and dropping a leading `W/` (RFC 9110 §8.8.3.2).

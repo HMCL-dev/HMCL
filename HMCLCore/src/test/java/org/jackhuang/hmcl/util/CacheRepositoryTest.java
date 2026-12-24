@@ -8,7 +8,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.http.HttpHeaders;
 import java.nio.file.Files;
@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /// Checks HTTP freshness calculation and multi-instance eviction behavior of [CacheRepository].
 @NotNullByDefault
@@ -61,10 +62,39 @@ class CacheRepositoryTest {
         assertEquals(0, CacheRepository.CachePolicy.parse(overflowAge, "max-age=9223372036854775807", null).expires());
     }
 
-    /// Preserves a newer disk entry when a stale repository instance evicts its old snapshot.
+    /// A matching weak ETag or Last-Modified permits refresh, but a 304 with neither does not.
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void evictionPreservesNewerDiskEntry(boolean viaRefresh, @TempDir Path directory) throws Exception {
+    @CsvSource({
+            "ETag, W/\"v1\", true",
+            "ETag, W/\"v1\", false",
+            "Last-Modified, 'Thu, 27 Oct 2022 07:23:58 GMT', true"
+    })
+    void refreshRequiresMatchingValidator(String name, String value, boolean echoValidator,
+                                          @TempDir Path directory) throws Exception {
+        var url = WebURL.parse("https://example.org/file");
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var initial = HttpHeaders.of(Map.of(name, List.of(value)), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, initial), "body");
+
+        var response = HttpHeaders.of(Map.of(name, List.of(value), "Cache-Control", List.of("max-age=3600")),
+                (k, v) -> echoValidator || !k.equalsIgnoreCase(name));
+        repository.refreshRemoteCache(new UrlResponseInfo(304, url, response), repository.injectConnection(url));
+
+        repository.changeDirectory(directory);
+        if (echoValidator)
+            assertEquals("body", Files.readString(repository.getCachedRemoteFile(url, true)));
+        else
+            assertThrows(CacheRepository.CacheExpiredException.class, () -> repository.getCachedRemoteFile(url, true));
+    }
+
+    /// Preserves a newer disk entry across conditional refresh and eviction, even with identical file timestamps.
+    @ParameterizedTest
+    @CsvSource({
+            "remove, 0", "no-store, 0", "max-age=3600, 0",
+            "remove, 5000", "no-store, 5000", "max-age=3600, 5000"
+    })
+    void conditionalUpdatePreservesNewerDiskEntry(String policy, long offsetMillis, @TempDir Path directory) throws Exception {
         var url = WebURL.parse("https://example.org/file");
         var repoA = new CacheRepository();
         repoA.changeDirectory(directory);
@@ -73,6 +103,8 @@ class CacheRepositoryTest {
                 "Cache-Control", List.of("no-cache")), (name, value) -> true);
         repoA.cacheText(new UrlResponseInfo(200, url, oldHeaders), "old");
 
+        Path indexFile = directory.resolve("cache/etag.json");
+        FileTime timestamp = Files.getLastModifiedTime(indexFile);
         var repoB = new CacheRepository();
         repoB.changeDirectory(directory);
         var newHeaders = HttpHeaders.of(Map.of(
@@ -80,19 +112,17 @@ class CacheRepositoryTest {
                 "Cache-Control", List.of("max-age=3600")), (name, value) -> true);
         repoB.cacheText(new UrlResponseInfo(200, url, newHeaders), "new");
 
-        // Advance mtime so repoA reloads the index written by repoB before persisting its eviction.
-        Path indexFile = directory.resolve("cache/etag.json");
-        Files.setLastModifiedTime(indexFile, FileTime.fromMillis(Files.getLastModifiedTime(indexFile).toMillis() + 5_000));
-
-        if (viaRefresh) {
+        Files.setLastModifiedTime(indexFile, FileTime.from(timestamp.toInstant().plusMillis(offsetMillis)));
+        if (policy.equals("remove")) {
+            repoA.removeRemoteEntry(url);
+        } else {
             var revalidationHeaders = HttpHeaders.of(Map.of(
                     "ETag", List.of("\"old\""),
-                    "Cache-Control", List.of("no-store")), (name, value) -> true);
+                    "Cache-Control", List.of(policy)), (name, value) -> true);
             repoA.refreshRemoteCache(new UrlResponseInfo(304, url, revalidationHeaders), Map.of("if-none-match", "\"old\""));
-        } else {
-            repoA.removeRemoteEntry(url);
         }
 
+        assertEquals(Map.of("if-none-match", "\"new\""), repoA.injectConnection(url));
         var reloaded = new CacheRepository();
         reloaded.changeDirectory(directory);
         assertEquals(Map.of("if-none-match", "\"new\""), reloaded.injectConnection(url));

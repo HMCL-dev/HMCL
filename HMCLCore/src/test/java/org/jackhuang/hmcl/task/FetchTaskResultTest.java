@@ -249,10 +249,10 @@ class FetchTaskResultTest {
         }
     }
 
-    /// Accepts a 304 that adds a missing ETag or matches a weak ETag per RFC 9110 §8.8.3.2.
+    /// Reuses the response once without adopting a new strong validator or extending freshness.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void revalidatedCacheAcceptsAddedETagAndWeakComparison(boolean weakETag, @TempDir Path directory) throws Exception {
+    void revalidationWithoutMatchingStrongETagDoesNotRefresh(boolean weakETag, @TempDir Path directory) throws Exception {
         var requests = new AtomicInteger();
         String lastModified = "Thu, 27 Oct 2022 07:23:58 GMT";
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -294,13 +294,10 @@ class FetchTaskResultTest {
             assertEquals("old", runWithCache(new GetTask(url), repository));
             var reloaded = new CacheRepository();
             reloaded.changeDirectory(directory);
-            if (weakETag) {
-                assertEquals("old", runWithCache(new GetTask(url), reloaded));
-                assertEquals(2, requests.get());
-            } else {
-                assertEquals(Map.of("if-none-match", "\"added\""), reloaded.injectConnection(url));
-                assertEquals(2, requests.get());
-            }
+            assertEquals(weakETag ? Map.of("if-none-match", "W/\"v1\"") : Map.of("if-modified-since", lastModified),
+                    reloaded.injectConnection(url));
+            assertEquals("new", runWithCache(new GetTask(url), reloaded));
+            assertEquals(3, requests.get());
         } finally {
             server.stop(0);
         }
