@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.game;
 
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
+import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
 
 import java.nio.file.Paths;
@@ -12,7 +13,9 @@ public class HMCLCacheRepository extends DefaultCacheRepository {
 
     private final StringProperty directory = new SimpleStringProperty();
 
+    /// Opens the default shared download directory and tracks subsequent directory changes.
     public HMCLCacheRepository() {
+        super(Metadata.DEFAULT_COMMON_DIRECTORY);
         directory.addListener((a, b, t) -> changeDirectory(Paths.get(t)));
     }
 

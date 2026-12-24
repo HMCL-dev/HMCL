@@ -7,6 +7,7 @@ import com.google.common.jimfs.Jimfs;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.glavo.uuid.UUIDs;
+import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.auth.AccountID;
 import org.jackhuang.hmcl.theme.BuiltinBackground;
 import org.jackhuang.hmcl.theme.NetworkBackgroundImageCachePolicy;
@@ -53,6 +54,29 @@ public final class LauncherSettingsMigrationTest {
                     """);
 
             assertNull(LegacyConfigMigrator.migrateLegacyConfig(config));
+        }
+    }
+
+    /// Checks that a legacy default path follows the current default while a custom path stays fixed.
+    @Test
+    public void migratesLegacyCommonDirectory() throws IOException {
+        try (FileSystem fileSystem = Jimfs.newFileSystem(Configuration.unix())) {
+            Path config = fileSystem.getPath("/hmcl.json");
+            JsonObject legacy = new JsonObject();
+            legacy.addProperty("_version", 0);
+            legacy.addProperty("commonpath", Metadata.MINECRAFT_DIRECTORY.toString());
+            Files.writeString(config, legacy.toString());
+
+            LauncherSettings defaults = Objects.requireNonNull(LegacyConfigMigrator.migrateLegacyConfig(config)).launcherSettings();
+            assertEquals(EnumCommonDirectory.DEFAULT, defaults.commonDirectoryTypeProperty().get());
+            assertEquals(Metadata.DEFAULT_COMMON_DIRECTORY.toString(), defaults.getResolvedCommonDirectory());
+
+            String customPath = Metadata.MINECRAFT_DIRECTORY.resolve("custom").toString();
+            legacy.addProperty("commonpath", customPath);
+            Files.writeString(config, legacy.toString());
+            LauncherSettings custom = Objects.requireNonNull(LegacyConfigMigrator.migrateLegacyConfig(config)).launcherSettings();
+            assertEquals(EnumCommonDirectory.CUSTOM, custom.commonDirectoryTypeProperty().get());
+            assertEquals(customPath, custom.getResolvedCommonDirectory());
         }
     }
 

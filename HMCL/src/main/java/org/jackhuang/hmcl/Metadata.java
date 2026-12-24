@@ -56,6 +56,11 @@ public final class Metadata {
     public static final Path HMCL_LOCAL_HOME;
     public static final Path DEPENDENCIES_DIRECTORY;
 
+    /// Default root for shared downloads. The repository stores its cache in the `cache` subdirectory.
+    /// The `hmcl.cache.dir` system property takes precedence over `HMCL_CACHE_DIR`.
+    /// A missing or blank value selects [#MINECRAFT_DIRECTORY].
+    public static final Path DEFAULT_COMMON_DIRECTORY;
+
     static {
         String hmclHome = System.getProperty("hmcl.home", System.getenv("HMCL_USER_HOME"));
         if (StringUtils.isBlank(hmclHome)) {
@@ -82,6 +87,11 @@ public final class Metadata {
         DEPENDENCIES_DIRECTORY = StringUtils.isNotBlank(hmclDependencies)
                 ? Path.of(hmclDependencies).toAbsolutePath().normalize()
                 : HMCL_LOCAL_HOME.resolve("dependencies");
+
+        @Nullable String hmclCache = System.getProperty("hmcl.cache.dir", System.getenv("HMCL_CACHE_DIR"));
+        DEFAULT_COMMON_DIRECTORY = StringUtils.isNotBlank(hmclCache)
+                ? Path.of(hmclCache).toAbsolutePath().normalize()
+                : MINECRAFT_DIRECTORY;
     }
 
     public static boolean isStable() {
