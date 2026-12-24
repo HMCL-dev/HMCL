@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -21,11 +25,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -203,6 +210,243 @@ class FetchTaskResultTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    /// Retains the stored max-age directive when a 304 omits Cache-Control and Expires.
+    @Test
+    void revalidatedCacheWithoutFreshnessHeaders(@TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                var headers = exchange.getResponseHeaders();
+                if (request == 2 && "\"old\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                    headers.set("ETag", "\"old\"");
+                    exchange.sendResponseHeaders(304, -1);
+                    return;
+                }
+                // Make the initial response immediately stale while preserving max-age=3600; HttpServer overwrites Date.
+                headers.set("Age", "3601");
+                headers.set("Cache-Control", "max-age=3600");
+                headers.set("ETag", "\"old\"");
+                byte @Unmodifiable [] body = "old".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+            var reloaded = new CacheRepository();
+            reloaded.changeDirectory(directory);
+            assertEquals("old", runWithCache(new GetTask(url), reloaded));
+            assertEquals(2, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Accepts a 304 that adds a missing ETag or matches a weak ETag per RFC 9110 §8.8.3.2.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void revalidatedCacheAcceptsAddedETagAndWeakComparison(boolean weakETag, @TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        String lastModified = "Thu, 27 Oct 2022 07:23:58 GMT";
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                var headers = exchange.getResponseHeaders();
+                if (request == 2) {
+                    if (weakETag && "W/\"v1\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                        headers.set("ETag", "\"v1\"");
+                        headers.set("Cache-Control", "max-age=3600");
+                        exchange.sendResponseHeaders(304, -1);
+                        return;
+                    }
+                    if (!weakETag && lastModified.equals(exchange.getRequestHeaders().getFirst("If-Modified-Since"))) {
+                        headers.set("ETag", "\"added\"");
+                        headers.set("Cache-Control", "no-cache");
+                        exchange.sendResponseHeaders(304, -1);
+                        return;
+                    }
+                }
+                if (weakETag) {
+                    headers.set("ETag", "W/\"v1\"");
+                    headers.set("Cache-Control", "no-cache");
+                } else {
+                    headers.set("Last-Modified", lastModified);
+                }
+                byte @Unmodifiable [] body = (request == 1 ? "old" : "new").getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+            var reloaded = new CacheRepository();
+            reloaded.changeDirectory(directory);
+            if (weakETag) {
+                assertEquals("old", runWithCache(new GetTask(url), reloaded));
+                assertEquals(2, requests.get());
+            } else {
+                assertEquals(Map.of("if-none-match", "\"added\""), reloaded.injectConnection(url));
+                assertEquals(2, requests.get());
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Evicts a previously fresh entry when a subsequent 200 response is no-store or lacks cacheability metadata.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void nonCacheableResponseEvictsExistingEntry(boolean noStore, @TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        byte @Unmodifiable [] updated = "new".getBytes(StandardCharsets.UTF_8);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                var headers = exchange.getResponseHeaders();
+                byte @Unmodifiable [] body = request == 1 ? "old".getBytes(StandardCharsets.UTF_8) : updated;
+                if (request == 1) {
+                    headers.set("ETag", "\"old\"");
+                    headers.set("Cache-Control", "max-age=3600");
+                } else if (noStore) {
+                    headers.set("ETag", "\"new\"");
+                    headers.set("Cache-Control", "no-store");
+                }
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            var check = new FileDownloadTask.IntegrityCheck("SHA-256", DigestUtils.digestToString("SHA-256", updated));
+            Path destination = directory.resolve("destination");
+            runWithCache(new FileDownloadTask(candidates, destination, check), repository);
+            assertArrayEquals(updated, Files.readAllBytes(destination));
+
+            var reloaded = new CacheRepository();
+            reloaded.changeDirectory(directory);
+            assertTrue(reloaded.injectConnection(url).isEmpty());
+            assertEquals("new", runWithCache(new GetTask(url), reloaded));
+            assertEquals(3, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Handles legacy index entries that do not record Cache-Control or Expires headers.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "none         | false | true",
+            "max-age=3600 | true  | true",
+            "no-store     | false | false"
+    })
+    void legacyIndexWithoutCacheControlOn304(String policy, boolean fresh, boolean retained,
+                                             @TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                var headers = exchange.getResponseHeaders();
+                if (request == 2 && "\"old\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                    headers.set("ETag", "\"old\"");
+                    if ("none".equals(policy))
+                        headers.set("Expires", "Wed, 1 Jan 2099 00:00:00 GMT");
+                    else
+                        headers.set("Cache-Control", policy);
+                    exchange.sendResponseHeaders(304, -1);
+                    return;
+                }
+                headers.set("ETag", request == 1 ? "\"old\"" : "\"new\"");
+                headers.set("Cache-Control", "no-cache");
+                byte @Unmodifiable [] body = (request == 1 ? "old" : "new").getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var writer = new CacheRepository();
+            writer.changeDirectory(directory);
+            assertEquals("old", runWithCache(new GetTask(url), writer));
+
+            Path indexFile = directory.resolve("cache/etag.json");
+            JsonObject root = JsonParser.parseString(Files.readString(indexFile)).getAsJsonObject();
+            for (JsonElement element : root.getAsJsonArray("eTag")) {
+                JsonObject entry = element.getAsJsonObject();
+                entry.remove("cacheControl");
+                entry.remove("expiresHeader");
+            }
+            Files.writeString(indexFile, JsonUtils.GSON.toJson(root));
+
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+
+            var reloaded = new CacheRepository();
+            reloaded.changeDirectory(directory);
+            assertEquals(retained, !reloaded.injectConnection(url).isEmpty());
+            assertEquals(fresh ? "old" : "new", runWithCache(new GetTask(url), reloaded));
+            assertEquals(fresh ? 2 : 3, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Preserves a newer disk entry when another repository instance evicts its stale snapshot.
+    @Test
+    void evictionPreservesNewerDiskEntry(@TempDir Path directory) throws Exception {
+        var url = WebURL.parse("https://example.org/file");
+        var repoA = new CacheRepository();
+        repoA.changeDirectory(directory);
+        var oldHeaders = HttpHeaders.of(Map.of(
+                "ETag", List.of("\"old\""),
+                "Cache-Control", List.of("no-cache")), (name, value) -> true);
+        repoA.cacheText(new UrlResponseInfo(200, url, oldHeaders), "old");
+
+        var repoB = new CacheRepository();
+        repoB.changeDirectory(directory);
+        var newHeaders = HttpHeaders.of(Map.of(
+                "ETag", List.of("\"new\""),
+                "Cache-Control", List.of("max-age=3600")), (name, value) -> true);
+        repoB.cacheText(new UrlResponseInfo(200, url, newHeaders), "new");
+
+        // Advance mtime so repoA reloads the index written by repoB before persisting its eviction.
+        Path indexFile = directory.resolve("cache/etag.json");
+        Files.setLastModifiedTime(indexFile, FileTime.fromMillis(Files.getLastModifiedTime(indexFile).toMillis() + 5_000));
+
+        var revalidationHeaders = HttpHeaders.of(Map.of(
+                "ETag", List.of("\"old\""),
+                "Cache-Control", List.of("no-store")), (name, value) -> true);
+        var revalidation = new UrlResponseInfo(304, url, revalidationHeaders);
+        assertThrows(IOException.class, () -> repoA.useRevalidatedFile(revalidation, Map.of("if-none-match", "\"old\""), Files::readString));
+
+        var reloaded = new CacheRepository();
+        reloaded.changeDirectory(directory);
+        assertEquals(Map.of("if-none-match", "\"new\""), reloaded.injectConnection(url));
+        assertEquals("new", Files.readString(reloaded.getCachedRemoteFile(url, false)));
     }
 
     @Test

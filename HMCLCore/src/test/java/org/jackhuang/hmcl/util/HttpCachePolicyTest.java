@@ -36,6 +36,32 @@ class HttpCachePolicyTest {
         assertEquals(requestTime + 1_000, HttpCachePolicy.parse(cached, "max-age=60", null).expires());
         assertEquals(requestTime + 1_000, HttpCachePolicy.parse(cached, "s-maxage=3600", expires).expires());
         assertEquals(0, HttpCachePolicy.parse(cached, "no-cache", expires).expires());
-        assertEquals(0, HttpCachePolicy.parse(cached, "max-age=9223372036854775807", expires).expires());
+        assertEquals(Long.MAX_VALUE, HttpCachePolicy.parse(cached, "max-age=9223372036854775807", expires).expires());
+        assertEquals(Long.MAX_VALUE, HttpCachePolicy.parse(cached, "max-age=99999999999999999999999999", expires).expires());
+    }
+
+    /// Trims Age values, takes the maximum across repeated headers, and expires overflowing Age.
+    @Test
+    void ageAndRepeatedMaxAge() {
+        long requestTime = Instant.parse("2026-01-01T00:00:30Z").toEpochMilli();
+        var url = WebURL.parse("https://example.org/file");
+        var spacedAge = new UrlResponseInfo(304, url, HttpHeaders.of(Map.of(
+                "Date", List.of("Thu, 1 Jan 2026 00:00:00 GMT"),
+                "Age", List.of(" 10 ")), (name, value) -> true), requestTime);
+        assertEquals(requestTime + 30_000, HttpCachePolicy.parse(spacedAge, "max-age=60", null).expires());
+        assertEquals(requestTime + 30_000, HttpCachePolicy.parse(spacedAge, "max-age=60, max-age=60", null).expires());
+        assertEquals(requestTime + 30_000, HttpCachePolicy.parse(spacedAge, "max-age=60, max-age=\"60\"", null).expires());
+        assertEquals(0, HttpCachePolicy.parse(spacedAge, "max-age=60, max-age=120", null).expires());
+        assertEquals(0, HttpCachePolicy.parse(spacedAge, "max-age, max-age=60", null).expires());
+
+        var repeatedAge = new UrlResponseInfo(304, url, HttpHeaders.of(Map.of(
+                "Date", List.of("Thu, 1 Jan 2026 00:00:00 GMT"),
+                "Age", List.of("10", "59")), (name, value) -> true), requestTime);
+        assertEquals(requestTime + 1_000, HttpCachePolicy.parse(repeatedAge, "max-age=60", null).expires());
+
+        var overflowAge = new UrlResponseInfo(304, url, HttpHeaders.of(Map.of(
+                "Date", List.of("Thu, 1 Jan 2026 00:00:00 GMT"),
+                "Age", List.of("9223372036854775807")), (name, value) -> true), requestTime);
+        assertEquals(0, HttpCachePolicy.parse(overflowAge, "max-age=9223372036854775807", null).expires());
     }
 }

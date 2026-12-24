@@ -5,10 +5,12 @@ package org.jackhuang.hmcl.util;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.time.DateTimeException;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Locale;
 
 /// Storage and freshness rules for a private HTTP cache.
@@ -33,12 +35,16 @@ record HttpCachePolicy(boolean noStore, boolean hasMaxAge, long expires) {
                 }
                 case "no-cache" -> noCache = true;
                 case "max-age" -> {
-                    if (maxAge != null || separator < 0) {
+                    if (separator < 0) {
                         noCache = true;
                     } else {
-                        maxAge = directive.substring(separator + 1).trim();
-                        if (maxAge.length() >= 2 && maxAge.startsWith("\"") && maxAge.endsWith("\""))
-                            maxAge = maxAge.substring(1, maxAge.length() - 1);
+                        String value = directive.substring(separator + 1).trim();
+                        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\""))
+                            value = value.substring(1, value.length() - 1);
+                        if (maxAge == null)
+                            maxAge = value;
+                        else if (!maxAge.equals(value))
+                            noCache = true;
                     }
                 }
             }
@@ -67,27 +73,49 @@ record HttpCachePolicy(boolean noStore, boolean hasMaxAge, long expires) {
         try {
             long requestTime = info.requestTimeMillis();
             long date = info.headers().firstValue("date").map(HttpCachePolicy::parseDate).orElse(requestTime);
-            long age = secondsToMillis(info.headers().firstValue("age").orElse("0"));
+            long age = parseAge(info.headers().allValues("age"));
+            if (age == Long.MAX_VALUE)
+                return 0;
             long lifetime;
             if (maxAge != null)
-                lifetime = secondsToMillis(maxAge);
+                lifetime = deltaSecondsToMillis(maxAge);
             else if (expiresHeader != null)
                 lifetime = Math.subtractExact(parseDate(expiresHeader), date);
             else
                 return 0;
+            if (lifetime <= 0)
+                return 0;
             // Subtracting Age from request time also accounts for the time spent awaiting the response.
             long origin = Math.min(date, Math.subtractExact(requestTime, age));
-            return lifetime <= 0 ? 0 : Math.addExact(origin, lifetime);
+            if (origin >= 0 && lifetime > Long.MAX_VALUE - origin)
+                return Long.MAX_VALUE;
+            return Math.max(0L, origin + lifetime);
         } catch (DateTimeException | ArithmeticException | NumberFormatException e) {
             return 0;
         }
     }
 
-    /// Parses a nonnegative HTTP delta-seconds value without wrapping on overflow.
-    private static long secondsToMillis(String value) {
-        if (value.isEmpty() || !value.chars().allMatch(c -> c >= '0' && c <= '9'))
+    /// Returns the largest valid Age header value in milliseconds, or zero when absent.
+    private static long parseAge(@Unmodifiable List<String> values) {
+        long age = 0L;
+        for (String value : values) {
+            age = Math.max(age, deltaSecondsToMillis(value));
+        }
+        return age;
+    }
+
+    /// Parses a nonnegative HTTP delta-seconds value in milliseconds, saturating overflow to [Long#MAX_VALUE] (RFC 9111 §1.2.2).
+    private static long deltaSecondsToMillis(String value) {
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || !trimmed.chars().allMatch(c -> c >= '0' && c <= '9'))
             throw new NumberFormatException(value);
-        return Math.multiplyExact(Long.parseLong(value), 1000L);
+        try {
+            long seconds = Long.parseLong(trimmed);
+            return seconds > Long.MAX_VALUE / 1000L ? Long.MAX_VALUE : seconds * 1000L;
+        } catch (NumberFormatException e) {
+            // All characters are ASCII digits, so parsing failed only because the value exceeds Long.MAX_VALUE.
+            return Long.MAX_VALUE;
+        }
     }
 
     /// Converts an RFC 1123 date to epoch milliseconds.
