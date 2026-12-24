@@ -9,6 +9,7 @@ import org.jackhuang.hmcl.modpack.ModpackManifest;
 import org.jackhuang.hmcl.modpack.ModpackProvider;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.gson.JsonIgnore;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.TolerableValidationException;
 import org.jackhuang.hmcl.util.gson.Validation;
@@ -81,8 +82,8 @@ public record ModrinthManifest(String game, int formatVersion, String versionId,
             @Nullable Map<String, String> env,
             List<String> downloads,
             int fileSize,
-            @Nullable RemoteAddon remoteAddon,
-            boolean addonQueried) implements Validation, ModpackFile {
+            @JsonIgnore @Nullable RemoteAddon remoteAddon,
+            @JsonIgnore boolean addonQueried) implements Validation, ModpackFile {
 
         /// Creates a file entry that has not been queried for remote addon metadata.
         ///

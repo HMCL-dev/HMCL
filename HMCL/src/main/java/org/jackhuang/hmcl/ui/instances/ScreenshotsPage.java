@@ -129,17 +129,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
             });
         }
 
-        {
-            listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
-
-            listView.setOnContextMenuRequested(event -> {
-                Screenshot selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    Controllers.dialog(new ScreenshotDialog(selectedItem));
-                }
-            });
-        }
+        listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
@@ -157,7 +147,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
             try (Stream<Path> stream = Files.list(screenshotsDir)) {
                 return stream.map(Screenshot::fromFile).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();
             }
-        }).whenComplete(Schedulers.javafx(), (list, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (list, exception) -> {
             if (exception != null) {
                 LOG.warning("Failed to load screenshots in: " + screenshotsDir, exception);
                 getItems().clear();
@@ -372,6 +362,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
                 }
             });
             FXUtils.onDoubleClicked(this, infoButton::fire);
+            onRightClick(infoButton::fire);
 
             JFXButton deleteButton = FXUtils.newToggleButton4(SVG.DELETE_FOREVER);
             deleteButton.setOnAction(e -> {

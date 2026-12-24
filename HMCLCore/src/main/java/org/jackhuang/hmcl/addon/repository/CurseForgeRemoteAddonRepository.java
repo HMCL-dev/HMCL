@@ -6,10 +6,14 @@ import com.google.gson.reflect.TypeToken;
 import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
+import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.util.*;
+import org.jackhuang.hmcl.util.Immutable;
+import org.jackhuang.hmcl.util.MurmurHash2;
+import org.jackhuang.hmcl.util.SimpleMultimap;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNull;
@@ -25,12 +29,15 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Semaphore;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.Checksum;
 
 import static org.jackhuang.hmcl.util.Lang.mapOf;
+import static org.jackhuang.hmcl.util.Lang.requireNonNullElse;
 import static org.jackhuang.hmcl.util.Pair.pair;
 import static org.jackhuang.hmcl.util.gson.JsonUtils.listTypeOf;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -42,6 +49,8 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     private static final String BASE = "https://www.curseforge.com";
     private static final Semaphore SEMAPHORE = new Semaphore(32);
     private static final int DEFAULT_RETRY_COUNT = 3;
+    public static final int FINGERPRINT_BATCH_SIZE = 50;
+    private static final long IGNORED_FINGERPRINT = 811513880;
 
     public static final String API_KEY = System.getProperty("hmcl.curseforge.apikey", JarUtils.getAttribute("hmcl.curseforge.apikey", ""));
 
@@ -52,6 +61,7 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
         return request;
     }
 
+    /// Returns whether a nonempty CurseForge API key is configured.
     public static boolean hasApiKey() {
         return !API_KEY.isEmpty();
     }
@@ -59,6 +69,7 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     public CurseForgeRemoteAddonRepository() {
     }
 
+    /// Returns whether an API key is configured for repository requests.
     @Override
     public boolean isAvailable() {
         return hasApiKey();
@@ -217,77 +228,84 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     @Override
     public Optional<RemoteAddon.Version> getRemoteVersionByLocalFile(Path file) throws IOException {
         long hash = calculateFingerprint(file);
-        if (hash == 811513880) { // Workaround for https://github.com/HMCL-dev/HMCL/issues/4597
+        if (hash == IGNORED_FINGERPRINT) { // Workaround for https://github.com/HMCL-dev/HMCL/issues/4597
             return Optional.empty();
         }
-
-        SEMAPHORE.acquireUninterruptibly();
-        try {
-            Response<FingerprintMatchesResult> response = withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
-                    .json(mapOf(pair("fingerprints", Collections.singletonList(hash))))
-                    .retry(DEFAULT_RETRY_COUNT)
-                    .getJson(Response.typeOf(FingerprintMatchesResult.class));
-
-            if (response.data().exactMatches() == null || response.data().exactMatches().isEmpty()) {
-                return Optional.empty();
-            }
-
-            return Optional.of(response.data().exactMatches().get(0).file().toVersion());
-        } finally {
-            SEMAPHORE.release();
+        var matches = matchFingerprints(List.of(hash)).exactMatches();
+        if (matches.isEmpty()) {
+            return Optional.empty();
         }
+        return Optional.of(matches.get(0).file().toVersion());
     }
 
-    /// Finds the remote CurseForge versions matching a set of local files.
+    /// Returns the exact matches found in successful batches, omitting unmatched and unreadable files.
     @Override
-    public @Unmodifiable Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
-        SimpleMultimap<Long, Path, List<Path>> fingerprints = new SimpleMultimap<>(Lang.newHashMap(files.size()), ArrayList::new);
-        for (Path file : files) {
-            long hash;
+    public @Unmodifiable Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) {
+        return getRemoteVersionsByLocalFiles(files, () -> false).entrySet().stream()
+                .filter(entry -> entry.getValue().isPresent())
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> entry.getValue().orElseThrow()));
+    }
+
+    /// Matches distinct files in batches. Known misses have empty values and unresolved files are omitted.
+    ///
+    /// @throws CancellationException if cancellation is detected before hashing a file or querying a batch
+    public static @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> getRemoteVersionsByLocalFiles(
+            Collection<Path> files, BooleanSupplier cancelled) {
+        SimpleMultimap<Long, Path, List<Path>> filesByFingerprint = new SimpleMultimap<>(LinkedHashMap::new, ArrayList::new);
+        Map<Path, Optional<RemoteAddon.Version>> versions = new HashMap<>();
+        for (Path file : new LinkedHashSet<>(files)) {
+            if (cancelled.getAsBoolean()) throw new CancellationException();
             try {
-                hash = calculateFingerprint(file);
-            } catch (IOException e) {
-                LOG.warning("Failed to calculate fingerprint for '%s', will skip".formatted(file), e);
-                continue;
-            }
-            if (hash != 811513880) { // Workaround for https://github.com/HMCL-dev/HMCL/issues/4597
-                fingerprints.put(hash, file);
+                long hash = calculateFingerprint(file);
+                if (hash == IGNORED_FINGERPRINT) {
+                    versions.put(file, Optional.empty());
+                } else {
+                    filesByFingerprint.put(hash, file);
+                }
+            } catch (IOException ignored) {
             }
         }
 
-        if (fingerprints.isEmpty()) return Map.of();
-
-        SEMAPHORE.acquireUninterruptibly();
-        try {
-            List<Long> fingerprintList = new ArrayList<>(fingerprints.keys());
-            Map<Path, RemoteAddon.Version> result = Lang.newHashMap(fingerprintList.size());
-
-            int index = 0;
-            while (index < fingerprintList.size()) {
-                var list = fingerprintList.subList(index, index = Math.min(index + 400, fingerprintList.size()));
-                Response<FingerprintMatchesResult> response = withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
-                        .json(mapOf(pair("fingerprints", list)))
-                        .retry(DEFAULT_RETRY_COUNT)
-                        .getJson(Response.typeOf(FingerprintMatchesResult.class));
-                FingerprintMatchesResult data = response.data();
-
-                if (data == null || data.exactMatches() == null || data.exactMatches().isEmpty()) {
-                    continue;
-                }
-
-                for (FingerprintMatch fingerprintMatch : data.exactMatches()) {
-                    CurseAddon.LatestFile latestFile = fingerprintMatch.file();
-                    if (latestFile != null) {
-                        try {
-                            var version = latestFile.toVersion();
-                            fingerprints.get(latestFile.fileFingerprint()).forEach(p -> result.putIfAbsent(p, version));
-                        } catch (IllegalStateException ignored) {
+        List<Long> hashes = new ArrayList<>(filesByFingerprint.keys());
+        for (int start = 0; start < hashes.size(); start += FINGERPRINT_BATCH_SIZE) {
+            if (cancelled.getAsBoolean()) throw new CancellationException();
+            var batch = hashes.subList(start, Math.min(start + FINGERPRINT_BATCH_SIZE, hashes.size()));
+            try {
+                var result = matchFingerprints(batch, cancelled);
+                var matches = result.exactMatches().stream()
+                        .map(FingerprintMatch::file)
+                        .collect(Collectors.toMap(CurseAddon.LatestFile::fileFingerprint,
+                                CurseAddon.LatestFile::toVersion, (first, second) -> first));
+                for (long hash : batch) {
+                    var match = Optional.ofNullable(matches.get(hash));
+                    if (match.isPresent() || (result.exactFingerprints() != null && !result.exactFingerprints().contains(hash))) {
+                        for (Path file : filesByFingerprint.get(hash)) {
+                            versions.put(file, match);
                         }
                     }
                 }
+            } catch (CancellationException e) {
+                throw e;
+            } catch (IOException | RuntimeException e) {
+                LOG.warning("Failed to match a batch of CurseForge fingerprints", e);
             }
+        }
 
-            return Collections.unmodifiableMap(result);
+        return Map.copyOf(versions);
+    }
+
+    private static FingerprintMatchesResult matchFingerprints(Collection<Long> hashes) throws IOException {
+        return matchFingerprints(hashes, () -> false);
+    }
+
+    private static FingerprintMatchesResult matchFingerprints(Collection<Long> hashes, BooleanSupplier cancelled) throws IOException {
+        SEMAPHORE.acquireUninterruptibly();
+        try {
+            if (cancelled.getAsBoolean()) throw new CancellationException();
+            return withApiKey(HttpRequest.POST(PREFIX + "/v1/fingerprints/432"))
+                    .json(mapOf(pair("fingerprints", hashes)))
+                    .retry(DEFAULT_RETRY_COUNT)
+                    .getJson(Response.typeOf(FingerprintMatchesResult.class)).data();
         } finally {
             SEMAPHORE.release();
         }
@@ -334,15 +352,46 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
 
     @Override
     public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id) throws IOException {
+        return getRemoteVersions(id, Map.of("pageSize", "10000"));
+    }
+
+    @Override
+    public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id, String gameVersion) throws IOException {
+        return getRemoteVersionsById(id, gameVersion, ModLoaderType.UNKNOWN);
+    }
+
+    public static Stream<RemoteAddon.Version> getRemoteVersionsById(String id, String gameVersion, ModLoaderType loader) throws IOException {
+        int loaderId = switch (loader) {
+            case FORGE -> 1;
+            case LITE_LOADER -> 3;
+            case FABRIC -> 4;
+            case QUILT -> 5;
+            case NEO_FORGE -> 6;
+            default -> 0;
+        };
+        var query = mapOf(pair("pageSize", "10000"), pair("gameVersion", gameVersion));
+        if (loaderId != 0)
+            query.put("modLoaderType", Integer.toString(loaderId));
+        return getRemoteVersions(id, query)
+                .filter(version -> version.gameVersions().contains(gameVersion));
+    }
+
+    private static Stream<RemoteAddon.Version> getRemoteVersions(String id, Map<String, String> query) throws IOException {
         SEMAPHORE.acquireUninterruptibly();
         try {
-            Response<List<CurseAddon.LatestFile>> response = withApiKey(HttpRequest.GET(PREFIX + "/v1/mods/" + id + "/files",
-                    pair("pageSize", "10000")))
+            String url = NetworkUtils.withQuery(PREFIX + "/v1/mods/" + id + "/files", query);
+            Response<List<CurseAddon.LatestFile>> response = withApiKey(HttpRequest.GET(url))
                     .retry(DEFAULT_RETRY_COUNT)
                     .getJson(Response.typeOf(listTypeOf(CurseAddon.LatestFile.class)));
             return response.data().stream().map(CurseAddon.LatestFile::toVersion);
         } finally {
             SEMAPHORE.release();
+        }
+    }
+
+    public record FileListQuery(String projectId, String gameVersion, ModLoaderType loader) {
+        public Stream<RemoteAddon.Version> fetch() throws IOException {
+            return getRemoteVersionsById(projectId, gameVersion, loader);
         }
     }
 
@@ -393,7 +442,8 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
         if (section < 0) return Stream.empty();
         SEMAPHORE.acquireUninterruptibly();
         try {
-            Response<List<Category>> categories = withApiKey(HttpRequest.GET(PREFIX + "/v1/categories", pair("gameId", "432")))
+            Response<List<Category>> categories = withApiKey(HttpRequest.GET(PREFIX + "/v1/categories",
+                    pair("gameId", "432"), pair("classId", Integer.toString(section))))
                     .retry(DEFAULT_RETRY_COUNT)
                     .getJson(Response.typeOf(listTypeOf(Category.class)));
             return reorganizeCategories(categories.data(), section).stream().map(Category::toCategory);
@@ -488,14 +538,16 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     /**
      * @see <a href="https://docs.curseforge.com/rest-api/#tocS_FingerprintsMatchesResult">Schema</a>
      */
-    private record FingerprintMatchesResult(boolean isCacheBuilt, List<FingerprintMatch> exactMatches,
-                                            List<Long> exactFingerprints) {
+    private record FingerprintMatchesResult(List<FingerprintMatch> exactMatches, List<Long> exactFingerprints) {
+        private FingerprintMatchesResult {
+            exactMatches = requireNonNullElse(exactMatches, List.of());
+        }
     }
 
     /**
      * @see <a href="https://docs.curseforge.com/rest-api/#tocS_FingerprintMatch">Schema</a>
      */
-    private record FingerprintMatch(int id, CurseAddon.LatestFile file, List<CurseAddon.LatestFile> latestFiles) {
+    private record FingerprintMatch(CurseAddon.LatestFile file) {
     }
 
     @Immutable

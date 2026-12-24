@@ -11,6 +11,7 @@ import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.FileChooser;
@@ -80,7 +81,7 @@ public class DownloadPage extends Control implements DecoratorPage {
         Task.supplyAsync(() -> {
             Stream<RemoteAddon.Version> versions = addon.data().loadVersions(repository, page.getDownloadProvider());
             return sortVersions(versions);
-        }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (exception == null) {
                 this.versions = result;
 
@@ -304,24 +305,44 @@ public class DownloadPage extends Control implements DecoratorPage {
                     }
 
                     final class Versions {
-                        static ComponentSublist createSublist(DownloadPage control, String title, List<String> target) {
-                            var sublist = new ComponentSublist(() -> {
-                                ArrayList<AddonItem> items = new ArrayList<>();
-                                for (String gv : target) {
-                                    List<RemoteAddon.Version> versions = control.versions.get(gv);
-                                    if (versions != null) {
-                                        for (RemoteAddon.Version v : versions) {
-                                            items.add(new AddonItem(control.addon, v, control));
-                                        }
-                                    }
-                                }
-                                return items;
-                            });
+                        static final int PAGE_SIZE = 50;
 
+                        static ComponentSublist createSublist(DownloadPage control, String title, List<String> target) {
+                            ArrayList<RemoteAddon.Version> versions = new ArrayList<>();
+                            for (String gv : target) {
+                                List<RemoteAddon.Version> list = control.versions.get(gv);
+                                if (list != null) {
+                                    versions.addAll(list);
+                                }
+                            }
+
+                            var sublistRef = new ComponentSublist[1];
+                            var sublist = new ComponentSublist(() -> createPage(control, sublistRef[0], versions, 0));
+                            sublistRef[0] = sublist;
                             sublist.setTitle(title);
                             sublist.getStyleClass().add("no-padding");
 
                             return sublist;
+                        }
+
+                        /// Creates the items of one page, followed by a button that loads the next page if there is one.
+                        static List<Node> createPage(DownloadPage control, ComponentSublist sublist, List<RemoteAddon.Version> versions, int from) {
+                            int to = Math.min(from + PAGE_SIZE, versions.size());
+                            ArrayList<Node> items = new ArrayList<>(to - from + 1);
+                            for (int i = from; i < to; i++) {
+                                items.add(new AddonItem(control.addon, versions.get(i), control, true, true));
+                            }
+
+                            if (to < versions.size()) {
+                                LineButton showMore = new LineButton();
+                                showMore.setTitle(i18n("addon.download.show_more", versions.size() - to));
+                                showMore.setOnAction(e -> {
+                                    sublist.getContent().remove(showMore);
+                                    sublist.getContent().addAll(createPage(control, sublist, versions, to));
+                                });
+                                items.add(showMore);
+                            }
+                            return items;
                         }
 
                         final List<String> releases = new ArrayList<>();
@@ -402,7 +423,7 @@ public class DownloadPage extends Control implements DecoratorPage {
             @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(type);
             @Nullable AddonProjectInfo mod = registry != null ? registry.getInfoByCurseForgeId(addon.slug()) : null;
             setTitle(mod != null && I18n.isUseChinese() ? mod.displayName() : addon.title());
-            setSubtitle(addon.description());
+            setSubtitle(addon.description() != null ? addon.description().replaceAll("\\R", " ") : "");
             container.getSubtitleLabel().setWrapText(false);
             for (String category : addon.categories()) {
                 if (page.shouldDisplayCategory(category))
@@ -418,17 +439,22 @@ public class DownloadPage extends Control implements DecoratorPage {
 
         /// Creates a version summary that opens its details when clicked.
         AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage) {
-            this(mod, dataItem, selfPage, true);
+            this(mod, dataItem, selfPage, true, false);
+        }
+
+        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive) {
+            this(mod, dataItem, selfPage, interactive, false);
         }
 
         /// Creates a version summary, optionally enabling navigation to its details.
-        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive) {
+        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive, boolean subItem) {
             VBox pane = new VBox(8);
             pane.setPadding(new Insets(8, 0, 8, 0));
 
             {
                 HBox descPane = new HBox(8);
                 descPane.setPadding(new Insets(0, 8, 0, 8));
+                if (subItem) VBox.setMargin(descPane, new Insets(0, 16, 0, 16));
                 descPane.setAlignment(Pos.CENTER_LEFT);
                 descPane.setPickOnBounds(false);
 
@@ -496,6 +522,9 @@ public class DownloadPage extends Control implements DecoratorPage {
     private static final class AddonVersion extends JFXDialogLayout {
         /// Creates version details with dependency downloads and a non-navigating summary.
         public AddonVersion(RemoteAddon mod, RemoteAddon.Version version, DownloadPage selfPage) {
+            prefWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
+            prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.7));
+
             RemoteAddon.Type type = selfPage.type;
 
             String title = switch (type) {
@@ -597,7 +626,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                     }
 
                     queue.add(Task.supplyAsync(Schedulers.io(), () -> dependency.load(selfPage.page.getDownloadProvider()))
-                            .setSignificance(Task.TaskSignificance.MINOR)
+                            .setSignificance(Task.Significance.MINOR)
                             .thenAcceptAsync(Schedulers.javafx(), dep -> {
                                 if (dep == RemoteAddon.BROKEN) {
                                     hasBroken.set(true);
@@ -608,7 +637,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                                 dependencyAddonItem.getProperties().put("DependencyAddonItem.width", listener);
                                 dependencies.get(dependency.getType()).value().add(dependencyAddonItem);
                             })
-                            .setSignificance(Task.TaskSignificance.MINOR));
+                            .setSignificance(Task.Significance.MINOR));
                 }
 
                 return Task.allOf(queue).thenSupplyAsync(() -> {
@@ -630,7 +659,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                         );
                     }
                 });
-            }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+            }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                 if (exception == null) {
                     dependenciesList.getContent().setAll(result.toList());
                     spinnerPane.setFailedReason(null);
@@ -644,7 +673,7 @@ public class DownloadPage extends Control implements DecoratorPage {
 
         private void loadVersionPageUrl(RemoteAddon.Version version, RemoteAddonRepository repo, JFXHyperlink button) {
             Task.supplyAsync(() -> repo.getVersionPageUrl(version))
-                    .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                    .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                         if (exception == null && StringUtils.isNotBlank(result)) {
                             button.setExternalLink(result);
                             button.setDisable(false);
@@ -699,7 +728,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                 if ("238222".equals(version.projectId())) // https://github.com/HMCL-dev/HMCL/pull/4828#issuecomment-3791068569 FUCK YOU JEI, FUCK YOU CURSEFORGE
                     return raw;
                 return StringUtils.convertToHtml(raw);
-            }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+            }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                 if (exception == null) {
                     String changelog = StringUtils.isNotBlank(result) ? result : i18n("addon.changelog.empty");
                     scrollPane.setContent(FXUtils.renderAddonChangelog(changelog, repo.getBaseUrl()));

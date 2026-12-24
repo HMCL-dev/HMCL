@@ -2,143 +2,203 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon.update;
 
-import org.jackhuang.hmcl.download.DownloadProvider;
+import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.RemoteAddon;
+import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
+import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FileListQuery;
+import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.util.Lang;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.Pair;
-import org.jackhuang.hmcl.util.SimpleMultimap;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
+import org.jetbrains.annotations.UnmodifiableView;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 
-import static org.jackhuang.hmcl.util.Pair.pair;
-import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
+import static org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FINGERPRINT_BATCH_SIZE;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Checks CurseForge and Modrinth concurrently and selects the newest updates per addon.
+@NotNullByDefault
 public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
-    private final Task<List<Pair<AddonUpdate, @Nullable AddonUpdate>>> dependent;
+    /// Checking for addon updates.
+    public static final TaskStage STAGE = new TaskStage.Simple("update.checking");
 
+    /// One counted check per addon, in input order.
+    private final @Unmodifiable List<Task<@Nullable Pair<AddonUpdate, @Nullable AddonUpdate>>> dependents;
+
+    /// Shares in-flight and successful file list queries within this check.
+    private final ConcurrentMap<FileListQuery, FutureTask<@Unmodifiable List<RemoteAddon.Version>>> curseForgeFileLists = new ConcurrentHashMap<>();
+
+    /// Creates checks for the supplied addons against the specified game version.
     public AddonCheckUpdatesTask(DownloadProvider downloadProvider, String gameVersion, Collection<? extends LocalAddonFile<?>> addons) {
-        dependent = Task.supplyAsync(Schedulers.io(), () -> {
-            SimpleMultimap<Path, AddonUpdateConditions, List<AddonUpdateConditions>> addonsToUpdate
-                    = new SimpleMultimap<>(Lang.newHashMap(addons.size()), ArrayList::new);
-            for (var addon : addons) {
-                var condition = addon.getTargetVersionRestrictions();
-                if (condition != null) addonsToUpdate.put(addon.getFile(), condition);
+        @Unmodifiable List<Path> addonFiles = addons.stream().filter(addon -> addon.getTargetVersionRestrictions() != null)
+                .map(LocalAddonFile::getFile).distinct().toList();
+        Map<Path, VersionBatch> batches = new HashMap<>();
+        if (addonFiles.size() > 1) {
+            for (int start = 0; start < addonFiles.size(); start += FINGERPRINT_BATCH_SIZE) {
+                @UnmodifiableView List<Path> files = addonFiles.subList(start, Math.min(start + FINGERPRINT_BATCH_SIZE, addonFiles.size()));
+                var batch = new VersionBatch(files);
+                files.forEach(file -> batches.put(file, batch));
             }
+        }
 
-            EnumMap<RemoteAddon.Source, Map<Path, Pair<AddonUpdateConditions, RemoteAddon.Version>>> result = new EnumMap<>(RemoteAddon.Source.class);
-            for (RemoteAddon.Source source : RemoteAddon.Source.values()) {
-                Map<Path, Pair<AddonUpdateConditions, RemoteAddon.Version>> remoteVersions = new HashMap<>();
-
-                if (source.getRepository().isAvailable()) {
-                    try {
-                        var fetched = source.getRepository().getRemoteVersionsByLocalFiles(addonsToUpdate.keys());
-                        for (var entry : fetched.entrySet()) {
-                            Path path = entry.getKey();
-                            addonsToUpdate.get(path).forEach(addonAndCondition ->
-                                    remoteVersions.put(path, pair(addonAndCondition, entry.getValue())));
-                        }
-                    } catch (Exception e) {
-                        LOG.warning("Failed to get remote file from " + source.getFancyName(), e);
-                    }
-                }
-
-                result.put(source, remoteVersions);
-            }
-
-            return result;
-        }).setName(i18n("update.checking")).setSignificance(TaskSignificance.MAJOR).thenComposeAsync(result ->
-                Task.allOf(addons.stream().map(addon -> Task.supplyAsync(Schedulers.io(), () -> {
-                    AddonUpdate candidate = null;
-                    AddonUpdate candidateRelease = null;
-                    for (RemoteAddon.Source source : RemoteAddon.Source.values()) {
-                        AddonUpdate update = null;
-                        AddonUpdate updateRelease = null;
-                        try {
-                            Pair<AddonUpdateConditions, RemoteAddon.Version> conditionsAndVersion
-                                    = result.get(source).get(addon.getFile());
-                            if (conditionsAndVersion == null) continue;
-                            var u = checkAddonUpdates(addon, downloadProvider, gameVersion, source, conditionsAndVersion.key(), conditionsAndVersion.value());
-                            if (u != null) {
-                                update = u.key();
-                                updateRelease = u.value();
-                            }
-                        } catch (IOException e) {
-                            LOG.warning(String.format("Cannot check update for addon %s.", addon.getFileName()), e);
-                        }
-                        if (update == null) continue;
-                        if (candidate == null || candidate.targetVersion().datePublished().isBefore(update.targetVersion().datePublished()))
-                            candidate = update;
-
-                        if (updateRelease == null) continue;
-                        if (candidateRelease == null || candidateRelease.targetVersion().datePublished().isBefore(updateRelease.targetVersion().datePublished()))
-                            candidateRelease = updateRelease;
-                    }
-
-                    if (candidate == null) return null; // If there's no candidate for all channels, then no candidate for release channel
-                    return pair(candidate, candidateRelease);
-                }).setName(addon.getFileName()).setSignificance(TaskSignificance.MAJOR).withCounter("update.checking")).toList(),
-                        false)
-        );
-
-        setStage("update.checking");
-        getProperties().put("total", addons.size());
+        dependents = addons.stream().map(addon -> {
+            @Nullable VersionBatch batch = batches.get(addon.getFile());
+            var curseForge = checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.CURSEFORGE, batch)
+                    .setName(addon.getFileName()).setSignificance(Task.Significance.MAJOR);
+            var modrinth = checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.MODRINTH, batch)
+                    .setSignificance(Task.Significance.MINOR);
+            return Task.combine(curseForge, modrinth)
+                    .thenApplyAsync(results -> mergeCandidates(results.key(), results.value()))
+                    .setSignificance(Task.Significance.MINOR).withCounter();
+        }).toList();
     }
 
+    /// Returns the stage shared by this task and its counted items.
     @Override
-    public boolean doPreExecute() {
-        return true;
+    public TaskStage getStage() {
+        return STAGE;
     }
 
+    /// Collects available updates from all checks that completed successfully.
     @Override
-    public void preExecute() {
-        notifyPropertiesChanged();
-    }
-
-    @Override
-    public Collection<? extends Task<?>> getDependents() {
-        return Collections.singleton(dependent);
-    }
-
-    @Override
-    public void execute() throws Exception {
+    public AddonUpdates execute(TaskExecutionContext context) {
+        context.addStageItems(dependents.size());
+        context.tryRunAll(dependents);
         List<AddonUpdate> commonUpdates = new ArrayList<>(), releaseUpdates = new ArrayList<>();
-        dependent.getResult().stream().filter(Objects::nonNull)
+        dependents.stream().map(Task::resultNowOrNull).filter(Objects::nonNull)
                 .forEachOrdered(pair -> {
                     commonUpdates.add(pair.key());
                     if (pair.value() != null) releaseUpdates.add(pair.value());
                 });
-        setResult(new AddonUpdates(commonUpdates, releaseUpdates));
+        return new AddonUpdates(commonUpdates, releaseUpdates);
     }
 
-    /// @return A pair of addon update info, the first for all versions and the second for release versions only (might be null).
-    @Nullable
-    private static Pair<AddonUpdate, @Nullable AddonUpdate> checkAddonUpdates(LocalAddonFile<?> addon, DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source, AddonUpdateConditions restrictions, @Nullable RemoteAddon.Version currentVersion) throws IOException {
-        if (currentVersion == null) return null;
+    /// Shares a separate lookup per repository among checks for the same group of files.
+    private static final class VersionBatch {
+        /// Distinct paths assigned to this request.
+        private final @UnmodifiableView List<Path> files;
 
-        if (!source.getRepository().isAvailable()) return null;
-        var stream = source.getRepository().getRemoteVersionsById(downloadProvider, currentVersion.projectId())
-                .filter(version -> version.gameVersions().contains(gameVersion));
-        if (currentVersion.gameVersions().contains(gameVersion)) // Otherwise it means we are upgrading from another game version
-            stream = stream.filter(version -> version.datePublished().isAfter(currentVersion.datePublished()));
-        for (var p : restrictions.restrictions())
-            stream = stream.filter(p);
+        /// Selects the first CurseForge worker to perform the fingerprint lookup.
+        private final AtomicBoolean started = new AtomicBoolean();
 
-        List<RemoteAddon.Version> remoteVersions = stream.sorted(Comparator.comparing(RemoteAddon.Version::datePublished).reversed()).toList();
-        if (remoteVersions.isEmpty()) return null;
-        var release = remoteVersions.stream()
-                .filter(v -> v.versionType() == RemoteAddon.VersionType.Release)
-                .findFirst().orElse(null);
+        /// The fingerprint matches observed by every CurseForge check in this batch.
+        private final CompletableFuture<@Unmodifiable Map<Path, Optional<RemoteAddon.Version>>> result = new CompletableFuture<>();
 
-        return Pair.pair(
-                new AddonUpdate(addon, currentVersion, remoteVersions.get(0)), // All channels
-                release != null ? new AddonUpdate(addon, currentVersion, release) : null // Release channel
-        );
+        /// The Modrinth request, run by the first Modrinth worker to reach this batch.
+        private final FutureTask<@Unmodifiable Map<Path, Optional<RemoteAddon.Version>>> modrinth;
+
+        /// Creates a batch without reading any files.
+        private VersionBatch(@UnmodifiableView List<Path> files) {
+            this.files = files;
+            modrinth = new FutureTask<>(() -> {
+                @Unmodifiable Map<Path, RemoteAddon.Version> matches;
+                try {
+                    matches = RemoteAddon.Source.MODRINTH.getRepository().getRemoteVersionsByLocalFiles(files);
+                } catch (IOException | JsonParseException e) {
+                    LOG.warning("Failed to match a batch of Modrinth files", e);
+                    matches = Map.of();
+                }
+                Map<Path, Optional<RemoteAddon.Version>> versions = new HashMap<>();
+                for (Path file : files) {
+                    versions.put(file, Optional.ofNullable(matches.get(file)));
+                }
+                return Map.copyOf(versions);
+            });
+        }
+
+        /// Runs the lookup once or waits for the worker already performing it.
+        private @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> lookup(RemoteAddon.Source source, BooleanSupplier cancelled)
+                throws InterruptedException, ExecutionException {
+            if (source == RemoteAddon.Source.MODRINTH) {
+                modrinth.run();
+                return modrinth.get();
+            }
+            if (started.compareAndSet(false, true)) {
+                try {
+                    result.complete(CurseForgeRemoteAddonRepository.getRemoteVersionsByLocalFiles(files, cancelled));
+                } catch (Throwable failure) {
+                    result.completeExceptionally(failure);
+                }
+            }
+            return result.get();
+        }
+    }
+
+    /// Creates a check for one source. An I/O failure leaves the other source's candidates available.
+    private Task<@Nullable Pair<AddonUpdate, @Nullable AddonUpdate>> checkUpdates(
+            DownloadProvider downloadProvider, String gameVersion, LocalAddonFile<?> addon,
+            RemoteAddon.Source source, @Nullable VersionBatch batch) {
+        return new Task<>() {
+            /// Runs local hashing and remote queries on the I/O scheduler.
+            @Override
+            protected Executor getExecutor() {
+                return Schedulers.io();
+            }
+
+            /// Returns the overall and release candidates, or null if no update was found.
+            @Override
+            public @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> execute(TaskExecutionContext context) throws Exception {
+                context.checkCancellation();
+                if (!source.getRepository().isAvailable()) return null;
+                try {
+                    @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> versions = batch == null
+                            ? Map.of() : batch.lookup(source, context::isCancelled);
+                    context.checkCancellation();
+                    return addon.checkUpdates(downloadProvider, gameVersion, source, versions, AddonCheckUpdatesTask.this::getCurseForgeFileList);
+                } catch (IOException | JsonParseException e) {
+                    LOG.warning(String.format("Cannot check update for addon %s.", addon.getFileName()), e);
+                    return null;
+                }
+            }
+        };
+    }
+
+    /// Selects the newest overall and release candidates independently, preferring CurseForge on ties.
+    private static @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> mergeCandidates(
+            @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> curseForge,
+            @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> modrinth) {
+        if (curseForge == null) return modrinth;
+        if (modrinth == null) return curseForge;
+
+        AddonUpdate candidate = curseForge.key().targetVersion().datePublished().isBefore(modrinth.key().targetVersion().datePublished())
+                ? modrinth.key() : curseForge.key();
+        @Nullable AddonUpdate release = curseForge.value();
+        @Nullable AddonUpdate modrinthRelease = modrinth.value();
+        if (modrinthRelease != null && (release == null
+                || release.targetVersion().datePublished().isBefore(modrinthRelease.targetVersion().datePublished()))) {
+            release = modrinthRelease;
+        }
+        return Pair.pair(candidate, release);
+    }
+
+    /// Returns a fresh stream over a shared file list. Failed requests may be retried.
+    private Stream<RemoteAddon.Version> getCurseForgeFileList(FileListQuery query) throws IOException {
+        var request = curseForgeFileLists.computeIfAbsent(query, key -> new FutureTask<>(() -> key.fetch().toList()));
+        request.run();
+        try {
+            return request.get().stream();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException(e);
+        } catch (ExecutionException e) {
+            curseForgeFileLists.remove(query, request);
+            @Nullable Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException runtime) throw runtime;
+            if (cause instanceof Error error) throw error;
+            throw cause instanceof IOException io ? io : new IOException(cause);
+        }
     }
 }

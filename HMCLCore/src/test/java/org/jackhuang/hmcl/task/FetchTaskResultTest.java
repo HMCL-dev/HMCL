@@ -1,0 +1,454 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
+package org.jackhuang.hmcl.task;
+
+import com.sun.net.httpserver.HttpServer;
+import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.download.DownloadCandidate;
+import org.jackhuang.hmcl.download.DownloadCandidates;
+import org.jackhuang.hmcl.util.CacheRepository;
+import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
+import org.jackhuang.hmcl.util.io.UrlResponseInfo;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/// Verifies result publication and cleanup for streamed downloads and cache hits.
+@NotNullByDefault
+class FetchTaskResultTest {
+    @Test
+    void reuseFullResponseOnResume(@TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        var resumed = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                if (requests.incrementAndGet() == 1) {
+                    exchange.getResponseHeaders().set("ETag", "\"old\"");
+                    exchange.getResponseHeaders().set("Connection", "close");
+                    exchange.sendResponseHeaders(200, 10);
+                    exchange.getResponseBody().write("old".getBytes(StandardCharsets.UTF_8));
+                    exchange.getResponseBody().flush();
+                    return;
+                }
+                if ("bytes=3-".equals(exchange.getRequestHeaders().getFirst("Range"))
+                        && "\"old\"".equals(exchange.getRequestHeaders().getFirst("If-Range")))
+                    resumed.incrementAndGet();
+                exchange.getResponseHeaders().set("ETag", "\"new\"");
+                exchange.sendResponseHeaders(200, 3);
+                exchange.getResponseBody().write("new".getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        server.start();
+        try {
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            assertEquals("new", runWithCache(new GetTask(url), repository));
+            assertEquals(1, resumed.get());
+            assertEquals(2, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Runs a fresh task against the test's cache repository.
+    private static <T extends @Nullable Object> T runWithCache(FetchTask<T> task, CacheRepository repository) throws Exception {
+        task.setCacheRepository(repository);
+        return task.run();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void conditionalRequestWithoutETag(boolean hasLastModified, @TempDir Path directory) throws Exception {
+        String timestamp = "Thu, 27 Oct 2022 07:23:58 GMT";
+        byte[] body = "cached content".getBytes(StandardCharsets.UTF_8);
+        var conditionalRequests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                if (timestamp.equals(exchange.getRequestHeaders().getFirst("If-Modified-Since"))) {
+                    conditionalRequests.incrementAndGet();
+                    exchange.sendResponseHeaders(304, -1);
+                } else {
+                    exchange.getResponseHeaders().set("Cache-Control", "no-cache, max-age=3600");
+                    if (hasLastModified)
+                        exchange.getResponseHeaders().set("Last-Modified", timestamp);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("cached content", runWithCache(new GetTask(url), repository));
+            var reloaded = new CacheRepository();
+            reloaded.changeDirectory(directory);
+            assertEquals("cached content", runWithCache(new GetTask(url), reloaded));
+            assertEquals(hasLastModified ? 1 : 0, conditionalRequests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void maxAgeWithoutValidators(@TempDir Path directory) throws Exception {
+        var requests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                byte[] body = Integer.toString(requests.incrementAndGet()).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=2");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/?distribution=temurin");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals("1", runWithCache(new GetTask(url), repository));
+            assertEquals("1", runWithCache(new GetTask(url), repository));
+            assertEquals(1, requests.get());
+
+            WebURL other = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/?distribution=zulu");
+            assertEquals("2", runWithCache(new GetTask(other), repository));
+            assertEquals("1", runWithCache(new GetTask(url), repository));
+            assertEquals(2, requests.get());
+
+            Thread.sleep(2100);
+            assertEquals("3", runWithCache(new GetTask(url), repository));
+            assertEquals(3, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Checks HTTP decoding, verified file publication, and reuse of both cache representations.
+    @Test
+    void streamedAndCachedResults(@TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        String text = "caf\u00e9";
+        byte[] bytes = text.getBytes(StandardCharsets.ISO_8859_1);
+        String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, bytes);
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=ISO-8859-1");
+                exchange.getResponseHeaders().set("ETag", "\"revision\"");
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/artifact");
+            assertEquals(text, runWithCache(new GetTask(url), repository));
+            assertEquals(text, runWithCache(new GetTask(url), repository));
+            assertEquals(1, requests.get());
+
+            DownloadCandidates candidates = DownloadCandidates.of(url);
+            Path streamedFile = Objects.requireNonNull(runWithCache(new CacheFileTask(candidates, sha1), repository));
+            assertArrayEquals(bytes, Files.readAllBytes(streamedFile));
+            assertEquals(streamedFile, runWithCache(new CacheFileTask(candidates, sha1), repository));
+            Path destination = directory.resolve("downloaded");
+            var download = new FileDownloadTask(candidates, destination, new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, sha1));
+            download.setCaching(true);
+            runWithCache(download, repository);
+            assertArrayEquals(bytes, Files.readAllBytes(destination));
+            assertEquals(2, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// A server-supplied SHA-1 must not override the caller's checksum, even for a cache hit.
+    @Test
+    void bmclapiCacheRespectsExpectedChecksum(@TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        Path stale = Files.writeString(directory.resolve("stale"), "old");
+        String staleSha1 = DigestUtils.digestToString(CacheRepository.SHA1, stale);
+        repository.cacheFile(stale, CacheRepository.SHA1, staleSha1);
+        byte[] body = "new".getBytes(StandardCharsets.UTF_8);
+        String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, body);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().set("X-BMCLAPI-Hash", staleSha1);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/artifact");
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            Path destination = directory.resolve("destination");
+            // The response body differs from the cache. Only the cached copy matches this SHA-256.
+            var matching = new FileDownloadTask.IntegrityCheck("SHA-256", DigestUtils.digestToString("SHA-256", stale));
+            runWithCache(new FileDownloadTask(candidates, destination, matching), repository);
+            assertEquals("old", Files.readString(destination));
+
+            var download = new FileDownloadTask(candidates, destination, new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, sha1));
+            download.setCaching(true);
+            runWithCache(download, repository);
+            assertArrayEquals(body, Files.readAllBytes(destination));
+
+            Files.writeString(destination, "previous");
+            var mismatch = new FileDownloadTask(candidates, destination, new FileDownloadTask.IntegrityCheck("SHA-256", "0".repeat(64)));
+            DownloadException failure = assertThrows(DownloadException.class, () -> runWithCache(mismatch, repository));
+            assertInstanceOf(ChecksumMismatchException.class, failure.getCause());
+            assertEquals("previous", Files.readString(destination));
+
+            // Use a separate repository so the preceding download cannot satisfy the initial lookup.
+            CacheRepository other = new CacheRepository();
+            other.changeDirectory(directory.resolve("other"));
+            other.cacheFile(stale, CacheRepository.SHA1, staleSha1);
+            Path cached = Objects.requireNonNull(runWithCache(new CacheFileTask(candidates, sha1), other));
+            assertArrayEquals(body, Files.readAllBytes(cached));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Rejects mismatched URL cache entries both before the request and after a 304 response.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void remoteCacheRespectsExpectedChecksum(boolean fresh, @TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        AtomicInteger requests = new AtomicInteger();
+        byte[] body = "new".getBytes(StandardCharsets.UTF_8);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                if (exchange.getRequestHeaders().containsKey("If-None-Match")) {
+                    exchange.sendResponseHeaders(304, -1);
+                    return;
+                }
+                byte[] bytes = request == 1 ? "old".getBytes(StandardCharsets.UTF_8) : body;
+                exchange.getResponseHeaders().set("ETag", request == 1 ? "\"old\"" : "\"new\"");
+                if (fresh)
+                    exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/artifact");
+            assertEquals("old", runWithCache(new GetTask(url), repository));
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            var check = new FileDownloadTask.IntegrityCheck("SHA-256", DigestUtils.digestToString("SHA-256", body));
+            Path destination = directory.resolve("destination");
+            runWithCache(new FileDownloadTask(candidates, destination, check), repository);
+            assertArrayEquals(body, Files.readAllBytes(destination));
+            assertEquals(fresh ? 2 : 3, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Registered checks can reject a checksum-matched entry before it replaces the destination.
+    @Test
+    void rejectedLocalCachePreservesDestination(@TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        Path source = Files.writeString(directory.resolve("source"), "invalid");
+        String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, source);
+        Path cached = repository.cacheFile(source, CacheRepository.SHA1, sha1);
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        // An unusable candidate prevents a fallback download from replacing the destination.
+        var task = new FileDownloadTask(DownloadCandidates.of("invalid URL"), destination,
+                new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, sha1));
+        task.setCaching(true);
+        List<Path> checked = new ArrayList<>();
+        task.addIntegrityCheckHandler((file, target) -> {
+            checked.add(file);
+            assertEquals(destination, target);
+            throw new IOException("Rejected cached contents");
+        });
+
+        assertThrows(DownloadException.class, () -> runWithCache(task, repository));
+        assertEquals(List.of(cached), checked);
+        assertEquals("previous", Files.readString(destination));
+    }
+
+    /// A decoded result must remain unpublished if caching fails during completion.
+    @Test
+    void failedFinishDoesNotPublishResult(@TempDir Path directory) throws IOException {
+        IOException failure = new IOException("Cannot cache response");
+        CacheRepository repository = new CacheRepository() {
+            /// Fails after decoding, before the task can publish its result.
+            @Override
+            public Path cacheText(UrlResponseInfo info, String text) throws IOException {
+                throw failure;
+            }
+        };
+        repository.changeDirectory(directory);
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startFileServer(requests);
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var task = new GetTask(DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null)));
+            DownloadException exception = assertThrows(DownloadException.class, () -> runWithCache(task, repository));
+            assertSame(failure, exception.getCause());
+            assertThrows(IllegalStateException.class, task::resultNow);
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Starts a server returning a cacheable one-byte file and counting each request.
+    private static HttpServer startFileServer(AtomicInteger requests) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                exchange.getResponseHeaders().set("ETag", "\"revision\"");
+                exchange.sendResponseHeaders(200, 1);
+                exchange.getResponseBody().write('x');
+            }
+        });
+        server.start();
+        return server;
+    }
+
+    /// A cache write failure after publication must not trigger another download.
+    @Test
+    void remoteCacheFailureKeepsPublishedFile(@TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        // Block creation of the cache directory without affecting the destination.
+        Files.createFile(repository.getCacheDirectory());
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startFileServer(requests);
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var candidate = new DownloadCandidate(url, null, 1, null, null);
+            runWithCache(new FileDownloadTask(DownloadCandidates.of(candidate), destination), repository);
+            assertEquals("x", Files.readString(destination));
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Cancellation during completion aborts retries and fallback for both HTTP and file URLs.
+    @Test
+    void cancellationDuringFinishStopsRetries(@TempDir Path directory) throws IOException {
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        Path source = Files.writeString(directory.resolve("source"), "x");
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = startFileServer(requests);
+        try {
+            WebURL http = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            WebURL local = WebURL.parse(source.toUri().toString());
+            for (WebURL url : List.of(local, http)) {
+                var candidate = new DownloadCandidate(url, null, 1, null, null);
+                var task = new FileDownloadTask(DownloadCandidates.of(candidate, DownloadCandidate.of(local)), destination);
+                List<Path> temporaryFiles = new ArrayList<>();
+                task.addIntegrityCheckHandler((temporary, target) -> {
+                    temporaryFiles.add(temporary);
+                    throw new CancellationException();
+                });
+
+                assertThrows(CancellationException.class, () -> runWithCache(task, repository));
+                assertEquals(1, temporaryFiles.size());
+                assertFalse(Files.exists(temporaryFiles.get(0)));
+                assertEquals("previous", Files.readString(destination));
+            }
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Checks that a rejected file never replaces the destination and its temporary sink is removed.
+    @Test
+    void failedIntegrityCheckDiscardsTemporaryFile(@TempDir Path directory) throws Exception {
+        Path source = Files.writeString(directory.resolve("source"), "invalid");
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        DownloadCandidate candidate = new DownloadCandidate(WebURL.parse(source.toUri().toString()), null, 0, null, null);
+        var task = new FileDownloadTask(DownloadCandidates.of(candidate), destination);
+        List<Path> temporaryFiles = new ArrayList<>();
+        task.addIntegrityCheckHandler((temporary, target) -> {
+            temporaryFiles.add(temporary);
+            assertEquals("invalid", Files.readString(temporary));
+            throw new IOException("Invalid contents");
+        });
+
+        CacheRepository repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        task.setCacheRepository(repository);
+        assertThrows(DownloadException.class, task::run);
+        assertThrows(IllegalStateException.class, task::resultNow);
+        assertEquals("previous", Files.readString(destination));
+        assertEquals(1, temporaryFiles.size());
+        assertFalse(Files.exists(temporaryFiles.get(0)));
+    }
+
+    /// Cancelling during a transfer preserves the destination and skips the remaining attempts.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancellationDuringTransferStopsRetries(boolean runDirectly, @TempDir Path directory) throws IOException {
+        Path source = Files.writeString(directory.resolve("source"), "new contents");
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        var candidate = new DownloadCandidate(WebURL.parse(source.toUri().toString()), null, 2, null, null);
+        AtomicInteger attempts = new AtomicInteger();
+        var download = new FileDownloadTask(DownloadCandidates.of(candidate), destination) {
+            /// Counts each attempt independently of progress delivery.
+            @Override
+            protected void beforeDownload(WebURL url) {
+                attempts.incrementAndGet();
+            }
+        };
+        download.addTaskListener(new TaskListener() {
+            /// Cancels the transfer after bytes have reached the sink.
+            @Override
+            public void onTaskProgress(Task<?> task, double fraction) {
+                if (task == download && fraction > 0)
+                    download.cancel();
+            }
+        });
+
+        if (runDirectly)
+            assertThrows(CancellationException.class, download::run);
+        else
+            assertFalse(download.test());
+        assertInstanceOf(CancellationException.class, download.exceptionNow());
+        assertEquals(1, attempts.get());
+        assertEquals("previous", Files.readString(destination));
+    }
+}

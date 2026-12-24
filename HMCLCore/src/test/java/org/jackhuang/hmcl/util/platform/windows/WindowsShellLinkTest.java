@@ -111,9 +111,134 @@ final class WindowsShellLinkTest {
         assertNull(read(link));
     }
 
+    /// Reads both the local target and Unicode ICON_LOCATION following preceding StringData fields.
+    @Test
+    void readsUnicodeIconLocationAfterWorkingDir() throws IOException {
+        String target = "E:\\Minecraft\u5907\u4efd\\Minecraft\\HMCL-3.17.3.exe";
+        String workingDir = "E:\\Minecraft\u5907\u4efd\\Minecraft";
+        String icon = "E:\\Minecraft\u5907\u4efd\\Minecraft\\HMCL-3.17.2.exe";
+        byte[] link = shortcutWithIcon(target, workingDir, icon, true, 0, false);
+        WindowsShellLink parsed = readLink(link);
+        assertNotNull(parsed);
+        assertEquals(target, parsed.localTarget());
+        assertEquals(icon, parsed.localIconLocation());
+    }
+
+    /// Reads an ANSI ICON_LOCATION when IsUnicode is cleared.
+    @Test
+    void readsAnsiIconLocation() throws IOException {
+        byte[] link = shortcutWithIcon("C:\\Games\\HMCL-3.17.3.exe", null, "C:\\Games\\HMCL-3.17.2.exe", false, 0, false);
+        WindowsShellLink parsed = readLink(link);
+        assertNotNull(parsed);
+        assertEquals("C:\\Games\\HMCL-3.17.3.exe", parsed.localTarget());
+        assertEquals("C:\\Games\\HMCL-3.17.2.exe", parsed.localIconLocation());
+    }
+
+    /// Reads ICON_LOCATION even when LinkInfo is omitted.
+    @Test
+    void readsIconLocationWithoutLinkInfo() throws IOException {
+        String icon = "D:\\Games\\HMCL.exe";
+        byte[] iconBytes = icon.getBytes(UTF_16LE);
+        ByteBuffer link = ByteBuffer.allocate(76 + 2 + iconBytes.length + 4).order(ByteOrder.LITTLE_ENDIAN);
+        link.putInt(76).put(HexFormat.of().parseHex("0114020000000000c000000000000046"));
+        link.putInt(0xC0); // HasIconLocation, IsUnicode
+        link.position(76).putShort((short) icon.length()).put(iconBytes).putInt(0);
+
+        WindowsShellLink parsed = readLink(link.array());
+        assertNotNull(parsed);
+        assertNull(parsed.localTarget());
+        assertEquals(icon, parsed.localIconLocation());
+    }
+
+    /// Environment-overridden, relative, empty, or malformed icon locations must not authorize shortcut removal.
+    @Test
+    void ignoresUnsupportedOrMalformedIconLocations() throws IOException {
+        // HasExpIcon flag (0x4000)
+        WindowsShellLink expFlag = readLink(
+                shortcutWithIcon("C:\\HMCL-3.17.3.exe", null, "C:\\HMCL-3.17.2.exe", true, 0x4000, false));
+        assertNotNull(expFlag);
+        assertEquals("C:\\HMCL-3.17.3.exe", expFlag.localTarget());
+        assertNull(expFlag.localIconLocation());
+
+        // IconEnvironmentDataBlock (0xA0000007) in ExtraData without HasExpIcon flag
+        WindowsShellLink expBlock = readLink(
+                shortcutWithIcon("C:\\HMCL-3.17.3.exe", null, "C:\\HMCL-3.17.2.exe", true, 0, true));
+        assertNotNull(expBlock);
+        assertEquals("C:\\HMCL-3.17.3.exe", expBlock.localTarget());
+        assertNull(expBlock.localIconLocation());
+
+        // Empty, environment-variable, relative, UNC, and embedded-NUL icon paths
+        for (String icon : new String[]{
+                "",
+                "%windir%\\explorer.exe",
+                "C:\\Users\\%USERNAME%\\HMCL.exe",
+                "shell32.dll",
+                "..\\HMCL.exe",
+                "\\\\server\\share\\HMCL.exe",
+                "C:\\Games\\HMCL\0.exe"
+        }) {
+            WindowsShellLink parsed = readLink(shortcutWithIcon("C:\\HMCL.exe", null, icon, true, 0, false));
+            assertNotNull(parsed, icon);
+            assertNull(parsed.localIconLocation(), icon);
+        }
+
+        // Malformed UTF-16 surrogate in ICON_LOCATION
+        byte[] malformed = shortcutWithIcon("C:\\HMCL.exe", null, "C:\\HMCL.exe", true, 0, false);
+        ByteBuffer data = ByteBuffer.wrap(malformed).order(ByteOrder.LITTLE_ENDIAN);
+        data.putChar(malformed.length - 8, Character.MIN_HIGH_SURROGATE);
+        WindowsShellLink parsedMalformed = readLink(malformed);
+        assertNotNull(parsedMalformed);
+        assertNull(parsedMalformed.localIconLocation());
+    }
+
     /// Writes the fixture bytes to a temporary file and reads its stored target.
     private @Nullable String read(byte[] link) throws IOException {
-        return WindowsShellLink.readLocalTarget(Files.write(directory.resolve("launcher.lnk"), link));
+        @Nullable WindowsShellLink parsed = readLink(link);
+        return parsed != null ? parsed.localTarget() : null;
+    }
+
+    /// Writes the fixture bytes to a temporary file and reads its parsed shortcut metadata.
+    private @Nullable WindowsShellLink readLink(byte[] link) throws IOException {
+        return WindowsShellLink.read(Files.write(directory.resolve("launcher.lnk"), link));
+    }
+
+    /// Builds a local Shell link with optional working directory, icon location, and IconEnvironmentDataBlock.
+    private static byte[] shortcutWithIcon(
+            String target,
+            @Nullable String workingDir,
+            String iconLocation,
+            boolean unicode,
+            int extraFlags,
+            boolean includeIconEnvironmentBlock
+    ) {
+        byte[] base = unicode ? shortcut("C:\\placeholder.exe", "", target, "") : shortcut(target, "", null, null);
+        byte[] workingDirBytes = workingDir == null ? new byte[0]
+                : workingDir.getBytes(unicode ? UTF_16LE : SystemInfo.NATIVE_CHARSET);
+        byte[] iconBytes = iconLocation.getBytes(unicode ? UTF_16LE : SystemInfo.NATIVE_CHARSET);
+        int extraBlockSize = includeIconEnvironmentBlock ? 8 : 0;
+        int added = (workingDir == null ? 0 : 2 + workingDirBytes.length) + 2 + iconBytes.length + extraBlockSize;
+
+        ByteBuffer out = ByteBuffer.allocate(base.length + added).order(ByteOrder.LITTLE_ENDIAN);
+        out.put(base, 0, base.length - 4);
+
+        int flags = 0x03 | 0x40 | extraFlags; // HasLinkTargetIDList, HasLinkInfo, HasIconLocation
+        if (workingDir != null)
+            flags |= 0x10;
+        if (unicode)
+            flags |= 0x80;
+        out.putInt(20, flags);
+
+        if (workingDir != null) {
+            out.putShort((short) (unicode ? workingDirBytes.length / 2 : workingDirBytes.length));
+            out.put(workingDirBytes);
+        }
+        out.putShort((short) (unicode ? iconBytes.length / 2 : iconBytes.length));
+        out.put(iconBytes);
+        if (includeIconEnvironmentBlock) {
+            out.putInt(8).putInt(0xA0000007);
+        }
+        out.putInt(0); // TerminalBlock
+        return out.array();
     }
 
     /// Builds a local Shell link with independently encoded ANSI and optional Unicode path fields.
