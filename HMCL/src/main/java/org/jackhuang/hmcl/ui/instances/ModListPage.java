@@ -295,14 +295,6 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             );
             placeholderContainer.getChildren().add(placeholderLabel);
             listView.setPlaceholder(placeholderContainer);
-
-            listView.setOnContextMenuRequested(event -> {
-                @Nullable ModInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    showModInfo(selectedItem);
-                }
-            });
         }
     }
 
@@ -778,6 +770,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             container.setPadding(new Insets(0, 8, 0, 8));
             HBox.setHgrow(content, Priority.ALWAYS);
             setSelectable();
+            onRightClick(infoButton::fire);
 
             imageContainer.setImage(GameInstanceIconType.COMMAND.getIcon());
 
