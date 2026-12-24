@@ -53,6 +53,9 @@ public final class GameInstanceManifestTest {
                 List.of(patch(GameComponentType.GAME.getPatchId(), GameComponentAnalyzer.VANILLA_MAIN)));
         assertSame(independent, independent.reconstructByPatches());
 
+        GameInstanceManifest explicitNonRoot = independent.withRoot(false);
+        assertSame(explicitNonRoot, explicitNonRoot.reconstructByPatches());
+
         GameInstanceManifest inherited = independent.withInheritsFrom(new GameInstanceID("parent"));
         assertThrows(IllegalArgumentException.class, inherited::reconstructByPatches);
     }

@@ -291,7 +291,7 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
                     } else {
                         tasks.add(OptiFineInstallTask.install(
                                 this,
-                                getInstallerManifest(original),
+                                manifest,
                                 gameVersion,
                                 repository.getLayout().getLibraryFile(manifest.id(), installer)));
                     }
@@ -302,19 +302,18 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
         });
     }
 
-    /// Returns an installer input with the resolved main class and downloads for an
-    /// independent non-root manifest. Other manifests are returned unchanged.
+    /// Returns an installer input with resolved launch metadata for an independent
+    /// non-root manifest, retaining the working manifest's patches for component detection
+    /// and modifiability checks. Other manifests are returned unchanged.
     ///
-    /// The input retains the patches used for component detection and modifiability
-    /// checks. Apply the installer's patch to the original working manifest to preserve
+    /// Apply the installer's returned patch to the original working manifest to preserve
     /// its base metadata.
     private GameInstanceManifest getInstallerManifest(GameInstanceManifest manifest) {
         if (manifest.isRoot() || manifest.inheritsFrom() != null || manifest.getPatches().isEmpty()) {
             return manifest;
         }
 
-        GameInstanceManifest resolved = repository.getSnapshot().resolve(manifest);
-        return manifest.withMainClass(resolved.mainClass()).withDownloads(resolved.downloads());
+        return repository.getSnapshot().resolve(manifest).withPatches(manifest.patches());
     }
 
     /// Installs a component into an unpublished working manifest without constructing a
