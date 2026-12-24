@@ -9,6 +9,7 @@ import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.collections.ObservableList;
+import javafx.css.PseudoClass;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
@@ -27,6 +28,7 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.Objects;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
@@ -34,6 +36,7 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 ///
 /// @author Glavo
 public final class GameListPopupMenu extends StackPane {
+    private static final PseudoClass ACTIVE = PseudoClass.getPseudoClass("active");
 
     private static final String KEY = GameListPopupMenu.class.getName() + ".popup";
 
@@ -143,7 +146,8 @@ public final class GameListPopupMenu extends StackPane {
 
             this.ripplerContainer = new RipplerContainer(content);
 
-            StackPane rootPane = new StackPane();
+            rootPane = new StackPane();
+            rootPane.getStyleClass().add("popup-item");
             rootPane.getStyleClass().addAll("advanced-list-item", "game-list-popup-item");
             rootPane.getChildren().setAll(ripplerContainer);
             rootPane.maxWidthProperty().bind(listView.widthProperty().subtract(ROW_MARGIN * 2));
@@ -185,6 +189,8 @@ public final class GameListPopupMenu extends StackPane {
                 this.content.titleProperty().bind(item.titleProperty());
                 this.content.subtitleProperty().bind(item.subtitleProperty());
                 this.tag.bind(item.tagProperty());
+                if (item.getRepository().getSelectedInstance() != null)
+                    rootPane.pseudoClassStateChanged(ACTIVE, Objects.equals(item.getId(), item.getRepository().getSelectedInstance().getId().id()));
             }
         }
     }
