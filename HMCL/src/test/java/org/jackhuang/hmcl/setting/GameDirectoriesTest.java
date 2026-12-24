@@ -20,6 +20,7 @@ import org.jackhuang.hmcl.util.FileSaver;
 import org.jackhuang.hmcl.util.PortablePath;
 import org.jackhuang.hmcl.util.gson.JsonSchema;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.i18n.LocalizedText;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -106,6 +107,7 @@ public final class GameDirectoriesTest {
 
         assertNull(defaultGameDirectory.getName());
         assertNull(homeGameDirectory.getName());
+        assertEquals(I18n.i18n("game_directory.home"), GameDirectoryManager.getGameDirectoryDisplayName(homeGameDirectory));
         assertEquals("Dev", GameDirectoryManager.getGameDirectoryCustomName(devGameDirectory));
     }
 

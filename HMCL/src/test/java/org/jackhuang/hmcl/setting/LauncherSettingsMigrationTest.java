@@ -64,14 +64,14 @@ public final class LauncherSettingsMigrationTest {
             Path config = fileSystem.getPath("/hmcl.json");
             JsonObject legacy = new JsonObject();
             legacy.addProperty("_version", 0);
-            legacy.addProperty("commonpath", Metadata.MINECRAFT_DIRECTORY.toString());
+            legacy.addProperty("commonpath", Metadata.PLATFORM_MINECRAFT_DIRECTORY.toString());
             Files.writeString(config, legacy.toString());
 
             LauncherSettings defaults = Objects.requireNonNull(LegacyConfigMigrator.migrateLegacyConfig(config)).launcherSettings();
             assertEquals(EnumCommonDirectory.DEFAULT, defaults.commonDirectoryTypeProperty().get());
             assertEquals(Metadata.DEFAULT_COMMON_DIRECTORY.toString(), defaults.getResolvedCommonDirectory());
 
-            String customPath = Metadata.MINECRAFT_DIRECTORY.resolve("custom").toString();
+            String customPath = Metadata.PLATFORM_MINECRAFT_DIRECTORY.resolve("custom").toString();
             legacy.addProperty("commonpath", customPath);
             Files.writeString(config, legacy.toString());
             LauncherSettings custom = Objects.requireNonNull(LegacyConfigMigrator.migrateLegacyConfig(config)).launcherSettings();

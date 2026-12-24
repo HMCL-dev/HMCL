@@ -1144,7 +1144,7 @@ public final class LegacyConfigMigrator {
 
             // Upgrade configuration of HMCL earlier than 3.1.70.
             if (!jsonObject.has("commonDirType")) {
-                String legacyDefault = Metadata.MINECRAFT_DIRECTORY.toString();
+                String legacyDefault = Metadata.PLATFORM_MINECRAFT_DIRECTORY.toString();
                 String commonDirectory = JsonUtils.getString(jsonObject, "commonpath", legacyDefault);
                 jsonObject.addProperty("commonDirectoryType", commonDirectory.equals(legacyDefault)
                         ? EnumCommonDirectory.DEFAULT.name()
