@@ -536,7 +536,6 @@ final class TaskExecution {
                 } else {
                     result = body.task.execute(body);
                 }
-                body.task.forwardResult(result);
                 body.checkCancellation();
             } catch (Throwable cause) {
                 Throwable failure = normalizeFailure(cause);

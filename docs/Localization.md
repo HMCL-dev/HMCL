@@ -13,18 +13,18 @@ This document describes HMCL's support status for these languages and provides a
 Currently, HMCL supports the following languages:
 
 | Language              | Language Tag | Preferred Localization Key | Preferred Localization File Suffix | [Game Language Files](https://minecraft.wiki/w/Language) | Support Status | Volunteers                                              |
-|-----------------------|--------------|----------------------------|------------------------------------|----------------------------------------------------------|----------------|---------------------------------------------------------|
+| --------------------- | ------------ | -------------------------- | ---------------------------------- | -------------------------------------------------------- | -------------- | ------------------------------------------------------- |
 | English               | `en`         | `default`                  | (empty)                            | `en_us`                                                  | **Primary**    | [Glavo](https://github.com/Glavo)                       |
 | English (Upside Down) | `en-Qabs`    | `en-Qabs`                  | `en_Qabs`                          | `en_ud`                                                  | Automatic      |                                                         |
 | Chinese (Simplified)  | `zh-Hans`    | `zh-Hans`                  | `_zh_Hans`                         | `zh_cn`                                                  | **Primary**    | [Glavo](https://github.com/Glavo)                       |
-| Chinese (Traditional) | `zh-Hant`    | `zh-Hant`                  | `_zh_Hant`                         | `zh_tw` <br/> `zh_hk`                                    | **Primary**    | [Glavo](https://github.com/Glavo)                       |
+| Chinese (Traditional) | `zh-Hant`    | `zh-Hant`                  | `_zh_Hant`                         | `zh_tw` <br/> `zh_hk`                                    | **Primary**    | [3gf8jv4dv](https://github.com/3gf8jv4dv)                       |
 | Chinese (Classical)   | `lzh`        | `lzh`                      | `_lzh`                             | `lzh`                                                    | Secondary      |                                                         |
 | Japanese              | `ja`         | `ja`                       | `_ja`                              | `ja_jp`                                                  | Secondary      |                                                         |
-| Spanish               | `es`         | `es`                       | `_es`                              | `es_es`                                                  | Secondary      | [3gf8jv4dv](https://github.com/3gf8jv4dv)               |
-| Russian               | `ru`         | `ru`                       | `_ru`                              | `ru_ru`                                                  | Secondary      | [3gf8jv4dv](https://github.com/3gf8jv4dv)               |
-| Ukrainian             | `uk`         | `uk`                       | `_uk`                              | `uk_ua`                                                  | Secondary      |                                                         |
+| Spanish               | `es`         | `es`                       | `_es`                              | `es_es`                                                  | Secondary      |                                                         |
+| Russian               | `ru`         | `ru`                       | `_ru`                              | `ru_ru`                                                  | Secondary      |                                                         |
+| Ukrainian             | `uk`         | `uk`                       | `_uk`                              | `uk_ua`                                                  | Secondary      | [BANSAFAn](https://github.com/BANSAFAn)                                                        |
 | German                | `de`         | `de`                       | `_de`                              | `de_de`                                                  | Secondary      | [BANSAFAn](https://github.com/BANSAFAn)                 |
-| Portuguese            | `pt`         | `pt`                       | `_pt`                              | `pt_br` <br/> `pt_pt`          | Secondary      | [AstralunaProject](https://github.com/AstralunaProject) |
+| Portuguese            | `pt`         | `pt`                       | `_pt`                              | `pt_br` <br/> `pt_pt`                                    | Secondary      | [AstralunaProject](https://github.com/AstralunaProject) |
 
 <details>
 <summary>About Language Tags</summary>
@@ -326,3 +326,10 @@ After running `./gradlew updateDocuments`, these two lines will be automatically
 
 For more about macros, see [MacroProcessor.java](../buildSrc/src/main/java/org/jackhuang/hmcl/gradle/docs/MacroProcessor.java).
 <!-- #END BLOCK -->
+
+## Automatic Synchronization of Localization Keys
+
+If you added, renamed, or removed localization keys in the PR, run the following command in the terminal to sync the keys across all localization files.
+
+```bash
+./gradlew syncTranslations
