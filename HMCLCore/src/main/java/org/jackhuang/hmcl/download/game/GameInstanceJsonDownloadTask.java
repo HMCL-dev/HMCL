@@ -6,48 +6,37 @@ import org.jackhuang.hmcl.download.*;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
 
-/**
- *
- * @author huangyuhui
- */
+/// Fetches the remote manifest JSON for a Minecraft version.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public final class GameInstanceJsonDownloadTask extends Task<String> {
+    /// Version identifier to look up in the remote catalog.
     private final String gameVersion;
+    /// Supplies the download provider for the catalog and manifest.
     private final DefaultDependencyManager dependencyManager;
-    private final Task<ComponentRemoteVersionList<?>> getGameVersionsTask;
-    private final List<Task<?>> dependencies = new ArrayList<>(1);
 
+    /// Creates a task that resolves the version identifier when executed.
     public GameInstanceJsonDownloadTask(String gameVersion, DefaultDependencyManager dependencyManager) {
         this.gameVersion = gameVersion;
         this.dependencyManager = dependencyManager;
-
-        getGameVersionsTask = dependencyManager.getDownloadProvider()
-                .getVersionsAsync(GameComponentType.GAME, null, false);
-
         setSignificance(Task.Significance.MODERATE);
     }
 
+    /// Returns the remote manifest JSON for the requested game version.
     @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public Collection<Task<?>> getDependents() {
-        return List.of(getGameVersionsTask);
-    }
-
-    @Override
-    public void execute() throws IOException {
-        ComponentRemoteVersion remoteVersion = getGameVersionsTask.getResult().getRemoteVersion(gameVersion);
+    public String execute(TaskExecutionContext context) throws Exception {
+        DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
+        ComponentRemoteVersionList<?> versions = context.run(downloadProvider.getVersionsAsync(GameComponentType.GAME, null, false));
+        @Nullable ComponentRemoteVersion remoteVersion = versions.getRemoteVersion(gameVersion);
         if (remoteVersion == null)
             throw new IOException(new IOException("Cannot find specific version " + gameVersion + " in remote repository"));
-        DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
-        dependencies.add(new GetTask(downloadProvider.getDownloadCandidates(remoteVersion)).storeTo(this::setResult));
+        return context.run(new GetTask(downloadProvider.getDownloadCandidates(remoteVersion)));
     }
 }

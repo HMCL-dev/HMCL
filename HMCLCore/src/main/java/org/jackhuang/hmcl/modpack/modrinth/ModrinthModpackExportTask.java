@@ -15,6 +15,8 @@ import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -27,7 +29,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.concurrent.CancellationException;
 import java.util.stream.Stream;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -124,16 +125,17 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
 
     /// Replaces the destination only after the archive has closed and cancellation has been checked.
     ///
-    /// @throws CancellationException if cancellation is detected during export
+    /// @throws java.util.concurrent.CancellationException if cancellation is detected during export
     /// @throws Exception if the archive cannot be built or moved into place
     @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        TaskProgress taskProgress = context.progress();
         var instanceId = instance.getId();
         ArrayList<String> blackList = new ArrayList<>(ModAdviser.MODPACK_BLACK_LIST);
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        ModpackArchive.write(this::isCancelled, modpackFile, (zip, isOutput) -> {
+        ModpackArchive.write(context::isCancelled, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
             List<ModrinthManifest.File> files = new ArrayList<>();
             Set<String> filesInManifest = new HashSet<>();
@@ -149,9 +151,8 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
 
             long current = 0;
             for (var file : paths) {
-                if (isCancelled())
-                    throw new CancellationException();
-                updateProgress(0.5 * ++current / paths.size());
+                context.checkCancellation();
+                taskProgress.update(0.5 * ++current / paths.size());
                 String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
 
                 if (!info.getWhitelist().contains(relativePath)) {
@@ -170,8 +171,7 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
             }
 
             zip.putDirectoryProgressed(runDirectory, "client-overrides", path -> {
-                if (isCancelled())
-                    throw new CancellationException();
+                context.checkCancellation();
                 if (isOutput.test(runDirectory.resolve(path)))
                     return false;
                 String relativePath = path.replace(File.separatorChar, '/');
@@ -179,7 +179,7 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
                     return false;
                 }
                 return Modpack.acceptFile(path, blackList, info.getWhitelist());
-            }, progress -> updateProgress(0.5 + 0.5 * progress));
+            }, progress -> taskProgress.update(0.5 + 0.5 * progress));
 
             GameVersionNumber version = instance.getVersion();
             if (version == GameVersionNumber.unknown()) {
@@ -212,6 +212,7 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
 
             zip.putTextFile(JsonUtils.GSON.toJson(manifest), "modrinth.index.json");
         });
+        return null;
     }
 
     /// Export options supported by the Modrinth format.

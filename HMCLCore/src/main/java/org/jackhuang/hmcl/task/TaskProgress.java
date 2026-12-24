@@ -5,7 +5,7 @@ package org.jackhuang.hmcl.task;
 import org.jetbrains.annotations.NotNullByDefault;
 
 /// Reports progress for one executing task. Workers may share this reporter
-/// while the task is executing. A retry may report a smaller fraction.
+/// until the task body returns. A retry may report a smaller fraction.
 @NotNullByDefault
 @FunctionalInterface
 public interface TaskProgress {
