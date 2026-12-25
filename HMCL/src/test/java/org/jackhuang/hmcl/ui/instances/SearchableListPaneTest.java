@@ -57,6 +57,18 @@ final class SearchableListPaneTest {
         });
     }
 
+    /// Shift selection in filtered results starts at the focused result.
+    @Test
+    void startsRangeAtFocusedResult() throws Exception {
+        var list = searchWithSelection("a");
+        onFxThread(() -> {
+            list.view.requestFocus();
+            assertEquals(0, list.view.getFocusModel().getFocusedIndex());
+            list.view.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.DOWN, true, false, false, false));
+            assertEquals(List.of(0, 1), list.selection.getSelectedIndices());
+        });
+    }
+
     /// Shift selection continues from the original anchor even when focus moved independently.
     @Test
     void restoresRangeSelection() throws Exception {

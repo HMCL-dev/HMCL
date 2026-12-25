@@ -266,6 +266,8 @@ abstract class SearchableListPane<T> extends ListPaneBase<T> {
         if (toolbar.getCurrentNode() != next)
             toolbar.setContent(next, ContainerAnimations.FADE);
         if (next == searchBar) {
+            // clearSelection() leaves a range anchor that can point outside the filtered results.
+            ListCellBehavior.removeAnchor(getListView());
             Platform.runLater(() -> {
                 if (toolbar.getCurrentNode() == searchBar)
                     searchField.requestFocus();
