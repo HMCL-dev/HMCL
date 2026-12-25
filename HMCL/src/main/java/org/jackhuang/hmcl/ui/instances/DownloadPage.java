@@ -11,6 +11,7 @@ import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.FileChooser;
@@ -304,24 +305,44 @@ public class DownloadPage extends Control implements DecoratorPage {
                     }
 
                     final class Versions {
-                        static ComponentSublist createSublist(DownloadPage control, String title, List<String> target) {
-                            var sublist = new ComponentSublist(() -> {
-                                ArrayList<AddonItem> items = new ArrayList<>();
-                                for (String gv : target) {
-                                    List<RemoteAddon.Version> versions = control.versions.get(gv);
-                                    if (versions != null) {
-                                        for (RemoteAddon.Version v : versions) {
-                                            items.add(new AddonItem(control.addon, v, control));
-                                        }
-                                    }
-                                }
-                                return items;
-                            });
+                        static final int PAGE_SIZE = 50;
 
+                        static ComponentSublist createSublist(DownloadPage control, String title, List<String> target) {
+                            ArrayList<RemoteAddon.Version> versions = new ArrayList<>();
+                            for (String gv : target) {
+                                List<RemoteAddon.Version> list = control.versions.get(gv);
+                                if (list != null) {
+                                    versions.addAll(list);
+                                }
+                            }
+
+                            var sublistRef = new ComponentSublist[1];
+                            var sublist = new ComponentSublist(() -> createPage(control, sublistRef[0], versions, 0));
+                            sublistRef[0] = sublist;
                             sublist.setTitle(title);
                             sublist.getStyleClass().add("no-padding");
 
                             return sublist;
+                        }
+
+                        /// Creates the items of one page, followed by a button that loads the next page if there is one.
+                        static List<Node> createPage(DownloadPage control, ComponentSublist sublist, List<RemoteAddon.Version> versions, int from) {
+                            int to = Math.min(from + PAGE_SIZE, versions.size());
+                            ArrayList<Node> items = new ArrayList<>(to - from + 1);
+                            for (int i = from; i < to; i++) {
+                                items.add(new AddonItem(control.addon, versions.get(i), control, true, true));
+                            }
+
+                            if (to < versions.size()) {
+                                LineButton showMore = new LineButton();
+                                showMore.setTitle(i18n("addon.download.show_more", versions.size() - to));
+                                showMore.setOnAction(e -> {
+                                    sublist.getContent().remove(showMore);
+                                    sublist.getContent().addAll(createPage(control, sublist, versions, to));
+                                });
+                                items.add(showMore);
+                            }
+                            return items;
                         }
 
                         final List<String> releases = new ArrayList<>();
@@ -402,7 +423,7 @@ public class DownloadPage extends Control implements DecoratorPage {
             @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(type);
             @Nullable AddonProjectInfo mod = registry != null ? registry.getInfoByCurseForgeId(addon.slug()) : null;
             setTitle(mod != null && I18n.isUseChinese() ? mod.displayName() : addon.title());
-            setSubtitle(addon.description());
+            setSubtitle(addon.description() != null ? addon.description().replaceAll("\\R", " ") : "");
             container.getSubtitleLabel().setWrapText(false);
             for (String category : addon.categories()) {
                 if (page.shouldDisplayCategory(category))
@@ -418,17 +439,22 @@ public class DownloadPage extends Control implements DecoratorPage {
 
         /// Creates a version summary that opens its details when clicked.
         AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage) {
-            this(mod, dataItem, selfPage, true);
+            this(mod, dataItem, selfPage, true, false);
+        }
+
+        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive) {
+            this(mod, dataItem, selfPage, interactive, false);
         }
 
         /// Creates a version summary, optionally enabling navigation to its details.
-        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive) {
+        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, DownloadPage selfPage, boolean interactive, boolean subItem) {
             VBox pane = new VBox(8);
             pane.setPadding(new Insets(8, 0, 8, 0));
 
             {
                 HBox descPane = new HBox(8);
                 descPane.setPadding(new Insets(0, 8, 0, 8));
+                if (subItem) VBox.setMargin(descPane, new Insets(0, 16, 0, 16));
                 descPane.setAlignment(Pos.CENTER_LEFT);
                 descPane.setPickOnBounds(false);
 

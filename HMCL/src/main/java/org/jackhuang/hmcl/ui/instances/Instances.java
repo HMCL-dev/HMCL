@@ -22,7 +22,6 @@ import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.account.CreateAccountPane;
@@ -91,7 +90,7 @@ public final class Instances {
         }
         TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
         pane.setTitle(i18n("modpack.download.title", file.file().filename()));
-        TaskExecutor executor = new FileDownloadTask(downloadURLs, modpack)
+        Task<?> task = new FileDownloadTask(downloadURLs, modpack)
                 .setName(file.name())
                 .whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
                     if (e == null) {
@@ -111,10 +110,10 @@ public final class Instances {
                                 i18n("install.failed.downloading.detail", file.file().url()) + "\n" + StringUtils.getStackTrace(e),
                                 i18n("download.failed.no_code"), MessageDialogPane.MessageType.ERROR);
                     }
-                }).executor();
-        pane.setExecutor(executor);
+                });
+        pane.setTask(task);
         Controllers.dialog(pane);
-        pane.startExecutor();
+        pane.startTask();
     }
 
     public static void deleteInstance(HMCLGameInstance gameInstance) {
@@ -221,7 +220,7 @@ public final class Instances {
                                     throw new IllegalStateException("Game repository draft is unavailable");
                                 }
                                 draft.put(newManifest);
-                                draft.putPrimaryJar(instanceId, gameDownloadTask.getResult());
+                                draft.putPrimaryJar(instanceId, gameDownloadTask.resultNow());
                                 draft.commit();
                             })
                             .whenCompleteAsync((ignored, exception) -> {

@@ -43,6 +43,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.net.SocketTimeoutException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -156,7 +157,7 @@ public final class LauncherHelper {
         // Resolve already deduplicated libraries; apply loader-specific argument repairs for this launch.
         context.launchManifest = LaunchManifestNormalizer.repairForLaunch(gameInstance.getResolvedManifest());
 
-        TaskExecutor executor = checkGameState(gameInstance, setting, context.launchManifest)
+        Task<?> task = checkGameState(gameInstance, setting, context.launchManifest)
                 .thenComposeAsync(java -> {
                     context.javaRuntime = Objects.requireNonNull(java);
                     context.javaExecutable = java.getBinary();
@@ -334,20 +335,18 @@ public final class LauncherHelper {
                         new TaskStage.Hint(LaunchStage.DEPENDENCIES,
                                 List.of(InstallStage.ASSETS, InstallStage.LIBRARIES, InstallStage.MODPACK_DOWNLOAD)),
                         new TaskStage.Hint(LaunchStage.LOGIN),
-                        new TaskStage.Hint(LaunchStage.LAUNCH))
-                .executor();
-        launchingStepsPane.setExecutor(executor, false);
-        executor.addTaskListener(new TaskListener() {
-
+                        new TaskStage.Hint(LaunchStage.LAUNCH));
+        launchingStepsPane.setTask(task, false);
+        task.addTaskListener(new TaskListener() {
+            /// Closes the launch dialog and reports failures other than cancellation.
             @Override
-            public void onStop(boolean success, TaskExecutor executor) {
+            public void onExecutionFinished(Task<?> root, boolean success) {
                 runLater(() -> {
-                    // Check if the application has stopped
-                    // because onStop will be invoked if tasks fail when the executor service shut down.
+                    // Tasks can fail during shutdown after the UI has stopped.
                     if (!Controllers.isStopped()) {
                         launchingStepsPane.fireEvent(new DialogCloseEvent());
                         if (!success) {
-                            Exception ex = executor.getException();
+                            @Nullable Throwable ex = root.exceptionNowOrNull();
                             if (ex != null && !(ex instanceof CancellationException)) {
                                 String message;
                                 if (ex instanceof ModpackCompletionException) {
@@ -416,6 +415,8 @@ public final class LauncherHelper {
                                     );
 
                                     return;
+                                } else if (ex instanceof CharacterCodingException) {
+                                    message = i18n("launch.failed.character_coding");
                                 } else if (ex instanceof AccessDeniedException) {
                                     message = i18n("exception.access_denied", ((AccessDeniedException) ex).getFile());
                                 } else {
@@ -427,12 +428,12 @@ public final class LauncherHelper {
                             }
                         }
                     }
-                    launchingStepsPane.setExecutor(null);
+                    launchingStepsPane.setTask(null);
                 });
             }
         });
 
-        launchingStepsPane.startExecutor();
+        launchingStepsPane.startTask();
     }
 
     /// Checks launch requirements, allowing required Java downloads to share this launch's execution slot.

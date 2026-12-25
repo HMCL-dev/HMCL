@@ -9,7 +9,7 @@ import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
-import org.jackhuang.hmcl.task.TaskExecutor;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
@@ -25,9 +25,9 @@ import java.util.concurrent.CompletableFuture;
 ///
 /// All operations and access to the observable list must occur on the JavaFX application thread.
 /// Entries remain registered while hidden. Completed entries remain until their pending action
-/// is activated; entries without a pending action are removed when their executors stop.
+/// is activated; entries without a pending action are removed when their tasks stop.
 /// Explicit child executions share their parent's execution slot. The next independent task
-/// starts only after every executor in that slot has reported completion and its cleanup listeners
+/// starts only after every task in that slot has reported completion and its cleanup listeners
 /// have run. Hiding or detaching a dialog does not release its slot.
 @NotNullByDefault
 public final class TaskManager {
@@ -53,7 +53,7 @@ public final class TaskManager {
     private final ArrayDeque<Execution> queue = new ArrayDeque<>();
 
     /// Submitted executions, retained independently of their dialogs' visibility or attachment.
-    private final IdentityHashMap<TaskExecutor, Execution> executions = new IdentityHashMap<>();
+    private final IdentityHashMap<Task<?>, Execution> executions = new IdentityHashMap<>();
 
     /// The group currently owning the execution slot, or `null` when idle.
     private @Nullable Group activeGroup;
@@ -99,19 +99,19 @@ public final class TaskManager {
         return status.getReadOnlyProperty();
     }
 
-    /// Submits an unstarted executor, returning the same future while it remains registered.
-    /// All executor listeners must be installed before submission. Callers must not subsequently
-    /// invoke [TaskExecutor#start()] or [TaskExecutor#test()] directly.
+    /// Submits an unstarted task, returning the same future while it remains registered.
+    /// All task listeners must be installed before submission. Callers must not subsequently
+    /// invoke [Task#start()] or [Task#test()] directly.
     ///
-    /// @param executor the executor to submit; an executor that has completed must not be resubmitted
-    /// @param parent an executing parent whose slot this executor shares, or `null` to queue
+    /// @param task   the task to submit; a task that has completed must not be resubmitted
+    /// @param parent an executing parent whose slot this task shares, or `null` to queue
     ///               an independent execution; a parent must still belong to the active group
-    /// @return a future completed after the executor's stop listeners and their preceding JavaFX
+    /// @return a future completed after the task's completion listeners and their preceding JavaFX
     ///         callbacks have run; its value indicates execution success
     /// @throws IllegalArgumentException if `parent` is not executing in the active group
-    public CompletableFuture<Boolean> submit(TaskExecutor executor, @Nullable TaskExecutor parent) {
+    public CompletableFuture<Boolean> submit(Task<?> task, @Nullable Task<?> parent) {
         FXUtils.checkFxUserThread();
-        @Nullable Execution existing = executions.get(executor);
+        @Nullable Execution existing = executions.get(task);
         if (existing != null)
             return existing.completion;
 
@@ -121,15 +121,15 @@ public final class TaskManager {
         } else {
             @Nullable Execution owner = executions.get(parent);
             if (owner == null || owner.group != activeGroup)
-                throw new IllegalArgumentException("Parent executor is not running");
+                throw new IllegalArgumentException("Parent task is not running");
             group = owner.group;
         }
-        Execution execution = new Execution(executor, group);
-        executions.put(executor, execution);
-        executor.addTaskListener(new TaskListener() {
-            /// Releases the slot after earlier stop listeners and their JavaFX callbacks.
+        Execution execution = new Execution(task, group);
+        executions.put(task, execution);
+        task.addTaskListener(new TaskListener() {
+            /// Releases the slot after earlier completion listeners and their JavaFX callbacks.
             @Override
-            public void onStop(boolean success, TaskExecutor stoppedExecutor) {
+            public void onExecutionFinished(Task<?> finishedTask, boolean success) {
                 Platform.runLater(() -> complete(execution, success));
             }
         });
@@ -154,12 +154,12 @@ public final class TaskManager {
     /// Starts a group member while retaining the group's exclusive slot.
     private void start(Execution execution) {
         execution.group.members++;
-        execution.executor.start();
+        execution.task.start();
     }
 
     /// Completes a submitted execution once, releasing its group after its last member stops.
     private void complete(Execution execution, boolean success) {
-        if (executions.remove(execution.executor) == null)
+        if (executions.remove(execution.task) == null)
             return;
         if (--execution.group.members == 0)
             activeGroup = null;
@@ -167,24 +167,24 @@ public final class TaskManager {
         startNext();
     }
 
-    /// Counts executors that must stop before an independent task may start.
+    /// Counts tasks that must stop before an independent task may start.
     private static final class Group {
-        /// The number of started group members whose stop notifications have not been processed.
+        /// The number of started group members whose completion notifications have not been processed.
         private int members;
     }
 
     /// Retains scheduling state even if its progress dialog is hidden or detached.
     private static final class Execution {
-        /// The executor started when its group owns the slot.
-        private final TaskExecutor executor;
+        /// The task started when its group owns the slot.
+        private final Task<?> task;
         /// The execution slot shared with explicitly declared children.
         private final Group group;
         /// Completion observed after cleanup listeners have run.
         private final CompletableFuture<Boolean> completion = new CompletableFuture<>();
 
         /// Creates an unstarted execution in the supplied group.
-        private Execution(TaskExecutor executor, Group group) {
-            this.executor = executor;
+        private Execution(Task<?> task, Group group) {
+            this.task = task;
             this.group = group;
         }
     }

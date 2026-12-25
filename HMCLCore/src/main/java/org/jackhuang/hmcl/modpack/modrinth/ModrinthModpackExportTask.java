@@ -12,12 +12,14 @@ import org.jackhuang.hmcl.game.GameComponentAnalyzer;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.modpack.ModAdviser;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.Zipper;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -33,7 +35,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Exports one registered game instance as a Modrinth modpack archive.
 @NotNullByDefault
-public class ModrinthModpackExportTask extends Task<Void> {
+public class ModrinthModpackExportTask extends Task<@Nullable Void> {
     /// The fixed instance snapshot exported by this task.
     private final DefaultGameInstance instance;
 
@@ -56,16 +58,6 @@ public class ModrinthModpackExportTask extends Task<Void> {
         this.modManager = instance.getModManager();
         this.info = info.validate();
         this.modpackFile = modpackFile;
-
-        onDone().register(event -> {
-            if (event.isFailed()) {
-                try {
-                    Files.deleteIfExists(modpackFile);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete modpack file: " + modpackFile, e);
-                }
-            }
-        });
     }
 
     /// Returns a remote-file manifest entry for a local file when one can be identified.
@@ -131,15 +123,19 @@ public class ModrinthModpackExportTask extends Task<Void> {
         );
     }
 
-    /// {@inheritDoc}
+    /// Replaces the destination only after the archive has closed and cancellation has been checked.
+    ///
+    /// @throws java.util.concurrent.CancellationException if cancellation is detected during export
+    /// @throws Exception if the archive cannot be built or moved into place
     @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        TaskProgress taskProgress = context.progress();
         var instanceId = instance.getId();
         ArrayList<String> blackList = new ArrayList<>(ModAdviser.MODPACK_BLACK_LIST);
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try (var zip = new Zipper(modpackFile)) {
+        ModpackArchive.write(context::isCancelled, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
             List<ModrinthManifest.File> files = new ArrayList<>();
             Set<String> filesInManifest = new HashSet<>();
@@ -149,13 +145,14 @@ public class ModrinthModpackExportTask extends Task<Void> {
             List<Path> paths = new ArrayList<>();
             for (Path dir : resourceDirs) {
                 try (var stream = Files.walk(dir)) {
-                    paths.addAll(stream.filter(Files::isRegularFile).toList());
+                    paths.addAll(stream.filter(Files::isRegularFile).filter(isOutput.negate()).toList());
                 }
             }
 
             long current = 0;
             for (var file : paths) {
-                updateProgress(0.5 * ++current / paths.size());
+                context.checkCancellation();
+                taskProgress.update(0.5 * ++current / paths.size());
                 String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
 
                 if (!info.getWhitelist().contains(relativePath)) {
@@ -163,7 +160,7 @@ public class ModrinthModpackExportTask extends Task<Void> {
                 }
 
                 try {
-                    ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
+                    @Nullable ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
                     if (fileEntry != null) {
                         files.add(fileEntry);
                         filesInManifest.add(relativePath);
@@ -174,12 +171,15 @@ public class ModrinthModpackExportTask extends Task<Void> {
             }
 
             zip.putDirectoryProgressed(runDirectory, "client-overrides", path -> {
+                context.checkCancellation();
+                if (isOutput.test(runDirectory.resolve(path)))
+                    return false;
                 String relativePath = path.replace(File.separatorChar, '/');
                 if (filesInManifest.contains(relativePath)) {
                     return false;
                 }
                 return Modpack.acceptFile(path, blackList, info.getWhitelist());
-            }, progress -> updateProgress(0.5 + 0.5 * progress));
+            }, progress -> taskProgress.update(0.5 + 0.5 * progress));
 
             GameVersionNumber version = instance.getVersion();
             if (version == GameVersionNumber.unknown()) {
@@ -211,7 +211,8 @@ public class ModrinthModpackExportTask extends Task<Void> {
             );
 
             zip.putTextFile(JsonUtils.GSON.toJson(manifest), "modrinth.index.json");
-        }
+        });
+        return null;
     }
 
     /// Export options supported by the Modrinth format.
