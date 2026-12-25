@@ -22,13 +22,13 @@ import org.jackhuang.hmcl.auth.Account.FriendControl.*;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.ListPaneBase;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.account.AccountListItem;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.*;
@@ -51,8 +51,10 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     private final JFXButton addButton;
     private final ReadOnlyBooleanWrapper updatingFriend = new ReadOnlyBooleanWrapper();
     private final ReadOnlyBooleanWrapper loaded = new ReadOnlyBooleanWrapper();
-    private FriendResponse currentFriends;
-    private TaskExecutor refreshTask;
+    /// The latest friend list, or null before the first successful load.
+    private @Nullable FriendResponse currentFriends;
+    /// The active refresh task, which is cancelled when the page closes.
+    private @Nullable Task<FriendResponse> refreshTask;
     private boolean closed;
 
     FriendListPage(Account account, FriendControl control, ObjectProperty<Category> category, Runnable onAddFriend) {
@@ -85,10 +87,11 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
         refresh(null);
     }
 
-    void refresh(CompletableFuture<FriendResponse> prepared) {
+    /// Refreshes the list, reusing the prepared request if it succeeds.
+    void refresh(@Nullable CompletableFuture<FriendResponse> prepared) {
         if (closed || refreshButton.isDisable()) return;
 
-        FriendResponse beforeRefresh = currentFriends;
+        @Nullable FriendResponse beforeRefresh = currentFriends;
         refreshButton.setDisable(true);
         if (beforeRefresh == null) {
             setFailedReason(null);
@@ -103,8 +106,8 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
                     .thenCompose(task -> task);
         }
         refreshTask = retryAuthentication(request, control::getFriendList)
-                .whenCompleteAsync(Schedulers.javafx(), (friends, error) -> finishRefresh(beforeRefresh, friends, error))
-                .executor(true);
+                .whenCompleteAsync(Schedulers.javafx(), (friends, error) -> finishRefresh(beforeRefresh, friends, error));
+        refreshTask.start();
     }
 
     private <T> Task<T> retryAuthentication(Task<T> request, Callable<T> retry) {
@@ -120,7 +123,8 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
         }).thenCompose(task -> task);
     }
 
-    private void finishRefresh(FriendResponse beforeRefresh, FriendResponse friends, Throwable error) {
+    /// Applies the refresh outcome on the JavaFX thread, preserving a newer list from a friend update.
+    private void finishRefresh(@Nullable FriendResponse beforeRefresh, @Nullable FriendResponse friends, @Nullable Throwable error) {
         if (closed) return;
         refreshTask = null;
         setLoading(false);
@@ -143,7 +147,7 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
 
         loaded.set(true);
         if (currentFriends == beforeRefresh) {
-            setData(friends);
+            setData(Objects.requireNonNull(friends));
             if (friends.equals(beforeRefresh)) getListView().refresh();
         }
         refreshButton.setDisable(false);
