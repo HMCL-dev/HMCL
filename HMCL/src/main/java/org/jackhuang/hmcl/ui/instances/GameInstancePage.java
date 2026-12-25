@@ -9,7 +9,6 @@ import javafx.beans.property.*;
 import javafx.beans.value.ChangeListener;
 import javafx.event.Event;
 import javafx.event.EventType;
-import javafx.scene.input.KeyEvent;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
@@ -107,19 +106,7 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
             }
         });
 
-        addEventFilter(KeyEvent.KEY_PRESSED, e -> {
-            TabItem<?> selected = tabController.getSelectedTab();
-            if (selected != null && selected.isInitialized()) {
-                SearchablePage.tryOpenSearch(selected.getNode(), e);
-            }
-        });
-
-        addEventHandler(KeyEvent.KEY_PRESSED, e -> {
-            TabItem<?> selected = tabController.getSelectedTab();
-            if (selected != null && selected.isInitialized()) {
-                SearchablePage.tryCloseSearch(selected.getNode(), e);
-            }
-        });
+        SearchableListPane.installShortcuts(this, transitionPane::getCurrentNode);
 
         // Page chrome that depends on the current instance.
         listenerHolder.add(FXUtils.onWeakChange(instance, current -> {
