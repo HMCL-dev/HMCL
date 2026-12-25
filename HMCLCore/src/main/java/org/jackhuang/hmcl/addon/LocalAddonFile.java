@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon;
 
+import org.jackhuang.hmcl.addon.mod.LocalModFile;
+import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FileListQuery;
 import org.jackhuang.hmcl.addon.update.AddonUpdate;
 import org.jackhuang.hmcl.addon.update.AddonUpdateConditions;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -17,9 +21,11 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /// @param <T> this type of addon
 public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Comparable<T> {
@@ -53,16 +59,26 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
     /// @return A pair of addon update info, the first for all versions and the second for release versions only (might be null).
     @Nullable
     public Pair<AddonUpdate, @Nullable AddonUpdate> checkUpdates(DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source) throws IOException {
+        return checkUpdates(downloadProvider, gameVersion, source, Map.of(), FileListQuery::fetch);
+    }
+
+    public Pair<AddonUpdate, AddonUpdate> checkUpdates(DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source,
+                                                       Map<Path, Optional<RemoteAddon.Version>> currentVersions,
+                                                       ExceptionalFunction<FileListQuery, Stream<RemoteAddon.Version>, IOException> curseForgeFiles) throws IOException {
         var restrictions = getTargetVersionRestrictions();
         if (restrictions == null) return null;
 
         RemoteAddonRepository repo = source.getRepository();
-        Optional<RemoteAddon.Version> currentVersion = repo.getRemoteVersionByLocalFile(getFile());
+        Path file = getFile();
+        Optional<RemoteAddon.Version> currentVersion = currentVersions.containsKey(file)
+                ? currentVersions.get(file) : repo.getRemoteVersionByLocalFile(file);
         if (currentVersion.isEmpty()) return null;
         var current = currentVersion.orElseThrow();
 
-        var stream = repo.getRemoteVersionsById(downloadProvider, currentVersion.get().projectId())
-                .filter(version -> version.gameVersions().contains(gameVersion));
+        var stream = source == RemoteAddon.Source.CURSEFORGE
+                ? curseForgeFiles.apply(new FileListQuery(current.projectId(), gameVersion,
+                        this instanceof LocalModFile mod ? mod.getModLoaderType() : ModLoaderType.UNKNOWN))
+                : repo.getRemoteVersionsById(downloadProvider, current.projectId(), gameVersion);
         if (current.gameVersions().contains(gameVersion)) // Otherwise it means we are upgrading from another game version
             stream = stream.filter(version -> version.datePublished().isAfter(current.datePublished()));
         for (var p : restrictions.restrictions())

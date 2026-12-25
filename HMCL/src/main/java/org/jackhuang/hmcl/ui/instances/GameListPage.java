@@ -22,11 +22,17 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
-import javafx.scene.layout.*;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.ModpackHelper;
+import org.jackhuang.hmcl.setting.GameDirectory;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
+import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
@@ -48,7 +54,8 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-import static org.jackhuang.hmcl.ui.FXUtils.*;
+import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
+import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage {
@@ -71,10 +78,13 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                                 () -> Controllers.navigate(new GameDirectoryPage(gameDirectory)),
                                 popup),
                         new IconedMenuItem(
-                                SVG.FOLDER,
+                                SVG.FOLDER_OPEN,
                                 i18n("button.reveal_dir"),
                                 () -> FXUtils.openFolder(gameDirectory.getPath().toPath()),
-                                popup));
+                                popup),
+                        new MenuSeparator(),
+                        new IconedMenuItem(null, i18n("game_directory.remove_assets"), () -> this.removeAssets(gameDirectory), popup),
+                        new IconedMenuItem(null, i18n("game_directory.remove_libraries"), () -> this.removeLibraries(gameDirectory), popup));
                 popup.show(item, JFXPopup.PopupVPosition.TOP, JFXPopup.PopupHPosition.LEFT, item.getWidth(), 0);
             });
             return item;
@@ -123,6 +133,29 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
 
     public void modifyGlobalGameSettings() {
         Instances.modifyGlobalSettings(GameDirectoryManager.getSelectedRepository());
+    }
+
+    private void removeLibraries(GameDirectory directory) {
+        Controllers.confirm(i18n("game_directory.remove_libraries.confirm"), i18n("message.confirm"), () -> {
+            var libraries = directory.getPath().toPath().resolve("libraries");
+            Task.runAsync(Schedulers.io(), () -> FileUtils.deleteDirectoryQuietly(libraries)).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
+                if (exception != null) {
+                    Controllers.dialog(i18n("game_directory.remove_libraries.failed") + "\n" + StringUtils.getStackTrace(exception), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                }
+            }).start();
+        }, null);
+    }
+
+    private void removeAssets(GameDirectory directory) {
+        Controllers.confirm(i18n("game_directory.remove_assets.confirm"), i18n("message.confirm"), () -> {
+            Path assetsDir = directory.getPath().toPath().resolve("assets");
+
+            Task.runAsync(Schedulers.io(), () -> FileUtils.deleteDirectoryQuietly(assetsDir)).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
+                if (exception != null) {
+                    Controllers.dialog(i18n("game_directory.remove_assets.failed") + "\n" + StringUtils.getStackTrace(exception), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                }
+            }).start();
+        }, null);
     }
 
     @Override
@@ -204,7 +237,7 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                 placeholderContainer.getStyleClass().add("notice-pane");
                 Label placeholderLabel = new Label();
                 placeholderLabel.textProperty().bind(
-                    Bindings.when(isSearching).then(i18n("search.no_results_found")).otherwise("")
+                        Bindings.when(isSearching).then(i18n("search.no_results_found")).otherwise("")
                 );
                 placeholderContainer.getChildren().add(placeholderLabel);
                 listView.setPlaceholder(placeholderContainer);

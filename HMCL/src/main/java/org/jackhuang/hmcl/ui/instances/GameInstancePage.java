@@ -15,9 +15,6 @@ import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.HMCLGameRepositorySnapshot;
 import org.jackhuang.hmcl.setting.GameSettings;
-import org.jackhuang.hmcl.task.Schedulers;
-import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.WeakListenerHolder;
@@ -26,11 +23,7 @@ import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.decorator.DecoratorAnimatedPage;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
 import org.jackhuang.hmcl.ui.game.GameSettingsPage;
-import org.jackhuang.hmcl.util.StringUtils;
-import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.Nullable;
-
-import java.nio.file.Path;
 
 import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
@@ -183,8 +176,6 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 new IconedMenuItem(SVG.DRESSER, i18n("server.manage"), () -> tabController.selectTab(serversTab), managementPopup),
                 new MenuSeparator(),
                 new IconedMenuItem(null, i18n("instance.manage.redownload_assets_index"), this::redownloadAssetIndex, managementPopup),
-                new IconedMenuItem(null, i18n("instance.manage.remove_assets"), this::clearAssets, managementPopup),
-                new IconedMenuItem(null, i18n("instance.manage.remove_libraries"), this::clearLibraries, managementPopup),
                 new IconedMenuItem(null, i18n("instance.manage.clean"), this::clearJunkFiles, managementPopup).addTooltip(i18n("instance.manage.clean.tooltip"))
         );
 
@@ -322,37 +313,6 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
         if (gameInstance != null) {
             Instances.updateGameAssets(gameInstance);
         }
-    }
-
-    private void clearLibraries() {
-        var libraries = getRepository().getBaseDirectory().resolve("libraries");
-        Task.runAsync(Schedulers.io(), () -> {
-            FileUtils.deleteDirectoryQuietly(libraries);
-        }).whenComplete(Schedulers.javafx(), (exception) -> {
-            if (exception != null) {
-                Controllers.dialog(i18n("message.failed") + "\n" + StringUtils.getStackTrace(exception), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
-            }
-        }).start();
-    }
-
-    private void clearAssets() {
-        Path assetsDir = getRepository().getBaseDirectory().resolve("assets");
-
-        HMCLGameInstance.Optional current = instance.get();
-        Path resourcesDir = current != null && current.isPresent()
-                ? current.instance().getRunDirectory().resolve("resources")
-                : null;
-
-        Task.runAsync(Schedulers.io(), () -> {
-            FileUtils.deleteDirectoryQuietly(assetsDir);
-            if (resourcesDir != null) {
-                FileUtils.deleteDirectoryQuietly(resourcesDir);
-            }
-        }).whenComplete(Schedulers.javafx(), (exception) -> {
-            if (exception != null) {
-                Controllers.dialog(i18n("message.failed") + "\n" + StringUtils.getStackTrace(exception), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
-            }
-        }).start();
     }
 
     private void clearJunkFiles() {
