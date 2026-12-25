@@ -3,6 +3,8 @@
 package org.jackhuang.hmcl.task;
 
 import org.jackhuang.hmcl.util.Lang;
+import org.jackhuang.hmcl.util.platform.Bits;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -42,11 +44,18 @@ final class DownloadScheduler {
         }
     }
 
-    /// Creates a scheduler with a positive initial limit.
-    DownloadScheduler(int limit) {
-        this.limit = limit;
-        permits = new Permits(limit);
+    /// Returns four slots per available processor, capped at 256 for 64-bit virtual
+    /// thread executors and 64 otherwise. The processor count must be positive.
+    static int automaticLimit(int processors, Bits bits, boolean virtualThreads) {
+        int cap = virtualThreads && bits == Bits.BIT_64 ? 256 : 64;
+        return Math.min(processors, cap / 4) * 4;
+    }
+
+    /// Creates a scheduler with the automatic limit for its executor and runtime.
+    DownloadScheduler() {
         @Nullable ExecutorService virtual = Schedulers.newVirtualThreadPerTaskExecutor("Download");
+        limit = automaticLimit(Runtime.getRuntime().availableProcessors(), SystemInfo.CURRENT_ARCH.getBits(), virtual != null);
+        permits = new Permits(limit);
         executor = virtual != null ? virtual : Lang.threadPool("Download", true, limit, 10, TimeUnit.SECONDS);
     }
 

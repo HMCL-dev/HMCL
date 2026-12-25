@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
+import org.jackhuang.hmcl.util.platform.Bits;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
 
@@ -49,7 +50,8 @@ final class DownloadSchedulingTest {
     /// first slot released after the scheduler has returned below the new limit.
     @Test
     void sharesCapacityWithWaitingFiles() throws Exception {
-        var scheduler = new DownloadScheduler(2);
+        var scheduler = new DownloadScheduler();
+        scheduler.setLimit(2);
         scheduler.acquire();
         assertTrue(scheduler.tryAcquireRange());
         assertFalse(scheduler.tryAcquireRange());

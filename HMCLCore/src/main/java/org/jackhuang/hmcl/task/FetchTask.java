@@ -726,11 +726,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
-    /// Initial shared limit on simultaneous download requests.
-    public static int DEFAULT_CONCURRENCY = Math.min(Runtime.getRuntime().availableProcessors() * 4, 64);
-
     /// Shared admission control for ordinary files and auxiliary range requests.
-    static final DownloadScheduler SCHEDULER = new DownloadScheduler(DEFAULT_CONCURRENCY);
+    static final DownloadScheduler SCHEDULER = new DownloadScheduler();
+
+    /// Automatic request limit captured at initialization, independent of subsequent manual changes.
+    public static int DEFAULT_CONCURRENCY = SCHEDULER.limit();
 
     /// Sets the shared concurrency limit, clamping it to at least one. A lower
     /// limit does not cancel active downloads.
