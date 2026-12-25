@@ -4,10 +4,10 @@ package org.jackhuang.hmcl.game;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
-import javafx.application.Platform;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
+import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -21,7 +21,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -152,9 +151,7 @@ public abstract class DefaultGameRepository implements GameRepository {
     ///                    unless it is a freshly built replacement
     protected void publishSnapshot(DefaultGameRepositorySnapshot newSnapshot) {
         newSnapshot.seal();
-        runOnFxThreadAndWait(() -> {
-            snapshot.set(newSnapshot);
-        });
+        Schedulers.runOnFxThreadAndWait(() -> snapshot.set(newSnapshot));
     }
 
     /// Publishes the immutable successor snapshot of the repository's active draft.
@@ -186,47 +183,6 @@ public abstract class DefaultGameRepository implements GameRepository {
     void releaseDraft(DefaultGameRepositoryDraft draft) {
         if (!activeDraft.compareAndSet(draft, null)) {
             throw new IllegalStateException("Draft is not the active repository draft");
-        }
-    }
-
-    /// Runs an action on the JavaFX application thread and waits for its completion.
-    ///
-    /// The action runs on the calling thread when the JavaFX toolkit has not been initialized.
-    /// Interruptions are restored after a queued JavaFX action completes.
-    ///
-    /// @param action the action to run
-    private static void runOnFxThreadAndWait(Runnable action) {
-        if (Platform.isFxApplicationThread()) {
-            action.run();
-            return;
-        }
-
-        CountDownLatch completed = new CountDownLatch(1);
-        try {
-            Platform.runLater(() -> {
-                try {
-                    action.run();
-                } finally {
-                    completed.countDown();
-                }
-            });
-        } catch (IllegalStateException ignored) {
-            // JavaFX toolkit is not initialized (for example in headless unit tests).
-            action.run();
-            return;
-        }
-
-        boolean interrupted = false;
-        while (true) {
-            try {
-                completed.await();
-                break;
-            } catch (InterruptedException e) {
-                interrupted = true;
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
         }
     }
 
@@ -450,8 +406,8 @@ public abstract class DefaultGameRepository implements GameRepository {
     ///
     /// Registered instances are removed through an exclusive draft: their roots are first moved to
     /// draft-private storage, the new snapshot is published once, and the staged roots are then
-    /// deleted. An unregistered orphan directory uses the legacy trash-or-delete cleanup path and is
-    /// followed by a repository refresh.
+    /// moved to the trash, or deleted if that fails. An unregistered orphan directory uses the
+    /// legacy trash-or-delete cleanup path and is followed by a repository refresh.
     ///
     /// @param id the instance id
     /// @return `false` if removal is denied or the instance directory cannot be staged; `true` if
@@ -483,26 +439,44 @@ public abstract class DefaultGameRepository implements GameRepository {
                 return false;
             }
 
-            if (FileUtils.moveToTrash(removedFile)) {
+            if (moveToTrash(removedFile)) {
                 return true;
             }
 
-            for (Path path : FileUtils.listFilesByExtension(removedFile, "json")) {
-                try {
-                    Files.delete(path);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete file " + path, e);
-                }
-            }
-
-            try {
-                FileUtils.deleteDirectory(removedFile);
-            } catch (IOException e) {
-                LOG.warning("Unable to remove instance directory: " + removedFile, e);
-            }
+            deleteRemovedInstanceDirectory(removedFile);
             return true;
         } finally {
             refreshRepository();
+        }
+    }
+
+    /// Moves a removed instance directory to the trash.
+    ///
+    /// @param directory the directory to move
+    /// @return `true` if the directory was moved to the trash
+    protected boolean moveToTrash(Path directory) {
+        return FileUtils.moveToTrash(directory);
+    }
+
+    /// Deletes a removed instance directory that could not be moved to the trash.
+    ///
+    /// The manifests are deleted first, so that a directory left over after a failure is not
+    /// loaded as an instance.
+    ///
+    /// @param directory the directory to delete
+    static void deleteRemovedInstanceDirectory(Path directory) {
+        for (Path path : FileUtils.listFilesByExtension(directory, "json")) {
+            try {
+                Files.delete(path);
+            } catch (IOException e) {
+                LOG.warning("Failed to delete file " + path, e);
+            }
+        }
+
+        try {
+            FileUtils.deleteDirectory(directory);
+        } catch (IOException e) {
+            LOG.warning("Unable to remove instance directory: " + directory, e);
         }
     }
 

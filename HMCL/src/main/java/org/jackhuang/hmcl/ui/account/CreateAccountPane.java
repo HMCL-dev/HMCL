@@ -34,7 +34,6 @@ import org.jackhuang.hmcl.game.TexturesLoader;
 import org.jackhuang.hmcl.setting.Accounts;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
@@ -73,7 +72,8 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
 
     private final BooleanProperty logging = new SimpleBooleanProperty();
 
-    private TaskExecutor loginTask;
+    /// The most recent login attempt, available for cancellation.
+    private @Nullable Task<?> loginTask;
 
     public CreateAccountPane() {
         this((AccountFactory<?>) null);
@@ -214,7 +214,7 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
             logging.set(true);
 
             loginTask = Task.supplyAsync(() -> factory.create(new DialogCharacterSelector(), username, password, null, additionalData))
-                    .whenComplete(Schedulers.javafx(), account -> {
+                    .thenAcceptAsync(Schedulers.javafx(), account -> {
                         if (Accounts.isAccountFilesReadOnly(account)) {
                             body.setDisable(false);
                             spinner.hideSpinner();
@@ -226,7 +226,8 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
                         }
 
                         completeLogin(account);
-                    }, exception -> {
+                    }).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
+                        if (exception == null) return;
                         if (exception instanceof NoSelectedCharacterException) {
                             fireEvent(new DialogCloseEvent());
                         } else {
@@ -234,7 +235,8 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
                         }
                         body.setDisable(false);
                         spinner.hideSpinner();
-                    }).executor(true);
+                    });
+            loginTask.start();
         };
 
         if (factory instanceof OfflineAccountFactory && username != null && (!USERNAME_CHECKER_PATTERN.matcher(username).matches() || username.length() > 16)) {
@@ -472,38 +474,33 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
                 rowIndex++;
 
                 HBox box = new HBox();
-                MenuUpDownButton advancedButton = new MenuUpDownButton();
-                box.getChildren().setAll(advancedButton);
-                advancedButton.setText(i18n("settings.advanced"));
+                ExpandablePane advancedPane = new ExpandablePane();
+                box.getChildren().setAll(advancedPane);
+                advancedPane.setText(i18n("settings.advanced"));
                 GridPane.setColumnSpan(box, 2);
                 add(box, 0, rowIndex);
 
-                rowIndex++;
+                GridPane advancedMenu = new GridPane();
+                advancedMenu.setPadding(new Insets(8, 0, 0, 0));
+                advancedMenu.setHgap(8);
+                advancedMenu.setVgap(8);
 
                 Label lblUUID = new Label(i18n("account.methods.offline.uuid"));
-                lblUUID.managedProperty().bind(advancedButton.selectedProperty());
-                lblUUID.visibleProperty().bind(advancedButton.selectedProperty());
                 setHalignment(lblUUID, HPos.LEFT);
-                add(lblUUID, 0, rowIndex);
+                advancedMenu.add(lblUUID, 0, 0);
 
                 txtUUID = new JFXTextField();
-                txtUUID.managedProperty().bind(advancedButton.selectedProperty());
-                txtUUID.visibleProperty().bind(advancedButton.selectedProperty());
                 txtUUID.setValidators(new UUIDValidator());
                 txtUUID.promptTextProperty().bind(BindingMapping.of(txtUsername.textProperty()).map(name -> OfflineAccountFactory.getUUIDFromUserName(name).toString()));
                 txtUUID.setOnAction(e -> onAction.run());
-                add(txtUUID, 1, rowIndex);
-
-                rowIndex++;
+                advancedMenu.add(txtUUID, 1, 0);
 
                 HintPane hintPane = new HintPane(MessageDialogPane.MessageType.WARNING);
-                hintPane.managedProperty().bind(advancedButton.selectedProperty());
-                hintPane.visibleProperty().bind(advancedButton.selectedProperty());
                 hintPane.setText(i18n("account.methods.offline.uuid.hint"));
                 GridPane.setColumnSpan(hintPane, 2);
-                add(hintPane, 0, rowIndex);
+                advancedMenu.add(hintPane, 0, 1);
 
-                rowIndex++;
+                advancedPane.getContent().add(advancedMenu);
             }
 
             valid = new BooleanBinding() {
@@ -612,7 +609,7 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
                     TexturesLoader.bindAvatar(portraitCanvas, service, profile.getId());
 
                     IconedItem accountItem = new IconedItem(portraitCanvas, profile.getName());
-                    FXUtils.onClicked(accountItem, () -> {
+                    accountItem.setOnAction(event -> {
                         selectedProfile = profile;
                         latch.countDown();
                     });

@@ -30,10 +30,7 @@ import org.jackhuang.hmcl.terracotta.TerracottaManager;
 import org.jackhuang.hmcl.terracotta.TerracottaMetadata;
 import org.jackhuang.hmcl.terracotta.TerracottaState;
 import org.jackhuang.hmcl.terracotta.profile.TerracottaProfile;
-import org.jackhuang.hmcl.ui.Controllers;
-import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.ui.SVG;
-import org.jackhuang.hmcl.ui.WeakListenerHolder;
+import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.instances.Instances;
@@ -228,14 +225,14 @@ public class TerracottaControllerPage extends StackPane {
                     Controllers.prompt(i18n("terracotta.status.waiting.guest.prompt.title"), (code, handler) -> {
                         Task<TerracottaState.GuestConnecting> task = TerracottaManager.setGuesting(code);
                         if (task != null) {
-                            task.whenComplete(Schedulers.javafx(), (s, e) -> {
+                            task.whenCompleteAsync(Schedulers.javafx(), (s, e) -> {
                                 if (e != null) {
                                     handler.reject(i18n("terracotta.status.waiting.guest.prompt.invalid"));
                                 } else {
                                     handler.resolve();
                                     UI_STATE.set(s);
                                 }
-                            }).setSignificance(Task.TaskSignificance.MINOR).start();
+                            }).setSignificance(Task.Significance.MINOR).start();
                         } else {
                             handler.resolve();
                         }
@@ -248,7 +245,7 @@ public class TerracottaControllerPage extends StackPane {
                     feedback.setTitle(i18n("terracotta.feedback.title"));
                     feedback.setSubtitle(i18n("terracotta.feedback.desc"));
                     feedback.setTrailingIcon(SVG.OPEN_IN_NEW, ICON_SIZE);
-                    FXUtils.onClicked(feedback, () -> FXUtils.openLink(TerracottaMetadata.FEEDBACK_LINK));
+                    feedback.setOnAction(event -> FXUtils.openLink(TerracottaMetadata.FEEDBACK_LINK));
 
                     nodesProperty.setAll(flow, host, guest, feedback);
                 } else {
@@ -459,9 +456,9 @@ public class TerracottaControllerPage extends StackPane {
                         FXUtils.showFileInExplorer(path);
                     }).thenRunAsync(
                             () -> Thread.sleep(3000)
-                    ).whenComplete(
+                    ).whenCompleteAsync(
                             Schedulers.javafx(),
-                            e -> exportLog.setLoading(false)
+                            (ignored, e) -> exportLog.setLoading(false)
                     ).start();
                 });
 
@@ -534,7 +531,7 @@ public class TerracottaControllerPage extends StackPane {
         content.setFillWidth(true);
 
         ScrollPane scrollPane = new ScrollPane(content);
-        FXUtils.smoothScrolling(scrollPane);
+        ScrollUtils.installSmoothScrolling(scrollPane);
         scrollPane.setFitToWidth(true);
 
         getChildren().setAll(scrollPane);

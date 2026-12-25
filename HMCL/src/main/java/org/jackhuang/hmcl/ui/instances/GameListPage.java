@@ -3,7 +3,6 @@
 package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.JFXButton;
-import com.jfoenix.controls.JFXListView;
 import com.jfoenix.controls.JFXPopup;
 import com.jfoenix.controls.JFXTextField;
 import javafx.animation.PauseTransition;
@@ -19,15 +18,18 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
-import javafx.scene.control.Skin;
-import javafx.scene.control.SkinBase;
-import javafx.scene.input.KeyCode;
-import javafx.scene.input.KeyEvent;
-import javafx.scene.layout.*;
+import javafx.scene.control.ListView;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.ModpackHelper;
+import org.jackhuang.hmcl.setting.GameDirectory;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
+import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
@@ -49,8 +51,8 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-import static org.jackhuang.hmcl.ui.FXUtils.*;
-import static org.jackhuang.hmcl.ui.ToolbarListPageSkin.createToolbarButton2;
+import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
+import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage {
@@ -73,10 +75,13 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                                 () -> Controllers.navigate(new GameDirectoryPage(gameDirectory)),
                                 popup),
                         new IconedMenuItem(
-                                SVG.FOLDER,
+                                SVG.FOLDER_OPEN,
                                 i18n("button.reveal_dir"),
                                 () -> FXUtils.openFolder(gameDirectory.getPath().toPath()),
-                                popup));
+                                popup),
+                        new MenuSeparator(),
+                        new IconedMenuItem(null, i18n("game_directory.remove_assets"), () -> this.removeAssets(gameDirectory), popup),
+                        new IconedMenuItem(null, i18n("game_directory.remove_libraries"), () -> this.removeLibraries(gameDirectory), popup));
                 popup.show(item, JFXPopup.PopupVPosition.TOP, JFXPopup.PopupHPosition.LEFT, item.getWidth(), 0);
             });
             return item;
@@ -94,7 +99,10 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         setSidebarBottom(new AdvancedListBox()
                 .addNavigationDrawerItem(i18n("settings.type.global.manage"), SVG.SETTINGS, this::modifyGlobalGameSettings));
 
-        setContent(new GameList());
+        GameList gameList = new GameList();
+        setContent(gameList);
+
+        addEventHandler(Navigator.NavigationEvent.NAVIGATED, e -> gameList.scrollToSelected());
 
         FXUtils.applyDragListener(this, file -> ModpackHelper.isFileModpackByExtension(file) || "json".equalsIgnoreCase(FileUtils.getNameWithoutExtension(file)), files -> {
             Path file = files.get(0);
@@ -111,23 +119,119 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         Instances.modifyGlobalSettings(GameDirectoryManager.getSelectedRepository());
     }
 
+    private void removeLibraries(GameDirectory directory) {
+        Controllers.confirm(i18n("game_directory.remove_libraries.confirm"), i18n("message.confirm"), () -> {
+            var libraries = directory.getPath().toPath().resolve("libraries");
+            Task.runAsync(Schedulers.io(), () -> FileUtils.deleteDirectoryQuietly(libraries)).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
+                if (exception != null) {
+                    Controllers.dialog(i18n("game_directory.remove_libraries.failed") + "\n" + StringUtils.getStackTrace(exception), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                }
+            }).start();
+        }, null);
+    }
+
+    private void removeAssets(GameDirectory directory) {
+        Controllers.confirm(i18n("game_directory.remove_assets.confirm"), i18n("message.confirm"), () -> {
+            Path assetsDir = directory.getPath().toPath().resolve("assets");
+
+            Task.runAsync(Schedulers.io(), () -> FileUtils.deleteDirectoryQuietly(assetsDir)).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
+                if (exception != null) {
+                    Controllers.dialog(i18n("game_directory.remove_assets.failed") + "\n" + StringUtils.getStackTrace(exception), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                }
+            }).start();
+        }, null);
+    }
+
     @Override
     public ReadOnlyObjectProperty<State> stateProperty() {
         return state.getReadOnlyProperty();
     }
 
-    private static class GameList extends ListPageBase<GameListItem> {
+    private static class GameList extends ListPaneBase<GameListItem> {
+        /// Switches between toolbar modes.
+        private final TransitionPane toolbarPane = new TransitionPane();
+        /// Actions available while browsing.
+        private final HBox toolbarNormal = new HBox();
+        /// Toolbar containing the search input.
+        private final HBox searchBar = new HBox();
+        /// Text used to filter the list.
+        private final JFXTextField searchField = new JFXTextField();
+        /// Whether the search mechanism is currently active.
+        private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
+
         private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
 
         private final ObservableList<GameListItem> sourceList = FXCollections.observableArrayList();
         private final FilteredList<GameListItem> filteredList = new FilteredList<>(sourceList);
 
         public GameList() {
-            setItems(filteredList);
+            getListView().setItems(filteredList);
 
             GameDirectoryManager.registerVersionsListener(this::loadVersions);
 
             setOnFailedAction(e -> Instances.addNewGame());
+
+            initializeView();
+        }
+
+        @Override
+        protected ItemCell<GameListItem> createItemCell(ListView<GameListItem> listView) {
+            return new GameListCell(listView);
+        }
+
+        /// Configures the list and its page actions.
+        private void initializeView() {
+            getStyleClass().add("notice-pane");
+            var listView = getListView();
+
+            {
+
+                searchBar.setAlignment(Pos.CENTER);
+                searchBar.setPadding(new Insets(0, 5, 0, 5));
+                searchField.setPromptText(i18n("search"));
+                HBox.setHgrow(searchField, Priority.ALWAYS);
+                PauseTransition pause = new PauseTransition(Duration.millis(100));
+                pause.setOnFinished(e -> filteredList.setPredicate(createPredicate(searchField.getText())));
+                searchField.textProperty().addListener((observable, oldValue, newValue) -> {
+                    if (isSearching.get() || !StringUtils.isBlank(newValue)) {
+                        pause.setRate(1);
+                        pause.playFromStart();
+                    }
+                });
+
+                JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, () -> {
+                    changeToolbar(toolbarNormal);
+                    searchField.clear();
+
+                    pause.stop();
+                    filteredList.setPredicate(null);
+                    isSearching.set(false);
+                });
+
+                onEscPressed(searchField, closeSearchBar::fire);
+
+                searchBar.getChildren().setAll(searchField, closeSearchBar);
+
+                toolbarNormal.getChildren().setAll(createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refreshList), createToolbarButton(i18n("install.new_game"), SVG.DOWNLOAD, Instances::addNewGame), createToolbarButton(i18n("install.modpack"), SVG.PACKAGE2, Instances::importModpack), createToolbarButton(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar)));
+
+                toolbarPane.setContent(toolbarNormal, ContainerAnimations.FADE);
+
+                FXUtils.setOverflowHidden(toolbarPane, 8);
+
+                setToolbar(toolbarPane);
+            }
+
+            {
+
+                StackPane placeholderContainer = new StackPane();
+                placeholderContainer.getStyleClass().add("notice-pane");
+                Label placeholderLabel = new Label();
+                placeholderLabel.textProperty().bind(
+                        Bindings.when(isSearching).then(i18n("search.no_results_found")).otherwise("")
+                );
+                placeholderContainer.getChildren().add(placeholderLabel);
+                listView.setPlaceholder(placeholderContainer);
+            }
         }
 
         @FXThread
@@ -147,6 +251,17 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
             }
 
             setLoading(false);
+            scrollToSelected();
+        }
+
+        /// Scrolls the list view to the currently selected instance.
+        public void scrollToSelected() {
+            for (int i = 0; i < filteredList.size(); i++) {
+                if (filteredList.get(i).selectedProperty().get()) {
+                    getListView().scrollTo(i);
+                    break;
+                }
+            }
         }
 
         private Predicate<GameListItem> createPredicate(String searchText) {
@@ -171,113 +286,15 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
             GameDirectoryManager.getSelectedRepository().refreshAsync().start();
         }
 
-        @Override
-        protected Skin<?> createDefaultSkin() {
-            return new GameListSkin(this);
-        }
+        /// Shows the requested toolbar and focuses the search input when appropriate.
+        private void changeToolbar(HBox newToolbar) {
+            Node oldToolbar = toolbarPane.getCurrentNode();
+            if (newToolbar != oldToolbar) {
+                toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
+                if (newToolbar == searchBar) {
+                    runInFX(searchField::requestFocus);
 
-        private static class GameListSkin extends SkinBase<GameList> {
-            private final TransitionPane toolbarPane;
-            private final HBox searchBar;
-            private final HBox toolbarNormal;
-
-            /// Whether the search mechanism is currently active.
-            private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
-
-            private final JFXTextField searchField;
-
-            /// Creates the instance list with search controls and viewport-constrained rows.
-            public GameListSkin(GameList skinnable) {
-                super(skinnable);
-
-                StackPane pane = new StackPane();
-                pane.setPadding(new Insets(10));
-                pane.getStyleClass().addAll("notice-pane");
-
-                ComponentList root = new ComponentList();
-                root.getStyleClass().add("no-padding");
-                JFXListView<GameListItem> listView = new JFXListView<>();
-                listView.getStyleClass().add("no-horizontal-scrollbar");
-
-                {
-                    toolbarPane = new TransitionPane();
-
-                    searchBar = new HBox();
-                    toolbarNormal = new HBox();
-
-                    searchBar.setAlignment(Pos.CENTER);
-                    searchBar.setPadding(new Insets(0, 5, 0, 5));
-                    searchField = new JFXTextField();
-                    searchField.setPromptText(i18n("search"));
-                    HBox.setHgrow(searchField, Priority.ALWAYS);
-                    PauseTransition pause = new PauseTransition(Duration.millis(100));
-                    pause.setOnFinished(e -> skinnable.filteredList.setPredicate(skinnable.createPredicate(searchField.getText())));
-                    searchField.textProperty().addListener((observable, oldValue, newValue) -> {
-                        if (isSearching.get() || !StringUtils.isBlank(newValue)) {
-                            pause.setRate(1);
-                            pause.playFromStart();
-                        }
-                    });
-
-                    JFXButton closeSearchBar = createToolbarButton2(null, SVG.CLOSE, () -> {
-                        changeToolbar(toolbarNormal);
-                        searchField.clear();
-
-                        pause.stop();
-                        skinnable.filteredList.setPredicate(null);
-                        isSearching.set(false);
-                    });
-
-                    onEscPressed(searchField, closeSearchBar::fire);
-
-                    searchBar.getChildren().setAll(searchField, closeSearchBar);
-
-                    toolbarNormal.getChildren().setAll(createToolbarButton2(i18n("button.refresh"), SVG.REFRESH, skinnable::refreshList), createToolbarButton2(i18n("install.new_game"), SVG.DOWNLOAD, Instances::addNewGame), createToolbarButton2(i18n("install.modpack"), SVG.PACKAGE2, Instances::importModpack), createToolbarButton2(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar)));
-
-                    toolbarPane.setContent(toolbarNormal, ContainerAnimations.FADE);
-
-                    FXUtils.setOverflowHidden(toolbarPane, 8);
-
-                    root.getContent().add(toolbarPane);
-                }
-
-                {
-                    SpinnerPane center = new SpinnerPane();
-                    ComponentList.setVgrow(center, Priority.ALWAYS);
-                    center.loadingProperty().bind(skinnable.loadingProperty());
-                    center.failedReasonProperty().bind(skinnable.failedReasonProperty());
-
-                    listView.setCellFactory(GameListCell::new);
-                    listView.setItems(skinnable.getItems());
-
-                    ignoreEvent(listView, KeyEvent.KEY_PRESSED, e -> e.getCode() == KeyCode.ESCAPE);
-
-                    StackPane placeholderContainer = new StackPane();
-                    placeholderContainer.getStyleClass().add("notice-pane");
-                    Label placeholderLabel = new Label();
-                    placeholderLabel.textProperty().bind(
-                        Bindings.when(isSearching).then(i18n("search.no_results_found")).otherwise("")
-                    );
-                    placeholderContainer.getChildren().add(placeholderLabel);
-                    listView.setPlaceholder(placeholderContainer);
-
-                    center.setContent(listView);
-                    root.getContent().add(center);
-                }
-
-                pane.getChildren().setAll(root);
-                getChildren().setAll(pane);
-            }
-
-            private void changeToolbar(HBox newToolbar) {
-                Node oldToolbar = toolbarPane.getCurrentNode();
-                if (newToolbar != oldToolbar) {
-                    toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
-                    if (newToolbar == searchBar) {
-                        runInFX(searchField::requestFocus);
-
-                        isSearching.set(true);
-                    }
+                    isSearching.set(true);
                 }
             }
         }

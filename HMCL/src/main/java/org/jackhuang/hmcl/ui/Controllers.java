@@ -31,7 +31,6 @@ import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.setting.*;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.ui.account.AccountListPage;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.construct.*;
@@ -53,6 +52,7 @@ import org.jackhuang.hmcl.util.i18n.SupportedLocale;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.Architecture;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -301,7 +301,7 @@ public final class Controllers {
                 LOG.info("Enable sub-pixel antialiasing");
                 System.getProperties().put("prism.lcdtext", "true");
             } else if ("gray".equalsIgnoreCase(fontAntiAliasing)
-                    || OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS && Screen.getPrimary().getOutputScaleX() > 1) {
+                    || SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS && Screen.getPrimary().getOutputScaleX() > 1) {
                 LOG.info("Disable sub-pixel antialiasing");
                 System.getProperties().put("prism.lcdtext", "false");
             }
@@ -328,20 +328,20 @@ public final class Controllers {
 
         StyleSheets.init(mainScene);
 
-        if (!Architecture.SYSTEM_ARCH.isX86() && SettingsManager.userState().platformPromptVersionProperty().get() < 1) {
+        if (!SystemInfo.SYSTEM_ARCH.isX86() && SettingsManager.userState().platformPromptVersionProperty().get() < 1) {
             Runnable continueAction = () -> {
                 UserState userState = userState();
                 userState.platformPromptVersionProperty().set(1);
             };
 
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS && Architecture.SYSTEM_ARCH == Architecture.ARM64) {
+            if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS && SystemInfo.SYSTEM_ARCH == Architecture.ARM64) {
                 continueAction.run();
-            } else if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS && Architecture.SYSTEM_ARCH == Architecture.ARM64) {
+            } else if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS && SystemInfo.SYSTEM_ARCH == Architecture.ARM64) {
                 Controllers.dialog(i18n("fatal.unsupported_platform.windows_arm64"), null, MessageType.INFO, continueAction);
-            } else if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX &&
-                    (Architecture.SYSTEM_ARCH == Architecture.LOONGARCH64
-                            || Architecture.SYSTEM_ARCH == Architecture.LOONGARCH64_OW
-                            || Architecture.SYSTEM_ARCH == Architecture.MIPS64EL)) {
+            } else if (SystemInfo.CURRENT_OS == OperatingSystem.LINUX &&
+                    (SystemInfo.SYSTEM_ARCH == Architecture.LOONGARCH64
+                            || SystemInfo.SYSTEM_ARCH == Architecture.LOONGARCH64_OW
+                            || SystemInfo.SYSTEM_ARCH == Architecture.MIPS64EL)) {
                 Controllers.dialog(i18n("fatal.unsupported_platform.loongarch"), null, MessageType.INFO, continueAction);
             } else {
                 Controllers.dialog(i18n("fatal.unsupported_platform"), null, MessageType.WARNING, continueAction);
@@ -475,7 +475,7 @@ public final class Controllers {
                             return ModpackHelper.getInstallTask(
                                     repository, modpackFile, new GameInstanceID(modpack.getName()), modpack, null);
                         })
-                        .whenComplete(Schedulers.javafx(), (ignored, exception) -> {
+                        .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                             if (exception != null) {
                                 LOG.warning("Failed to install bundled modpack", exception);
                                 return;
@@ -535,6 +535,20 @@ public final class Controllers {
     /// action if non-null; Escape activates No. See [#dialog(Region)].
     public static void confirm(String text, @Nullable String title, MessageType type, @Nullable Runnable yes, @Nullable Runnable no) {
         dialog(new MessageDialogPane.Builder(text, title, type).yesOrNo(yes, no).build());
+    }
+
+    /// Shows a plain-text question using [#confirmPlainText(String, String, MessageType, Runnable, Runnable)]
+    /// with [MessageType#QUESTION].
+    public static void confirmPlainText(String text, @Nullable String title, @Nullable Runnable yes, @Nullable Runnable no) {
+        confirmPlainText(text, title, MessageType.QUESTION, yes, no);
+    }
+
+    /// Shows a plain-text message without segment parsing, with Yes and No buttons and optional actions.
+    ///
+    /// A null title uses the message type's default title. Each button invokes its corresponding
+    /// action if non-null; Escape activates No. See [#dialog(Region)].
+    public static void confirmPlainText(String text, @Nullable String title, MessageType type, @Nullable Runnable yes, @Nullable Runnable no) {
+        dialog(new MessageDialogPane.Builder(text, title, type).plainText().yesOrNo(yes, no).build());
     }
 
     /// Shows a warning that confirms backing up a read-only settings file before overwriting it.
@@ -655,10 +669,10 @@ public final class Controllers {
         return pane.getCompletableFuture();
     }
 
-    /// Creates a task dialog and submits its executor to the serial business-task queue.
+    /// Creates a task dialog and submits it to the serial business-task queue.
     ///
-    /// Submits the executor even if the pane cannot be shown, and returns the pane.
-    public static TaskExecutorDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel) {
+    /// Submits the task even if the pane cannot be shown, and returns the pane.
+    public static TaskDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel) {
         return taskDialog(task, title, onCancel, null);
     }
 
@@ -669,14 +683,13 @@ public final class Controllers {
     /// @param onCancel the cancellation action
     /// @param parent the executing parent dialog, or `null` to queue an independent operation
     /// @return the submitted task dialog
-    public static TaskExecutorDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel,
-                                                  @Nullable TaskExecutorDialogPane parent) {
-        TaskExecutor executor = task.executor();
-        TaskExecutorDialogPane pane = new TaskExecutorDialogPane(onCancel);
+    public static TaskDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel,
+                                            @Nullable TaskDialogPane parent) {
+        TaskDialogPane pane = new TaskDialogPane(onCancel);
         pane.setTitle(title);
-        pane.setExecutor(executor);
+        pane.setTask(task);
         dialog(pane);
-        pane.startExecutor(parent);
+        pane.startTask(parent);
         return pane;
     }
 

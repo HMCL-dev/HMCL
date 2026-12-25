@@ -26,6 +26,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 @NotNullByDefault
 public record WorldManageUIToolbox(World world, WorldManager manager) {
+    /// Asks for confirmation and runs the callback after successful deletion.
     public void delete(Runnable runnable) {
         Controllers.confirm(
                 i18n("button.remove.confirm"),
@@ -33,7 +34,7 @@ public record WorldManageUIToolbox(World world, WorldManager manager) {
                 () -> Task.runAsync(() -> {
                     world.close();
                     manager.delete(world);
-                }).whenComplete(Schedulers.javafx(), exception -> {
+                }).whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable exception) -> {
                     if (exception == null) {
                         runnable.run();
                     } else if (exception instanceof WorldLockedException) {
@@ -60,6 +61,7 @@ public record WorldManageUIToolbox(World world, WorldManager manager) {
         Controllers.getDecorator().startWizard(new SinglePageWizardProvider(controller -> new WorldExportPage(world, file, controller::onFinish)));
     }
 
+    /// Prompts for a copy name and invokes the callback after either outcome of the copy task.
     public void copyWorld(@Nullable Runnable onComplete) {
         Path worldPath = world.getFile();
         Controllers.prompt(i18n("world.duplicate.prompt"), (result, handler) -> {
@@ -70,7 +72,7 @@ public record WorldManageUIToolbox(World world, WorldManager manager) {
             }
 
             world.close();
-            Task.runAsync(Schedulers.io(), () -> manager.copy(world, result)).whenComplete(Schedulers.javafx(), throwable -> {
+            Task.runAsync(Schedulers.io(), () -> manager.copy(world, result)).whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable throwable) -> {
                 if (onComplete != null)
                     onComplete.run();
                 if (throwable == null) {

@@ -173,7 +173,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                 var task = new FileDownloadTask(downloadProvider.getDownloadCandidates(file.file().url()), dest);
                 task.setName(file.name());
                 return task;
-            }).whenComplete(Schedulers.javafx(), exception -> {
+            }).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                 if (exception != null) {
                     if (!(exception instanceof CancellationException)) {
                         Controllers.dialog(I18n.localizeErrorMessage(exception), i18n("install.failed.downloading"), MessageDialogPane.MessageType.ERROR);
@@ -181,7 +181,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                 } else {
                     Controllers.showToast(i18n("install.success"));
                 }
-            }), i18n("message.downloading"), TaskCancellationAction.NORMAL);
+            }), i18n("message.downloading.file", result), TaskCancellationAction.NORMAL);
             handler.resolve();
         }, file.file().filename(), new Validator(i18n("install.new_game.malformed"), FileUtils::isNameValid), new Validator(i18n("game_directory.already_exists"), existingPaths::notContains));
 
@@ -350,20 +350,15 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                         builder.enableIsolation();
                     }
 
-                    Task<?> buildTask = builder.buildAsync();
-                    buildTask.onDone().register(event -> {
-                        if (!event.isFailed()) {
-                            runInFX(() -> repository.setSelectedInstance(repository.getInstance(instanceId)));
-                        }
-                    });
-                    return buildTask;
+                    return builder.buildAsync().thenRunAsync(Schedulers.javafx(),
+                            () -> repository.setSelectedInstance(repository.getInstance(instanceId)));
                 }
             });
         }
 
         @Override
         public Object finish(SettingsMap settings) {
-            settings.put("title", i18n("install.new_game.installation"));
+            settings.put("title", i18n("install.new_game.installation", settings.get(AbstractInstallersPage.INSTANCE_ID)));
             settings.put("success_message", i18n("install.success"));
             settings.put(FailureCallback.KEY, (settings1, exception, next) -> UpdateInstallerWizardProvider.alertFailureMessage(exception, next));
 

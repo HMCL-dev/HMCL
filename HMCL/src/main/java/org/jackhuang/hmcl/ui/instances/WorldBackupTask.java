@@ -4,7 +4,9 @@ package org.jackhuang.hmcl.ui.instances;
 
 import org.jackhuang.hmcl.game.World;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -15,29 +17,32 @@ import java.time.LocalDateTime;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/**
- * @author Glavo
- */
+/// Backs up a world to a new ZIP file.
+///
+/// @author Glavo
 @NotNullByDefault
 public final class WorldBackupTask extends Task<Path> {
 
+    /// World whose files are copied into the archive.
     private final World world;
+    /// Directory in which to create the backup.
     private final Path backupsDir;
 
+    /// Creates a task that reuses the world's existing lock or acquires its own.
     public WorldBackupTask(World world, Path backupsDir) {
         this.world = world;
         this.backupsDir = backupsDir;
     }
 
+    /// Creates a ZIP backup and returns its absolute path.
     @Override
-    public void execute() throws Exception {
-        boolean needLock = !world.holdsLock();
-        try (World ignore = needLock ? world.lock() : null) {
+    public Path execute(TaskExecutionContext context) throws Exception {
+        try (@Nullable World acquiredLock = world.holdsLock() ? null : world.lock()) {
             Files.createDirectories(backupsDir);
             String time = LocalDateTime.now().format(WorldBackupsPage.TIME_FORMATTER);
             String baseName = time + "_" + world.getFileName();
-            Path backupFile = null;
-            OutputStream outputStream = null;
+            @Nullable Path backupFile = null;
+            @Nullable OutputStream outputStream = null;
 
             int count;
             for (count = 0; count < 256; count++) {
@@ -49,13 +54,14 @@ public final class WorldBackupTask extends Task<Path> {
                 }
             }
 
-            if (outputStream == null)
+            if (outputStream == null || backupFile == null)
                 throw new IOException("Too many attempts");
 
             try (ZipOutputStream zipOutputStream = new ZipOutputStream(new BufferedOutputStream(outputStream))) {
                 String rootName = world.getFileName();
                 Path rootDir = this.world.getFile();
                 Files.walkFileTree(this.world.getFile(), new SimpleFileVisitor<>() {
+                    /// Copies a file under the world directory in the ZIP, skipping `session.lock`.
                     @Override
                     public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) throws IOException {
                         if (path.endsWith("session.lock")) {
@@ -69,7 +75,7 @@ public final class WorldBackupTask extends Task<Path> {
                 });
             }
 
-            setResult(backupFile);
+            return backupFile;
         }
     }
 }

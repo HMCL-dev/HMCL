@@ -16,6 +16,7 @@ dependencies {
     implementation(libs.weburl)
     implementation(libs.jsoup)
     implementation(libs.icu4j)
+    implementation(libs.eclipse.packager.rpm)
     implementation("org.apache.maven:maven-artifact:3.9.16")
 
     testImplementation(libs.junit.jupiter)
