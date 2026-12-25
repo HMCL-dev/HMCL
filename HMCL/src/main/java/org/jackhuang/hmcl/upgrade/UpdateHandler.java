@@ -197,11 +197,15 @@ public final class UpdateHandler {
         }
     }
 
-    /// Copies the verified update binary over `target`, preserving any executable header, and restarts it.
+    /// Replaces an existing standalone launcher with the verified update and restarts it.
+    ///
+    /// @throws IOException if the target cannot be resolved, package metadata prevents replacement,
+    ///                     or verification, copying, or restarting fails
     private static void applyUpdate(Path target) throws IOException {
         LOG.info("Applying update to " + target);
 
-        if (PackageInfo.getCurrent() != null) {
+        // The running JAR is the downloaded update, which may be in a different directory.
+        if (PackageInfo.loadForJar(target) != null) {
             throw new IOException("Refusing to overwrite packaged installation in place: " + target);
         }
 

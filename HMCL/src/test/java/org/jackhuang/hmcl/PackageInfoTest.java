@@ -2,17 +2,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl;
 
+import com.google.common.jimfs.Configuration;
+import com.google.common.jimfs.Jimfs;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /// Unit tests for [PackageInfo] schema validation and update policies.
 @NotNullByDefault
 public final class PackageInfoTest {
+
+    /// Writes a minimal managed package descriptor to the given installation data directory.
+    private static Path writePackageInfo(Path home) throws IOException {
+        Path config = Files.createDirectories(home.resolve("config"));
+        return Files.writeString(config.resolve("package-info.json"), """
+                { "$schema": "https://schemas.glavo.site/hmcl/package-info/1.0.0", "format": "deb" }
+                """);
+    }
+
+    /// Checks the real target independently of the updater's directory and any previous lookup.
+    @Test
+    public void loadForJarFollowsTargetLinks() throws IOException {
+        try (var fs = Jimfs.newFileSystem(Configuration.unix())) {
+            Path install = Files.createDirectory(fs.getPath("/install"));
+            Path target = Files.createFile(install.resolve("HMCL.jar"));
+            Path temp = Files.createDirectory(fs.getPath("/temp"));
+            Path updater = Files.createFile(temp.resolve("update.jar"));
+            Path link = Files.createSymbolicLink(temp.resolve("HMCL.jar"), target);
+
+            Path updaterInfo = writePackageInfo(temp.resolve(".hmcl"));
+            assertEquals("deb", Objects.requireNonNull(PackageInfo.loadForJar(updater)).format());
+            assertNull(PackageInfo.loadForJar(link));
+
+            Files.delete(updaterInfo);
+            Path file = writePackageInfo(install.resolve(".hmcl"));
+            assertNull(PackageInfo.loadForJar(updater));
+            assertEquals("deb", Objects.requireNonNull(PackageInfo.loadForJar(link)).format());
+            Files.writeString(file, "{}");
+            assertTrue(Objects.requireNonNull(PackageInfo.loadForJar(link)).isFallback());
+        }
+    }
+
+    /// Checks that invalid directory overrides select the fallback while an explicit file still takes precedence.
+    @Test
+    public void invalidInstallDataHomeUsesConservativePolicy(@TempDir Path directory) throws IOException {
+        Path jar = directory.resolve("HMCL.jar");
+        @Nullable Path invalidHome = Metadata.resolveInstallDataHome(jar, "invalid\0path");
+        assertNull(invalidHome);
+        PackageInfo fallback = Objects.requireNonNull(PackageInfo.load(invalidHome, null));
+        assertTrue(fallback.isFallback());
+        assertFalse(fallback.update().check());
+
+        Path home = directory.resolve("custom");
+        Path file = writePackageInfo(home);
+        assertEquals(home, Metadata.resolveInstallDataHome(jar, home.toString()));
+        assertEquals("deb", Objects.requireNonNull(PackageInfo.load(invalidHome, file.toString())).format());
+        String missingFile = directory.resolve("missing.json").toString();
+        assertTrue(Objects.requireNonNull(PackageInfo.load(home, missingFile)).isFallback());
+    }
 
     /// Verifies parsing of an official Debian package descriptor using manual external downloads.
     @Test

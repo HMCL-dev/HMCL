@@ -85,7 +85,20 @@ public record PackageInfo(
         return Holder.CURRENT;
     }
 
-    /// Returns whether this instance represents the conservative fallback for an unreadable metadata file.
+    /// Reads the package metadata for an existing launcher without using the process-wide cache.
+    /// Explicit file and installation directory overrides take precedence over discovery beside
+    /// the target of any symbolic links.
+    ///
+    /// @param jarPath the launcher to be updated
+    /// @return the package metadata, the conservative fallback if metadata cannot be read,
+    ///         or `null` if the default file is absent
+    /// @throws IOException if the real path of the launcher cannot be determined
+    public static @Nullable PackageInfo loadForJar(Path jarPath) throws IOException {
+        @Nullable Path home = Metadata.resolveInstallDataHome(jarPath.toRealPath(), Metadata.INSTALL_DATA_HOME_OVERRIDE);
+        return load(home, getFileOverride());
+    }
+
+    /// Returns whether this instance represents the conservative fallback for invalid or unreadable metadata.
     public boolean isFallback() {
         return UNKNOWN_FORMAT.equals(format);
     }
@@ -207,35 +220,45 @@ public record PackageInfo(
         return trimmed.isEmpty() ? null : trimmed;
     }
 
+    /// Returns the explicit metadata path, with the system property taking precedence over the environment.
+    private static @Nullable String getFileOverride() {
+        return System.getProperty("hmcl.package.info", System.getenv("HMCL_PACKAGE_INFO"));
+    }
+
+    /// Reads the explicit metadata file or discovers it under the installation data directory.
+    /// A `null` directory denotes an invalid override and requires conservative handling unless
+    /// an explicit file was supplied. Only an absent default file denotes a standalone launcher.
+    static @Nullable PackageInfo load(@Nullable Path installDataHome, @Nullable String override) {
+        @Nullable Path file = null;
+        try {
+            if (StringUtils.isNotBlank(override)) {
+                file = Path.of(override.trim()).toAbsolutePath().normalize();
+            } else {
+                if (installDataHome == null) {
+                    LOG.warning("Invalid HMCL installation data directory; disabling in-place self-update as a precaution");
+                    return FALLBACK;
+                }
+                file = installDataHome.resolve("config").resolve(FILE_NAME);
+                if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+                    return null;
+                }
+            }
+            if (!Files.isRegularFile(file)) {
+                throw new IOException("Missing or non-regular package info file: " + file);
+            }
+            return parse(JsonUtils.fromNonNullJsonFile(file, JsonObject.class));
+        } catch (InvalidPathException | IOException | JsonParseException e) {
+            String source = file != null ? file.toString() : Objects.requireNonNullElse(override, "<default>");
+            LOG.warning("Failed to load package info from " + source + "; disabling in-place self-update as a precaution", e);
+            return FALLBACK;
+        }
+    }
+
     /// Lazily loads the process-wide [PackageInfo] after the logger has been initialized.
     @NotNullByDefault
     private static final class Holder {
         /// Cached process-wide packaging metadata, or `null` when running as a standalone build.
-        private static final @Nullable PackageInfo CURRENT;
-
-        static {
-            @Nullable String override = System.getProperty("hmcl.package.info", System.getenv("HMCL_PACKAGE_INFO"));
-            @Nullable PackageInfo current = null;
-            @Nullable Path file = null;
-            try {
-                boolean explicit = StringUtils.isNotBlank(override);
-                file = explicit
-                        ? Path.of(override.trim()).toAbsolutePath().normalize()
-                        : Metadata.HMCL_INSTALL_DATA_HOME.resolve("config").resolve(FILE_NAME);
-                if (explicit || !Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
-                    if (!Files.isRegularFile(file)) {
-                        throw new IOException("Missing or non-regular package info file: " + file);
-                    }
-                    JsonObject json = JsonUtils.fromNonNullJsonFile(file, JsonObject.class);
-                    current = parse(json);
-                }
-            } catch (InvalidPathException | IOException | JsonParseException e) {
-                String source = file != null ? file.toString() : Objects.requireNonNullElse(override, "<default>");
-                LOG.warning("Failed to load package info from " + source + "; disabling in-place self-update as a precaution", e);
-                current = FALLBACK;
-            }
-            CURRENT = current;
-        }
+        private static final @Nullable PackageInfo CURRENT = load(Metadata.HMCL_INSTALL_DATA_HOME, getFileOverride());
 
         /// Prevents instantiation.
         private Holder() {
