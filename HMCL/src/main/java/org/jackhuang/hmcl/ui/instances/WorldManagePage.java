@@ -32,6 +32,7 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
 
     private final ObjectProperty<State> state;
     private boolean isFirstNavigation = true;
+    private boolean exited;
     private final BooleanProperty refreshable = new SimpleBooleanProperty(true);
     private final BooleanProperty readOnly = new SimpleBooleanProperty(true);
 
@@ -68,7 +69,10 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
 
         supportQuickPlay = QuickPlayOption.isSupportedVersion(gameInstance.getVersion());
 
-        this.addEventHandler(Navigator.NavigationEvent.EXITED, event -> world.close());
+        this.addEventHandler(Navigator.NavigationEvent.EXITED, event -> {
+            exited = true;
+            world.close();
+        });
         this.addEventHandler(Navigator.NavigationEvent.NAVIGATED, this::onNavigated);
 
         setContent(transitionPane);
@@ -76,9 +80,12 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
         setSidebarBottom(createToolBar());
     }
 
-    /// Reloads world metadata and refreshes only tab pages whose content is already initialized.
+    /// Reloads world metadata and refreshes initialized tabs unless the page has exited.
     @Override
     public void refresh() {
+        if (exited)
+            return;
+
         readOnly.set(world.tryLock() == null);
         try {
             world.reloadWorldData();
