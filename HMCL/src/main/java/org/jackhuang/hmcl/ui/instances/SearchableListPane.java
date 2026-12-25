@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.JFXTextField;
+import com.sun.javafx.scene.control.behavior.ListCellBehavior;
 import javafx.animation.Animation;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
@@ -16,6 +17,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
 import javafx.scene.control.SelectionMode;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
@@ -32,10 +34,10 @@ import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
-import java.util.Collections;
 import java.util.IdentityHashMap;
-import java.util.Set;
+import java.util.List;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.PatternSyntaxException;
@@ -87,7 +89,46 @@ abstract class SearchableListPane<T> extends ListPaneBase<T> {
     /// Remains true while a selection temporarily hides the search bar.
     private final BooleanProperty searching = new SimpleBooleanProperty();
     /// Rows to reselect on close unless the user selects a search result.
-    private final Set<T> savedSelection = Collections.newSetFromMap(new IdentityHashMap<>());
+    private @Nullable SavedSelection<T> savedSelection;
+
+    /// Captures selection and keyboard navigation by row identity across filter changes.
+    ///
+    /// @param rows the selected rows in display order
+    /// @param lead the last selected row, if any
+    /// @param focus the focused row, if any
+    /// @param anchor the starting row for Shift selection, if set
+    @NotNullByDefault
+    private record SavedSelection<T>(@Unmodifiable List<T> rows, @Nullable T lead, @Nullable T focus, @Nullable T anchor) {
+        /// Captures the selection in the current, possibly filtered view.
+        static <T> SavedSelection<T> capture(ListView<T> list) {
+            var selection = list.getSelectionModel();
+            var items = list.getItems();
+            int index = ListCellBehavior.getAnchor(list, -1);
+            @Nullable T anchor = index >= 0 && index < items.size() ? items.get(index) : null;
+            return new SavedSelection<>(List.copyOf(selection.getSelectedItems()), selection.getSelectedItem(),
+                    list.getFocusModel().getFocusedItem(), anchor);
+        }
+
+        /// Restores surviving rows before setting the lead, focus and range anchor.
+        void restore(ListView<T> list) {
+            var items = list.getItems();
+            var indices = new IdentityHashMap<T, Integer>(items.size());
+            for (int i = 0; i < items.size(); i++)
+                indices.put(items.get(i), i);
+
+            var selection = list.getSelectionModel();
+            for (T row : rows) {
+                @Nullable Integer index = indices.get(row);
+                if (index != null)
+                    selection.select(index);
+            }
+            @Nullable Integer leadIndex = indices.get(lead);
+            if (leadIndex != null && selection.isSelected(leadIndex))
+                selection.select(leadIndex);
+            list.getFocusModel().focus(indices.getOrDefault(focus, selection.getSelectedIndex()));
+            ListCellBehavior.setAnchor(list, indices.get(anchor), false);
+        }
+    }
 
     /// Creates a list with an initially empty, mutable source.
     protected SearchableListPane(SelectionMode mode, String emptyMessage) {
@@ -115,7 +156,7 @@ abstract class SearchableListPane<T> extends ListPaneBase<T> {
         searchPause.setOnFinished(event -> {
             String query = searchField.getText();
             try {
-                filteredItems.setPredicate(query.isBlank() ? null : createPredicate(query));
+                filteredItems.setPredicate(isEmptyQuery(query) ? null : createPredicate(query));
             } catch (PatternSyntaxException e) {
                 LOG.warning("Illegal regular expression", e);
                 filteredItems.setPredicate(item -> false);
@@ -153,7 +194,7 @@ abstract class SearchableListPane<T> extends ListPaneBase<T> {
     private void selectionChanged(@Nullable T item) {
         if (item != null) {
             if (searching.get()) {
-                savedSelection.clear();
+                savedSelection = null;
                 searchPause.pause();
             }
             showToolbar(toolbarSelecting);
@@ -166,7 +207,12 @@ abstract class SearchableListPane<T> extends ListPaneBase<T> {
         }
     }
 
-    /// Returns a filter for a nonblank query.
+    /// Returns whether the query should leave all rows visible.
+    protected boolean isEmptyQuery(String query) {
+        return query.isBlank();
+    }
+
+    /// Returns a filter for a nonempty query as defined by [#isEmptyQuery(String)].
     ///
     /// @throws PatternSyntaxException if the query contains an invalid regular expression
     protected abstract Predicate<T> createPredicate(String query);
@@ -178,7 +224,7 @@ abstract class SearchableListPane<T> extends ListPaneBase<T> {
         var selection = getListView().getSelectionModel();
         if (selection.getSelectionMode() == SelectionMode.MULTIPLE && !selection.isEmpty()) {
             // JavaFX can retain stale selected indices across a FilteredList replacement.
-            savedSelection.addAll(selection.getSelectedItems());
+            savedSelection = SavedSelection.capture(getListView());
             selection.clearSelection();
         } else {
             showToolbar(searchBar);
@@ -199,17 +245,17 @@ abstract class SearchableListPane<T> extends ListPaneBase<T> {
 
     /// Cancels pending filtering and restores only saved row objects still in the source.
     private void closeSearch() {
+        // The outgoing toolbar can still receive keys until its fade finishes.
+        if (getScene() != null && getScene().getFocusOwner() == searchField) {
+            (getListView().getScene() == null ? this : getListView()).requestFocus();
+        }
         searching.set(false);
         searchPause.stop();
         searchField.clear();
         filteredItems.setPredicate(null);
-        if (!savedSelection.isEmpty()) {
-            var selection = getListView().getSelectionModel();
-            for (int i = 0; i < sourceItems.size(); i++) {
-                if (savedSelection.contains(sourceItems.get(i)))
-                    selection.select(i);
-            }
-            savedSelection.clear();
+        if (savedSelection != null) {
+            savedSelection.restore(getListView());
+            savedSelection = null;
         }
         if (toolbar.getCurrentNode() == searchBar)
             showToolbar(toolbarNormal);

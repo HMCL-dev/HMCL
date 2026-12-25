@@ -181,6 +181,12 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
             }
         }
 
+        /// Treats spaces as literal characters in instance IDs.
+        @Override
+        protected boolean isEmptyQuery(String query) {
+            return query.isEmpty();
+        }
+
         /// Matches instance IDs case-insensitively, including regular expressions.
         @Override
         protected Predicate<GameListItem> createPredicate(String query) {

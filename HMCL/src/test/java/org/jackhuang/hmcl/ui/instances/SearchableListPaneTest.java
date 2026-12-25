@@ -45,6 +45,8 @@ final class SearchableListPaneTest {
             list.escape();
             assertEquals(4, list.getItems().size());
             assertEquals(List.of(0, 2), list.selection.getSelectedIndices());
+            assertEquals(0, list.selection.getSelectedIndex());
+            assertEquals(0, list.view.getFocusModel().getFocusedIndex());
             assertEquals(0, list.backCount);
 
             list.escape();
@@ -52,6 +54,24 @@ final class SearchableListPaneTest {
             assertEquals(0, list.backCount);
             list.escape();
             assertEquals(1, list.backCount);
+        });
+    }
+
+    /// Shift selection continues from the original anchor even when focus moved independently.
+    @Test
+    void restoresRangeSelection() throws Exception {
+        onFxThread(() -> {
+            var list = new TestList(SelectionMode.MULTIPLE);
+            var view = list.view;
+            list.selection.select(2);
+            list.selection.select(0);
+            view.getFocusModel().focus(1);
+            list.find();
+            list.escape();
+            assertEquals(0, list.selection.getSelectedIndex());
+            assertEquals(1, view.getFocusModel().getFocusedIndex());
+            view.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.UP, true, false, false, false));
+            assertEquals(List.of(0, 1, 2), list.selection.getSelectedIndices());
         });
     }
 
@@ -134,6 +154,7 @@ final class SearchableListPaneTest {
             assertSame(list.input, list.getScene().getFocusOwner());
             list.input.setText("alpha");
             list.input.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.ESCAPE, false, false, false, false));
+            assertSame(list.view, list.getScene().getFocusOwner());
             assertNull(list.input.getScene());
             assertTrue(list.input.getText().isEmpty());
             assertEquals(0, list.backCount);
@@ -173,8 +194,10 @@ final class SearchableListPaneTest {
     private static final class TestList extends SearchableListPane<Label> {
         /// Receives keyboard events outside the list.
         private final StackPane sidebar = new StackPane();
+        /// Receives focus and range-selection keys.
+        private final ListView<Label> view = getListView();
         /// Tracks the selected rows in the filtered view.
-        private final MultipleSelectionModel<Label> selection = getListView().getSelectionModel();
+        private final MultipleSelectionModel<Label> selection = view.getSelectionModel();
         /// Search input shared by successive toolbar changes.
         private final TextField input = (TextField) searchBar.getChildren().get(0);
         /// Counts Escape events that reach the enclosing navigator.
