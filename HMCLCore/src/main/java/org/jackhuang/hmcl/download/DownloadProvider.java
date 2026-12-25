@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.download;
 
 import com.google.gson.reflect.TypeToken;
+import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.download.cleanroom.CleanroomRemoteVersion;
@@ -39,9 +40,27 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.util.gson.JsonUtils.listTypeOf;
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Resolves candidate download URLs and caches component version lists.
 @NotNullByDefault
 public class DownloadProvider {
+
+    /// BMCLAPI root shared by mirror selection and HTTP redirect handling.
+    public static final WebURL BMCLAPI_ROOT = resolveBmclapiRoot();
+
+    /// Resolves the launcher override at class initialization, falling back on invalid input.
+    private static WebURL resolveBmclapiRoot() {
+        @Nullable String override = System.getProperty("hmcl.bmclapi.override");
+        if (override != null && !override.isBlank()) {
+            try {
+                return WebURL.parseBrowserInput(override);
+            } catch (IllegalArgumentException e) {
+                LOG.warning("Invalid BMCLAPI override URL: " + override, e);
+            }
+        }
+        return WebURL.parse("https://bmclapi2.bangbang93.com");
+    }
 
     private static final VarHandle VERSION_LIST_STATES_HANDLE = MethodHandles.arrayElementVarHandle(VersionListState[].class);
     private final @Nullable VersionListState[] versionListStates = new VersionListState[GameComponentType.ALL.size()];
@@ -300,8 +319,10 @@ public class DownloadProvider {
         return getVersionListCandidates(List.of(url));
     }
 
+    /// Returns the provider's file candidates with parallel requests disabled for metadata.
     public DownloadCandidates getVersionListCandidates(List<String> urls) {
-        return getDownloadCandidates(urls);
+        return DownloadCandidates.of(getDownloadCandidates(urls).getCandidates().stream()
+                .map(DownloadCandidate::withoutSplitting).toList());
     }
 
     /// Returns unmodifiable candidate URLs for an asset's relative object location, in attempt order.

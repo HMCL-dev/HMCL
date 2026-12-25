@@ -19,34 +19,38 @@ import org.jackhuang.hmcl.util.RegionUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.*;
 import java.util.concurrent.CancellationException;
 
+/// Orders original URLs and their mirrors according to the launcher's source preferences.
+///
 /// @author Glavo
 @NotNullByDefault
 public final class HMCLDownloadProvider extends DownloadProvider {
+    /// Preference for version metadata requests.
     private volatile DownloadSource versionListSource = DownloadSource.DEFAULT;
+    /// Preference for file requests, including game assets.
     private volatile DownloadSource fileSource = DownloadSource.DEFAULT;
 
+    /// Orders an official source and a BMCLAPI mirror, disabling splitting for the mirror.
     private static DownloadCandidates getCandidates(
             DownloadSource source,
             WebURL defaultUrl, WebURL bmclapiUrl
     ) {
-        if ("CN".equals(RegionUtils.MACHINE_REGION)) {
-            return switch (source) {
-                case DEFAULT, OFFICIAL -> DownloadCandidates.of(defaultUrl, bmclapiUrl);
-                case MIRROR -> DownloadCandidates.of(bmclapiUrl, defaultUrl);
-            };
-        } else {
-            return switch (source) {
-                case DEFAULT, OFFICIAL -> DownloadCandidates.of(defaultUrl);
-                case MIRROR -> DownloadCandidates.of(bmclapiUrl, defaultUrl);
-            };
-        }
+        DownloadCandidate official = DownloadCandidate.of(defaultUrl);
+        DownloadCandidate mirror = DownloadCandidate.of(bmclapiUrl).withoutSplitting();
+        if (source == DownloadSource.MIRROR)
+            return DownloadCandidates.of(mirror, official);
+        return "CN".equals(RegionUtils.MACHINE_REGION)
+                ? DownloadCandidates.of(official, mirror)
+                : DownloadCandidates.of(official);
     }
 
-    private static DownloadCandidates getCandidates(DownloadSource source, List<MirrorRule> rules, List<String> urls) {
+    /// Applies the first matching mirror rule per URL and disables parallel requests
+    /// for metadata and all files served under this provider's BMCLAPI root.
+    private DownloadCandidates getCandidates(DownloadSource source, List<String> urls, boolean metadata) {
         if (urls.isEmpty()) {
             throw new IllegalArgumentException("urls cannot be empty");
         }
@@ -65,15 +69,10 @@ public final class HMCLDownloadProvider extends DownloadProvider {
             };
         }
 
-        if (mirrorFirst == null) {
-            return DownloadCandidates.of(urls.stream().map(DownloadCandidate::of).toArray(DownloadCandidate[]::new));
-        }
-
         var candidates = new ArrayList<DownloadCandidate>(urls.size() * 2);
         for (String url : urls) {
             DownloadCandidate candidate = DownloadCandidate.of(url);
-            if (candidate.url() == null) {
-                // Invalid URL, just add it to the list and let the download task handle it.
+            if (candidate.url() == null || mirrorFirst == null) {
                 candidates.add(candidate);
                 continue;
             }
@@ -92,14 +91,23 @@ public final class HMCLDownloadProvider extends DownloadProvider {
                 candidates.add(candidate);
         }
 
+        candidates.replaceAll(candidate -> metadata || (candidate.url() != null
+                && DownloadSplitPolicy.matchesRoot(candidate.url(), bmclRootUrl))
+                ? candidate.withoutSplitting() : candidate);
         return DownloadCandidates.of(List.copyOf(candidates));
     }
 
+    /// Prefix for constructing BMCLAPI endpoints.
     private final String bmclRoot;
-    private final List<MirrorRule> rules;
+    /// Parsed root for recognizing BMCLAPI candidates, including URLs supplied directly.
+    private final WebURL bmclRootUrl;
+    /// URL rewrite rules in matching order.
+    private final @Unmodifiable List<MirrorRule> rules;
 
+    /// Creates a provider with an absolute BMCLAPI root without a trailing slash.
     public HMCLDownloadProvider(String bmclRoot) {
         this.bmclRoot = bmclRoot;
+        this.bmclRootUrl = WebURL.parse(bmclRoot);
         this.rules = List.of(
                 new SimpleRule("https://bmclapi2.bangbang93.com", bmclRoot),
                 new SimpleRule("https://launchermeta.mojang.com", bmclRoot),
@@ -243,16 +251,19 @@ public final class HMCLDownloadProvider extends DownloadProvider {
                 : DownloadCandidates.of(NeoForgeRemoteVersion.META_URL, NeoForgeRemoteVersion.MIRROR_META_URL);
     }
 
+    /// Returns candidate file URLs with per-source limits on parallel requests.
     @Override
     public DownloadCandidates getDownloadCandidates(List<String> urls) {
-        return getCandidates(fileSource, rules, urls);
+        return getCandidates(fileSource, urls, false);
     }
 
+    /// Returns metadata candidates with parallel requests disabled.
     @Override
     public DownloadCandidates getVersionListCandidates(List<String> urls) {
-        return getCandidates(versionListSource, rules, urls);
+        return getCandidates(versionListSource, urls, true);
     }
 
+    /// Orders the official object and BMCLAPI mirror according to the file preference.
     @Override
     public DownloadCandidates getAssetObjectCandidates(AssetObject assetObject) {
         return getCandidates(

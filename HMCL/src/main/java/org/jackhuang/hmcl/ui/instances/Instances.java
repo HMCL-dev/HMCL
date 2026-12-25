@@ -90,7 +90,7 @@ public final class Instances {
         }
         TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
         pane.setTitle(i18n("modpack.download.title", file.file().filename()));
-        Task<?> task = new FileDownloadTask(downloadURLs, modpack)
+        Task<?> task = new FileDownloadTask(downloadURLs, modpack, file.file().getIntegrityCheck())
                 .setName(file.name())
                 .whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
                     if (e == null) {

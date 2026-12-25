@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.task;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
+import org.jackhuang.hmcl.download.DownloadSplitPolicy;
 import org.jackhuang.hmcl.event.Event;
 import org.jackhuang.hmcl.event.EventManager;
 import org.jackhuang.hmcl.util.*;
@@ -20,24 +21,23 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import static org.jackhuang.hmcl.util.Lang.*;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Downloads candidate URLs in order, with retries, HTTP caching, and supported range resumption.
+/// Downloads candidate URLs in order, with retries, HTTP caching, sequential resumption,
+/// and optional parallel HTTP ranges for file-backed responses.
 @NotNullByDefault
 public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
+    /// Number of retries for candidates without an explicit retry count.
     protected static final int DEFAULT_RETRY = 5;
 
+    /// Candidate sources in attempt order.
     protected final DownloadCandidates candidates;
+    /// Repository used for cache lookups and publication.
     protected CacheRepository repository = CacheRepository.getInstance();
 
     /// Creates a download task that tries the supplied candidates in order.
@@ -48,7 +48,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Returns the shared executor for downloads.
     @Override
     protected Executor getExecutor() {
-        return DOWNLOAD_EXECUTOR;
+        return SCHEDULER.executor;
     }
 
     /// Selects the repository used for cache lookups and writes.
@@ -120,8 +120,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         boolean checkETag = shouldCheckETag();
         @Nullable ArrayList<DownloadException> exceptions = null;
 
-        if (SEMAPHORE != null)
-            SEMAPHORE.acquire();
+        SCHEDULER.acquire();
         try {
             execution.checkCancellation();
             for (DownloadCandidate candidate : candidates.getCandidates()) {
@@ -139,7 +138,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                 try {
                     if (NetworkUtils.isHttpUri(url))
-                        return downloadHttp(execution, url, retry, connectTimeout, readTimeout, checkETag);
+                        return downloadHttp(execution, url, retry, connectTimeout, readTimeout, checkETag, candidate.splitPolicy());
                     return downloadNotHttp(execution, url, retry, connectTimeout, readTimeout);
                 } catch (DownloadException e) {
                     if (exceptions == null)
@@ -148,8 +147,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 }
             }
         } finally {
-            if (SEMAPHORE != null)
-                SEMAPHORE.release();
+            SCHEDULER.release();
         }
 
         if (exceptions == null) throw new IOException("No download candidates");
@@ -159,7 +157,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
         throw last;
     }
-
 
     /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
     private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
@@ -171,9 +168,12 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
     }
 
+    /// Describes a sequential prefix that can be retained between HTTP attempts.
     private static final class HttpResumeContext {
+        /// Single inclusive byte range with a known complete length.
         private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
 
+        /// Returns the validators for a resumable full response, or null if unavailable.
         static @Nullable FetchTask.HttpResumeContext of(UrlResponseInfo response) throws IOException {
             if (response.responseCode() != HttpURLConnection.HTTP_OK)
                 return null;
@@ -202,12 +202,16 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
         /// Final response URL whose partial content is retained for resumption.
         private final WebURL url;
+        /// Original representation length in bytes.
         private final long contentLength;
+        /// Strong entity tag for If-Range, when available.
         private final @Nullable String strongETag;
         /// Non-blank raw ETag header retained to verify continuity across resumed responses.
         private final @Nullable String entityTag;
+        /// Fallback validator used in the absence of a strong entity tag.
         private final @Nullable String lastModified;
 
+        /// Length of the contiguous prefix appended to the sink.
         long countUncompressed;
 
         /// Records the response URL, total byte length, and available validators for resumption.
@@ -220,10 +224,12 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             this.lastModified = lastModified;
         }
 
+        /// Returns the validator to send with the next range request.
         String ifRange() {
             return strongETag != null ? strongETag : Objects.requireNonNull(lastModified);
         }
 
+        /// Checks that the response supplies the exact missing suffix of this representation.
         boolean canResume(int statusCode, UrlResponseInfo response) throws IOException {
             if (statusCode != HttpURLConnection.HTTP_PARTIAL)
                 return false;
@@ -270,6 +276,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             }
         }
 
+        /// Returns whether the sink contains a nonempty, incomplete prefix.
         boolean hasPartialContent() {
             return countUncompressed > 0 && countUncompressed < contentLength;
         }
@@ -279,7 +286,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     private void download(TaskExecutionContext execution, Context<T> context,
                           @Nullable FetchTask.HttpResumeContext resume, InputStream inputStream,
                           long contentLength,
-                          ContentEncoding contentEncoding) throws IOException, InterruptedException {
+                          ContentEncoding contentEncoding, @Nullable HttpSplitDownload split) throws IOException, InterruptedException {
         try (var counter = new CounterInputStream(inputStream);
              var input = contentEncoding.wrap(counter)) {
             long lastDownloaded = 0L;
@@ -306,6 +313,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                 updateDownloadSpeed(counter.downloaded - lastDownloaded);
                 lastDownloaded = counter.downloaded;
+
+                if (split != null && split.tryStart(counter.downloaded)) {
+                    split.transfer(input);
+                    return;
+                }
             }
 
             if (execution.isCancelled())
@@ -320,7 +332,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
     /// Downloads an HTTP candidate, following HTTP(S) redirects and retrying recoverable failures.
     private T downloadHttp(TaskExecutionContext execution, WebURL url, int retry, Duration connectTimeout,
-                           Duration readTimeout, boolean checkETag) throws DownloadException, InterruptedException {
+                           Duration readTimeout, boolean checkETag, DownloadSplitPolicy policy)
+            throws DownloadException, InterruptedException {
         boolean useETag = checkETag;
         if (checkETag) {
             // Handle cache
@@ -378,6 +391,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             responseInfo = UrlResponseInfo.of(connection);
 
                             bmclapiHash = responseInfo.headers().firstValue("x-bmclapi-hash").orElse(null);
+                            if (bmclapiHash != null)
+                                policy = DownloadSplitPolicy.NEVER;
                             if (DigestUtils.isSha1Digest(bmclapiHash)) {
                                 Optional<Path> cache = repository.checkExistentFile(null, CacheRepository.SHA1, bmclapiHash);
                                 if (cache.isPresent()) {
@@ -407,6 +422,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                 if (!NetworkUtils.isHttpUri(target))
                                     throw new IOException("Redirected to non-HTTP URL: " + target);
 
+                                policy = policy.restrict(DownloadSplitPolicy.forUrl(target));
                                 currentURI = target;
                             } else {
                                 keepConnection = true;
@@ -478,14 +494,23 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                         try {
                             inputStream = connection.getInputStream();
-                            download(execution, context,
-                                    resumeContext, inputStream,
-                                    contentLength,
-                                    contentEncoding);
+                            @Nullable HttpSplitDownload split = resumeRequested ? null : HttpSplitDownload.create(
+                                    policy, context, responseInfo, contentLength, contentEncoding,
+                                    connectTimeout, readTimeout, execution);
+                            download(execution, context, resumeContext, inputStream, contentLength, contentEncoding, split);
                             inputStream = null;
-                            responseBodyConsumed = true;
+                            if (context instanceof FileDownloadContext<?> file && file.isSplit()) {
+                                // Retry sequentially if verification of the assembled file fails.
+                                policy = DownloadSplitPolicy.NEVER;
+                            } else {
+                                responseBodyConsumed = true;
+                            }
                         } catch (IOException | InterruptedException | RuntimeException | Error e) {
-                            if (context.broken) {
+                            // A positional sink may contain holes. Only sequential prefixes can be resumed.
+                            boolean splitFailed = context instanceof FileDownloadContext<?> file && file.isSplit();
+                            if (splitFailed)
+                                policy = DownloadSplitPolicy.NEVER;
+                            if (context.broken || splitFailed) {
                                 IOUtils.closeQuietly(context, e);
                                 context = null;
                                 resumeContext = null;
@@ -560,7 +585,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     download(execution, context,
                             null, conn.getInputStream(),
                             conn.getContentLengthLong(),
-                            ContentEncoding.fromConnection(conn));
+                            ContentEncoding.fromConnection(conn), null);
                     return context.finish();
                 }
             } catch (InterruptedException | CancellationException e) {
@@ -598,12 +623,16 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
+    /// Schedules periodic reports of bytes received across all downloads.
     private static final Timer timer = new Timer("DownloadSpeedRecorder", true);
+    /// Bytes read since the last speed event.
     private static final AtomicLong downloadSpeed = new AtomicLong(0L);
+    /// Reports aggregate network throughput approximately once a second.
     public static final EventManager<SpeedEvent> SPEED_EVENT = new EventManager<>();
 
     static {
         timer.schedule(new TimerTask() {
+            /// Publishes and resets the byte count.
             @Override
             public void run() {
                 SPEED_EVENT.fireEvent(new SpeedEvent(SPEED_EVENT, downloadSpeed.getAndSet(0)));
@@ -611,17 +640,22 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }, 0, 1000);
     }
 
-    private static void updateDownloadSpeed(long speed) {
+    /// Adds network bytes to the current sampling interval.
+    static void updateDownloadSpeed(long speed) {
         downloadSpeed.addAndGet(speed);
     }
 
+    /// Counts bytes received before content decoding.
     private static final class CounterInputStream extends FilterInputStream {
+        /// Number of bytes read through this stream.
         long downloaded;
 
+        /// Wraps a response body, closing it when this stream closes.
         CounterInputStream(InputStream in) {
             super(in);
         }
 
+        /// Counts bytes returned by this read.
         @Override
         public int read() throws IOException {
             int b = in.read();
@@ -630,6 +664,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             return b;
         }
 
+        /// Counts bytes returned by this read.
         @Override
         public int read(byte[] b, int off, int len) throws IOException {
             int n = in.read(b, off, len);
@@ -639,24 +674,24 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
+    /// Aggregate download throughput for the last reporting interval.
     public static class SpeedEvent extends Event {
+        /// Reported throughput in bytes per second.
         private final long speed;
 
+        /// Creates a report of aggregate throughput in bytes per second.
         public SpeedEvent(Object source, long speed) {
             super(source);
 
             this.speed = speed;
         }
 
-        /**
-         * Download speed in byte/sec.
-         *
-         * @return download speed
-         */
+        /// Returns the reported download speed in bytes per second.
         public long getSpeed() {
             return speed;
         }
 
+        /// Returns a diagnostic description of this report.
         @Override
         public String toString() {
             return new ToStringBuilder(this).append("speed", speed).toString();
@@ -664,7 +699,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
     /// Receives the decoded bytes of a response, possibly across multiple requests.
-    /// The downloader calls [#finish()] at most once, only after reading the entire body.
+    /// The downloader calls [#finish()] at most once, only after receiving all file bytes.
     /// It closes the sink on success, failure, or abandonment, including when `finish` throws.
     ///
     /// @param <R> the result produced by a completed response
@@ -691,77 +726,29 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
+    /// Initial shared limit on simultaneous download requests.
     public static int DEFAULT_CONCURRENCY = Math.min(Runtime.getRuntime().availableProcessors() * 4, 64);
 
-    /// The configured download limit shared by the settings thread and download batches.
-    private static volatile int downloadExecutorConcurrency = DEFAULT_CONCURRENCY;
+    /// Shared admission control for ordinary files and auxiliary range requests.
+    static final DownloadScheduler SCHEDULER = new DownloadScheduler(DEFAULT_CONCURRENCY);
 
-    // For Java 21 or later, DOWNLOAD_EXECUTOR dispatches tasks to virtual threads, and concurrency is controlled by SEMAPHORE.
-    // For versions earlier than Java 21, DOWNLOAD_EXECUTOR is a ThreadPoolExecutor, SEMAPHORE is null, and concurrency is controlled by the thread pool size.
-
-    private static final ExecutorService DOWNLOAD_EXECUTOR;
-    private static final @Nullable Semaphore SEMAPHORE;
-
-    static {
-        ExecutorService executorService = Schedulers.newVirtualThreadPerTaskExecutor("Download");
-        if (executorService != null) {
-            DOWNLOAD_EXECUTOR = executorService;
-            SEMAPHORE = new Semaphore(DEFAULT_CONCURRENCY);
-        } else {
-            DOWNLOAD_EXECUTOR = threadPool("Download", true, downloadExecutorConcurrency, 10, TimeUnit.SECONDS);
-            SEMAPHORE = null;
-        }
-    }
-
+    /// Sets the shared concurrency limit, clamping it to at least one. A lower
+    /// limit does not cancel active downloads.
     @FXThread
     public static void setDownloadExecutorConcurrency(int concurrency) {
-        concurrency = Math.max(concurrency, 1);
-
-        int prevDownloadExecutorConcurrency = downloadExecutorConcurrency;
-        int change = concurrency - prevDownloadExecutorConcurrency;
-        if (change == 0)
-            return;
-
-        downloadExecutorConcurrency = concurrency;
-        if (SEMAPHORE != null) {
-            if (change > 0) {
-                SEMAPHORE.release(change);
-            } else {
-                int permits = -change;
-                if (!SEMAPHORE.tryAcquire(permits)) {
-                    Schedulers.io().execute(() -> {
-                        try {
-                            for (int i = 0; i < permits; i++) {
-                                SEMAPHORE.acquire();
-                            }
-                        } catch (InterruptedException e) {
-                            throw new AssertionError("Unreachable", e);
-                        }
-                    });
-                }
-            }
-        } else {
-            var downloadExecutor = (ThreadPoolExecutor) DOWNLOAD_EXECUTOR;
-
-            if (downloadExecutor.getMaximumPoolSize() <= concurrency) {
-                downloadExecutor.setMaximumPoolSize(concurrency);
-                downloadExecutor.setCorePoolSize(concurrency);
-            } else {
-                downloadExecutor.setCorePoolSize(concurrency);
-                downloadExecutor.setMaximumPoolSize(concurrency);
-            }
-        }
+        SCHEDULER.setLimit(Math.max(concurrency, 1));
     }
 
     /// Returns the current limit on concurrent downloads.
     public static int getDownloadExecutorConcurrency() {
-        return downloadExecutorConcurrency;
+        return SCHEDULER.limit();
     }
 
+    /// Whether the application has signalled network initialization.
     private static volatile boolean initialized = false;
 
+    /// Records that application network initialization has completed.
     public static void notifyInitialized() {
         initialized = true;
     }
-
 }

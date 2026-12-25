@@ -14,11 +14,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -145,29 +141,10 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             throw new IOException("Remote response metadata is unavailable");
         }
 
-        return new Context<>() {
-            /// Temporary file retained across range requests.
-            private final Path temp = Files.createTempFile("hmcl-download-", null);
-            /// Channel closed before validation and caching.
-            private final FileChannel fileOutput = FileChannel.open(temp,
-                    StandardOpenOption.WRITE,
-                    StandardOpenOption.TRUNCATE_EXISTING,
-                    StandardOpenOption.CREATE);
-
-            /// {@inheritDoc}
+        return new FileDownloadContext<>(expectedSha1 != null) {
+            /// Caches the verified file by SHA-1 or applies the remote cache policy.
             @Override
-            public void write(byte[] buffer, int offset, int len) throws IOException {
-                ByteBuffer byteBuffer = ByteBuffer.wrap(buffer, offset, len);
-                while (byteBuffer.hasRemaining()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    fileOutput.write(byteBuffer);
-                }
-            }
-
-            /// {@inheritDoc}
-            @Override
-            public @Nullable Path finish() throws IOException {
-                fileOutput.close();
+            @Nullable Path publish() throws IOException {
                 if (expectedSha1 != null) {
                     ChecksumMismatchException.verifyChecksum(
                             temp, CacheRepository.SHA1, expectedSha1);
@@ -176,28 +153,6 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
                 } else {
                     return repository.cacheRemoteFile(
                             Objects.requireNonNull(response), temp);
-                }
-            }
-
-            /// {@inheritDoc}
-            @Override
-            public void close() throws IOException {
-                try {
-                    fileOutput.close();
-                } catch (IOException e) {
-                    LOG.warning("Failed to close file: " + temp, e);
-                    throw e;
-                } finally {
-                    deleteTempFile();
-                }
-            }
-
-            /// Removes the temporary copy, logging any cleanup failure.
-            private void deleteTempFile() {
-                try {
-                    Files.deleteIfExists(temp);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete file: " + temp, e);
                 }
             }
         };
