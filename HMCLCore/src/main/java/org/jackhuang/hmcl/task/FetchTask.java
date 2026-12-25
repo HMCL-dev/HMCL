@@ -160,7 +160,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         throw last;
     }
 
-
     private static final class HttpResumeContext {
         private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
 
