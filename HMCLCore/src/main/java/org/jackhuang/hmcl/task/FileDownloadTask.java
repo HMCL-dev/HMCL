@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.task;
 
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidates;
+import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
@@ -169,13 +170,14 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
     /// {@inheritDoc}
     @Override
-    protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
+    protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, CacheRepository.@Nullable CacheRequest cacheRequest) throws IOException {
+        @Nullable String bmclapiHash = response == null ? null : response.bmclapiHash();
         @Nullable String algorithm;
         @Nullable String checksum;
         if (integrityCheck != null) {
             algorithm = integrityCheck.algorithm();
             checksum = integrityCheck.checksum();
-        } else if (bmclapiHash != null && DigestUtils.isSha1Digest(bmclapiHash)) {
+        } else if (bmclapiHash != null) {
             algorithm = "SHA-1";
             checksum = bmclapiHash;
         } else {
@@ -239,9 +241,9 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                     }
                 }
 
-                if (checkETag) {
+                if (cacheRequest != null) {
                     try {
-                        repository.cacheRemoteFile(requireNonNull(response), file);
+                        cacheRequest.cacheRemoteFile(requireNonNull(response), file);
                     } catch (IOException e) {
                         LOG.warning("Failed to cache remote file", e);
                     }

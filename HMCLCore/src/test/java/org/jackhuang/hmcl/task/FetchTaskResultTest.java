@@ -26,9 +26,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpHeaders;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -213,6 +215,81 @@ class FetchTaskResultTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    /// A completed 200 may only change the URL mapping seen before the request was sent.
+    @ParameterizedTest
+    @CsvSource({
+            "miss, no-store", "unvalidated, no-store", "conditional, no-store",
+            "miss, max-age=3600", "conditional, max-age=3600"
+    })
+    void lateFullResponsePreservesConcurrentUpdate(String initial, String policy, @TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        if (!initial.equals("miss")) {
+            var headers = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=1"), "ETag", List.of("\"old\"")),
+                    (k, v) -> initial.equals("conditional") || !k.equalsIgnoreCase("etag"));
+            repository.cacheText(new UrlResponseInfo(200, url, headers, System.currentTimeMillis() - 2_000), "old");
+        }
+        var newer = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=3600"), "ETag", List.of("\"new\"")),
+                (k, v) -> true);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().set("Cache-Control", policy);
+                exchange.sendResponseHeaders(200, 2);
+                exchange.getResponseBody().write('v');
+                exchange.getResponseBody().flush();
+                repository.cacheText(new UrlResponseInfo(200, url, newer), "new");
+                exchange.getResponseBody().write('1');
+            }
+        });
+        server.start();
+        try {
+            assertEquals("v1", runWithCache(new GetTask(url), repository));
+            assertEquals("new", Files.readString(repository.getCachedRemoteFile(url, true)));
+            repository.changeDirectory(directory);
+            assertEquals("new", Files.readString(repository.getCachedRemoteFile(url, true)));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Contention with a second index writer cannot invalidate a file already installed by the task.
+    @ParameterizedTest
+    @ValueSource(ints = {200, 304})
+    void overlappingIndexLockKeepsDownload(int status, @TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var headers = HttpHeaders.of(Map.of("ETag", List.of("\"v1\"")), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, headers), "old");
+        var requests = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                exchange.getResponseHeaders().set("ETag", status == 304 ? "\"v1\"" : "\"v2\"");
+                exchange.sendResponseHeaders(status, status == 304 ? -1 : 3);
+                if (status == 200)
+                    exchange.getResponseBody().write("new".getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        server.start();
+        try (var channel = FileChannel.open(directory.resolve("cache/etag.json"), StandardOpenOption.WRITE);
+             var ignored = channel.lock()) {
+            var destination = directory.resolve("destination");
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            runWithCache(new FileDownloadTask(candidates, destination), repository);
+            assertEquals(status == 304 ? "old" : "new", Files.readString(destination));
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+        repository.changeDirectory(directory);
+        assertEquals("old", Files.readString(repository.getCachedRemoteFile(url, false)));
     }
 
     /// An in-flight 304 must not overwrite a concurrent policy change or evict a new representation.
@@ -437,10 +514,11 @@ class FetchTaskResultTest {
 
     /// Evicts a previously fresh entry when a subsequent 200 response is no-store or lacks cacheability metadata.
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void nonCacheableResponseEvictsExistingEntry(boolean noStore, @TempDir Path directory) throws Exception {
+    @CsvSource({"true, false", "false, false", "true, true", "false, true"})
+    void nonCacheableResponseEvictsExistingEntry(boolean noStore, boolean hashHit, @TempDir Path directory) throws Exception {
         var requests = new AtomicInteger();
         byte @Unmodifiable [] updated = "new".getBytes(StandardCharsets.UTF_8);
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, updated);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
@@ -454,6 +532,8 @@ class FetchTaskResultTest {
                     headers.set("ETag", "\"new\"");
                     headers.set("Cache-Control", "no-store");
                 }
+                if (hashHit && request == 2)
+                    headers.set("X-BMCLAPI-Hash", hash);
                 exchange.sendResponseHeaders(200, body.length);
                 exchange.getResponseBody().write(body);
             }
@@ -465,6 +545,8 @@ class FetchTaskResultTest {
             repository.changeDirectory(directory);
             assertEquals("old", runWithCache(new GetTask(url), repository));
 
+            if (hashHit)
+                repository.cacheFile(Files.write(directory.resolve("other"), updated), CacheRepository.SHA1, hash);
             var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
             var check = new FileDownloadTask.IntegrityCheck("SHA-256", DigestUtils.digestToString("SHA-256", updated));
             Path destination = directory.resolve("destination");
@@ -743,22 +825,17 @@ class FetchTaskResultTest {
     /// A decoded result must remain unpublished if caching fails during completion.
     @Test
     void failedFinishDoesNotPublishResult(@TempDir Path directory) throws IOException {
-        IOException failure = new IOException("Cannot cache response");
-        CacheRepository repository = new CacheRepository() {
-            /// Fails after decoding, before the task can publish its result.
-            @Override
-            public Path cacheText(UrlResponseInfo info, String text) throws IOException {
-                throw failure;
-            }
-        };
+        CacheRepository repository = new CacheRepository();
         repository.changeDirectory(directory);
+        // Fail the body write after decoding, before publishing the result.
+        Files.createFile(repository.getCacheDirectory());
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startFileServer(requests);
         try {
             WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             var task = new GetTask(DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null)));
             DownloadException exception = assertThrows(DownloadException.class, () -> runWithCache(task, repository));
-            assertSame(failure, exception.getCause());
+            assertInstanceOf(IOException.class, exception.getCause());
             assertThrows(IllegalStateException.class, task::resultNow);
             assertEquals(1, requests.get());
         } finally {
