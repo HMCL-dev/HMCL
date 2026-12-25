@@ -100,13 +100,7 @@ public final class WorldListPage extends ListPaneBase<World> {
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
         gameInstance = instance.instance();
-        if (gameInstance == null) {
-            worldManager = null;
-            getItems().clear();
-            return;
-        }
-
-        worldManager = new WorldManager(gameInstance.getSavesDirectory());
+        worldManager = gameInstance == null ? null : new WorldManager(gameInstance.getSavesDirectory());
         refresh();
     }
 
@@ -124,12 +118,15 @@ public final class WorldListPage extends ListPaneBase<World> {
     }
 
     public void refresh() {
-        if (worldManager == null || gameInstance == null)
+        int currentRefresh = ++refreshCount;
+        if (worldManager == null || gameInstance == null) {
+            updateWorldList();
+            setLoading(false);
             return;
+        }
         WorldManager manager = worldManager;
         HMCLGameInstance instance = gameInstance;
 
-        int currentRefresh = ++refreshCount;
         setLoading(true);
         Task.supplyAsync(Schedulers.io(), () -> {
             manager.refresh();
