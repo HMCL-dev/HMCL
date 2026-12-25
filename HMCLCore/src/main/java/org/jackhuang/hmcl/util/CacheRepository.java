@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.util;
 import com.google.gson.JsonSyntaxException;
 import com.google.gson.annotations.SerializedName;
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
@@ -165,16 +166,77 @@ public class CacheRepository {
         return checkedFile(remoteEntry(remoteCacheKey(url)), checkExpires);
     }
 
-    /// Returns the cached file validated by a 304 response and its conditional request headers.
+    /// Captures the entry used to construct a conditional request for this URL.
     ///
-    /// @param info the 304 response metadata
-    /// @param requestHeaders the headers sent with the conditional request, keyed by lowercase names
-    /// @throws IOException if the response does not validate the cached entry or the file is invalid
-    public Path getCachedRemoteFile(UrlResponseInfo info, Map<String, String> requestHeaders) throws IOException {
-        @Nullable ETagItem item = remoteEntry(remoteCacheKey(info.url()));
-        if (info.responseCode() != HttpURLConnection.HTTP_NOT_MODIFIED || item == null || !item.matches(info, requestHeaders))
-            throw new IOException("Response does not validate the cached representation");
-        return checkedFile(item, false);
+    /// @return the request snapshot, or null if there is no cached validator
+    public @Nullable Revalidation prepareRevalidation(WebURL url) {
+        WebURL key = remoteCacheKey(url);
+        @Nullable ETagItem item = remoteEntry(key);
+        if (item == null || !item.hasValidator())
+            return null;
+        return new Revalidation(key, item);
+    }
+
+    /// A conditional request bound to the cached representation that supplied its validator.
+    @NotNullByDefault
+    public final class Revalidation {
+        /// The target URL without its fragment.
+        private final WebURL key;
+        /// The entry observed before sending the request.
+        private final ETagItem item;
+
+        /// Captures the normalized key and its validator-bearing entry.
+        private Revalidation(WebURL key, ETagItem item) {
+            this.key = key;
+            this.item = item;
+        }
+
+        /// Returns the conditional header to send, preferring an ETag over a modification date.
+        public @Unmodifiable Map<String, String> headers() {
+            return StringUtils.isNotBlank(item.eTag)
+                    ? Map.of("if-none-match", item.eTag)
+                    : Map.of("if-modified-since", Objects.requireNonNull(item.remoteLastModified));
+        }
+
+        /// Consumes a cached file for the 304 response to this request. A newer fresh entry
+        /// may satisfy the request independently. A conflicting BMCLAPI hash selects the
+        /// file with that hash and invalidates the original mapping.
+        ///
+        /// Only the captured entry can be refreshed or evicted. A rejected validator or
+        /// an I/O failure using that entry evicts it. Freshness is updated only after the
+        /// consumer succeeds. Index write failures are logged.
+        ///
+        /// @param info the response to the request sent with [#headers()]
+        /// @param consumer validates and consumes the selected file without holding the index lock
+        /// @return the consumer's result
+        /// @throws IOException if the response is inapplicable, the file is unavailable,
+        ///                     or the consumer rejects the file
+        public <T extends @Nullable Object> T use(UrlResponseInfo info,
+                                                 ExceptionalFunction<Path, T, IOException> consumer) throws IOException {
+            if (info.responseCode() != HttpURLConnection.HTTP_NOT_MODIFIED || !key.equals(remoteCacheKey(info.url())))
+                throw new IOException("Expected a 304 response for the conditional request");
+
+            @Nullable ETagItem current = remoteEntry(key);
+            if (current != null && !item.equals(current) && current.isFresh())
+                return consumer.apply(checkedFile(current, true));
+
+            // A weak validator need not identify the same bytes. Never refresh a conflicting hash.
+            @Nullable String hash = info.bmclapiHash();
+            if (hash != null && !hash.equalsIgnoreCase(item.hash)) {
+                replaceRemoteEntry(key, item, null);
+                return consumer.apply(checkExistentFile(null, SHA1, hash).orElseThrow(FileNotFoundException::new));
+            }
+
+            try {
+                @Nullable ETagItem updated = item.revalidated(info);
+                T result = consumer.apply(checkedFile(item, false));
+                replaceRemoteEntry(key, item, updated);
+                return result;
+            } catch (IOException e) {
+                replaceRemoteEntry(key, item, null);
+                throw e;
+            }
+        }
     }
 
     /// Returns a snapshot of the current entry for a normalized URL, or null on a miss.
@@ -191,7 +253,7 @@ public class CacheRepository {
     private Path checkedFile(@Nullable ETagItem eTagItem, boolean checkExpires) throws IOException {
         if (eTagItem == null) throw new IOException("Cannot find the URL");
         if (StringUtils.isBlank(eTagItem.hash) || !fileExists(SHA1, eTagItem.hash)) throw new FileNotFoundException();
-        if (checkExpires && System.currentTimeMillis() >= eTagItem.expires)
+        if (checkExpires && !eTagItem.isFresh())
             throw new CacheExpiredException(eTagItem.expires);
 
         Path file = getFile(SHA1, eTagItem.hash);
@@ -208,14 +270,26 @@ public class CacheRepository {
     /// I/O failures while saving the index are logged.
     public void removeRemoteEntry(WebURL url) {
         WebURL key = remoteCacheKey(url);
-        if (remoteEntry(key) == null)
+        @Nullable ETagItem item = remoteEntry(key);
+        if (item != null)
+            replaceRemoteEntry(key, item, null);
+    }
+
+    /// Replaces the expected snapshot if it still matches in memory and on disk.
+    /// A null replacement evicts the snapshot. Persistence failures are logged.
+    private void replaceRemoteEntry(WebURL key, ETagItem expected, @Nullable ETagItem replacement) {
+        if (expected.equals(replacement))
             return;
         lock.writeLock().lock();
         try {
-            @Nullable ETagItem removed = index.remove(key);
-            if (removed != null)
-                saveETagIndex(entries -> entries.remove(key, removed));
+            if (!expected.equals(index.get(key)))
+                return;
+            saveETagIndex(entries -> replacement == null
+                    ? entries.remove(key, expected)
+                    : entries.replace(key, expected, replacement));
         } catch (IOException e) {
+            if (replacement == null)
+                index.remove(key, expected);
             LOG.warning("Failed to update remote cache index", e);
         } finally {
             lock.writeLock().unlock();
@@ -224,19 +298,8 @@ public class CacheRepository {
 
     /// Returns immutable conditional request headers for the URL's cached validator, or an empty map.
     public @NotNull @Unmodifiable Map<String, String> injectConnection(WebURL url) {
-        try {
-            url = remoteCacheKey(url);
-        } catch (IllegalArgumentException e) {
-            return Map.of();
-        }
-
-        @Nullable ETagItem eTagItem = remoteEntry(url);
-        if (eTagItem == null) return Map.of();
-        if (!StringUtils.isBlank(eTagItem.eTag))
-            return Map.of("if-none-match", eTagItem.eTag);
-        if (!StringUtils.isBlank(eTagItem.remoteLastModified))
-            return Map.of("if-modified-since", eTagItem.remoteLastModified);
-        return Map.of();
+        @Nullable Revalidation request = prepareRevalidation(url);
+        return request == null ? Map.of() : request.headers();
     }
 
     /// Adds a conditional request header for the URL's cached validator.
@@ -281,62 +344,9 @@ public class CacheRepository {
         });
     }
 
+    /// Removes the fragment, preserving the request's query in the cache key.
     private static WebURL remoteCacheKey(WebURL url) {
         return url.getRawFragment() == null ? url : WebURL.newBuilder(url).setRawFragment(null).build();
-    }
-
-    /// Refreshes metadata only if the 304 identifies the stored response and its index entry is unchanged.
-    /// Evicts the entry when the response specifies `no-store`; I/O failures while saving are logged.
-    ///
-    /// @param info the 304 response metadata
-    /// @param requestHeaders the headers sent with the conditional request, keyed by lowercase names
-    public void refreshRemoteCache(UrlResponseInfo info, Map<String, String> requestHeaders) {
-        if (info.responseCode() != HttpURLConnection.HTTP_NOT_MODIFIED)
-            return;
-
-        WebURL url = remoteCacheKey(info.url());
-        @Unmodifiable List<String> cacheControlValues = info.headers().allValues("cache-control");
-        @Nullable String responseExpires = info.headers().firstValue("expires").orElse(null);
-        @Nullable String responseTag = info.headers().firstValue("etag").filter(StringUtils::isNotBlank).orElse(null);
-        @Nullable String responseLastModified = info.headers().firstValue("last-modified").filter(StringUtils::isNotBlank).orElse(null);
-
-        lock.writeLock().lock();
-        try {
-            @Nullable ETagItem item = index.get(url);
-            if (item == null || !item.matches(info, requestHeaders))
-                return;
-
-            @Nullable String eTag = StringUtils.isNotBlank(item.eTag) ? item.eTag : responseTag;
-            @Nullable String remoteLastModified = StringUtils.isNotBlank(item.remoteLastModified) ? item.remoteLastModified : responseLastModified;
-            @Nullable String cacheControl = cacheControlValues.isEmpty() ? item.cacheControl : String.join(",", cacheControlValues);
-            @Nullable String expiresHeader = responseExpires != null ? responseExpires : item.expiresHeader;
-
-            long expires = item.expires;
-            if (cacheControl != null) {
-                CachePolicy policy = CachePolicy.parse(info, cacheControl, expiresHeader);
-                if (policy.noStore()) {
-                    index.remove(url);
-                    saveETagIndex(entries -> entries.remove(url, item));
-                    return;
-                }
-                expires = policy.expires();
-                // Keep an already-expired timestamp as-is so revalidation does not rewrite the index solely to zero it.
-                if (expires == 0L && item.expires <= info.requestTimeMillis())
-                    expires = item.expires;
-            } else {
-                // Older indexes do not record whether the original response required revalidation.
-                expiresHeader = item.expiresHeader;
-            }
-
-            ETagItem updated = new ETagItem(item.url, eTag, item.hash, item.localLastModified,
-                    remoteLastModified, expires, cacheControl, expiresHeader);
-            if (!updated.equals(item) && item.canRefresh(responseTag, responseLastModified))
-                saveETagIndex(entries -> entries.replace(url, item, updated));
-        } catch (IOException e) {
-            LOG.warning("Failed to update remote cache index", e);
-        } finally {
-            lock.writeLock().unlock();
-        }
     }
 
     /// Stores eligible responses and their cache fields, evicting any existing entry and returning null when storage is skipped.
@@ -347,14 +357,7 @@ public class CacheRepository {
         String cacheControl = String.join(",", info.headers().allValues("cache-control"));
         @Nullable String expiresHeader = info.headers().firstValue("expires").orElse(null);
         CachePolicy policy = CachePolicy.parse(info, cacheControl, expiresHeader);
-        if (policy.noStore()) {
-            removeRemoteEntry(url);
-            return null;
-        }
-
-        long expires = policy.expires();
-        boolean freshByMaxAge = policy.hasMaxAge() && expires > System.currentTimeMillis();
-        if (!freshByMaxAge && StringUtils.isBlank(eTag) && StringUtils.isBlank(lastModified)) {
+        if (!policy.allowsStorage(eTag, lastModified)) {
             removeRemoteEntry(url);
             return null;
         }
@@ -365,7 +368,7 @@ public class CacheRepository {
                 cacheResult.hash,
                 Files.getLastModifiedTime(cacheResult.cachedFile).toMillis(),
                 lastModified,
-                expires,
+                policy.expires(),
                 cacheControl,
                 expiresHeader);
         lock.writeLock().lock();
@@ -484,12 +487,17 @@ public class CacheRepository {
     /// Parsed HTTP storage and freshness rules for a private cache.
     ///
     /// @param noStore whether the response must be excluded from the URL index
-    /// @param hasMaxAge whether a max-age directive was supplied for a storable response
+    /// @param hasPositiveMaxAge whether a positive max-age permits storage without a validator, even if already stale
     /// @param expires the exclusive expiration time in epoch milliseconds, or zero to require validation
     @NotNullByDefault
-    record CachePolicy(boolean noStore, boolean hasMaxAge, long expires) {
+    record CachePolicy(boolean noStore, boolean hasPositiveMaxAge, long expires) {
         /// Recommended upper bound for delta-seconds overflow (RFC 9111 §1.2.2).
         static final long MAX_DELTA_SECONDS = 1L << 31;
+
+        /// Determines storage eligibility independently of time spent downloading the body.
+        boolean allowsStorage(@Nullable String tag, @Nullable String modified) {
+            return !noStore && (hasPositiveMaxAge || StringUtils.isNotBlank(tag) || StringUtils.isNotBlank(modified));
+        }
 
         /// Parses the effective Cache-Control and Expires headers using the response timing and Age.
         static CachePolicy parse(UrlResponseInfo info, String cacheControl, @Nullable String expiresHeader) {
@@ -520,7 +528,12 @@ public class CacheRepository {
                     }
                 }
             }
-            return new CachePolicy(false, maxAge != null, noCache ? 0L : expirationTime(info, maxAge, expiresHeader));
+            if (noCache)
+                return new CachePolicy(false, false, 0L);
+            long seconds = maxAge == null ? 0L : parseDeltaSeconds(maxAge);
+            if (maxAge != null && seconds <= 0)
+                return new CachePolicy(false, false, 0L);
+            return new CachePolicy(false, seconds > 0, expirationTime(info, seconds, expiresHeader));
         }
 
         /// Finds the next comma outside a quoted directive argument, or the end of the field.
@@ -539,7 +552,7 @@ public class CacheRepository {
         }
 
         /// Computes the freshness deadline accounting for apparent age and request latency (RFC 9111 §4.2.3).
-        private static long expirationTime(UrlResponseInfo info, @Nullable String maxAge, @Nullable String expiresHeader) {
+        private static long expirationTime(UrlResponseInfo info, long maxAgeSeconds, @Nullable String expiresHeader) {
             try {
                 long requestTime = info.requestTimeMillis();
                 long date = info.headers().firstValue("date").map(CachePolicy::parseDate).orElse(requestTime);
@@ -548,10 +561,7 @@ public class CacheRepository {
                     return 0L;
 
                 long lifetimeMillis;
-                if (maxAge != null) {
-                    long maxAgeSeconds = parseDeltaSeconds(maxAge);
-                    if (maxAgeSeconds <= 0L)
-                        return 0L;
+                if (maxAgeSeconds > 0) {
                     lifetimeMillis = maxAgeSeconds * 1000L;
                 } else if (expiresHeader != null) {
                     lifetimeMillis = parseDate(expiresHeader) - date;
@@ -604,26 +614,56 @@ public class CacheRepository {
                             @SerializedName("remote") @Nullable String remoteLastModified, long expires,
                             @Nullable String cacheControl, @Nullable String expiresHeader) {
 
-        /// Checks that the request targeted this entry and the response does not contradict its validator.
-        private boolean matches(UrlResponseInfo info, Map<String, String> requestHeaders) {
-            @Nullable String responseTag = info.headers().firstValue("etag").filter(StringUtils::isNotBlank).orElse(null);
-            if (responseTag != null && StringUtils.isNotBlank(eTag) && !weakETag(responseTag).equals(weakETag(eTag)))
-                return false;
-            @Nullable String responseDate = info.headers().firstValue("last-modified").filter(StringUtils::isNotBlank).orElse(null);
-            if (responseDate != null && StringUtils.isNotBlank(remoteLastModified) && !responseDate.equals(remoteLastModified))
-                return false;
-            if (StringUtils.isNotBlank(eTag))
-                return eTag.equals(requestHeaders.get("if-none-match"));
-            return StringUtils.isNotBlank(remoteLastModified)
-                    && remoteLastModified.equals(requestHeaders.get("if-modified-since"));
+        /// Returns whether this entry is still reusable without a conditional request.
+        private boolean isFresh() {
+            return System.currentTimeMillis() < expires;
         }
 
-        /// Checks whether a matching 304 also identifies this entry for update (RFC 9111 §4.3.4).
-        private boolean canRefresh(@Nullable String responseTag, @Nullable String responseLastModified) {
-            if (responseTag != null && !responseTag.startsWith("W/"))
-                return responseTag.equals(eTag);
-            return (responseTag != null && StringUtils.isNotBlank(eTag) && weakETag(responseTag).equals(weakETag(eTag)))
-                    || (responseLastModified != null && responseLastModified.equals(remoteLastModified));
+        /// Returns whether this entry can supply a conditional request header.
+        private boolean hasValidator() {
+            return StringUtils.isNotBlank(eTag) || StringUtils.isNotBlank(remoteLastModified);
+        }
+
+        /// Merges a 304 with this snapshot. Returns this entry for one-time reuse without
+        /// refresh, or null for eviction. A conflicting validator requires a full response.
+        private @Nullable ETagItem revalidated(UrlResponseInfo info) throws IOException {
+            @Nullable String tag = info.headers().firstValue("etag").filter(StringUtils::isNotBlank).orElse(null);
+            @Nullable String modified = info.headers().firstValue("last-modified").filter(StringUtils::isNotBlank).orElse(null);
+            boolean refresh = matchesValidator(tag, modified);
+
+            @Unmodifiable List<String> controls = info.headers().allValues("cache-control");
+            @Nullable String control = controls.isEmpty() ? cacheControl : String.join(",", controls);
+            // Legacy entries lack the original policy, which may have required validation.
+            @Nullable String newExpiresHeader = control == null ? expiresHeader : info.headers().firstValue("expires").orElse(expiresHeader);
+            long newExpires = expires;
+            if (control != null) {
+                CachePolicy policy = CachePolicy.parse(info, control, newExpiresHeader);
+                if (policy.noStore())
+                    return null;
+                // Avoid rewriting the index solely to zero an already expired timestamp.
+                if (policy.expires() != 0L || expires > info.requestTimeMillis())
+                    newExpires = policy.expires();
+            }
+            if (!refresh)
+                return this;
+            return new ETagItem(url, tag != null ? tag : eTag, hash, localLastModified,
+                    modified != null ? modified : remoteLastModified, newExpires, control, newExpiresHeader);
+        }
+
+        /// Returns whether a 304 identifies this entry for refresh (RFC 9111 §4.3.4).
+        /// A weak comparison can allow reuse even when a new strong tag cannot be adopted.
+        ///
+        /// @throws IOException if the response contradicts the cached validators
+        private boolean matchesValidator(@Nullable String tag, @Nullable String modified) throws IOException {
+            boolean strong = UrlResponseInfo.isStrongETag(tag);
+            if (strong && tag.equals(eTag))
+                return true;
+            boolean hasTags = tag != null && StringUtils.isNotBlank(eTag);
+            if (hasTags && !weakETag(tag).equals(weakETag(eTag)))
+                throw new IOException("ETag changed in a 304 response");
+            if (modified != null && StringUtils.isNotBlank(remoteLastModified) && !modified.equals(remoteLastModified))
+                throw new IOException("Last-Modified changed in a 304 response");
+            return !strong && (hasTags || (modified != null && modified.equals(remoteLastModified)));
         }
 
         /// Normalizes an entity tag for weak comparison by trimming and dropping a leading `W/` (RFC 9110 §8.8.3.2).

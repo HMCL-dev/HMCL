@@ -3,6 +3,8 @@
 package org.jackhuang.hmcl.util.io;
 
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.util.DigestUtils;
+import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -11,6 +13,7 @@ import java.net.http.HttpHeaders;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /// Captures request timing and the status, URL, and headers of an HTTP response.
 ///
@@ -20,6 +23,20 @@ import java.util.Map;
 /// @param requestTimeMillis the estimated request start time in milliseconds since the Unix epoch
 /// @author Glavo
 public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers, long requestTimeMillis) {
+    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
+    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
+
+    /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
+    @Contract(value = "null -> false", pure = true)
+    public static boolean isStrongETag(@Nullable String eTag) {
+        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
+    }
+
+    /// Returns the SHA-1 supplied by BMCLAPI, or null if the field is absent or malformed.
+    public @Nullable String bmclapiHash() {
+        return headers.firstValue("x-bmclapi-hash").filter(DigestUtils::isSha1Digest).orElse(null);
+    }
+
     /// Uses the current time as the request start when timing information is unavailable.
     public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers) {
         this(responseCode, url, headers, System.currentTimeMillis());

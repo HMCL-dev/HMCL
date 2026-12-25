@@ -25,6 +25,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -168,6 +169,137 @@ class FetchTaskResultTest {
             assertEquals(retained, !reloaded.injectConnection(url).isEmpty());
             assertEquals(fresh ? "old" : "new", runWithCache(new GetTask(url), reloaded));
             assertEquals(fresh ? 2 : 3, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// A redirect selects the target's validator and refreshes only the target's cached response.
+    @Test
+    void redirectRevalidatesTarget(@TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var source = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/source");
+        var target = source.resolve("/target");
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var sourceHeaders = HttpHeaders.of(Map.of("ETag", List.of("\"source\"")), (k, v) -> true);
+        var targetHeaders = HttpHeaders.of(Map.of("ETag", List.of("\"target\"")), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, source, sourceHeaders), "source");
+        repository.cacheText(new UrlResponseInfo(200, target, targetHeaders), "target");
+        server.createContext("/source", exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().set("Location", "/target");
+                exchange.sendResponseHeaders(302, -1);
+            }
+        });
+        server.createContext("/target", exchange -> {
+            try (exchange) {
+                if (!"\"target\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                    exchange.sendResponseHeaders(503, -1);
+                    return;
+                }
+                exchange.getResponseHeaders().set("ETag", "\"target\"");
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                exchange.sendResponseHeaders(304, -1);
+            }
+        });
+        server.start();
+        try {
+            var candidates = DownloadCandidates.of(new DownloadCandidate(source, null, 0, null, null));
+            assertEquals("target", runWithCache(new GetTask(candidates), repository));
+            repository.changeDirectory(directory);
+            assertEquals("target", Files.readString(repository.getCachedRemoteFile(target, true)));
+            assertThrows(CacheRepository.CacheExpiredException.class, () -> repository.getCachedRemoteFile(source, true));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// An in-flight 304 must not overwrite a concurrent policy change or evict a new representation.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lateRevalidationPreservesConcurrentUpdate(boolean sameTag, @TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var initial = HttpHeaders.of(Map.of("ETag", List.of("\"v1\""),
+                "Cache-Control", List.of("max-age=0")), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, initial), "old");
+        String tag = sameTag ? "\"v1\"" : "\"v2\"";
+        String body = sameTag ? "old" : "new";
+        var replacement = HttpHeaders.of(Map.of("ETag", List.of(tag),
+                "Cache-Control", List.of(sameTag ? "no-cache" : "max-age=3600")), (k, v) -> true);
+        var requests = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                if (requests.incrementAndGet() != 1 || !"\"v1\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                    exchange.sendResponseHeaders(503, -1);
+                    return;
+                }
+                repository.cacheText(new UrlResponseInfo(200, url, replacement), body);
+                exchange.getResponseHeaders().set("ETag", "\"v1\"");
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                exchange.sendResponseHeaders(304, -1);
+            }
+        });
+        server.start();
+        try {
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            assertEquals(body, runWithCache(new GetTask(candidates), repository));
+            assertEquals(1, requests.get());
+            repository.changeDirectory(directory);
+            assertEquals(Map.of("if-none-match", tag), repository.injectConnection(url));
+            if (sameTag)
+                assertThrows(CacheRepository.CacheExpiredException.class, () -> repository.getCachedRemoteFile(url, true));
+            else
+                assertEquals(body, Files.readString(repository.getCachedRemoteFile(url, true)));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// A 304 with a different SHA-1 must use the identified file or retry unconditionally.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void revalidationChecksBmclapiHash(boolean cached, @TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        String tag = "W/\"v1\"";
+        var initial = HttpHeaders.of(Map.of("ETag", List.of(tag)), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, initial), "old");
+        byte @Unmodifiable [] body = "new".getBytes(StandardCharsets.UTF_8);
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, body);
+        if (cached)
+            repository.cacheFile(Files.write(directory.resolve("other"), body), CacheRepository.SHA1, hash);
+        var requests = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                if (request == 1 && tag.equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                    exchange.getResponseHeaders().set("ETag", tag);
+                    exchange.getResponseHeaders().set("X-BMCLAPI-Hash", hash);
+                    exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                    exchange.sendResponseHeaders(304, -1);
+                } else if (request == 2 && !exchange.getRequestHeaders().containsKey("If-None-Match")) {
+                    exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                } else {
+                    exchange.sendResponseHeaders(503, -1);
+                }
+            }
+        });
+        server.start();
+        try {
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            Path file = Objects.requireNonNull(runWithCache(new CacheFileTask(candidates), repository));
+            assertArrayEquals(body, Files.readAllBytes(file));
+            assertEquals(cached ? 1 : 2, requests.get());
+            repository.changeDirectory(directory);
+            assertTrue(repository.injectConnection(url).isEmpty());
         } finally {
             server.stop(0);
         }

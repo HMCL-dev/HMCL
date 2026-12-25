@@ -161,16 +161,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
 
-    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
-    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
-
-    /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
-    @VisibleForTesting
-    @Contract(value = "null -> false", pure = true)
-    static boolean isStrongETag(@Nullable String eTag) {
-        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
-    }
-
     private static final class HttpResumeContext {
         private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
 
@@ -191,7 +181,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 return null;
 
             @Nullable String eTag = response.headers().firstValue("etag").orElse(null);
-            @Nullable String strongETag = isStrongETag(eTag) ? eTag : null;
+            @Nullable String strongETag = UrlResponseInfo.isStrongETag(eTag) ? eTag : null;
             @Nullable String entityTag = StringUtils.isNotBlank(eTag) ? eTag : null;
             @Nullable String lastModified = response.headers().firstValue("last-modified").orElse(null);
             if (strongETag == null && StringUtils.isBlank(lastModified))
@@ -360,26 +350,28 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     headers.put("accept-encoding", "gzip");
 
                     boolean resumeRequested = resumeContext != null && resumeContext.hasPartialContent();
-                    if (useETag && !resumeRequested)
-                        headers.putAll(repository.injectConnection(url));
                     if (resumeRequested) {
                         headers.put("range", "bytes=" + resumeContext.countUncompressed + "-");
                         headers.put("if-range", resumeContext.ifRange());
                     }
 
+                    @Nullable CacheRepository.Revalidation revalidation;
                     do {
+                        // Validators belong to the target URL, including after a redirect.
+                        revalidation = useETag && !resumeRequested ? repository.prepareRevalidation(currentURI) : null;
                         connection = NetworkUtils.createHttpConnection(currentURI);
                         connection.setConnectTimeout((int) connectTimeout.toMillis());
                         connection.setReadTimeout((int) readTimeout.toMillis());
                         boolean keepConnection = false;
                         try {
                             headers.forEach(connection::setRequestProperty);
+                            if (revalidation != null)
+                                revalidation.headers().forEach(connection::setRequestProperty);
                             responseInfo = UrlResponseInfo.of(connection);
                             responseCode = responseInfo.responseCode();
 
-                            bmclapiHash = responseInfo.headers().firstValue("x-bmclapi-hash").orElse(null);
-                            // A 304 must validate and refresh the URL entry even on a BMCLAPI cache hit.
-                            if (responseCode != HttpURLConnection.HTTP_NOT_MODIFIED && DigestUtils.isSha1Digest(bmclapiHash)) {
+                            bmclapiHash = responseInfo.bmclapiHash();
+                            if (responseCode != HttpURLConnection.HTTP_NOT_MODIFIED && bmclapiHash != null) {
                                 Optional<Path> cache = repository.checkExistentFile(null, CacheRepository.SHA1, bmclapiHash);
                                 if (cache.isPresent()) {
                                     try {
@@ -434,16 +426,13 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                         if (useETag && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
                             try {
-                                Path cache = repository.getCachedRemoteFile(responseInfo, headers);
-                                T result = useRemoteCachedResult(url, cache);
-                                repository.refreshRemoteCache(responseInfo, headers);
-                                return result;
+                                if (revalidation == null)
+                                    throw new IOException("Unexpected 304 response to an unconditional request");
+                                return revalidation.use(responseInfo, cache -> useRemoteCachedResult(url, cache));
                             } catch (IOException e) {
                                 LOG.warning("Unable to use cached file, redownload " + NetworkUtils.dropQuery(url), e);
-                                repository.removeRemoteEntry(responseInfo.url());
                                 useETag = false;
-                                // Now we must reconnect the server since 304 may result in empty content,
-                                // if we want to redownload the file, we must reconnect the server without etag settings.
+                                // A 304 has no body. Retry once without validators.
                                 attemptsLimit++;
                                 continue;
                             }
