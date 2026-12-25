@@ -207,12 +207,8 @@ public final class WorldListPage extends ListPaneBase<World> {
 
     private void showManagePage(World world) {
         if (gameInstance != null) {
-            Controllers.navigate(new WorldManagePage(world, worldManager, gameInstance));
+            Controllers.navigate(new WorldManagePage(world, gameInstance));
         }
-    }
-
-    public @Nullable WorldManager getWorldManager() {
-        return worldManager;
     }
 
     public void reveal(World world) {
@@ -380,24 +376,22 @@ public final class WorldListPage extends ListPaneBase<World> {
                 }
             }
 
-            if (page.getWorldManager() != null) {
-                var uiToolbox = new WorldManageUIToolbox(world, page.getWorldManager());
-                IconedMenuItem exportMenuItem = new IconedMenuItem(SVG.OUTPUT, i18n("world.export"), uiToolbox::export, popup);
-                exportMenuItem.setDisable(worldLocked);
+            var uiToolbox = new WorldManageUIToolbox(world);
+            IconedMenuItem exportMenuItem = new IconedMenuItem(SVG.OUTPUT, i18n("world.export"), uiToolbox::export, popup);
+            exportMenuItem.setDisable(worldLocked);
 
-                IconedMenuItem deleteMenuItem = new IconedMenuItem(SVG.DELETE_FOREVER, i18n("world.delete"), () -> uiToolbox.delete(page::refresh), popup);
-                deleteMenuItem.setDisable(worldLocked);
+            IconedMenuItem deleteMenuItem = new IconedMenuItem(SVG.DELETE_FOREVER, i18n("world.delete"), () -> uiToolbox.delete(page::refresh), popup);
+            deleteMenuItem.setDisable(worldLocked);
 
-                IconedMenuItem duplicateMenuItem = new IconedMenuItem(SVG.CONTENT_COPY, i18n("world.duplicate"), () -> uiToolbox.copyWorld(page::refresh), popup);
-                duplicateMenuItem.setDisable(worldLocked);
+            IconedMenuItem duplicateMenuItem = new IconedMenuItem(SVG.CONTENT_COPY, i18n("world.duplicate"), () -> uiToolbox.copyWorld(page::refresh), popup);
+            duplicateMenuItem.setDisable(worldLocked);
 
-                popupMenu.getContent().addAll(
-                        new MenuSeparator(),
-                        exportMenuItem,
-                        deleteMenuItem,
-                        duplicateMenuItem
-                );
-            }
+            popupMenu.getContent().addAll(
+                    new MenuSeparator(),
+                    exportMenuItem,
+                    deleteMenuItem,
+                    duplicateMenuItem
+            );
 
             popupMenu.getContent().addAll(
                     new MenuSeparator(),

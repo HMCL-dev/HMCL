@@ -4,7 +4,6 @@ package org.jackhuang.hmcl.ui.instances;
 
 import javafx.stage.FileChooser;
 import org.jackhuang.hmcl.game.World;
-import org.jackhuang.hmcl.game.WorldManager;
 import org.jackhuang.hmcl.game.WorldLockedException;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
@@ -25,16 +24,13 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 @NotNullByDefault
-public record WorldManageUIToolbox(World world, WorldManager manager) {
+public record WorldManageUIToolbox(World world) {
     /// Asks for confirmation and runs the callback after successful deletion.
     public void delete(Runnable runnable) {
         Controllers.confirm(
                 i18n("button.remove.confirm"),
                 i18n("world.delete"),
-                () -> Task.runAsync(() -> {
-                    world.close();
-                    manager.delete(world);
-                }).whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable exception) -> {
+                () -> Task.runAsync(world::delete).whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable exception) -> {
                     if (exception == null) {
                         runnable.run();
                     } else if (exception instanceof WorldLockedException) {
@@ -72,7 +68,7 @@ public record WorldManageUIToolbox(World world, WorldManager manager) {
             }
 
             world.close();
-            Task.runAsync(Schedulers.io(), () -> manager.copy(world, result)).whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable throwable) -> {
+            Task.runAsync(Schedulers.io(), () -> world.copy(result)).whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable throwable) -> {
                 if (onComplete != null)
                     onComplete.run();
                 if (throwable == null) {

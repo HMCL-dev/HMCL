@@ -115,13 +115,14 @@ public final class WorldManager {
         }
     }
 
-    public boolean delete(World world) throws IOException {
+    public void delete(World world) throws IOException {
+        if (world.worldManager != this)
+            return;
         synchronized (lock) {
-            if (world.worldManager != this)
-                return false;
-            world.delete();
+            if (world.isLocked())
+                throw new WorldLockedException("The world " + world.getFile() + " has been locked");
+            FileUtils.deleteDirectory(world.file);
             localFiles.remove(world);
-            return true;
         }
     }
 

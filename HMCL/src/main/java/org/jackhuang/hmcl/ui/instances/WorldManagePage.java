@@ -28,7 +28,6 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
     private final World world;
     private final Path backupsDir;
     private final HMCLGameInstance gameInstance;
-    private final WorldManager worldManager;
     private final boolean supportQuickPlay;
 
     private final ObjectProperty<State> state;
@@ -47,11 +46,10 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
     private final TabItem<DataPackListPage> dataPackTab;
 
     /// Loads world metadata and creates its tabs and sidebar actions.
-    public WorldManagePage(World world, WorldManager manager, HMCLGameInstance gameInstance) {
+    public WorldManagePage(World world, HMCLGameInstance gameInstance) {
         this.world = world;
         this.gameInstance = gameInstance;
         this.backupsDir = gameInstance.getBackupsDirectory();
-        this.worldManager = manager;
 
         readOnly.set(world.tryLock() == null);
 
@@ -208,7 +206,7 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
                     );
                 }
 
-                WorldManageUIToolbox uiToolbox = new WorldManageUIToolbox(world, worldManager);
+                WorldManageUIToolbox uiToolbox = new WorldManageUIToolbox(world);
                 managePopupMenu.getContent().addAll(
                         new IconedMenuItem(SVG.OUTPUT, i18n("world.export"), uiToolbox::export, managePopup),
                         new IconedMenuItem(SVG.DELETE_FOREVER, i18n("world.delete"), () -> uiToolbox.delete(() -> fireEvent(new PageCloseEvent())), managePopup),

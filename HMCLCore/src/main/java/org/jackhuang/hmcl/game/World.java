@@ -15,7 +15,6 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
@@ -197,9 +196,12 @@ public final class World implements AutoCloseable, Comparable<World> {
     }
 
     public void delete() throws IOException {
-        if (isLocked())
-            throw new WorldLockedException("The world " + getFile() + " has been locked");
-        FileUtils.deleteDirectory(file);
+        close();
+        worldManager.delete(this);
+    }
+
+    public void copy(String newName) throws IOException {
+        worldManager.copy(this, newName);
     }
 
     public void export(Path zip, String worldName) throws IOException {
@@ -221,7 +223,7 @@ public final class World implements AutoCloseable, Comparable<World> {
             return this;
         try {
             worldLock = FileChannel.open(getLockFile(), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-            worldLock.write(ByteBuffer.wrap("\u2603".getBytes(StandardCharsets.UTF_8)));
+            worldLock.write(StandardCharsets.UTF_8.encode("☃"));
             worldLock.force(true);
             if (worldLock.tryLock() != null)
                 return this;
