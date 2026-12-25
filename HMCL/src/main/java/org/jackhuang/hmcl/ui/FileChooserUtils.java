@@ -150,10 +150,6 @@ public final class FileChooserUtils {
 
         /// Waits while dispatching FX events and suppressing owner input. Returns null on failure.
         @Nullable Result show(@Nullable Window owner, Request request) {
-            if (!Platform.canStartNestedEventLoop()) {
-                LOG.warning("Cannot start nested event loop for portal file chooser, using JavaFX");
-                return null;
-            }
             @Unmodifiable List<Window> ownerChain = collectOwnerChain(owner);
             EventHandler<InputEvent> input = Event::consume;
             EventHandler<WindowEvent> close = Event::consume;
@@ -168,19 +164,30 @@ public final class FileChooserUtils {
             if (owner != null)
                 owner.addEventFilter(WindowEvent.WINDOW_HIDDEN, hidden);
             try {
-                CompletableFuture.supplyAsync(() -> {
+                // Defer worker submission until the nested loop actually starts so an
+                // IllegalStateException from enterNestedEventLoop never launches a stray portal dialog.
+                Platform.runLater(() -> {
+                    if (!running)
+                        return;
                     try {
-                        return portal.show(request);
-                    } catch (IOException ex) {
-                        throw new CompletionException(ex);
+                        CompletableFuture.supplyAsync(() -> {
+                            try {
+                                return portal.show(request);
+                            } catch (IOException ex) {
+                                throw new CompletionException(ex);
+                            }
+                        }, Schedulers.io()).whenCompleteAsync(this::finish, Platform::runLater);
+                    } catch (RejectedExecutionException ex) {
+                        LOG.warning("Cannot schedule portal file chooser, using JavaFX", ex);
+                        finish(null, null);
                     }
-                }, Schedulers.io()).whenCompleteAsync(this::finish, Platform::runLater);
+                });
                 running = true;
                 @Nullable Result result = (Result) Platform.enterNestedEventLoop(this);
                 // If running is still true, the toolkit terminated all nested loops during shutdown.
                 return running ? new Cancelled() : result;
-            } catch (RejectedExecutionException ex) {
-                LOG.warning("Cannot schedule portal file chooser, using JavaFX", ex);
+            } catch (IllegalStateException ex) {
+                LOG.warning("Cannot start nested event loop for portal file chooser, using JavaFX", ex);
                 return null;
             } finally {
                 running = false;
