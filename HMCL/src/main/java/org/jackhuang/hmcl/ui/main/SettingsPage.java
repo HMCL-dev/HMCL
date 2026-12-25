@@ -75,21 +75,23 @@ public final class SettingsPage extends ScrollPane {
         {
             ComponentList updatePaneList = new ComponentList();
             {
-                boolean checkEnabled = packageInfo == null || packageInfo.update().check();
-                boolean channelLocked = packageInfo != null && packageInfo.update().channelLocked();
+                @Nullable PackageInfo.UpdatePolicy policy = packageInfo != null ? packageInfo.update() : null;
+                PackageInfo.@Nullable UpdateMode mode = policy != null ? policy.mode() : null;
+                boolean checkEnabled = policy == null || policy.check();
+                boolean channelLocked = policy != null && policy.channelLocked();
                 @Nullable ObjectProperty<UpdateChannel> updateChannel;
-                if (packageInfo != null && packageInfo.update().mode() == PackageInfo.UpdateMode.DISABLED) {
+                if (mode == PackageInfo.UpdateMode.DISABLED) {
                     updateListener = null;
                     updateChannel = null;
                     LinePane disabledPane = new LinePane();
                     disabledPane.setTitle(i18n("update"));
                     disabledPane.setSubtitle(i18n("update.disabled"));
                     updatePaneList.getContent().add(disabledPane);
-                } else if (packageInfo != null && packageInfo.update().mode() == PackageInfo.UpdateMode.MANAGED) {
+                } else if (mode == PackageInfo.UpdateMode.MANAGED) {
                     updateChannel = null;
-                    String baseSubtitle = buildManagedUpdateSubtitle(packageInfo);
-                    @Nullable String command = packageInfo.update().command();
-                    @Nullable String downloadUrl = packageInfo.update().downloadUrl();
+                    String baseSubtitle = UpdateHandler.formatManagedUpdateMessage(packageInfo);
+                    @Nullable String command = policy.command();
+                    @Nullable String downloadUrl = policy.downloadUrl();
 
                     LineComponent managedPane;
                     if (command != null) {
@@ -124,10 +126,10 @@ public final class SettingsPage extends ScrollPane {
                     }
 
                     updatePaneList.getContent().add(managedPane);
-                } else if (packageInfo != null && !checkEnabled) {
+                } else if (mode == PackageInfo.UpdateMode.MANUAL && !checkEnabled) {
                     updateListener = null;
                     updateChannel = null;
-                    LineButton downloadPane = LineButton.createExternalLinkButton(packageInfo.update().resolveDownloadUrl());
+                    LineButton downloadPane = LineButton.createExternalLinkButton(policy.resolveDownloadUrl());
                     downloadPane.setTitle(i18n("update"));
                     downloadPane.setSubtitle(i18n("update.manual_download"));
                     updatePaneList.getContent().add(downloadPane);
@@ -173,18 +175,16 @@ public final class SettingsPage extends ScrollPane {
                         updateButton.setManaged(outdated);
                         updatePane.pseudoClassStateChanged(PseudoClass.getPseudoClass("active"), outdated);
 
+                        @Nullable Throwable error = UpdateChecker.errorProperty().get();
                         if (UpdateChecker.isCheckingUpdate()) {
                             lblUpdateSubProperty.set(i18n("update.checking"));
                         } else if (outdated) {
                             lblUpdateSubProperty.set(i18n("update.newest_version", latest.version()));
-                        } else if (UpdateChecker.errorProperty().get() != null) {
-                            @Nullable Throwable t = UpdateChecker.errorProperty().get();
-                            if (t instanceof SelfVerificationException) {
-                                lblUpdateSubProperty.set(i18n("update.unverified"));
-                            } else if (t != null) {
-                                String msg = t.getClass().getSimpleName() + ": " + t.getLocalizedMessage();
-                                lblUpdateSubProperty.set(i18n("update.check_failed", msg));
-                            }
+                        } else if (error instanceof SelfVerificationException) {
+                            lblUpdateSubProperty.set(i18n("update.unverified"));
+                        } else if (error != null) {
+                            String msg = error.getClass().getSimpleName() + ": " + error.getLocalizedMessage();
+                            lblUpdateSubProperty.set(i18n("update.check_failed", msg));
                         } else {
                             lblUpdateSubProperty.set(i18n("update.latest"));
                         }
@@ -215,7 +215,7 @@ public final class SettingsPage extends ScrollPane {
                     updatePaneList.getContent().add(previewPane);
                 }
 
-                if (packageInfo == null || packageInfo.update().autoPrompt()) {
+                if (policy == null || policy.autoPrompt()) {
                     LineSwitch disableAutoShowUpdateDialogPane = new LineSwitch();
                     disableAutoShowUpdateDialogPane.setTitle(i18n("update.disable_auto_show_update_dialog"));
                     disableAutoShowUpdateDialogPane.setSubtitle(i18n("update.disable_auto_show_update_dialog.subtitle"));
@@ -315,17 +315,6 @@ public final class SettingsPage extends ScrollPane {
 
     private void openLogFolder() {
         FXUtils.openFolder(LOG.getLogFile().getParent());
-    }
-
-    /// Builds the subtitle describing an externally managed package and any configured upgrade command.
-    private static String buildManagedUpdateSubtitle(PackageInfo packageInfo) {
-        String base = packageInfo.distributor() != null && !packageInfo.isFallback()
-                ? i18n("update.managed.distributor", packageInfo.distributor())
-                : i18n("update.managed");
-        @Nullable String command = packageInfo.update().command();
-        return command != null
-                ? base + "\n" + i18n("update.managed.command", command)
-                : base;
     }
 
     /// Initiates the update flow for the currently discovered latest remote version, if any.

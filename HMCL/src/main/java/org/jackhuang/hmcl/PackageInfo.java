@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Objects;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -26,7 +27,6 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// The metadata file is stored outside the signed launcher JAR so official build signatures remain
 /// intact across downstream and platform-specific packages.
 ///
-/// @param schema the validated JSON schema marker read from the file
 /// @param format the package format identifier (for example `deb`, `rpm`, `pacman`, `flatpak`, `scoop`),
 ///               or `"unknown"` when a conservative fallback policy is active
 /// @param packageName the package name in the target package manager, or `null` when unspecified
@@ -35,7 +35,6 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// @param update the policy controlling update channels, checks, prompts, and actions
 @NotNullByDefault
 public record PackageInfo(
-        JsonSchema schema,
         String format,
         @Nullable String packageName,
         @Nullable String packageVersion,
@@ -55,7 +54,6 @@ public record PackageInfo(
     /// Conservative fallback policy that disables in-place self-updates when a detected
     /// packaging metadata file is unreadable or invalid.
     private static final PackageInfo FALLBACK = new PackageInfo(
-            CURRENT_SCHEMA,
             UNKNOWN_FORMAT,
             null,
             null,
@@ -65,7 +63,6 @@ public record PackageInfo(
 
     /// Validates record components and normalizes blank optional strings to `null`.
     public PackageInfo {
-        Objects.requireNonNull(schema, "schema");
         Objects.requireNonNull(format, "format");
         Objects.requireNonNull(update, "update");
 
@@ -117,7 +114,6 @@ public record PackageInfo(
                     + (compatibility.actual() != null ? compatibility.actual() : compatibility.invalidValue()));
         }
 
-        JsonSchema actualSchema = Objects.requireNonNull(compatibility.actual());
         @Nullable String format = normalizeOptional(JsonUtils.readOptionalString(jsonObject, "format"));
         if (format == null) {
             throw new JsonParseException("Missing or blank required string member 'format'");
@@ -136,7 +132,6 @@ public record PackageInfo(
                 : UpdatePolicy.MANAGED_DEFAULT;
 
         return new PackageInfo(
-                actualSchema,
                 format,
                 packageName,
                 packageVersion,
@@ -159,7 +154,7 @@ public record PackageInfo(
             builder.append("distributor=").append(distributor).append(", ");
         }
         builder.append("channelLocked=").append(update.channelLocked());
-        builder.append(", update=").append(update.mode().modeName());
+        builder.append(", update=").append(update.mode().name().toLowerCase(Locale.ROOT));
         builder.append(')');
         return builder.toString();
     }
@@ -167,28 +162,15 @@ public record PackageInfo(
     /// Parses the nested `update` JSON object into an [UpdatePolicy].
     private static UpdatePolicy parseUpdatePolicy(JsonObject updateObject) throws JsonParseException {
         @Nullable String modeName = normalizeOptional(JsonUtils.readOptionalString(updateObject, "mode"));
-        UpdateMode mode;
-        if (modeName == null) {
-            mode = UpdateMode.MANAGED;
-        } else {
-            @Nullable UpdateMode parsedMode = UpdateMode.fromName(modeName);
-            if (parsedMode == null) {
-                throw new JsonParseException("Unsupported update mode: " + modeName);
-            }
-            mode = parsedMode;
-        }
+        UpdateMode mode = modeName == null ? UpdateMode.MANAGED : switch (modeName) {
+            case "manual" -> UpdateMode.MANUAL;
+            case "managed" -> UpdateMode.MANAGED;
+            case "disabled" -> UpdateMode.DISABLED;
+            default -> throw new JsonParseException("Unsupported update mode: " + modeName);
+        };
 
-        boolean defaultCheck = mode == UpdateMode.MANUAL;
-        boolean check = JsonUtils.readOptionalBoolean(updateObject, "check", defaultCheck);
-        if (mode == UpdateMode.DISABLED) {
-            check = false;
-        }
-
-        boolean defaultAutoPrompt = mode == UpdateMode.MANUAL && check;
-        boolean autoPrompt = JsonUtils.readOptionalBoolean(updateObject, "autoPrompt", defaultAutoPrompt);
-        if (!check) {
-            autoPrompt = false;
-        }
+        boolean check = JsonUtils.readOptionalBoolean(updateObject, "check", mode == UpdateMode.MANUAL);
+        boolean autoPrompt = JsonUtils.readOptionalBoolean(updateObject, "autoPrompt", mode == UpdateMode.MANUAL && check);
         boolean channelLocked = JsonUtils.readOptionalBoolean(updateObject, "channelLocked", true);
 
         @Nullable String downloadUrl = normalizeOptional(JsonUtils.readOptionalString(updateObject, "downloadUrl"));
@@ -269,36 +251,13 @@ public record PackageInfo(
     @NotNullByDefault
     public enum UpdateMode {
         /// Checks for updates and guides the user to download a replacement package externally.
-        MANUAL("manual"),
+        MANUAL,
 
         /// Delegates updates to an external package manager or repository.
-        MANAGED("managed"),
+        MANAGED,
 
         /// Completely disables update checks and update UI actions.
-        DISABLED("disabled");
-
-        /// Serialized JSON identifier for this update mode.
-        private final String modeName;
-
-        /// Creates an update mode with its serialized JSON name.
-        UpdateMode(String modeName) {
-            this.modeName = modeName;
-        }
-
-        /// Returns the serialized JSON identifier for this mode.
-        public String modeName() {
-            return modeName;
-        }
-
-        /// Resolves an [UpdateMode] from its serialized JSON name, or `null` if unknown.
-        public static @Nullable UpdateMode fromName(String name) {
-            return switch (name) {
-                case "manual" -> MANUAL;
-                case "managed" -> MANAGED;
-                case "disabled" -> DISABLED;
-                default -> null;
-            };
-        }
+        DISABLED
     }
 
     /// Configures update checking, startup notifications, and external update guidance for a package.

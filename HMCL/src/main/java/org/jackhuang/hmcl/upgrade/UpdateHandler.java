@@ -108,7 +108,7 @@ public final class UpdateHandler {
             return;
         }
 
-        Controllers.dialog(new UpgradeDialog(version, () -> {
+        Controllers.dialog(new UpgradeDialog(version, i18n("update.accept"), false, () -> {
             Path downloaded;
             try {
                 downloaded = Files.createTempFile("hmcl-update-", ".jar");
@@ -157,6 +157,18 @@ public final class UpdateHandler {
         }));
     }
 
+    /// Formats the package-manager update notice and any configured upgrade command.
+    public static String formatManagedUpdateMessage(PackageInfo packageInfo) {
+        @Nullable String distributor = packageInfo.distributor();
+        String base = distributor != null
+                ? i18n("update.managed.distributor", distributor)
+                : i18n("update.managed");
+        @Nullable String command = packageInfo.update().command();
+        return command != null
+                ? base + "\n" + i18n("update.managed.command", command)
+                : base;
+    }
+
     /// Presents external download or package-manager guidance without overwriting a packaged binary.
     private static void handlePackagedUpdate(PackageInfo packageInfo, RemoteVersion version) {
         PackageInfo.UpdatePolicy policy = packageInfo.update();
@@ -173,13 +185,8 @@ public final class UpdateHandler {
                 ));
             }
             case MANAGED -> {
-                String baseMessage = packageInfo.distributor() != null && !packageInfo.isFallback()
-                        ? i18n("update.managed.distributor", packageInfo.distributor())
-                        : i18n("update.managed");
                 @Nullable String command = policy.command();
-                String message = command != null
-                        ? baseMessage + "\n" + i18n("update.managed.command", command)
-                        : baseMessage;
+                String message = formatManagedUpdateMessage(packageInfo);
 
                 var builder = new MessageDialogPane.Builder(message, i18n("update"), MessageType.INFO).plainText();
                 if (command != null) {

@@ -35,11 +35,6 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// Displays the changelog for a newer launcher version and offers an update or download action.
 public final class UpgradeDialog extends JFXDialogLayout {
 
-    /// Creates an upgrade changelog dialog with the default in-place update action label.
-    public UpgradeDialog(RemoteVersion remoteVersion, Runnable updateRunnable) {
-        this(remoteVersion, i18n("update.accept"), false, updateRunnable);
-    }
-
     /// Creates an upgrade changelog dialog with a custom primary action button.
     ///
     /// @param remoteVersion the target version whose changelog should be displayed
