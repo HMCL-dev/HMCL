@@ -7,6 +7,8 @@ import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.util.ASMUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.CommandBuilder;
@@ -14,11 +16,12 @@ import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
-import org.jenkinsci.constant_pool_scanner.ConstantPool;
-import org.jenkinsci.constant_pool_scanner.ConstantPoolScanner;
-import org.jenkinsci.constant_pool_scanner.ConstantType;
-import org.jenkinsci.constant_pool_scanner.Utf8Constant;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.FieldVisitor;
+import org.objectweb.asm.Opcodes;
 
 import java.io.IOException;
 import java.nio.file.FileSystem;
@@ -26,27 +29,28 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 
-import static org.jackhuang.hmcl.util.Lang.getOrDefault;
-
-/**
- * <b>Note</b>: OptiFine should be installed in the end.
- *
- * @author huangyuhui
- */
+/// Installs OptiFine from a local or downloaded JAR. OptiFine should be installed last.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public final class OptiFineInstallTask extends Task<GameInstancePatch> {
 
+    /// Repository used to locate installed libraries.
     private final DefaultGameRepository gameRepository;
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
+    /// Selected OptiFine version.
     private final OptiFineRemoteVersion remote;
     /// Vanilla client JAR used as patcher input.
     private final Path minecraftJar;
+    /// Local installer JAR, or `null` to download it.
     private final @Nullable Path installer;
-    private final List<Task<?>> dependents = new ArrayList<>(0);
-    private final List<Task<?>> dependencies = new ArrayList<>(1);
-    private @Nullable Path dest;
 
+    /// Library containing the patched client classes.
     private final Library optiFineLibrary;
+    /// Library containing the OptiFine installer.
     private final Library optiFineInstallerLibrary;
 
     /// Creates an OptiFine task that downloads its installer.
@@ -95,16 +99,10 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
         );
     }
 
+    /// Installs the OptiFine libraries and returns the patch that launches them.
     @Override
-    public boolean doPreExecute() {
-        return true;
-    }
-
-    @Override
-    public void preExecute() throws Exception {
+    public GameInstancePatch execute(TaskExecutionContext context) throws Exception {
         Path installerFile = Files.createTempFile("optifine-installer", ".jar");
-        dest = installerFile;
-
         if (installer == null) {
             DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
             var task = new FileDownloadTask(
@@ -112,34 +110,16 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
                     installerFile, null);
             task.setCacheRepository(dependencyManager.getCacheRepository());
             task.setCaching(true);
-            dependents.add(task);
+            context.run(task);
         } else {
             FileUtils.copyFile(installer, installerFile);
         }
-    }
 
-    @Override
-    public Collection<Task<?>> getDependents() {
-        return dependents;
-    }
-
-    @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public boolean isRelyingOnDependencies() {
-        return false;
-    }
-
-    @Override
-    public void execute() throws Exception {
+        context.checkCancellation();
         if (!Files.isRegularFile(minecraftJar)) {
             throw new IOException("Minecraft client JAR not found: " + minecraftJar);
         }
-        Path installerFile = Objects.requireNonNull(dest);
-        String originalMainClass = manifest.mainClass();
+        @Nullable String originalMainClass = manifest.mainClass();
         if (!GameComponentAnalyzer.FORGE_OPTIFINE_MAIN.contains(originalMainClass))
             throw new UnsupportedInstallationException(UnsupportedInstallationException.UNSUPPORTED_LAUNCH_WRAPPER);
 
@@ -223,16 +203,17 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
             libraries.add(new Library(new Artifact("net.minecraft", "launchwrapper", "1.12")));
         }
 
-        setResult(new GameInstancePatch(
+        GameInstancePatch patch = new GameInstancePatch(
                 GameComponentType.OPTIFINE.getPatchId(),
                 remote.getSelfVersion(),
                 10000,
                 new Arguments().addGameArguments("--tweakClass", "optifine.OptiFineTweaker"),
                 GameComponentAnalyzer.LAUNCH_WRAPPER_MAIN,
                 libraries
-        ));
+        );
 
-        dependencies.add(new org.jackhuang.hmcl.download.game.GameLibrariesTask(dependencyManager, manifest, true, getResult().getLibraries()));
+        context.tryRun(new org.jackhuang.hmcl.download.game.GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
+        return patch;
     }
 
     /// Creates a task that installs OptiFine from a local installer JAR.
@@ -249,36 +230,60 @@ public final class OptiFineInstallTask extends Task<GameInstancePatch> {
             GameInstanceManifest manifest,
             String gameVersion,
             Path installer) throws IOException, VersionMismatchException {
+        OptiFineRemoteVersion remoteVersion = readInstallerVersion(installer, gameVersion);
+        return new GameDownloadTask(dependencyManager, manifest)
+                .thenComposeAsync(minecraftJar -> new OptiFineInstallTask(
+                        dependencyManager, manifest, remoteVersion, minecraftJar, installer));
+    }
+
+    /// Reads the installer's version fields and checks its Minecraft version against the target.
+    static OptiFineRemoteVersion readInstallerVersion(Path installer, String gameVersion)
+            throws IOException, VersionMismatchException {
+        byte[] classFile;
         try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installer)) {
             Path configClass = fs.getPath("Config.class");
             if (!Files.exists(configClass)) configClass = fs.getPath("net/optifine/Config.class");
             if (!Files.exists(configClass)) configClass = fs.getPath("notch/net/optifine/Config.class");
             if (!Files.exists(configClass)) throw new IOException("Unrecognized installer");
-            ConstantPool pool = ConstantPoolScanner.parse(Files.readAllBytes(configClass), ConstantType.UTF8);
-            List<String> constants = new ArrayList<>();
-            pool.list(Utf8Constant.class).forEach(utf8 -> constants.add(utf8.get()));
-            String mcVersion = getOrDefault(constants, constants.indexOf("MC_VERSION") + 1, null);
-            String ofEdition = getOrDefault(constants, constants.indexOf("OF_EDITION") + 1, null);
-            String ofRelease = getOrDefault(constants, constants.indexOf("OF_RELEASE") + 1, null);
-
-            if (mcVersion == null || ofEdition == null || ofRelease == null)
-                throw new IOException("Unrecognized OptiFine installer");
-
-            if (!mcVersion.equals(gameVersion))
-                throw new VersionMismatchException(mcVersion, gameVersion);
-
-            OptiFineRemoteVersion remoteVersion = new OptiFineRemoteVersion(
-                    GameVersionNumber.asGameVersion(mcVersion),
-                    ofEdition + "_" + ofRelease,
-                    Collections.singletonList(""),
-                    false);
-            return new GameDownloadTask(dependencyManager, manifest)
-                    .thenComposeAsync(minecraftJar -> new OptiFineInstallTask(
-                            dependencyManager,
-                            manifest,
-                            remoteVersion,
-                            minecraftJar,
-                            installer));
+            classFile = Files.readAllBytes(configClass);
         }
+
+        var fields = new ClassVisitor(Opcodes.ASM9) {
+            /// Minecraft version required by the installer.
+            private @Nullable String mcVersion;
+            /// OptiFine edition, such as HD_U.
+            private @Nullable String edition;
+            /// Release identifier within the edition.
+            private @Nullable String release;
+
+            /// Collects the three string constants that identify the installer.
+            @Override
+            public @Nullable FieldVisitor visitField(int access, String name, String descriptor,
+                                                     @Nullable String signature, @Nullable Object value) {
+                if ((access & Opcodes.ACC_STATIC) != 0 && "Ljava/lang/String;".equals(descriptor) && value instanceof String text) {
+                    switch (name) {
+                        case "MC_VERSION" -> mcVersion = text;
+                        case "OF_EDITION" -> edition = text;
+                        case "OF_RELEASE" -> release = text;
+                    }
+                }
+                return null;
+            }
+        };
+        try {
+            ClassReader reader = ASMUtils.newClassReaderWithoutVersionCheck(classFile);
+            if (reader.readInt(0) != 0xCAFEBABE)
+                throw new IOException("Malformed OptiFine Config.class");
+            reader.accept(fields, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (RuntimeException e) {
+            throw new IOException("Malformed OptiFine Config.class", e);
+        }
+        if (fields.mcVersion == null || fields.edition == null || fields.release == null)
+            throw new IOException("Unrecognized OptiFine installer");
+        if (!fields.mcVersion.equals(gameVersion))
+            throw new VersionMismatchException(fields.mcVersion, gameVersion);
+
+        return new OptiFineRemoteVersion(GameVersionNumber.asGameVersion(fields.mcVersion),
+                fields.edition + "_" + fields.release, Collections.singletonList(""), false);
     }
 }

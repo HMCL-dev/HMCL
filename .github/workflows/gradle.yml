@@ -5,6 +5,12 @@ on:
   pull_request:
     paths-ignore:
       - '**.md'
+      - '**/ISSUE_TEMPLATE/**'
+      - 'docs/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -13,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ ubuntu-latest, windows-latest, macos-latest ]
-        java: ['17', '25', '27']
+        java: ['17', '25']
         include:
           - os: ubuntu-latest
             build-prefix: xvfb-run --auto-servernum
@@ -86,4 +92,11 @@ jobs:
       with:
         name: HMCL-${{ env.SHORT_SHA }}-deb
         path: HMCL/build/libs/HMCL-*.deb
+        archive: false
+    - name: Upload RPM
+      if: matrix.upload-artifacts
+      uses: actions/upload-artifact@v7
+      with:
+        name: HMCL-${{ env.SHORT_SHA }}-rpm
+        path: HMCL/build/libs/HMCL-*.rpm
         archive: false

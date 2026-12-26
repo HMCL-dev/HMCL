@@ -25,6 +25,7 @@ import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.wizard.Navigation;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.TaskManager;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
@@ -38,10 +39,23 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 /// Renders the clipped background, title bar, and navigation content owned by a [Decorator].
 @NotNullByDefault
 final class MainWindowPane extends StackPane {
-    /// The diameter, in pixels, of the rounded window corners.
-    private static final double ARC = SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS
-            ? 8.0
-            : 32.0;
+    /// The corner diameter in logical pixels for normal windows with custom decoration.
+    private static final double ARC;
+
+    static {
+        double arc = SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS ? 8.0 : 32.0;
+        @Nullable String value = System.getProperty("hmcl.windowCornerRadius", System.getenv("HMCL_WINDOW_CORNER_RADIUS"));
+        if (StringUtils.isNotBlank(value)) {
+            try {
+                double radius = Double.parseDouble(value);
+                if (radius >= 0.0 && Double.isFinite(radius)) {
+                    arc = radius * 2.0;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        ARC = arc;
+    }
 
     /// Selects the title-bar colors used over the launcher background.
     private static final PseudoClass TRANSPARENT = PseudoClass.getPseudoClass("transparent");
@@ -76,8 +90,6 @@ final class MainWindowPane extends StackPane {
 
         clip.widthProperty().bind(widthProperty());
         clip.heightProperty().bind(heightProperty());
-        clip.setArcWidth(ARC);
-        clip.setArcHeight(ARC);
         setClip(clip);
 
         backgroundProperty().bind(Bindings.createObjectBinding(
@@ -140,7 +152,7 @@ final class MainWindowPane extends StackPane {
     ///
     /// Native decoration uses square content bounds so the platform can shape the window outline.
     ///
-    /// @param rounded whether to round the content corners
+    /// @param rounded whether to apply the configured radius, which may be zero
     void setWindowCornersRounded(boolean rounded) {
         double arc = rounded ? ARC : 0.0;
         clip.setArcWidth(arc);
