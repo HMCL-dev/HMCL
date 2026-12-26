@@ -347,6 +347,7 @@ public class DownloadSettingsPage extends StackPane {
         if (commonDirectory != null) {
             cleaningCache = true;
             cleanButton.setMinWidth(cleanButton.getWidth());
+            cleanButton.setMaxHeight(cleanButton.getHeight());
             var txt = cleanButton.getText();
             cleanButton.setText("");
             var spinner = new JFXSpinner();
