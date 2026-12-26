@@ -421,18 +421,13 @@ public abstract class DefaultGameRepository implements GameRepository {
                 draft.remove(id);
                 draft.commit();
                 return true;
-            } catch (IOException | IllegalStateException e) {
+            } catch (IOException e) {
                 LOG.warning("Unable to remove instance " + id, e);
                 return false;
             }
         }
 
-        try {
-            checkNoActiveDraft("remove instance");
-        } catch (IllegalStateException e) {
-            LOG.warning("Unable to remove instance " + id, e);
-            return false;
-        }
+        checkNoActiveDraft("remove instance");
         try {
             Path file = getLayout().getInstanceRoot(id);
             if (Files.notExists(file)) {
