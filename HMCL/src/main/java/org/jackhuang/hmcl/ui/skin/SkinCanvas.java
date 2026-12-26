@@ -217,8 +217,17 @@ public class SkinCanvas extends Group {
         // Light Source Group Binded with Y
         Group lightGroup = new Group();
         AmbientLight light = new AmbientLight(Color.color(0.4, 0.4, 0.4));
-        DirectionalLight sun = new DirectionalLight(Color.WHITE);
-        sun.setDirection(new Point3D(0, -0.3, 1));
+        SpotLight sun = new SpotLight(Color.color(0.6, 0.6, 0.6));
+        // Extra Spotlight Settings compare with DirectionLight
+        sun.setDirection(new Point3D(0, -0.3, 1)); // Set direction
+        sun.setTranslateZ(-80); // Set same position of camera to spotlight
+        // Attenuation Settings To Simulate DirectionLight (Infinity Distance, Constant Intensity)
+        sun.setConstantAttenuation(1.0);
+        sun.setLinearAttenuation(0.0);
+        sun.setQuadraticAttenuation(0.0);
+        // Make Spot Light's Cone Big Enough to Contain whole player avatar
+        sun.setInnerAngle(179);
+        sun.setOuterAngle(180);
         lightGroup.getChildren().addAll(light, sun);
         lightGroup.getTransforms().add(yRotate);
 
