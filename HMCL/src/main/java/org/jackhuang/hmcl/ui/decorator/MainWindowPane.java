@@ -78,6 +78,9 @@ final class MainWindowPane extends StackPane {
     /// The transition container used when the title-bar state changes.
     private final TransitionPane navBarPane;
 
+    /// The pane that behaves as the overlay of dialogs.
+    private final StackPane dialogOverlayPane;
+
     /// Retains listener delegates that are registered through weak listener wrappers.
     @SuppressWarnings("FieldCanBeLocal")
     private final WeakListenerHolder holder = new WeakListenerHolder();
@@ -112,11 +115,12 @@ final class MainWindowPane extends StackPane {
         FXUtils.setOverflowHidden(center);
         frame.setCenter(center);
 
-        windowButtons = createWindowButtons();
+        Rectangle buttonsPlaceholder = new Rectangle();
+        buttonsPlaceholder.setFill(null);
         titleBar = new BorderPane();
         titleBar.setPickOnBounds(false);
         titleBar.getStyleClass().addAll("jfx-tool-bar", "background");
-        titleBar.setRight(windowButtons);
+        titleBar.setRight(buttonsPlaceholder);
 
         navBarPane = new TransitionPane();
         titleBar.setCenter(navBarPane);
@@ -132,7 +136,19 @@ final class MainWindowPane extends StackPane {
 
         decorator.capableDraggingWindow(titleBar);
 
-        getChildren().setAll(backgroundNode, frame);
+        dialogOverlayPane = new StackPane();
+        dialogOverlayPane.setVisible(false);
+        decorator.capableDraggingOverlay(dialogOverlayPane);
+
+        windowButtons = createWindowButtons();
+        AnchorPane buttonsLayer = new AnchorPane(windowButtons);
+        buttonsLayer.setPickOnBounds(false);
+        AnchorPane.setTopAnchor(windowButtons, 0D);
+        AnchorPane.setRightAnchor(windowButtons, 0D);
+        buttonsPlaceholder.heightProperty().bind(windowButtons.heightProperty());
+        buttonsPlaceholder.widthProperty().bind(windowButtons.widthProperty());
+
+        getChildren().setAll(backgroundNode, frame, dialogOverlayPane, buttonsLayer);
     }
 
     /// Moves the custom title bar into or out of the native dragging header.
@@ -238,6 +254,7 @@ final class MainWindowPane extends StackPane {
         decorator.forbidDraggingWindow(closeButton);
 
         buttons.getChildren().setAll(tasksButton, helpButton, minimizeButton, closeButton);
+        buttons.getStyleClass().add("jfx-tool-bar");
         return buttons;
     }
 
@@ -336,6 +353,10 @@ final class MainWindowPane extends StackPane {
         }
 
         return navBar;
+    }
+
+    public StackPane getDialogOverlayPane() {
+        return dialogOverlayPane;
     }
 
     /// Produces directional transitions for page-title changes.
