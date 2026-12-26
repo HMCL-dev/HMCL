@@ -18,6 +18,7 @@ import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -60,11 +61,18 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
         return request;
     }
 
-    public static boolean isAvailable() {
+    /// Returns whether a nonempty CurseForge API key is configured.
+    public static boolean hasApiKey() {
         return !API_KEY.isEmpty();
     }
 
     public CurseForgeRemoteAddonRepository() {
+    }
+
+    /// Returns whether an API key is configured for repository requests.
+    @Override
+    public boolean isAvailable() {
+        return hasApiKey();
     }
 
     @Override
@@ -230,11 +238,18 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
         return Optional.of(matches.get(0).file().toVersion());
     }
 
-    public static Map<Path, Optional<RemoteAddon.Version>> getRemoteVersionsByLocalFiles(Collection<Path> files) {
-        return getRemoteVersionsByLocalFiles(files, () -> false);
+    /// Returns the exact matches found in successful batches, omitting unmatched and unreadable files.
+    @Override
+    public @Unmodifiable Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) {
+        return getRemoteVersionsByLocalFiles(files, () -> false).entrySet().stream()
+                .filter(entry -> entry.getValue().isPresent())
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> entry.getValue().orElseThrow()));
     }
 
-    public static Map<Path, Optional<RemoteAddon.Version>> getRemoteVersionsByLocalFiles(
+    /// Matches distinct files in batches. Known misses have empty values and unresolved files are omitted.
+    ///
+    /// @throws CancellationException if cancellation is detected before hashing a file or querying a batch
+    public static @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> getRemoteVersionsByLocalFiles(
             Collection<Path> files, BooleanSupplier cancelled) {
         SimpleMultimap<Long, Path, List<Path>> filesByFingerprint = new SimpleMultimap<>(LinkedHashMap::new, ArrayList::new);
         Map<Path, Optional<RemoteAddon.Version>> versions = new HashMap<>();

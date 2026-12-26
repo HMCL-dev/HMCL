@@ -188,7 +188,7 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
     }
 
     @Override
-    protected AddonUpdateConditions getTargetVersionRestrictions() {
+    public AddonUpdateConditions getTargetVersionRestrictions() {
         return new AddonUpdateConditions(v -> v.loaders().stream().map(AddonLoader::type).collect(Collectors.toSet()).contains(getModLoaderType()));
     }
 

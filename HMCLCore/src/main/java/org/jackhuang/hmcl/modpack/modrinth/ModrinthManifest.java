@@ -23,87 +23,27 @@ import java.util.Map;
 import java.util.Objects;
 
 /// Modrinth modpack index (`modrinth.index.json`).
+///
+/// @param game          The game id, typically `minecraft`.
+/// @param formatVersion The Modrinth index format version.
+/// @param versionId     The pack version id.
+/// @param name          The pack display name.
+/// @param summary       The pack summary, or `null`.
+/// @param files         Declared files in the pack.
+/// @param dependencies  Dependency versions such as `minecraft` and loaders.
 @NotNullByDefault
-public class ModrinthManifest implements ModpackManifest, ModpackManifest.SupportOptional, Validation {
+public record ModrinthManifest(String game, int formatVersion, String versionId, String name, @Nullable String summary,
+                               @Unmodifiable List<File> files,
+                               Map<String, String> dependencies)
+        implements ModpackManifest, ModpackManifest.SupportOptional, Validation {
 
-    /// The game id, typically `minecraft`.
-    private final String game;
-
-    /// The Modrinth index format version.
-    private final int formatVersion;
-
-    /// The pack version id.
-    private final String versionId;
-
-    /// The pack display name.
-    private final String name;
-
-    /// The pack summary, or `null`.
-    private final @Nullable String summary;
-
-    /// Declared files in the pack.
-    private final List<File> files;
-
-    /// Dependency versions such as `minecraft` and loaders.
-    private final Map<String, String> dependencies;
-
-    /// Creates a Modrinth index.
-    ///
-    /// @param game          the game id
-    /// @param formatVersion the format version
-    /// @param versionId     the pack version id
-    /// @param name          the pack name
-    /// @param summary       the summary, or `null`
-    /// @param files         the files
-    /// @param dependencies  the dependency map
-    public ModrinthManifest(String game, int formatVersion, String versionId, String name, @Nullable String summary, List<File> files, Map<String, String> dependencies) {
-        this.game = game;
-        this.formatVersion = formatVersion;
-        this.versionId = versionId;
-        this.name = name;
-        this.summary = summary;
-        this.files = files;
-        this.dependencies = dependencies;
+    public ModrinthManifest {
+        if (summary == null) summary = "";
     }
 
-    /// Returns the game id.
-    ///
-    /// @return the game id
-    public String getGame() {
-        return game;
-    }
-
-    /// Returns the format version.
-    ///
-    /// @return the format version
-    public int getFormatVersion() {
-        return formatVersion;
-    }
-
-    /// Returns the pack version id.
-    ///
-    /// @return the version id
-    public String getVersionId() {
-        return versionId;
-    }
-
-    /// Returns the pack name.
-    ///
-    /// @return the name
-    public String getName() {
-        return name;
-    }
-
-    /// Returns the summary, or an empty string when absent.
-    ///
-    /// @return the summary
-    public String getSummary() {
-        return summary == null ? "" : summary;
-    }
-
-    @Override
-    public @Unmodifiable List<File> getFiles() {
-        return files;
+    public String summary() {
+        if (summary == null) throw new AssertionError();
+        return summary;
     }
 
     /// Returns a copy with a different file list.
@@ -112,13 +52,6 @@ public class ModrinthManifest implements ModpackManifest, ModpackManifest.Suppor
     /// @return the updated manifest
     public ModrinthManifest withFiles(List<File> files) {
         return new ModrinthManifest(game, formatVersion, versionId, name, summary, files, dependencies);
-    }
-
-    /// Returns dependency versions such as Minecraft and loaders.
-    ///
-    /// @return the dependency map
-    public Map<String, String> getDependencies() {
-        return dependencies;
     }
 
     /// Returns the Minecraft version from dependencies.

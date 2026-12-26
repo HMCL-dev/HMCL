@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack.modrinth;
 
+import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.mod.ModManager;
@@ -18,11 +19,13 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.File;
 import java.io.IOException;
@@ -39,9 +42,6 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
     /// The fixed instance snapshot exported by this task.
     private final DefaultGameInstance instance;
 
-    /// The mod manager associated with the exported instance.
-    private final ModManager modManager;
-
     /// The validated export configuration.
     private final ModpackExportInfo info;
 
@@ -55,7 +55,6 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
     /// @param modpackFile the archive to write
     public ModrinthModpackExportTask(DefaultGameInstance instance, ModpackExportInfo info, Path modpackFile) {
         this.instance = instance;
-        this.modManager = instance.getModManager();
         this.info = info.validate();
         this.modpackFile = modpackFile;
     }
@@ -64,36 +63,17 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
     ///
     /// @param file         the local file
     /// @param relativePath the archive-relative path
+    /// @param modrinthVersion the matching Modrinth version, or null if unavailable
+    /// @param curseForgeVersion the matching CurseForge version, or null if unavailable
     /// @return the remote-file entry, or `null` when the file must be included in overrides
-    private @Nullable ModrinthManifest.File tryGetRemoteFile(Path file, String relativePath) throws IOException {
-        if (info.isNoCreateRemoteFiles()) {
+    private @Nullable ModrinthManifest.File tryCreateManifest(Path file, String relativePath, @Nullable RemoteAddon.Version modrinthVersion, @Nullable RemoteAddon.Version curseForgeVersion) throws IOException {
+        if (info.isNoCreateRemoteFiles() || (modrinthVersion == null && curseForgeVersion == null)) {
             return null;
         }
 
-        boolean isDisabled = modManager.isDisabled(file);
+        boolean isDisabled = ModManager.isDisabled(file);
         if (isDisabled) {
             relativePath = StringUtils.removeSuffix(relativePath, LocalAddonManager.DISABLED_EXTENSION);
-        }
-
-        Optional<RemoteAddon.Version> modrinthVersion = Optional.empty();
-        Optional<RemoteAddon.Version> curseForgeVersion = Optional.empty();
-
-        try {
-            modrinthVersion = ModrinthRemoteAddonRepository.getInstance().getRemoteVersionByLocalFile(file);
-        } catch (IOException e) {
-            LOG.warning("Failed to get remote file from Modrinth for: " + file, e);
-        }
-
-        if (!info.isSkipCurseForgeRemoteFiles() && CurseForgeRemoteAddonRepository.isAvailable()) {
-            try {
-                curseForgeVersion = CurseForgeRemoteAddonRepository.getInstance().getRemoteVersionByLocalFile(file);
-            } catch (IOException e) {
-                LOG.warning("Failed to get remote file from CurseForge for: " + file, e);
-            }
-        }
-
-        if (modrinthVersion.isEmpty() && curseForgeVersion.isEmpty()) {
-            return null;
         }
 
         Map<String, String> hashes = new HashMap<>();
@@ -107,8 +87,8 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
         }
 
         List<String> downloads = new ArrayList<>();
-        modrinthVersion.ifPresent(version -> downloads.add(version.file().url()));
-        curseForgeVersion.ifPresent(version -> downloads.add(version.file().url()));
+        if (modrinthVersion != null) downloads.add(modrinthVersion.file().url());
+        if (curseForgeVersion != null) downloads.add(curseForgeVersion.file().url());
 
         long fileSize = Files.size(file);
         if (fileSize > Integer.MAX_VALUE) {
@@ -149,18 +129,44 @@ public class ModrinthModpackExportTask extends Task<@Nullable Void> {
                 }
             }
 
-            long current = 0;
-            for (var file : paths) {
+            Map<Path, String> filesToProcess = Lang.newLinkedHashMap(paths.size());
+            for (Path file : paths) {
                 context.checkCancellation();
-                taskProgress.update(0.5 * ++current / paths.size());
                 String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
 
-                if (!info.getWhitelist().contains(relativePath)) {
-                    continue;
+                if (info.getWhitelist().contains(relativePath))
+                    filesToProcess.put(file, relativePath);
+            }
+
+            @Unmodifiable Map<Path, RemoteAddon.Version> modrinthVersions = Map.of();
+            @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> curseForgeVersions = Map.of();
+            if (!info.isNoCreateRemoteFiles()) {
+                context.checkCancellation();
+                try {
+                    modrinthVersions = ModrinthRemoteAddonRepository.getInstance().getRemoteVersionsByLocalFiles(filesToProcess.keySet());
+                } catch (IOException | JsonParseException e) {
+                    LOG.warning("Failed to get remote file from Modrinth", e);
                 }
+                taskProgress.update(0.1);
+
+                if (!info.isSkipCurseForgeRemoteFiles() && CurseForgeRemoteAddonRepository.hasApiKey()) {
+                    context.checkCancellation();
+                    curseForgeVersions = CurseForgeRemoteAddonRepository.getRemoteVersionsByLocalFiles(filesToProcess.keySet(), context::isCancelled);
+                }
+            }
+            taskProgress.update(0.2);
+
+            long current = 0;
+            for (Map.Entry<Path, String> entry : filesToProcess.entrySet()) {
+                context.checkCancellation();
+                taskProgress.update(0.2 + 0.3 * ++current / filesToProcess.size());
+
+                Path file = entry.getKey();
+                String relativePath = entry.getValue();
 
                 try {
-                    @Nullable ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
+                    @Nullable ModrinthManifest.File fileEntry = tryCreateManifest(file, relativePath,
+                            modrinthVersions.get(file), curseForgeVersions.getOrDefault(file, Optional.empty()).orElse(null));
                     if (fileEntry != null) {
                         files.add(fileEntry);
                         filesInManifest.add(relativePath);

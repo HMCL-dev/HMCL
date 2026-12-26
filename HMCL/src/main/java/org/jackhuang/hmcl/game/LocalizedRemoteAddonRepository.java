@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -25,6 +26,11 @@ public abstract class LocalizedRemoteAddonRepository implements RemoteAddonRepos
     private static final int INITIAL_CAPACITY = 16;
 
     protected abstract RemoteAddonRepository getBackedRemoteModRepository();
+
+    @Override
+    public boolean isAvailable() {
+        return getBackedRemoteModRepository().isAvailable();
+    }
 
     @Override
     public String getApiBaseUrl() {
@@ -117,6 +123,11 @@ public abstract class LocalizedRemoteAddonRepository implements RemoteAddonRepos
     @Override
     public Optional<RemoteAddon.Version> getRemoteVersionByLocalFile(Path file) throws IOException {
         return getBackedRemoteModRepository().getRemoteVersionByLocalFile(file);
+    }
+
+    @Override
+    public @Unmodifiable Map<Path, RemoteAddon.Version> getRemoteVersionsByLocalFiles(Collection<Path> files) throws IOException {
+        return getBackedRemoteModRepository().getRemoteVersionsByLocalFiles(files);
     }
 
     @Override
