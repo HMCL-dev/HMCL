@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util;
 
 import com.google.gson.JsonSyntaxException;
@@ -23,7 +8,6 @@ import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
-import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -169,7 +153,7 @@ public class CacheRepository {
         return cache;
     }
 
-    /// Returns an existing cache file for the URL, ignoring its query and fragment.
+    /// Returns an existing cache file for the URL, ignoring its fragment.
     ///
     /// @param url the remote URL
     /// @param checkExpires whether to reject expired entries
@@ -178,7 +162,7 @@ public class CacheRepository {
         lock.readLock().lock();
         @Nullable ETagItem eTagItem;
         try {
-            eTagItem = index.get(NetworkUtils.dropQuery(url));
+            eTagItem = index.get(remoteCacheKey(url));
         } finally {
             lock.readLock().unlock();
         }
@@ -196,20 +180,20 @@ public class CacheRepository {
         return file;
     }
 
-    /// Removes the URL's index entry, ignoring its query and fragment; the cache file is retained.
+    /// Removes the URL's index entry, ignoring its fragment; the cache file is retained.
     public void removeRemoteEntry(WebURL url) {
         lock.writeLock().lock();
         try {
-            index.remove(NetworkUtils.dropQuery(url));
+            index.remove(remoteCacheKey(url));
         } finally {
             lock.writeLock().unlock();
         }
     }
 
-    /// Returns immutable conditional request headers for the URL's cached ETag, or an empty map.
+    /// Returns immutable conditional request headers for the URL's cached validator, or an empty map.
     public @NotNull @Unmodifiable Map<String, String> injectConnection(WebURL url) {
         try {
-            url = NetworkUtils.dropQuery(url);
+            url = remoteCacheKey(url);
         } catch (IllegalArgumentException e) {
             return Map.of();
         }
@@ -222,33 +206,16 @@ public class CacheRepository {
             lock.readLock().unlock();
         }
         if (eTagItem == null) return Map.of();
-        if (eTagItem.eTag != null)
+        if (!StringUtils.isBlank(eTagItem.eTag))
             return Map.of("if-none-match", eTagItem.eTag);
-        // if (eTagItem.getRemoteLastModified() != null)
-        //     conn.setRequestProperty("If-Modified-Since", eTagItem.getRemoteLastModified());
+        if (!StringUtils.isBlank(eTagItem.remoteLastModified))
+            return Map.of("if-modified-since", eTagItem.remoteLastModified);
         return Map.of();
     }
 
-    /// Adds a conditional request header if the URL has a cached ETag.
+    /// Adds a conditional request header for the URL's cached validator.
     public void injectConnection(WebURL url, HttpRequest.Builder requestBuilder) {
-        try {
-            url = NetworkUtils.dropQuery(url);
-        } catch (IllegalArgumentException e) {
-            return;
-        }
-
-        @Nullable ETagItem eTagItem;
-        lock.readLock().lock();
-        try {
-            eTagItem = index.get(url);
-        } finally {
-            lock.readLock().unlock();
-        }
-        if (eTagItem == null) return;
-        if (eTagItem.eTag != null)
-            requestBuilder.header("if-none-match", eTagItem.eTag);
-        // if (eTagItem.getRemoteLastModified() != null)
-        //     conn.setRequestProperty("If-Modified-Since", eTagItem.getRemoteLastModified());
+        injectConnection(url).forEach(requestBuilder::header);
     }
 
     public Path cacheRemoteFile(UrlResponseInfo info, Path downloaded) throws IOException {
@@ -273,25 +240,36 @@ public class CacheRepository {
         });
     }
 
+    private static WebURL remoteCacheKey(WebURL url) {
+        return url.getRawFragment() == null ? url : WebURL.newBuilder(url).setRawFragment(null).build();
+    }
+
+    private static final Pattern NO_CACHE = Pattern.compile("(?i)(?:^|,)\\s*no-cache\\s*(?:[=,]|$)");
+
     private static final Pattern MAX_AGE = Pattern.compile("(s-maxage|max-age)=(?<time>[0-9]+)");
 
     private Path cacheData(UrlResponseInfo info, ExceptionalSupplier<CacheResult, IOException> cacheSupplier) throws IOException {
         String eTag = info.headers().firstValue("etag").orElse(null);
-        if (StringUtils.isBlank(eTag)) return null;
-        WebURL url = NetworkUtils.dropQuery(info.url());
+        String lastModified = info.headers().firstValue("last-modified").orElse(null);
+        WebURL url = remoteCacheKey(info.url());
         long expires = 0L;
+        boolean freshByMaxAge = false;
 
         expires:
         try {
-            String cacheControl = info.headers().firstValue("cache-control").orElse(null);
+            String cacheControl = String.join(",", info.headers().allValues("cache-control"));
             if (StringUtils.isNotBlank(cacheControl)) {
                 if (cacheControl.contains("no-store"))
                     return null;
+
+                if (NO_CACHE.matcher(cacheControl).find())
+                    break expires;
 
                 Matcher matcher = MAX_AGE.matcher(cacheControl);
                 if (matcher.find()) {
                     long seconds = Long.parseLong(matcher.group("time"));
                     expires = Instant.now().plusSeconds(seconds).toEpochMilli();
+                    freshByMaxAge = seconds > 0 && matcher.group(1).equals("max-age");
                     break expires;
                 }
             }
@@ -305,7 +283,8 @@ public class CacheRepository {
             LOG.warning("Failed to parse expires time", e);
         }
 
-        String lastModified = info.headers().firstValue("last-modified").orElse(null);
+        if (!freshByMaxAge && StringUtils.isBlank(eTag) && StringUtils.isBlank(lastModified))
+            return null;
 
         CacheResult cacheResult = cacheSupplier.get();
         ETagItem eTagItem = new ETagItem(url.toString(),
@@ -372,8 +351,8 @@ public class CacheRepository {
     public void saveETagIndex() throws IOException {
         try (FileChannel channel = FileChannel.open(indexFile, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
              @SuppressWarnings("unused") FileLock lock = channel.lock()) {
-            FileTime lastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
-            if (indexFileLastModified == null || lastModified == null || indexFileLastModified.compareTo(lastModified) < 0) {
+            @Nullable FileTime lastModified = Lang.ignoringException(() -> Files.getLastModifiedTime(indexFile));
+            if (lastModified == null || indexFileLastModified == null || indexFileLastModified.compareTo(lastModified) < 0) {
                 try {
                     ETagIndex indexOnDisk = GSON.fromJson(
                             // Should not be closed

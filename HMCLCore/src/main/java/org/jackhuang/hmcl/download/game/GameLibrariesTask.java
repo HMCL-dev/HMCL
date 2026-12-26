@@ -1,34 +1,26 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.game;
 
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,51 +34,43 @@ import java.util.Objects;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/**
- * This task is to download game libraries.
- * This task should be executed last(especially after game downloading, Forge, LiteLoader and OptiFine install task).
- *
- * @author huangyuhui
- */
-public final class GameLibrariesTask extends Task<Void> {
+/// Downloads game libraries after the game and its loader installation tasks have finished.
+///
+/// @author huangyuhui
+@NotNullByDefault
+public final class GameLibrariesTask extends Task<@Nullable Void> {
 
+    /// Provides the repository layout, download candidates, and cache.
     private final AbstractDependencyManager dependencyManager;
+    /// Manifest used to locate libraries and detect loader compatibility issues.
     private final GameInstanceManifest manifest;
+    /// Whether to check existing libraries for checksum and archive errors.
     private final boolean integrityCheck;
+    /// Libraries to consider before filtering by the current environment.
     private final List<Library> libraries;
-    private final List<Task<?>> dependencies = new ArrayList<>();
 
-    /**
-     * Constructor.
-     *
-     * @param dependencyManager the dependency manager that can provides {@link GameRepository}
-     * @param manifest          the game version
-     */
+    /// Creates a task for all libraries in the manifest.
     public GameLibrariesTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest, boolean integrityCheck) {
         this(dependencyManager, manifest, integrityCheck, manifest.getLibraries());
     }
 
-    /**
-     * Constructor.
-     *
-     * @param dependencyManager the dependency manager that can provides {@link GameRepository}
-     * @param manifest          the game version
-     */
+    /// Creates a task for the supplied libraries, retaining the list without copying it.
     public GameLibrariesTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest, boolean integrityCheck, List<Library> libraries) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
         this.integrityCheck = integrityCheck;
         this.libraries = libraries;
 
-        setStage("hmcl.install.libraries");
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
+    /// Returns the stage shared by this task and its counted items.
     @Override
-    public List<Task<?>> getDependencies() {
-        return dependencies;
+    public TaskStage getStage() {
+        return InstallStage.LIBRARIES;
     }
 
+    /// Checks whether a library is absent or fails the requested checksum and archive integrity checks.
     public static boolean shouldDownloadLibrary(GameRepository gameRepository, GameInstanceManifest manifest, Library library, boolean integrityCheck) {
         Path file = gameRepository.getLayout().getLibraryFile(manifest.id(), library);
         if (!Files.isRegularFile(file)) return true;
@@ -98,12 +82,8 @@ public final class GameLibrariesTask extends Task<Void> {
             if (!library.getDownload().validateChecksum(file, true)) {
                 return true;
             }
-            if (library.checksums() != null) {
-                if (!library.checksums().isEmpty()) {
-                    if (!LibraryDownloadTask.checksumValid(file, library.checksums())) {
-                        return true;
-                    }
-                }
+            if (!library.validateChecksums(file)) {
+                return true;
             }
             if (FileUtils.getExtension(file).equals("jar")) {
                 try {
@@ -120,6 +100,7 @@ public final class GameLibrariesTask extends Task<Void> {
         return false;
     }
 
+    /// Returns whether the file is missing, unreadable, or has an unexpected SHA-1 digest.
     private static boolean shouldDownloadFMLLib(FMLLib fmlLib, Path file) {
         if (!Files.isRegularFile(file))
             return true;
@@ -132,10 +113,12 @@ public final class GameLibrariesTask extends Task<Void> {
         }
     }
 
-    /// {@inheritDoc}
+    /// Checks applicable libraries and downloads missing or invalid files in parallel.
     @Override
-    public void execute() throws IOException {
-        int progress = 0;
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        List<Task<?>> dependencies = new ArrayList<>();
+        TaskProgress progress = context.progress();
+        int completed = 0;
         GameRepository gameRepository = dependencyManager.getGameRepository();
         for (Library library : libraries) {
             if (!library.appliesToCurrentEnvironment()) {
@@ -145,7 +128,7 @@ public final class GameLibrariesTask extends Task<Void> {
             // https://github.com/HMCL-dev/HMCL/issues/3975
             if (library.is("net.minecraftforge", "minecraftforge")
                     && gameRepository instanceof DefaultGameRepository defaultGameRepository) {
-                List<FMLLib> fmlLibs = getFMLLibs(library.version());
+                @Nullable @Unmodifiable List<FMLLib> fmlLibs = getFMLLibs(library.version());
                 if (fmlLibs != null) {
                     Path libDir = defaultGameRepository.getBaseDirectory().resolve("lib")
                             .toAbsolutePath().normalize();
@@ -156,7 +139,7 @@ public final class GameLibrariesTask extends Task<Void> {
                             DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
                             DownloadCandidates urls = downloadProvider.getDownloadCandidates(fmlLib.downloadUrl());
                             dependencies.add(new FileDownloadTask(urls, file)
-                                    .withCounter("hmcl.install.libraries"));
+                                    .withCounter());
                         }
                     }
                 }
@@ -197,21 +180,21 @@ public final class GameLibrariesTask extends Task<Void> {
             }
 
             if (shouldDownloadLibrary(gameRepository, manifest, library, integrityCheck) && (library.hasDownloadURL() || !"optifine".equals(library.groupId()))) {
-                dependencies.add(new LibraryDownloadTask(dependencyManager, file, library).withCounter("hmcl.install.libraries"));
+                dependencies.add(new LibraryDownloadTask(dependencyManager, file, library).withCounter());
             } else {
                 dependencyManager.getCacheRepository().tryCacheLibrary(library, file);
             }
 
-            updateProgress(++progress, libraries.size());
+            progress.update(++completed, libraries.size());
         }
 
-        if (!dependencies.isEmpty()) {
-            getProperties().put("total", dependencies.size());
-            notifyPropertiesChanged();
-        }
+        context.addStageItems(dependencies.size());
+        context.runAll(dependencies, FetchTask.getDownloadExecutorConcurrency());
+        return null;
     }
 
-    private static @Nullable List<FMLLib> getFMLLibs(String forgeVersion) {
+    /// Returns additional FML libraries, or `null` for a missing or unrecognized Forge version.
+    private static @Nullable @Unmodifiable List<FMLLib> getFMLLibs(@Nullable String forgeVersion) {
         if (forgeVersion == null)
             return null;
 
@@ -233,7 +216,14 @@ public final class GameLibrariesTask extends Task<Void> {
         return null;
     }
 
+    /// Describes an additional library required by legacy Forge.
+    ///
+    /// @param name file name in the legacy library directory
+    /// @param sha1 expected hexadecimal SHA-1 digest
+    /// @param downloadUrl source URL for the file
+    @NotNullByDefault
     private record FMLLib(String name, String sha1, String downloadUrl) {
+        /// Uses the HMCL mirror for the named file.
         FMLLib(String name, String sha1) {
             this(name, sha1, "https://hmcl.glavo.site/metadata/fmllibs/" + name);
         }

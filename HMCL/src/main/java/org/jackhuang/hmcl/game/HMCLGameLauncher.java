@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
 import org.jackhuang.hmcl.Metadata;
@@ -96,14 +81,20 @@ public final class HMCLGameLauncher extends DefaultLauncher {
         Locale locale = Locale.getDefault();
 
         /*
-         *  1.0         : No language option, do not set for these versions
-         *  1.1  ~ 1.5  : zh_CN works fine, zh_cn will crash (the last two letters must be uppercase, otherwise it will cause an NPE crash)
-         *  1.6  ~ 1.10 : zh_CN works fine, zh_cn will automatically switch to English
-         *  1.11 ~ 1.12 : zh_cn works fine, zh_CN will display Chinese but the language setting will incorrectly show English as selected
-         *  1.13+       : zh_cn works fine, zh_CN will automatically switch to English
+         *  1.0 ~ 1.4.1  : No language option, do not set for these versions
+         *  1.4.2  ~ 1.5 : zh_CN works fine, zh_cn will crash (the last two letters must be uppercase, otherwise it will cause an NPE crash)
+         *  1.6  ~ 1.10  : zh_CN works fine, zh_cn will automatically switch to English
+         *  1.11 ~ 1.12  : zh_cn works fine, zh_CN will display Chinese but the language setting will incorrectly show English as selected
+         *  1.13+        : zh_cn works fine, zh_CN will automatically switch to English
          */
         GameVersionNumber gameVersion = instance.getVersion();
-        if (gameVersion == GameVersionNumber.unknown() || gameVersion.compareTo("1.1") < 0)
+        if (gameVersion == GameVersionNumber.unknown() || gameVersion.compareTo("1.4.2") < 0)
+            return;
+
+        // These snapshots lack the external language resources needed for non-English locales.
+        // Selecting an unavailable language causes a NullPointerException during startup.
+        if (gameVersion instanceof GameVersionNumber.LegacySnapshot
+                && gameVersion.compareTo("13w16a") >= 0 && gameVersion.compareTo("13w23b") <= 0)
             return;
 
         String lang = normalizedLanguageTag(locale, gameVersion);
@@ -126,8 +117,14 @@ public final class HMCLGameLauncher extends DefaultLauncher {
 
         return switch (LocaleUtils.getRootLanguage(locale)) {
             case "ar" -> "ar_SA";
+            case "de" -> "de_DE";
             case "es" -> "es_ES";
             case "ja" -> "ja_JP";
+            case "pt" -> switch (region) {
+                    // Portugal and locales that inherit from pt_PT in Unicode CLDR.
+                    case "PT", "AO", "CH", "CV", "FR", "GQ", "GW", "LU", "MO", "MZ", "ST", "TL" -> "pt_PT";
+                    default -> "pt_BR";
+                };
             case "ru" -> "ru_RU";
             case "uk" -> "uk_UA";
             case "zh" -> {

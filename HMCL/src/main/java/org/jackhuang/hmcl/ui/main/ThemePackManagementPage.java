@@ -1,25 +1,9 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.main;
 
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
-import com.jfoenix.controls.JFXListView;
 import com.jfoenix.controls.JFXTextField;
 import javafx.animation.PauseTransition;
 import javafx.beans.binding.Bindings;
@@ -36,16 +20,13 @@ import javafx.geometry.Pos;
 import javafx.scene.Cursor;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
-import javafx.scene.control.ListCell;
 import javafx.scene.control.ScrollPane;
-import javafx.scene.control.Skin;
-import javafx.scene.control.SkinBase;
 import javafx.scene.image.Image;
-import javafx.scene.input.KeyCode;
-import javafx.scene.input.KeyEvent;
+import javafx.scene.control.ListView;
 import javafx.scene.layout.*;
 import javafx.stage.FileChooser;
 import javafx.util.Duration;
+import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.theme.*;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
@@ -66,13 +47,23 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.ui.FXUtils.*;
-import static org.jackhuang.hmcl.ui.ToolbarListPageSkin.createToolbarButton2;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Shows installed theme packs and common theme-pack actions.
 @NotNullByDefault
-public final class ThemePackManagementPage extends ListPageBase<ThemePackManager.InstalledThemePack> implements DecoratorPage {
+public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager.InstalledThemePack> implements DecoratorPage {
+    /// Toolbar container used to switch between normal and search actions.
+    private final TransitionPane toolbarPane = new TransitionPane();
+    /// Toolbar shown during normal browsing.
+    private final HBox toolbarNormal = new HBox();
+    /// Search toolbar.
+    private final HBox searchBar = new HBox();
+    /// Search input.
+    private final JFXTextField searchField = new JFXTextField();
+    /// Whether the search mechanism is currently active.
+    private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
+
     /// The icon container size used by theme-pack icons.
     private static final double ICON_SIZE = 40;
 
@@ -102,17 +93,21 @@ public final class ThemePackManagementPage extends ListPageBase<ThemePackManager
         getStyleClass().add("gray-background");
 
         this.onThemePacksChanged = Objects.requireNonNull(onThemePacksChanged);
-        setItems(filteredList);
+        getListView().setItems(filteredList);
         setOnFailedAction(event -> refreshThemePacks());
         refreshThemePacks();
 
         FXUtils.applyDragListener(this, it -> "hmcl-theme".equals(FileUtils.getExtension(it)), paths -> paths.forEach(this::importThemePackImpl));
+
+        getStyleClass().add("notice-pane");
+
+        initializeToolbar();
+        initializeList();
     }
 
-    /// Creates the default list skin for the management page.
     @Override
-    protected Skin<?> createDefaultSkin() {
-        return new ThemePackManagementPageSkin(this);
+    protected ItemCell<ThemePackManager.InstalledThemePack> createItemCell(ListView<ThemePackManager.InstalledThemePack> listView) {
+        return new ThemePackCell(listView, this);
     }
 
     /// Returns the decorator title state for this page.
@@ -396,7 +391,7 @@ public final class ThemePackManagementPage extends ListPageBase<ThemePackManager
         private Optional<Image> loadThemePackIcon(IconCacheKey key) {
             try {
                 ThemePackResource resource = ThemePackManager.resolveInstalledAsset(key.location(), key.icon());
-                return Optional.of(FXUtils.loadImage(
+                return Optional.of(ImageLoaders.DEFAULT.load(
                         resource.openStream(),
                         resource.name(),
                         ICON_IMAGE_SIZE,
@@ -418,10 +413,6 @@ public final class ThemePackManagementPage extends ListPageBase<ThemePackManager
         /// @param themePack the installed theme pack to display
         private ThemePackInfoDialog(ThemePackManagementPage page, ThemePackManager.InstalledThemePack themePack) {
             ThemePackManifest manifest = themePack.manifest();
-            maxWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
-
-            HBox heading = new HBox(8);
-            heading.setAlignment(Pos.CENTER_LEFT);
 
             Node icon = page.createIconNode(themePack, manifest.icon(), SVG.PACKAGE2);
             TwoLineListItem title = new TwoLineListItem();
@@ -433,8 +424,9 @@ public final class ThemePackManagementPage extends ListPageBase<ThemePackManager
             if (!StringUtils.isBlank(authors)) {
                 title.addTag(i18n("archive.author") + ": " + authors);
             }
-            heading.getChildren().setAll(icon, title);
-            setHeading(heading);
+            TwoLineListItem.setMargin(icon, new Insets(0, 8, 0, 0));
+            title.setLeading(icon);
+            setHeading(title);
 
             ComponentList themes = new ComponentList();
             themes.getStyleClass().add("no-padding");
@@ -468,7 +460,7 @@ public final class ThemePackManagementPage extends ListPageBase<ThemePackManager
                 rowRippler.setCursor(Cursor.HAND);
                 ComponentList.setNoPadding(rowRippler);
 
-                FXUtils.onClicked(rowRippler, () -> {
+                rowRippler.setOnAction(event -> {
                     fireEvent(new DialogCloseEvent());
                     page.confirmApplyTheme(themePack, theme);
                 });
@@ -477,162 +469,104 @@ public final class ThemePackManagementPage extends ListPageBase<ThemePackManager
             }
 
             ScrollPane scrollPane = new ScrollPane(themes);
-            FXUtils.smoothScrolling(scrollPane);
+            ScrollUtils.installSmoothScrolling(scrollPane);
             scrollPane.setFitToWidth(true);
             scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
             scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
             scrollPane.setPrefViewportWidth(520);
             scrollPane.setPrefViewportHeight(Math.min(360, manifest.themes().size() * 86));
-            scrollPane.maxHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.55));
 
             StackPane body = new StackPane(scrollPane);
             body.setPadding(new Insets(10, 0, 0, 0));
             setBody(body);
 
-            JFXButton okButton = new JFXButton(i18n("button.ok"));
-            okButton.getStyleClass().add("dialog-accept");
-            okButton.setOnAction(event -> fireEvent(new DialogCloseEvent()));
-            setActions(okButton);
-            onEscPressed(this, okButton::fire);
+            JFXButton cancelButton = new JFXButton(i18n("button.cancel"));
+            cancelButton.getStyleClass().add("dialog-cancel");
+            cancelButton.setOnAction(event -> fireEvent(new DialogCloseEvent()));
+            setActions(cancelButton);
+            onEscPressed(this, cancelButton::fire);
         }
 
     }
 
-    /// Skin for the theme-pack management list page.
-    @NotNullByDefault
-    private static final class ThemePackManagementPageSkin extends SkinBase<ThemePackManagementPage> {
-        /// Toolbar container used to switch between normal and search actions.
-        private final TransitionPane toolbarPane = new TransitionPane();
+    /// Initializes toolbar actions and search.
+    private void initializeToolbar() {
+        searchBar.setAlignment(Pos.CENTER);
+        searchBar.setPadding(new Insets(0, 5, 0, 5));
+        searchField.setPromptText(i18n("search"));
+        HBox.setHgrow(searchField, Priority.ALWAYS);
 
-        /// Search toolbar.
-        private final HBox searchBar = new HBox();
+        PauseTransition pause = new PauseTransition(Duration.millis(100));
+        pause.setOnFinished(event ->
+                filteredList.setPredicate(createPredicate(searchField.getText())));
+        searchField.textProperty().addListener((observable, oldValue, newValue) -> {
+            if (isSearching.get() || !StringUtils.isBlank(newValue)) {
+                pause.setRate(1);
+                pause.playFromStart();
+            }
+        });
 
-        /// Toolbar shown during normal browsing.
-        private final HBox toolbarNormal = new HBox();
+        JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, () -> {
+            changeToolbar(toolbarNormal);
 
-        /// Whether the search mechanism is currently active.
-        private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
+            searchField.clear();
+            pause.stop();
 
-        /// Search input.
-        private final JFXTextField searchField = new JFXTextField();
+            filteredList.setPredicate(null);
+            isSearching.set(false);
+        });
+        onEscPressed(searchField, closeSearchBar::fire);
 
-        /// List of installed theme packs.
-        private final JFXListView<ThemePackManager.InstalledThemePack> listView = new JFXListView<>();
+        searchBar.getChildren().setAll(searchField, closeSearchBar);
 
-        /// Creates the management page skin.
-        ///
-        /// @param skinnable the page controlled by this skin
-        private ThemePackManagementPageSkin(ThemePackManagementPage skinnable) {
-            super(skinnable);
+        toolbarNormal.setAlignment(Pos.CENTER_LEFT);
+        toolbarNormal.setPickOnBounds(false);
+        toolbarNormal.getChildren().setAll(
+                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refreshThemePacks),
+                createToolbarButton(i18n("theme_pack.import"), SVG.FILE_OPEN, this::importThemePack),
+                createToolbarButton(i18n("theme_pack.directory"), SVG.FOLDER_OPEN,
+                        () -> FXUtils.openFolder(ThemePackManager.THEME_PACKS_DIRECTORY)),
+                createToolbarButton(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar)));
 
-            StackPane pane = new StackPane();
-            pane.setPadding(new Insets(10));
-            pane.getStyleClass().addAll("notice-pane");
+        toolbarPane.setContent(toolbarNormal, ContainerAnimations.FADE);
+        FXUtils.setOverflowHidden(toolbarPane, 8);
 
-            ComponentList root = new ComponentList();
-            root.getStyleClass().add("no-padding");
+        setToolbar(toolbarPane);
+    }
 
-            initializeToolbar(skinnable, root);
-            initializeList(skinnable, root);
+    /// Initializes the installed theme-pack list.
+    private void initializeList() {
+        var listView = getListView();
+        listView.setPadding(Insets.EMPTY);
 
-            pane.getChildren().setAll(root);
-            getChildren().setAll(pane);
-        }
+        StackPane placeholderContainer = new StackPane();
+        placeholderContainer.getStyleClass().add("notice-pane");
+        Label placeholderLabel = new Label();
+        placeholderLabel.textProperty().bind(
+            Bindings.when(isSearching).then(i18n("search.no_results_found")).otherwise("")
+        );
+        placeholderContainer.getChildren().add(placeholderLabel);
+        listView.setPlaceholder(placeholderContainer);
+    }
 
-        /// Initializes toolbar actions and search.
-        private void initializeToolbar(ThemePackManagementPage skinnable, ComponentList root) {
-            searchBar.setAlignment(Pos.CENTER);
-            searchBar.setPadding(new Insets(0, 5, 0, 5));
-            searchField.setPromptText(i18n("search"));
-            HBox.setHgrow(searchField, Priority.ALWAYS);
+    /// Switches the visible toolbar.
+    private void changeToolbar(HBox newToolbar) {
+        Node oldToolbar = toolbarPane.getCurrentNode();
+        if (newToolbar != oldToolbar) {
+            toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
+            if (newToolbar == searchBar) {
+                runInFX(searchField::requestFocus);
 
-            PauseTransition pause = new PauseTransition(Duration.millis(100));
-            pause.setOnFinished(event ->
-                    skinnable.filteredList.setPredicate(skinnable.createPredicate(searchField.getText())));
-            searchField.textProperty().addListener((observable, oldValue, newValue) -> {
-                if (isSearching.get() || !StringUtils.isBlank(newValue)) {
-                    pause.setRate(1);
-                    pause.playFromStart();
-                }
-            });
-
-            JFXButton closeSearchBar = createToolbarButton2(null, SVG.CLOSE, () -> {
-                changeToolbar(toolbarNormal);
-
-                searchField.clear();
-                pause.stop();
-
-                skinnable.filteredList.setPredicate(null);
-                isSearching.set(false);
-            });
-            onEscPressed(searchField, closeSearchBar::fire);
-
-            searchBar.getChildren().setAll(searchField, closeSearchBar);
-
-            toolbarNormal.setAlignment(Pos.CENTER_LEFT);
-            toolbarNormal.setPickOnBounds(false);
-            toolbarNormal.getChildren().setAll(
-                    createToolbarButton2(i18n("button.refresh"), SVG.REFRESH, skinnable::refreshThemePacks),
-                    createToolbarButton2(i18n("theme_pack.import"), SVG.FILE_OPEN, skinnable::importThemePack),
-                    createToolbarButton2(i18n("theme_pack.directory"), SVG.FOLDER_OPEN,
-                            () -> FXUtils.openFolder(ThemePackManager.THEME_PACKS_DIRECTORY)),
-                    createToolbarButton2(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar)));
-
-            toolbarPane.setContent(toolbarNormal, ContainerAnimations.FADE);
-            FXUtils.setOverflowHidden(toolbarPane, 8);
-
-            root.getContent().add(toolbarPane);
-        }
-
-        /// Initializes the installed theme-pack list.
-        private void initializeList(ThemePackManagementPage skinnable, ComponentList root) {
-            SpinnerPane center = new SpinnerPane();
-            ComponentList.setVgrow(center, Priority.ALWAYS);
-            center.loadingProperty().bind(skinnable.loadingProperty());
-            center.failedReasonProperty().bind(skinnable.failedReasonProperty());
-            center.onFailedActionProperty().bind(skinnable.onFailedActionProperty());
-
-            listView.setPadding(Insets.EMPTY);
-            listView.setCellFactory(x -> new ThemePackItemCell(skinnable));
-            listView.setItems(skinnable.getItems());
-            listView.getStyleClass().add("no-horizontal-scrollbar");
-            ignoreEvent(listView, KeyEvent.KEY_PRESSED, event -> event.getCode() == KeyCode.ESCAPE);
-
-            StackPane placeholderContainer = new StackPane();
-            placeholderContainer.getStyleClass().add("notice-pane");
-            Label placeholderLabel = new Label();
-            placeholderLabel.textProperty().bind(
-                Bindings.when(isSearching).then(i18n("search.no_results_found")).otherwise("")
-            );
-            placeholderContainer.getChildren().add(placeholderLabel);
-            listView.setPlaceholder(placeholderContainer);
-
-            center.setContent(listView);
-            root.getContent().add(center);
-        }
-
-        /// Switches the visible toolbar.
-        private void changeToolbar(HBox newToolbar) {
-            Node oldToolbar = toolbarPane.getCurrentNode();
-            if (newToolbar != oldToolbar) {
-                toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
-                if (newToolbar == searchBar) {
-                    runInFX(searchField::requestFocus);
-
-                    isSearching.set(true);
-                }
+                isSearching.set(true);
             }
         }
     }
 
     /// List cell that renders one installed theme pack.
     @NotNullByDefault
-    private static final class ThemePackItemCell extends ListCell<ThemePackManager.@Nullable InstalledThemePack> {
+    private static final class ThemePackCell extends ItemCell<ThemePackManager.InstalledThemePack> {
         /// The owning management page.
         private final ThemePackManagementPage page;
-
-        /// Root graphic reused by this cell.
-        private final RipplerContainer graphic;
 
         /// The text content shown for the current theme pack.
         private final TwoLineListItem content = new TwoLineListItem();
@@ -655,45 +589,38 @@ public final class ThemePackManagementPage extends ListPageBase<ThemePackManager
         /// Deletes the package.
         private final JFXButton deleteButton;
 
-        /// Creates a reusable theme-pack list cell.
+        /// Creates reusable theme-pack controls for the supplied list.
         ///
         /// @param page the owning management page
-        private ThemePackItemCell(ThemePackManagementPage page) {
+        private ThemePackCell(ListView<ThemePackManager.InstalledThemePack> listView, ThemePackManagementPage page) {
+            super(listView);
             this.page = page;
 
-            BorderPane root = new BorderPane();
-            root.getStyleClass().add("md-list-cell");
-            root.setPadding(new Insets(8));
+            content.setPadding(new Insets(8));
+            content.setCursor(Cursor.HAND);
 
-            var ripplerContainer = new RipplerContainer(root);
-            this.graphic = ripplerContainer;
+            content.setPickOnBounds(false);
 
-            HBox center = new HBox();
-            center.setSpacing(8);
-            center.setAlignment(Pos.CENTER_LEFT);
-            center.setMouseTransparent(true);
-            root.setCenter(center);
+            setContent(content);
 
             icon.setMouseTransparent(true);
             icon.getChildren().setAll(iconImage, iconFallback);
-            BorderPane.setAlignment(content, Pos.CENTER);
-            content.setMouseTransparent(true);
-            center.getChildren().setAll(icon, content);
-            HBox.setHgrow(content, Priority.ALWAYS);
-            center.setCursor(Cursor.HAND);
-            FXUtils.onClicked(ripplerContainer, () -> {
-                ThemePackManager.InstalledThemePack themePack = getItem();
+            TwoLineListItem.setMargin(icon, new Insets(0, 8, 0, 0));
+            content.setLeading(icon);
+            getFeedbackContainer().setOnAction(event -> {
+                ThemePackManager.@Nullable InstalledThemePack themePack = getItem();
                 if (themePack != null) {
                     page.selectThemePack(themePack);
                 }
             });
 
             right.setAlignment(Pos.CENTER_RIGHT);
-            root.setRight(right);
+            right.setPickOnBounds(false);
+            content.setTrailing(right);
 
             revealButton = FXUtils.newToggleButton4(SVG.FOLDER_OPEN);
             revealButton.setOnAction(event -> {
-                ThemePackManager.InstalledThemePack themePack = getItem();
+                ThemePackManager.@Nullable InstalledThemePack themePack = getItem();
                 if (themePack != null) {
                     revealThemePack(themePack);
                 }
@@ -702,7 +629,7 @@ public final class ThemePackManagementPage extends ListPageBase<ThemePackManager
 
             deleteButton = FXUtils.newToggleButton4(SVG.DELETE);
             deleteButton.setOnAction(event -> {
-                ThemePackManager.InstalledThemePack themePack = getItem();
+                ThemePackManager.@Nullable InstalledThemePack themePack = getItem();
                 if (themePack != null) {
                     page.deleteThemePack(themePack);
                 }
@@ -712,35 +639,27 @@ public final class ThemePackManagementPage extends ListPageBase<ThemePackManager
 
         /// Updates this cell for one installed theme pack.
         @Override
-        protected void updateItem(ThemePackManager.@Nullable InstalledThemePack themePack, boolean empty) {
-            var currentItem = getItem();
-            boolean oldEmpty = isEmpty();
-
-            super.updateItem(themePack, empty);
-
-            if (Objects.equals(getItem(), currentItem) && oldEmpty == empty) return;
-
-            this.graphic.releaseRippleImmediately();
-            content.getTags().clear();
+        protected void updateListItem(ThemePackManager.@Nullable InstalledThemePack themePack) {
             iconImage.setImage(null);
             iconFallback.setVisible(false);
 
-            if (empty || themePack == null) {
-                setGraphic(null);
+            if (themePack == null) {
+                content.getTags().clear();
                 return;
             }
-            setGraphic(graphic);
 
             ThemePackManifest manifest = themePack.manifest();
             page.updateIcon(iconImage, iconFallback, themePack, manifest.icon());
             content.setTitle(manifest.displayName());
             @Nullable String description = manifest.displayDescription();
             content.setSubtitle(StringUtils.isBlank(description) ? manifest.id() : description);
+            var tags = new ArrayList<Tag>(3);
             if (themePack.builtin()) {
-                content.addTag(i18n("theme_pack.builtin"));
+                tags.add(new Tag(i18n("theme_pack.builtin")));
             }
-            content.addTag(i18n("theme_pack.version", manifest.version()));
-            content.addTag(i18n("theme_pack.themes", manifest.themes().size()));
+            tags.add(new Tag(i18n("theme_pack.version", manifest.version())));
+            tags.add(new Tag(i18n("theme_pack.themes", manifest.themes().size())));
+            content.getTags().setAll(tags);
 
             if (themePack.builtin()) {
                 right.getChildren().clear();

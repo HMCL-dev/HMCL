@@ -1,27 +1,12 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2024 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2024 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.java;
 
 import com.google.gson.*;
 import com.google.gson.annotations.JsonAdapter;
 import org.jackhuang.hmcl.util.platform.Architecture;
+import org.jackhuang.hmcl.util.platform.NativePlatform;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
-import org.jackhuang.hmcl.util.platform.Platform;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Type;
@@ -43,8 +28,8 @@ public record JavaManifest(JavaInfo info, @Nullable Map<String, Object> update, 
         @Override
         public JsonElement serialize(JavaManifest src, Type typeOfSrc, JsonSerializationContext context) {
             JsonObject res = new JsonObject();
-            res.addProperty("os.name", src.info().getPlatform().getOperatingSystem().getCheckedName());
-            res.addProperty("os.arch", src.info().getPlatform().getArchitecture().getCheckedName());
+            res.addProperty("os.name", src.info().getPlatform().os().getCheckedName());
+            res.addProperty("os.arch", src.info().getPlatform().arch().getCheckedName());
             res.addProperty("java.version", src.info().getVersion());
             res.addProperty("java.vendor", src.info().getVendor());
 
@@ -75,7 +60,7 @@ public record JavaManifest(JavaInfo info, @Nullable Map<String, Object> update, 
                 if (osName == null || osArch == null || javaVersion == null)
                     throw new JsonParseException(json.toString());
 
-                return new JavaManifest(new JavaInfo(Platform.getPlatform(osName, osArch), javaVersion, javaVendor), update, files);
+                return new JavaManifest(new JavaInfo(NativePlatform.of(osName, osArch), javaVersion, javaVendor), update, files);
             } catch (JsonParseException e) {
                 throw e;
             } catch (Throwable e) {
