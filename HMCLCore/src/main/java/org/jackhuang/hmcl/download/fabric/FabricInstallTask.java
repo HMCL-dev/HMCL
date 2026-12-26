@@ -1,220 +1,30 @@
-// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.fabric;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
+import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.UnsupportedInstallationException;
-import org.jackhuang.hmcl.download.game.GameLibrariesTask;
-import org.jackhuang.hmcl.game.*;
-import org.jackhuang.hmcl.task.GetTask;
-import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutionContext;
-import org.jackhuang.hmcl.util.gson.JsonSerializable;
-import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jackhuang.hmcl.download.fabriclike.FabricLikeInstallTask;
+import org.jackhuang.hmcl.game.GameComponentType;
+import org.jackhuang.hmcl.game.GameInstanceManifest;
 import org.jetbrains.annotations.NotNullByDefault;
-import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
-import java.util.*;
-
-import static org.jackhuang.hmcl.download.UnsupportedInstallationException.FABRIC_NOT_COMPATIBLE_WITH_FORGE;
-
-/// Builds a Fabric loader patch from remote launch metadata. Fabric should be installed first.
-///
-/// @author huangyuhui
+/// Installs the Fabric loader into an instance from remote launch metadata.
 @NotNullByDefault
-public final class FabricInstallTask extends Task<GameInstancePatch> {
-
-    /// Provides repository and download services for the installation.
-    private final DefaultDependencyManager dependencyManager;
-    /// Manifest of the target instance.
-    private final GameInstanceManifest manifest;
-    /// Selected Fabric version.
-    private final FabricRemoteVersion remote;
+public final class FabricInstallTask extends FabricLikeInstallTask {
 
     /// Creates an installation task for the selected Fabric loader version.
     ///
-    /// @throws IllegalArgumentException if `manifest` is not modifiable
-    public FabricInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, FabricRemoteVersion remoteVersion) {
-        if (!manifest.isModifiable()) {
-            throw new IllegalArgumentException("Manifest is not modifiable");
-        }
-
-        this.dependencyManager = dependencyManager;
-        this.manifest = manifest;
-        this.remote = remoteVersion;
+    /// @param dependencyManager the dependency manager
+    /// @param manifest          the manifest being installed into
+    /// @param remoteVersion     the selected Fabric loader remote version
+    public FabricInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, ComponentRemoteVersion remoteVersion) {
+        super(dependencyManager, manifest, remoteVersion);
     }
 
-    /// Reads the loader metadata and returns its patch after attempting to download the required libraries.
+    /// Returns the Fabric component type.
     @Override
-    public GameInstancePatch execute(TaskExecutionContext context) throws Exception {
-        if (!Objects.equals(GameComponentAnalyzer.VANILLA_MAIN, manifest.mainClass()))
-            throw new UnsupportedInstallationException(FABRIC_NOT_COMPATIBLE_WITH_FORGE);
-
-        GetTask launchMetaTask = new GetTask(dependencyManager.getDownloadProvider().getDownloadCandidates(remote));
-        launchMetaTask.setCacheRepository(dependencyManager.getCacheRepository());
-        @Nullable FabricInfo fabricInfo = JsonUtils.GSON.fromJson(context.run(launchMetaTask), FabricInfo.class);
-        if (fabricInfo == null)
-            throw new IOException("Fabric metadata is invalid");
-
-        GameInstancePatch patch = getPatch(fabricInfo, remote.getGameVersion(), remote.getSelfVersion());
-
-        context.tryRun(new GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
-        return patch;
-    }
-
-    /// Builds the Fabric patch from the loader launch metadata.
-    private GameInstancePatch getPatch(FabricInfo fabricInfo, GameVersionNumber gameVersion, String loaderVersion) {
-        JsonObject launcherMeta = fabricInfo.launcherMeta;
-        Arguments arguments = new Arguments();
-
-        String mainClass;
-        if (!launcherMeta.get("mainClass").isJsonObject()) {
-            mainClass = launcherMeta.get("mainClass").getAsString();
-        } else {
-            mainClass = launcherMeta.get("mainClass").getAsJsonObject().get("client").getAsString();
-        }
-
-        if (launcherMeta.has("launchwrapper")) {
-            String clientTweaker = launcherMeta.get("launchwrapper").getAsJsonObject().get("tweakers").getAsJsonObject().get("client").getAsJsonArray().get(0).getAsString();
-            arguments = arguments.addGameArguments("--tweakClass", clientTweaker);
-        }
-
-        JsonObject librariesObject = launcherMeta.getAsJsonObject("libraries");
-        List<Library> libraries = new ArrayList<>();
-
-        // "common, server" is hard coded in fabric installer.
-        // Don't know the purpose of ignoring client libraries.
-        for (String side : new String[]{"common", "server"}) {
-            for (JsonElement element : librariesObject.getAsJsonArray(side)) {
-                libraries.add(JsonUtils.GSON.fromJson(element, Library.class));
-            }
-        }
-
-        libraries.add(new Library(Artifact.fromDescriptor(fabricInfo.intermediary.maven), "https://maven.fabricmc.net/", null));
-        libraries.add(new Library(Artifact.fromDescriptor(fabricInfo.loader.maven), "https://maven.fabricmc.net/", null));
-
-        return new GameInstancePatch(GameComponentType.FABRIC.getPatchId(), loaderVersion, GameInstancePatch.PRIORITY_LOADER, arguments, mainClass, libraries);
-    }
-
-    /// Launch metadata for a Fabric loader and its mappings.
-    @JsonSerializable
-    @NotNullByDefault
-    public static class FabricInfo {
-        /// Loader artifact and release information.
-        private final LoaderInfo loader;
-        /// Intermediary mappings.
-        private final IntermediaryInfo intermediary;
-        /// Launch settings and libraries supplied by the loader.
-        private final JsonObject launcherMeta;
-
-        /// Creates a metadata description retaining the supplied launch settings.
-        public FabricInfo(LoaderInfo loader, IntermediaryInfo intermediary, JsonObject launcherMeta) {
-            this.loader = loader;
-            this.intermediary = intermediary;
-            this.launcherMeta = launcherMeta;
-        }
-
-        /// Returns the loader artifact and build information.
-        public LoaderInfo getLoader() {
-            return loader;
-        }
-
-        /// Returns the intermediary mappings for this loader.
-        public IntermediaryInfo getIntermediary() {
-            return intermediary;
-        }
-
-        /// Returns the mutable launch settings object held by this description.
-        public JsonObject getLauncherMeta() {
-            return launcherMeta;
-        }
-    }
-
-    /// Identifies a loader artifact and its build.
-    @JsonSerializable
-    @NotNullByDefault
-    public static class LoaderInfo {
-        /// Version separator reported by the loader metadata.
-        private final String separator;
-        /// Loader build number.
-        private final int build;
-        /// Maven coordinates of the artifact.
-        private final String maven;
-        /// Version string reported for the artifact.
-        private final String version;
-        /// Whether the metadata marks this version as stable.
-        private final boolean stable;
-
-        /// Creates a loader description from its build and artifact metadata.
-        public LoaderInfo(String separator, int build, String maven, String version, boolean stable) {
-            this.separator = separator;
-            this.build = build;
-            this.maven = maven;
-            this.version = version;
-            this.stable = stable;
-        }
-
-        /// Returns the version separator from the loader metadata.
-        public String getSeparator() {
-            return separator;
-        }
-
-        /// Returns the loader build number.
-        public int getBuild() {
-            return build;
-        }
-
-        /// Returns the Maven coordinates of the artifact.
-        public String getMaven() {
-            return maven;
-        }
-
-        /// Returns the version string reported for this artifact.
-        public String getVersion() {
-            return version;
-        }
-
-        /// Returns whether the metadata marks this version as stable.
-        public boolean isStable() {
-            return stable;
-        }
-    }
-
-    /// Identifies a mappings artifact used by the loader.
-    @JsonSerializable
-    @NotNullByDefault
-    public static class IntermediaryInfo {
-        /// Maven coordinates of the artifact.
-        private final String maven;
-        /// Version string reported for the artifact.
-        private final String version;
-        /// Whether the metadata marks this version as stable.
-        private final boolean stable;
-
-        /// Creates a mappings description from the artifact metadata.
-        public IntermediaryInfo(String maven, String version, boolean stable) {
-            this.maven = maven;
-            this.version = version;
-            this.stable = stable;
-        }
-
-        /// Returns the Maven coordinates of the artifact.
-        public String getMaven() {
-            return maven;
-        }
-
-        /// Returns the version string reported for this artifact.
-        public String getVersion() {
-            return version;
-        }
-
-        /// Returns whether the metadata marks this version as stable.
-        public boolean isStable() {
-            return stable;
-        }
+    protected GameComponentType getComponentType() {
+        return GameComponentType.FABRIC;
     }
 }
