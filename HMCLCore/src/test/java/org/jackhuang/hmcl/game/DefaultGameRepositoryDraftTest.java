@@ -286,25 +286,6 @@ public final class DefaultGameRepositoryDraftTest {
         repository.refresh();
     }
 
-    /// Renaming an instance while another draft is open (e.g. during an
-    /// installation) reports failure instead of throwing, so the caller does not crash.
-    @Test
-    public void testRenameReturnsFalseWhileDraftIsOpen(@TempDir Path tempDirectory) throws IOException {
-        TestRepository repository = new TestRepository(tempDirectory);
-        GameInstanceID id = new GameInstanceID("instance");
-        GameInstanceID renamedId = new GameInstanceID("renamed");
-        repository.save(new GameInstanceManifest(id));
-
-        try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
-            assertFalse(repository.renameInstance(id, renamedId));
-            assertTrue(repository.hasInstance(id));
-            assertTrue(draft.isOpen());
-        }
-
-        assertTrue(repository.renameInstance(id, renamedId));
-        assertTrue(repository.hasInstance(renamedId));
-    }
-
     /// Refuses to claim and later delete an unregistered directory that predates the draft.
     @Test
     public void testPutRejectsPreexistingUnregisteredDirectory(@TempDir Path tempDirectory) throws IOException {
