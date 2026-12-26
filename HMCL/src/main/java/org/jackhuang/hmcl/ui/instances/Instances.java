@@ -25,11 +25,7 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.account.CreateAccountPane;
-import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
-import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
-import org.jackhuang.hmcl.ui.construct.PromptDialogPane;
-import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
-import org.jackhuang.hmcl.ui.construct.Validator;
+import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.download.ModpackInstallWizardProvider;
 import org.jackhuang.hmcl.ui.export.ExportWizardProvider;
 import org.jackhuang.hmcl.ui.patchpack.PatchpackInstallWizardProvider;
@@ -276,6 +272,7 @@ public final class Instances {
     public static void installPatchPack(HMCLGameInstance gameInstance) {
         PatchpackInstallWizardProvider.install(gameInstance);
     }
+
     /// Queues an asset check with a fresh asset index for the supplied instance.
     /// The progress dialog does not permit cancellation.
     public static void updateGameAssets(HMCLGameInstance gameInstance) {
