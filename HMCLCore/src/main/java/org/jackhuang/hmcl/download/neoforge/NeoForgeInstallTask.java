@@ -1,23 +1,9 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.neoforge;
 
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
+import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.VersionMismatchException;
 import org.jackhuang.hmcl.download.forge.*;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
@@ -26,9 +12,12 @@ import org.jackhuang.hmcl.game.GameInstanceManifest;
 import org.jackhuang.hmcl.game.GameInstancePatch;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
+import org.jetbrains.annotations.NotNullByDefault;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
@@ -38,67 +27,43 @@ import java.util.*;
 import static org.jackhuang.hmcl.util.StringUtils.removePrefix;
 import static org.jackhuang.hmcl.util.StringUtils.removeSuffix;
 
+/// Selects the NeoForge installation task from the downloaded installer profile.
+@NotNullByDefault
 public final class NeoForgeInstallTask extends Task<GameInstancePatch> {
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
 
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
 
+    /// NeoForge version whose installer is downloaded.
     private final NeoForgeRemoteVersion remoteVersion;
 
-    private Path installer = null;
-
-    private FileDownloadTask dependent;
-
-    private Task<GameInstancePatch> dependency;
-
+    /// Creates a task that downloads and installs the selected NeoForge version.
     public NeoForgeInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, NeoForgeRemoteVersion remoteVersion) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
         this.remoteVersion = remoteVersion;
+        setSignificance(Task.Significance.MODERATE);
     }
 
+    /// Downloads the NeoForge installer and returns the patch produced by its processors.
     @Override
-    public boolean doPreExecute() {
-        return true;
-    }
+    public GameInstancePatch execute(TaskExecutionContext context) throws Exception {
+        Path installer = Files.createTempFile("neoforge-installer", ".jar");
+        try (Closeable cleanup = () -> Files.deleteIfExists(installer)) {
+            DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
+            var download = new FileDownloadTask(
+                    downloadProvider.getDownloadCandidates(remoteVersion),
+                    installer, null
+            );
+            download.setCacheRepository(dependencyManager.getCacheRepository());
+            download.setCaching(true);
+            download.addIntegrityCheckHandler(FileDownloadTask.ZIP_INTEGRITY_CHECK_HANDLER);
+            context.run(download);
 
-    @Override
-    public void preExecute() throws Exception {
-        installer = Files.createTempFile("neoforge-installer", ".jar");
-
-        dependent = new FileDownloadTask(
-                dependencyManager.getDownloadProvider().injectURLsWithCandidates(remoteVersion.getUrls()),
-                installer, null
-        );
-        dependent.setCacheRepository(dependencyManager.getCacheRepository());
-        dependent.setCaching(true);
-        dependent.addIntegrityCheckHandler(FileDownloadTask.ZIP_INTEGRITY_CHECK_HANDLER);
-    }
-
-    @Override
-    public boolean doPostExecute() {
-        return true;
-    }
-
-    @Override
-    public void postExecute() throws Exception {
-        Files.deleteIfExists(installer);
-        this.setResult(dependency.getResult());
-    }
-
-    @Override
-    public Collection<? extends Task<?>> getDependents() {
-        return Collections.singleton(dependent);
-    }
-
-    @Override
-    public Collection<? extends Task<?>> getDependencies() {
-        return Collections.singleton(dependency);
-    }
-
-    @Override
-    public void execute() throws Exception {
-        dependency = install(dependencyManager, manifest, remoteVersion.getGameVersion(), installer);
+            return context.run(install(dependencyManager, manifest, remoteVersion.getGameVersion().toString(), installer));
+        }
     }
 
     /// Creates a task that installs NeoForge from a local installer JAR.
@@ -159,10 +124,12 @@ public final class NeoForgeInstallTask extends Task<GameInstancePatch> {
         }
     }
 
+    /// Removes the game version and trims delimiters from the installer version.
     private static String modifyNeoForgeOldVersion(String gameVersion, String version) {
         return removeSuffix(removePrefix(removeSuffix(removePrefix(version.replace(gameVersion, "").trim(), "-"), "-"), "_"), "_");
     }
 
+    /// Removes the `neoforge` marker and a leading hyphen from the installer version.
     private static String modifyNeoForgeNewVersion(String version) {
         return removePrefix(version.replace("neoforge", ""), "-");
     }

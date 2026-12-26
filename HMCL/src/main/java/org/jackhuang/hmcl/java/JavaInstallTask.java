@@ -1,28 +1,16 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2024 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2024 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.java;
 
 import kala.compress.archivers.ArchiveEntry;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jackhuang.hmcl.util.tree.ArchiveFileTree;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -37,28 +25,38 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * @author Glavo
- */
+/// Installs a Java runtime from an archive and builds its file manifest.
+///
+/// @author Glavo
+@NotNullByDefault
 public final class JavaInstallTask extends Task<JavaManifest> {
 
+    /// Directory receiving the contents of the runtime archive's top-level directory.
     private final Path targetDir;
-    private final Map<String, Object> update;
+    /// Update metadata retained in the manifest, or `null` if unavailable.
+    private final @Nullable Map<String, Object> update;
+    /// Archive containing the Java runtime.
     private final Path archiveFile;
 
+    /// Manifest entries keyed by paths relative to the installation directory.
     private final Map<String, JavaLocalFiles.Local> files = new LinkedHashMap<>();
+    /// Path segments of the entry being copied, relative to the runtime root.
     private final ArrayList<String> nameStack = new ArrayList<>();
+    /// Reusable buffer for copying and hashing file contents.
     private final byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
+    /// SHA-1 digest reset before each regular file is copied.
     private final MessageDigest messageDigest = DigestUtils.getDigest("SHA-1");
 
-    public JavaInstallTask(Path targetDir, Map<String, Object> update, Path archiveFile) {
+    /// Creates an installation task with optional update metadata for the resulting manifest.
+    public JavaInstallTask(Path targetDir, @Nullable Map<String, Object> update, Path archiveFile) {
         this.targetDir = targetDir;
         this.update = update;
         this.archiveFile = archiveFile;
     }
 
+    /// Installs the archived runtime and returns the manifest of installed files.
     @Override
-    public void execute() throws Exception {
+    public JavaManifest execute(TaskExecutionContext context) throws Exception {
         JavaInfo info;
 
         try (ArchiveFileTree<?, ?> tree = ArchiveFileTree.open(archiveFile)) {
@@ -66,13 +64,15 @@ public final class JavaInstallTask extends Task<JavaManifest> {
             copyDirContent(tree, targetDir);
         }
 
-        setResult(new JavaManifest(info, update, files));
+        return new JavaManifest(info, update, files);
     }
 
+    /// Copies the contents of the validated archive's single top-level directory.
     private <F, E extends ArchiveEntry> void copyDirContent(ArchiveFileTree<F, E> tree, Path targetDir) throws IOException {
         copyDirContent(tree, tree.getRoot().getSubDirs().values().iterator().next(), targetDir);
     }
 
+    /// Recursively copies entries and records directories, symbolic links, and file hashes.
     private <F, E extends ArchiveEntry> void copyDirContent(ArchiveFileTree<F, E> tree, ArchiveFileTree.Dir<E> dir, Path targetDir) throws IOException {
         Files.createDirectories(targetDir);
 

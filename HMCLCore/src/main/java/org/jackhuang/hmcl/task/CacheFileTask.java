@@ -1,22 +1,10 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2025 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2025 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
+import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.download.DownloadCandidate;
+import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
@@ -26,7 +14,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -36,96 +23,113 @@ import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Downloads a remote file to a cache repository.
+/// Downloads a remote file to a cache repository. Returns the cached path, or null
+/// if the server's cache policy prevents storage and no checksum was supplied.
 ///
 /// @author Glavo
-public final class CacheFileTask extends FetchTask<Path> {
+public final class CacheFileTask extends FetchTask<@Nullable Path> {
 
     /// Expected SHA-1 checksum, or `null` when the remote cache policy determines reuse.
     private final @Nullable String expectedSha1;
 
-    /// Creates a task for one URI string using remote cache metadata.
+    /// Creates a task for one URL string using remote cache metadata.
     ///
-    /// @param uri the HTTP or HTTPS URI string
-    public CacheFileTask(@NotNull String uri) {
-        this(NetworkUtils.toURI(uri));
+    /// @param url the HTTP or HTTPS URL string
+    public CacheFileTask(@NotNull String url) {
+        this(WebURL.parse(url));
     }
 
-    /// Creates a task for one URI using remote cache metadata.
+    /// Creates a task for one URL using remote cache metadata.
     ///
-    /// @param uri the HTTP or HTTPS URI
-    public CacheFileTask(@NotNull URI uri) {
-        this(List.of(uri));
+    /// @param url the HTTP or HTTPS URL
+    public CacheFileTask(@NotNull WebURL url) {
+        this(List.of(url));
     }
 
-    /// Creates a task for candidate URIs using remote cache metadata.
+    /// Creates a task for candidate URLs using remote cache metadata.
     ///
-    /// @param uris candidate download URIs in attempt order
-    public CacheFileTask(@NotNull List<@NotNull URI> uris) {
-        super(uris);
+    /// @param urls candidate download URLs in attempt order
+    public CacheFileTask(@NotNull List<@NotNull WebURL> urls) {
+        this(DownloadCandidates.ofUrls(urls));
+    }
+
+    public CacheFileTask(DownloadCandidates candidates) {
+        super(candidates);
         this.expectedSha1 = null;
-        validateUris(uris);
-        setName(uris.get(0).toString());
+        validateUris(candidates);
+        setName(candidates.getPrimaryCandidate().displayUrl());
     }
 
-    /// Creates a task that returns content cached under a verified SHA-1 checksum.
-    ///
-    /// @param uris         candidate download URIs in attempt order
-    /// @param expectedSha1 the expected SHA-1 checksum
-    public CacheFileTask(
-            @NotNull List<@NotNull URI> uris,
-            @NotNull String expectedSha1) {
-        super(uris);
+    public CacheFileTask(DownloadCandidates candidates, String expectedSha1) {
+        super(candidates);
         if (!DigestUtils.isSha1Digest(expectedSha1)) {
             throw new IllegalArgumentException("Invalid SHA-1 checksum: " + expectedSha1);
         }
         this.expectedSha1 = expectedSha1.toLowerCase(Locale.ROOT);
-        validateUris(uris);
-        setName(uris.get(0).toString());
+        validateUris(candidates);
+        setName(candidates.getPrimaryCandidate().displayUrl());
     }
 
-    /// Verifies that all candidate URIs use HTTP or HTTPS.
+    /// Verifies that all candidate URLs use HTTP or HTTPS.
     ///
-    /// @param uris the candidate URIs
-    private static void validateUris(@NotNull List<@NotNull URI> uris) {
-        if (!uris.stream().allMatch(NetworkUtils::isHttpUri)) {
-            throw new IllegalArgumentException(uris.toString());
+    /// @param urls the candidate URLs
+    private static void validateUris(@NotNull DownloadCandidates urls) {
+        for (DownloadCandidate candidate : urls.getCandidates()) {
+            if (candidate.url() == null || !NetworkUtils.isHttpUri(candidate.url())) {
+                throw new IllegalArgumentException("Invalid URL: " + candidate.displayUrl());
+            }
         }
     }
 
-    /// Selects a verified content-addressed entry or the applicable remote-cache policy.
+    /// Looks up the expected SHA-1 or, if absent, the first fresh cached response in candidate order.
     ///
-    /// @return the cache action to perform before downloading
+    /// @return the reusable file, or null on a cache miss
     @Override
-    protected EnumCheckETag shouldCheckETag() {
+    protected @Nullable Path findCachedFile() {
         if (expectedSha1 != null) {
             Optional<Path> cached = repository.checkExistentFile(
                     null, CacheRepository.SHA1, expectedSha1);
             if (cached.isPresent()) {
-                setResult(cached.get());
                 LOG.info("Using cached file with SHA-1 " + expectedSha1);
-                return EnumCheckETag.CACHED;
+                return cached.get();
             }
-            return EnumCheckETag.NOT_CHECK_E_TAG;
+            return null;
         }
 
         // Check cache
-        for (URI uri : uris) {
+        for (DownloadCandidate candidate : candidates.getCandidates()) {
+            @Nullable WebURL url = candidate.url();
+            if (url == null) continue;
+
             try {
-                setResult(repository.getCachedRemoteFile(uri, true));
-                LOG.info("Using cached file for " + NetworkUtils.dropQuery(uri));
-                return EnumCheckETag.CACHED;
+                Path cached = repository.getCachedRemoteFile(url, true);
+                LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
+                return cached;
             } catch (CacheRepository.CacheExpiredException e) {
-                LOG.info("Cache expired for " + NetworkUtils.dropQuery(uri));
+                LOG.info("Cache expired for " + NetworkUtils.dropQuery(url));
             } catch (IOException ignored) {
             }
         }
-        return EnumCheckETag.CHECK_E_TAG;
+        return null;
     }
 
+    /// {@inheritDoc}
     @Override
-    protected void useCachedResult(Path cache) {
-        setResult(cache);
+    protected boolean shouldCheckETag() {
+        return expectedSha1 == null;
+    }
+
+    /// {@inheritDoc}
+    @Override
+    protected void verifyRemoteCache(Path cachedFile) throws IOException {
+        if (expectedSha1 != null)
+            ChecksumMismatchException.verifyChecksum(cachedFile, CacheRepository.SHA1, expectedSha1);
+    }
+
+    /// {@inheritDoc}
+    @Override
+    protected Path useCachedResult(Path cache) {
+        return cache;
     }
 
     /// Creates a temporary sink that publishes a successful download to the cache repository.
@@ -134,25 +138,23 @@ public final class CacheFileTask extends FetchTask<Path> {
     /// @param checkETag    whether remote cache metadata is being checked
     /// @param bmclapiHash  the hash supplied by BMCLAPI, or `null`
     /// @return the temporary download sink
-    /// @throws IOException if the temporary file cannot be created
+    /// @throws IOException if required response metadata is missing or the temporary file cannot be opened
     @Override
-    protected Context getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
+    protected Context<@Nullable Path> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
         if (expectedSha1 == null && (!checkETag || response == null)) {
             throw new IOException("Remote response metadata is unavailable");
         }
 
-        return new Context() {
+        return new Context<>() {
+            /// Temporary file retained across range requests.
             private final Path temp = Files.createTempFile("hmcl-download-", null);
+            /// Channel closed before validation and caching.
             private final FileChannel fileOutput = FileChannel.open(temp,
                     StandardOpenOption.WRITE,
                     StandardOpenOption.TRUNCATE_EXISTING,
                     StandardOpenOption.CREATE);
 
-            @Override
-            public void reset() throws IOException {
-                fileOutput.truncate(0L);
-            }
-
+            /// {@inheritDoc}
             @Override
             public void write(byte[] buffer, int offset, int len) throws IOException {
                 ByteBuffer byteBuffer = ByteBuffer.wrap(buffer, offset, len);
@@ -162,36 +164,35 @@ public final class CacheFileTask extends FetchTask<Path> {
                 }
             }
 
+            /// {@inheritDoc}
+            @Override
+            public @Nullable Path finish() throws IOException {
+                fileOutput.close();
+                if (expectedSha1 != null) {
+                    ChecksumMismatchException.verifyChecksum(
+                            temp, CacheRepository.SHA1, expectedSha1);
+                    return repository.cacheFile(
+                            temp, CacheRepository.SHA1, expectedSha1);
+                } else {
+                    return repository.cacheRemoteFile(
+                            Objects.requireNonNull(response), temp);
+                }
+            }
+
+            /// {@inheritDoc}
             @Override
             public void close() throws IOException {
                 try {
                     fileOutput.close();
                 } catch (IOException e) {
                     LOG.warning("Failed to close file: " + temp, e);
-                    deleteTempFile();
                     throw e;
-                }
-
-                if (!isSuccess()) {
-                    deleteTempFile();
-                    return;
-                }
-
-                try {
-                    if (expectedSha1 != null) {
-                        ChecksumMismatchException.verifyChecksum(
-                                temp, CacheRepository.SHA1, expectedSha1);
-                        setResult(repository.cacheFile(
-                                temp, CacheRepository.SHA1, expectedSha1));
-                    } else {
-                        setResult(repository.cacheRemoteFile(
-                                Objects.requireNonNull(response), temp));
-                    }
                 } finally {
                     deleteTempFile();
                 }
             }
 
+            /// Removes the temporary copy, logging any cleanup failure.
             private void deleteTempFile() {
                 try {
                     Files.deleteIfExists(temp);

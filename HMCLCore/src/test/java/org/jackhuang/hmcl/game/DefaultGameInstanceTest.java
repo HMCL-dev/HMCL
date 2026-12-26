@@ -1,42 +1,32 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
 import org.jackhuang.hmcl.download.DefaultCacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
-import org.jackhuang.hmcl.download.MojangDownloadProvider;
 import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameVerificationFixTask;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
+import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.modpack.curse.CurseCompletionTask;
 import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.modrinth.ModrinthCompletionTask;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCInstanceConfiguration;
 import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
+import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskListener;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -46,15 +36,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -93,6 +86,25 @@ public final class DefaultGameInstanceTest {
         assertEquals(repaired, LaunchManifestNormalizer.repairForLaunch(repaired));
     }
 
+    /// Loader libraries precede vanilla libraries while preserving their declared order.
+    @Test
+    public void testPatchLibraryOrder(@TempDir Path tempDirectory) {
+        Library vanilla = new Library("oshi-project", "oshi-core", "1.1");
+        Library ffm = new Library("com.github.oshi", "oshi-core-ffm", "7.3.2");
+        Library common = new Library("com.github.oshi", "oshi-common", "7.3.2");
+        GameInstancePatch game = new GameInstancePatch("game", "1.12.2", GameInstancePatch.PRIORITY_MC,
+                null, null, List.of(vanilla));
+        GameInstancePatch loader = new GameInstancePatch("cleanroom", "0.6.13-alpha", GameInstancePatch.PRIORITY_LOADER,
+                null, null, List.of(ffm, common));
+        GameInstanceManifest manifest = new GameInstanceManifest(new GameInstanceID("instance"));
+        @Unmodifiable List<Library> expected = List.of(ffm, common, vanilla);
+
+        TestRepository repository = new TestRepository(tempDirectory);
+        GameInstanceManifest resolved = repository.getSnapshot().resolve(manifest.withPatches(List.of(loader, game)));
+        assertEquals(expected, resolved.getLibraries());
+        assertEquals(expected, manifest.withPatches(List.of(game, loader)).reconstructByPatches().getLibraries());
+    }
+
     /// Repairs a missing patch-installed OptiFine library using the patch's self version.
     @Test
     public void testPatchCompletionUsesStoredOptiFineVersion(@TempDir Path tempDirectory) throws IOException {
@@ -128,7 +140,7 @@ public final class DefaultGameInstanceTest {
                 LaunchManifestNormalizer.repairForLaunch(instance.getResolvedManifest()),
                 true);
 
-        assertTrue(repair.executor().test());
+        assertTrue(repair.test());
         assertEquals(gameVersion, dependencyManager.requestedGameVersion);
         assertEquals(optiFineVersion, dependencyManager.requestedComponentVersion);
     }
@@ -239,7 +251,7 @@ public final class DefaultGameInstanceTest {
                 new DefaultCacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
+                new TestDownloadProvider(cacheRepository),
                 cacheRepository);
         Path source = tempDirectory.resolve("client.jar");
         Files.writeString(source, "client");
@@ -254,7 +266,7 @@ public final class DefaultGameInstanceTest {
         var task = new GameDownloadTask(dependencyManager, manifest)
                 .thenAcceptAsync(cachedJar -> Files.copy(cachedJar, destination));
 
-        assertTrue(task.executor().test());
+        assertTrue(task.test());
         assertEquals("client", Files.readString(destination));
         assertEquals("client", Files.readString(cached));
     }
@@ -268,7 +280,7 @@ public final class DefaultGameInstanceTest {
         DefaultCacheRepository cacheRepository = new DefaultCacheRepository(cacheDirectory);
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
+                new TestDownloadProvider(cacheRepository),
                 cacheRepository);
         Path source = tempDirectory.resolve("client.jar");
         Files.writeString(source, "client");
@@ -281,8 +293,8 @@ public final class DefaultGameInstanceTest {
 
         GameDownloadTask task = new GameDownloadTask(dependencyManager, manifest);
 
-        assertTrue(task.executor().test());
-        assertEquals(cached, task.getResult());
+        assertTrue(task.test());
+        assertEquals(cached, task.resultNow());
         assertFalse(Files.exists(cacheDirectory.resolve("jars")));
         assertFalse(cached.startsWith(repository.getLayout().getInstanceRoot(manifest.id())));
     }
@@ -307,24 +319,19 @@ public final class DefaultGameInstanceTest {
                 markerSha1);
 
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("download-cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
-                new DefaultCacheRepository(tempDirectory.resolve("download-cache")));
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
         ForgeNewInstallTask task = new ForgeNewInstallTask(
                 dependencyManager,
                 new GameInstanceManifest(new GameInstanceID("instance")),
                 minecraftJar,
                 "forge-test",
-                installer) {
-            @Override
-            protected void updateProgressImmediately(double progress) {
-                // Avoid JavaFX toolkit initialization in this isolated processor test.
-            }
-        };
+                installer);
 
-        var executor = task.executor();
-        assertTrue(executor.test(), () -> String.valueOf(executor.getException()));
+        assertTrue(task.test(), () -> String.valueOf(task.exceptionNowOrNull()));
         assertTrue(Files.isRegularFile(minecraftJar));
     }
 
@@ -344,29 +351,25 @@ public final class DefaultGameInstanceTest {
                 "0000000000000000000000000000000000000000");
 
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("download-cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
-                new DefaultCacheRepository(tempDirectory.resolve("download-cache")));
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
         ForgeNewInstallTask task = new ForgeNewInstallTask(
                 dependencyManager,
                 new GameInstanceManifest(new GameInstanceID("instance")),
                 minecraftJar,
                 "forge-test",
-                installer) {
-            @Override
-            protected void updateProgressImmediately(double progress) {
-                // Avoid JavaFX toolkit initialization in this isolated processor test.
-            }
-        };
+                installer);
 
-        assertFalse(task.executor().test());
+        assertFalse(task.test());
         assertEquals("client", Files.readString(minecraftJar));
     }
 
     /// Legacy verification fixes the captured instance jar rather than a newer same-id snapshot.
     @Test
-    public void testVerificationFixKeepsCapturedInstance(@TempDir Path tempDirectory) throws IOException {
+    public void testVerificationFixKeepsCapturedInstance(@TempDir Path tempDirectory) throws Exception {
         TestRepository repository = new TestRepository(tempDirectory);
         GameInstanceID instanceId = new GameInstanceID("instance");
         GameInstanceManifest manifest = new GameInstanceManifest(instanceId).withLibraries(List.of(
@@ -384,7 +387,7 @@ public final class DefaultGameInstanceTest {
                 tempDirectory.resolve("versions/instance/current.json"));
         writeSignedJar(current.getInstanceJarFile());
 
-        new GameVerificationFixTask(captured, GameVersionNumber.asGameVersion("1.5.2"), manifest).execute();
+        new GameVerificationFixTask(captured, GameVersionNumber.asGameVersion("1.5.2"), manifest).run();
 
         assertFalse(hasZipEntry(captured.getInstanceJarFile(), "META-INF/MOJANG_C.DSA"));
         assertFalse(hasZipEntry(captured.getInstanceJarFile(), "META-INF/MOJANG_C.SF"));
@@ -400,10 +403,11 @@ public final class DefaultGameInstanceTest {
         TestGameInstance instance = instanceRepository.publish(
                 new GameInstanceID("instance"),
                 new GameInstanceManifest(new GameInstanceID("instance")));
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 managerRepository,
-                new MojangDownloadProvider(),
-                new DefaultCacheRepository(tempDirectory.resolve("cache")));
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
 
         assertThrows(IllegalArgumentException.class, () -> dependencyManager.validateGameInstance(instance));
         assertThrows(IllegalArgumentException.class, () -> dependencyManager.newGameBuilder(instance));
@@ -420,10 +424,11 @@ public final class DefaultGameInstanceTest {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         GameInstanceID instanceId = new GameInstanceID("instance");
         repository.publish(instanceId, new GameInstanceManifest(instanceId));
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
-                new DefaultCacheRepository(tempDirectory.resolve("cache")));
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
 
         IllegalStateException exception = assertThrows(
                 IllegalStateException.class,
@@ -444,10 +449,11 @@ public final class DefaultGameInstanceTest {
         TestGameInstance instance = repository.publish(
                 instanceId,
                 new GameInstanceManifest(instanceId));
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
-                new DefaultCacheRepository(tempDirectory.resolve("cache")));
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
         repository.publishEmpty();
 
         IllegalStateException exception = assertThrows(
@@ -470,10 +476,11 @@ public final class DefaultGameInstanceTest {
                 instanceId,
                 new GameInstanceManifest(instanceId));
         repository.publish(instanceId, new GameInstanceManifest(instanceId));
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
-                new DefaultCacheRepository(tempDirectory.resolve("cache")));
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
 
         IllegalStateException exception = assertThrows(
                 IllegalStateException.class,
@@ -490,10 +497,11 @@ public final class DefaultGameInstanceTest {
     public void testGameBuilderCloseAbortsReservedDraft(@TempDir Path tempDirectory)
             throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
-                new DefaultCacheRepository(tempDirectory.resolve("cache")));
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
         DefaultGameBuilder builder = dependencyManager.newGameBuilder(new GameInstanceID("instance"));
 
         assertThrows(IllegalStateException.class, repository::openDraft);
@@ -514,10 +522,11 @@ public final class DefaultGameInstanceTest {
     public void testGameBuilderBuildFailureAbortsReservedDraft(@TempDir Path tempDirectory)
             throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
-                new DefaultCacheRepository(tempDirectory.resolve("cache")));
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
         DefaultGameBuilder builder = dependencyManager.newGameBuilder(new GameInstanceID("instance"));
 
         IllegalStateException exception = assertThrows(IllegalStateException.class, builder::buildAsync);
@@ -525,6 +534,68 @@ public final class DefaultGameInstanceTest {
         assertEquals("GameBuilder.gameVersion must be set", exception.getMessage());
         try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
             assertTrue(draft.isOpen());
+        }
+    }
+
+    /// Cancellation as the export starts leaves a previously exported archive untouched.
+    @Test
+    public void testCancelledExportPreservesDestination(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
+        Files.createDirectories(instance.getRunDirectory());
+        Task<?> export = new ServerModpackExportTask(instance, new ModpackExportInfo(), archive);
+        export.addTaskListener(new TaskListener() {
+            /// Cancels after the executor has admitted the task.
+            @Override
+            public void onTaskStarted(Task<?> task, TaskStage.@Nullable Scope scope) {
+                export.cancel();
+            }
+        });
+
+        assertFalse(export.test());
+        assertInstanceOf(CancellationException.class, export.exceptionNow());
+        assertEquals("previous", Files.readString(archive));
+    }
+
+    /// Cancelling after writing entries discards only the temporary ZIP.
+    @Test
+    public void testCancelledArchiveWriteDiscardsTemporaryFile(@TempDir Path tempDirectory) throws IOException {
+        Path archive = Files.writeString(tempDirectory.resolve("archive.zip"), "previous");
+        AtomicBoolean cancelled = new AtomicBoolean();
+        assertThrows(CancellationException.class, () -> ModpackArchive.write(cancelled::get, archive, (zip, isOutput) -> {
+            zip.putTextFile("partial", "file.txt");
+            assertEquals("previous", Files.readString(archive));
+            cancelled.set(true);
+        }));
+
+        assertEquals("previous", Files.readString(archive));
+        try (var files = Files.list(tempDirectory)) {
+            assertEquals(List.of(archive), files.toList());
+        }
+    }
+
+    /// Exporting into the input tree excludes both the old destination and the temporary archive.
+    @Test
+    public void testServerExportReplacesDestinationAfterClose(@TempDir Path tempDirectory) throws Exception {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        GameInstanceID id = new GameInstanceID("instance");
+        writeVersionJar(repository.getLayout().getInstanceJarFile(id), "1.20.1");
+        TestGameInstance instance = repository.publish(id, new GameInstanceManifest(id));
+        Path run = Files.createDirectories(instance.getRunDirectory());
+        Files.writeString(run.resolve("included.txt"), "included");
+        Path archive = Files.writeString(run.resolve("archive.zip"), "previous");
+        ModpackExportInfo info = new ModpackExportInfo().setName("example").setVersion("1")
+                .setAuthor("author").setDescription("").setFileApi("");
+
+        new ServerModpackExportTask(instance, info, archive).run();
+
+        try (ZipFile zip = new ZipFile(archive.toFile())) {
+            assertNotNull(zip.getEntry("server-manifest.json"));
+            assertNotNull(zip.getEntry("overrides/included.txt"));
+            assertNull(zip.getEntry("overrides/archive.zip"));
+            assertFalse(zip.stream().anyMatch(entry -> entry.getName().contains(".hmcl-export-")));
         }
     }
 
@@ -540,10 +611,11 @@ public final class DefaultGameInstanceTest {
         Path marker = instance.getInstanceRoot().resolve("marker.txt");
         Files.createDirectories(marker.getParent());
         Files.writeString(marker, "existing");
+        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
-                new MojangDownloadProvider(),
-                new DefaultCacheRepository(tempDirectory.resolve("cache")));
+                new TestDownloadProvider(cacheRepository),
+                cacheRepository);
         MultiMCInstanceConfiguration manifest = createMultiMCConfiguration();
         Modpack modpack = createMultiMCModpack(manifest);
         MultiMCModpackInstallTask task = new MultiMCModpackInstallTask(
@@ -553,11 +625,11 @@ public final class DefaultGameInstanceTest {
                 manifest,
                 instanceId);
 
-        assertFalse(task.executor().test());
+        assertFalse(task.test());
 
         assertEquals(
                 "Game instance already exists: instance",
-                Objects.requireNonNull(task.getException()).getMessage());
+                task.exceptionNow().getMessage());
         assertSame(instance, repository.getInstance(instanceId));
         assertEquals("existing", Files.readString(marker));
         try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
@@ -588,7 +660,7 @@ public final class DefaultGameInstanceTest {
         assertEquals(folderId, instance.getManifest().id());
     }
 
-    /// Writes a minimal jar containing the version metadata consumed by [GameVersion].
+    /// Writes a minimal jar containing the version metadata consumed by [GameVersionNumber#detectFromJar(Path)].
     ///
     /// @param jar     the jar path
     /// @param version the Minecraft version stored in `version.json`
@@ -703,7 +775,7 @@ public final class DefaultGameInstanceTest {
     /// @param manifest the MultiMC configuration
     /// @return the test modpack metadata
     private static Modpack createMultiMCModpack(MultiMCInstanceConfiguration manifest) {
-        return new Modpack("Test", "", "", manifest.getGameVersion(), "", StandardCharsets.UTF_8, manifest) {
+        return new Modpack("Test", "", "", manifest.getGameVersion(), "", manifest) {
             /// This test invokes the concrete installation task directly.
             @Override
             public Task<?> getInstallTask(
@@ -800,7 +872,7 @@ public final class DefaultGameInstanceTest {
         private CapturingDependencyManager(
                 DefaultGameRepository repository,
                 DefaultCacheRepository cacheRepository) {
-            super(repository, new MojangDownloadProvider(), cacheRepository);
+            super(repository, new TestDownloadProvider(cacheRepository), cacheRepository);
         }
 
         /// Records the requested remote version without performing a network lookup.

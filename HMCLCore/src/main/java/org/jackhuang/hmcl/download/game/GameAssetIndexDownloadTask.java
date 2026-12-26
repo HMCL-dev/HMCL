@@ -1,50 +1,38 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.game;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
+import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/**
- * This task is to download asset index file provided in minecraft.json.
- *
- * @author huangyuhui
- */
-public final class GameAssetIndexDownloadTask extends Task<Void> {
+/// Obtains the asset index specified by the game manifest.
+///
+/// @author huangyuhui
+@NotNullByDefault
+public final class GameAssetIndexDownloadTask extends Task<@Nullable Void> {
 
+    /// Provides the repository layout, download candidates, and cache.
     private final AbstractDependencyManager dependencyManager;
+    /// Resolved manifest identifying the asset index.
     private final GameInstanceManifest manifest;
+    /// Whether to bypass validation of the local index and fetch a new copy.
     private final boolean forceDownloading;
-    private final List<Task<?>> dependencies = new ArrayList<>(1);
 
     /**
      * Constructor.
@@ -52,20 +40,19 @@ public final class GameAssetIndexDownloadTask extends Task<Void> {
      * @param dependencyManager the dependency manager that can provides {@link GameRepository}
      * @param manifest the <b>resolved</b> version
      */
+    /// Creates an index download task for the resolved manifest.
+    ///
+    /// @param forceDownloading whether to fetch the index even if a valid local copy exists
     public GameAssetIndexDownloadTask(AbstractDependencyManager dependencyManager, GameInstanceManifest manifest, boolean forceDownloading) {
         this.dependencyManager = dependencyManager;
         this.manifest = manifest;
         this.forceDownloading = forceDownloading;
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
     }
 
+    /// Validates the local asset index, downloading it when required.
     @Override
-    public List<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public void execute() {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         AssetIndexInfo assetIndexInfo = manifest.getAssetIndex();
         GameRepository gameRepository = dependencyManager.getGameRepository();
         String assetId = assetIndexInfo.getId();
@@ -78,7 +65,7 @@ public final class GameAssetIndexDownloadTask extends Task<Void> {
                 try {
                     String actualSum = DigestUtils.digestToString("SHA-1", assetIndexFile);
                     if (actualSum.equalsIgnoreCase(assetIndexInfo.getSha1()))
-                        return;
+                        return null;
                 } catch (IOException e) {
                     LOG.warning("Failed to calculate sha1sum of file " + assetIndexInfo, e);
                     // continue downloading
@@ -86,7 +73,7 @@ public final class GameAssetIndexDownloadTask extends Task<Void> {
             } else {
                 try {
                     JsonUtils.fromNonNullJson(Files.readString(assetIndexFile), AssetIndex.class);
-                    return;
+                    return null;
                 } catch (IOException | JsonParseException ignore) {
                 }
             }
@@ -94,15 +81,18 @@ public final class GameAssetIndexDownloadTask extends Task<Void> {
 
         // We should not check the hash code of asset index file since this file is not consistent
         // And Mojang will modify this file anytime. So assetIndex.hash might be outdated.
+        DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
         var task = new FileDownloadTask(
-                dependencyManager.getDownloadProvider().injectURLWithCandidates(assetIndexInfo.getUrl()),
+                downloadProvider.getDownloadCandidates(assetIndexInfo.getUrl()),
                 assetIndexFile,
                 verifyHashCode ? new FileDownloadTask.IntegrityCheck("SHA-1", assetIndexInfo.getSha1()) : null
         );
         task.setCacheRepository(dependencyManager.getCacheRepository());
-        dependencies.add(task);
+        return context.run(task);
     }
 
+    /// Indicates that the local asset index could not be read or parsed.
+    @NotNullByDefault
     public static class GameAssetIndexMalformedException extends IOException {
     }
 }

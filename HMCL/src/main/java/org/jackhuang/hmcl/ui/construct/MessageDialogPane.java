@@ -1,24 +1,10 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.construct;
 
 import com.jfoenix.controls.JFXButton;
 import javafx.event.ActionEvent;
+import javafx.geometry.Orientation;
 import javafx.scene.Node;
 import javafx.scene.control.ButtonBase;
 import javafx.scene.control.Label;
@@ -27,14 +13,19 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.text.Text;
 import javafx.scene.text.TextFlow;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
+import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
@@ -68,6 +59,10 @@ public final class MessageDialogPane extends HBox {
     private @Nullable ButtonBase cancelButton;
 
     public MessageDialogPane(@NotNull String text, @Nullable String title, @NotNull MessageType type) {
+        this(text, title, type, true);
+    }
+
+    public MessageDialogPane(@NotNull String text, @Nullable String title, @NotNull MessageType type, boolean parseSegment) {
         this.setSpacing(16);
         this.getStyleClass().add("jfx-dialog-layout");
 
@@ -87,18 +82,32 @@ public final class MessageDialogPane extends HBox {
 
             StackPane content = new StackPane();
             content.getStyleClass().add("jfx-layout-body");
-            EnhancedTextFlow textFlow = new EnhancedTextFlow(text);
-            textFlow.setStyle("-fx-font-size: 14px;");
-            if (textFlow.computePrefHeight(400.0) <= 350.0)
-                content.getChildren().setAll(textFlow);
-            else {
-                ScrollPane scrollPane = new ScrollPane(textFlow);
-                FXUtils.smoothScrolling(scrollPane);
-                scrollPane.setPrefHeight(350);
-                VBox.setVgrow(scrollPane, Priority.ALWAYS);
-                scrollPane.setFitToWidth(true);
-                content.getChildren().setAll(scrollPane);
+            TextFlow textFlow = new TextFlow();
+            if (parseSegment) {
+                textFlow.getChildren().setAll(FXUtils.parseSegment(text, Controllers::onHyperlinkAction));
+            } else {
+                textFlow.getChildren().setAll(new Text(text));
             }
+            textFlow.setStyle("-fx-font-size: 14px;");
+            ScrollPane scrollPane = new ScrollPane(textFlow) {
+                /// The preferred height depends on the width available for wrapping.
+                @Override
+                public Orientation getContentBias() {
+                    return Orientation.HORIZONTAL;
+                }
+
+                /// Includes the control insets around the capped preferred viewport.
+                @Override
+                protected double computePrefHeight(double width) {
+                    double viewportWidth = width < 0 ? -1 : Math.max(1, width - snappedLeftInset() - snappedRightInset());
+                    return snappedTopInset() + Math.min(350, Math.ceil(textFlow.prefHeight(viewportWidth))) + snappedBottomInset();
+                }
+            };
+            scrollPane.setFitToWidth(true);
+            scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+            scrollPane.setMinSize(0, 0);
+            ScrollUtils.installSmoothScrolling(scrollPane);
+            content.getChildren().setAll(scrollPane);
 
             actions = new HBox();
             actions.getStyleClass().add("jfx-layout-actions");
@@ -128,55 +137,64 @@ public final class MessageDialogPane extends HBox {
         return cancelButton;
     }
 
-    private static final class EnhancedTextFlow extends TextFlow {
-        EnhancedTextFlow(String text) {
-            this.getChildren().setAll(FXUtils.parseSegment(text, Controllers::onHyperlinkAction));
-        }
-
-        @Override
-        public double computePrefHeight(double width) {
-            return super.computePrefHeight(width);
-        }
-    }
-
     public static class Builder {
-        private final MessageDialogPane dialog;
+        private String text;
+        private @Nullable String title;
+        private MessageType type;
+        private boolean parseSegment = true;
 
-        public Builder(String text, String title, MessageType type) {
-            this.dialog = new MessageDialogPane(text, title, type);
+        private final List<Consumer<MessageDialogPane>> configurators = new ArrayList<>();
+
+        public Builder(String text, @Nullable String title, MessageType type) {
+            this.text = text;
+            this.title = title;
+            this.type = type;
+        }
+
+        public Builder plainText() {
+            this.parseSegment = false;
+            return this;
         }
 
         public Builder addHyperLink(String text, String externalLink) {
-            JFXHyperlink link = new JFXHyperlink(text);
-            link.setExternalLink(externalLink);
-            dialog.actions.getChildren().add(link);
+            configurators.add(dialog -> {
+                JFXHyperlink link = new JFXHyperlink(text);
+                link.setExternalLink(externalLink);
+                dialog.actions.getChildren().add(link);
+            });
             return this;
         }
 
         public Builder addAction(Node actionNode) {
-            dialog.addButton(actionNode);
-            actionNode.getStyleClass().add("dialog-accept");
+            configurators.add(dialog -> {
+                dialog.addButton(actionNode);
+                actionNode.getStyleClass().add("dialog-accept");
+            });
             return this;
         }
 
         public Builder addAction(String text, @Nullable Runnable action) {
-            JFXButton btnAction = new JFXButton(text);
-            btnAction.getStyleClass().add("dialog-accept");
-            if (action != null) {
-                btnAction.setOnAction(e -> action.run());
-            }
-            dialog.addButton(btnAction);
+            configurators.add(dialog -> {
+                JFXButton btnAction = new JFXButton(text);
+                btnAction.getStyleClass().add("dialog-accept");
+                if (action != null) {
+                    btnAction.setOnAction(e -> action.run());
+                }
+                dialog.addButton(btnAction);
+            });
             return this;
         }
 
         public Builder ok(@Nullable Runnable ok) {
-            JFXButton btnOk = new JFXButton(i18n("button.ok"));
-            btnOk.getStyleClass().add("dialog-accept");
-            if (ok != null) {
-                btnOk.setOnAction(e -> ok.run());
-            }
-            dialog.addButton(btnOk);
-            dialog.setCancelButton(btnOk);
+            configurators.add(dialog -> {
+                JFXButton btnOk = new JFXButton(i18n("button.ok"));
+                btnOk.getStyleClass().add("dialog-accept");
+                if (ok != null) {
+                    btnOk.setOnAction(e -> ok.run());
+                }
+                dialog.addButton(btnOk);
+                dialog.setCancelButton(btnOk);
+            });
             return this;
         }
 
@@ -185,37 +203,45 @@ public final class MessageDialogPane extends HBox {
         }
 
         public Builder addCancel(String cancelText, @Nullable Runnable cancel) {
-            JFXButton btnCancel = new JFXButton(cancelText);
-            btnCancel.setButtonType(JFXButton.ButtonType.FLAT);
-            btnCancel.getStyleClass().add("dialog-cancel");
-            if (cancel != null) {
-                btnCancel.setOnAction(e -> cancel.run());
-            }
-            dialog.addButton(btnCancel);
-            dialog.setCancelButton(btnCancel);
+            configurators.add(dialog -> {
+                JFXButton btnCancel = new JFXButton(cancelText);
+                btnCancel.setButtonType(JFXButton.ButtonType.FLAT);
+                btnCancel.getStyleClass().add("dialog-cancel");
+                if (cancel != null) {
+                    btnCancel.setOnAction(e -> cancel.run());
+                }
+                dialog.addButton(btnCancel);
+                dialog.setCancelButton(btnCancel);
+            });
             return this;
         }
 
         public Builder yesOrNo(@Nullable Runnable yes, @Nullable Runnable no) {
-            JFXButton btnYes = new JFXButton(i18n("button.yes"));
-            btnYes.getStyleClass().add("dialog-accept");
-            if (yes != null) {
-                btnYes.setOnAction(e -> yes.run());
-            }
-            dialog.addButton(btnYes);
+            configurators.add(dialog -> {
+                JFXButton btnYes = new JFXButton(i18n("button.yes"));
+                btnYes.getStyleClass().add("dialog-accept");
+                if (yes != null) {
+                    btnYes.setOnAction(e -> yes.run());
+                }
+                dialog.addButton(btnYes);
+            });
 
             addCancel(i18n("button.no"), no);
             return this;
         }
 
         public Builder actionOrCancel(ButtonBase actionButton, Runnable cancel) {
-            dialog.addButton(actionButton);
+            configurators.add(dialog -> dialog.addButton(actionButton));
 
             addCancel(cancel);
             return this;
         }
 
         public MessageDialogPane build() {
+            MessageDialogPane dialog = new MessageDialogPane(text, title, type, parseSegment);
+            for (Consumer<MessageDialogPane> configurator : configurators) {
+                configurator.accept(dialog);
+            }
             return dialog;
         }
     }

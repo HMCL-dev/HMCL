@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.legacyfabric;
 
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
@@ -22,21 +7,27 @@ import org.jackhuang.hmcl.game.GameInstanceManifest;
 import org.jackhuang.hmcl.game.GameInstancePatch;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
 
-public final class LegacyFabricAPIInstallTask extends Task<GameInstancePatch> {
+/// Downloads Legacy Fabric API into the instance mods directory without producing a manifest patch.
+@NotNullByDefault
+public final class LegacyFabricAPIInstallTask extends Task<@Nullable GameInstancePatch> {
 
+    /// Dependency manager supplied for this installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
+    /// Selected Legacy Fabric API version.
     private final LegacyFabricAPIRemoteVersion remote;
+    /// Directory in which to save the API JAR.
     private final Path modsDirectory;
-    private final List<Task<?>> dependencies = new ArrayList<>(1);
 
+    /// Creates a task for the selected Legacy Fabric API release.
+    ///
     /// @param dependencyManager the dependency manager
     /// @param manifest           the manifest being installed into
     /// @param remoteVersion      the Legacy Fabric API remote version
@@ -52,22 +43,15 @@ public final class LegacyFabricAPIInstallTask extends Task<GameInstancePatch> {
         this.modsDirectory = modsDirectory;
     }
 
+    /// Attempts to download the API mod. A download failure allows the installation to continue.
+    ///
+    /// @return `null` because the mod requires no manifest patch
     @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public boolean isRelyingOnDependencies() {
-        return false;
-    }
-
-    @Override
-    public void execute() throws IOException {
-        dependencies.add(new FileDownloadTask(
+    public @Nullable GameInstancePatch execute(TaskExecutionContext context) {
+        context.tryRun(new FileDownloadTask(
                 remote.getVersion().file().url(),
                 modsDirectory.resolve("legacy-fabric-api-" + remote.getVersion().version() + ".jar"),
-                remote.getVersion().file().getIntegrityCheck())
-        );
+                remote.getVersion().file().getIntegrityCheck()));
+        return null;
     }
 }
