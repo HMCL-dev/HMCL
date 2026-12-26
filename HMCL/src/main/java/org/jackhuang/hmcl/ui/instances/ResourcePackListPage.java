@@ -132,7 +132,6 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                 )
         ));
         setEmptyPlaceholder(i18n("resourcepack.empty"));
-        setOnSingleItemContextMenu(this::showResourcePackInfo);
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
@@ -414,6 +413,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             root.getChildren().setAll(imageContainer, content, actions);
 
             setSelectable();
+            onRightClick(btnInfo::fire);
 
             StackPane.setMargin(root, new Insets(8));
             setContent(root);

@@ -4,10 +4,10 @@ package org.jackhuang.hmcl.game;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
-import javafx.application.Platform;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
+import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -21,7 +21,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -152,9 +151,7 @@ public abstract class DefaultGameRepository implements GameRepository {
     ///                    unless it is a freshly built replacement
     protected void publishSnapshot(DefaultGameRepositorySnapshot newSnapshot) {
         newSnapshot.seal();
-        runOnFxThreadAndWait(() -> {
-            snapshot.set(newSnapshot);
-        });
+        Schedulers.runOnFxThreadAndWait(() -> snapshot.set(newSnapshot));
     }
 
     /// Publishes the immutable successor snapshot of the repository's active draft.
@@ -186,47 +183,6 @@ public abstract class DefaultGameRepository implements GameRepository {
     void releaseDraft(DefaultGameRepositoryDraft draft) {
         if (!activeDraft.compareAndSet(draft, null)) {
             throw new IllegalStateException("Draft is not the active repository draft");
-        }
-    }
-
-    /// Runs an action on the JavaFX application thread and waits for its completion.
-    ///
-    /// The action runs on the calling thread when the JavaFX toolkit has not been initialized.
-    /// Interruptions are restored after a queued JavaFX action completes.
-    ///
-    /// @param action the action to run
-    private static void runOnFxThreadAndWait(Runnable action) {
-        if (Platform.isFxApplicationThread()) {
-            action.run();
-            return;
-        }
-
-        CountDownLatch completed = new CountDownLatch(1);
-        try {
-            Platform.runLater(() -> {
-                try {
-                    action.run();
-                } finally {
-                    completed.countDown();
-                }
-            });
-        } catch (IllegalStateException ignored) {
-            // JavaFX toolkit is not initialized (for example in headless unit tests).
-            action.run();
-            return;
-        }
-
-        boolean interrupted = false;
-        while (true) {
-            try {
-                completed.await();
-                break;
-            } catch (InterruptedException e) {
-                interrupted = true;
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
         }
     }
 

@@ -95,7 +95,6 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
                                 delete(getSelectedItems()), null))
         ));
         setEmptyPlaceholder("");
-        setOnSingleItemContextMenu(selectedItem -> Controllers.dialog(new ScreenshotDialog(selectedItem)));
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
@@ -322,6 +321,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
                 }
             });
             FXUtils.onDoubleClicked(this, infoButton::fire);
+            onRightClick(infoButton::fire);
 
             JFXButton deleteButton = FXUtils.newToggleButton4(SVG.DELETE_FOREVER);
             deleteButton.setOnAction(e -> {

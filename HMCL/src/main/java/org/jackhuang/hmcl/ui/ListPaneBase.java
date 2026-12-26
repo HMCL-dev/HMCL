@@ -25,6 +25,8 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.SelectionMode;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -152,6 +154,19 @@ public abstract class ListPaneBase<T> extends StackPane {
         /// Returns the reusable feedback container for this row.
         public final RipplerContainer getFeedbackContainer() {
             return feedback;
+        }
+
+        /// Runs the action on a secondary press or popup trigger over an item.
+        /// The press focuses the list without changing its selection.
+        protected final void onRightClick(Runnable action) {
+            addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+                // macOS Control-click can arrive as a primary press marked as a popup trigger.
+                if (getItem() != null && (event.getButton() == MouseButton.SECONDARY || event.isPopupTrigger())) {
+                    event.consume();
+                    getListView().requestFocus();
+                    action.run();
+                }
+            });
         }
 
         /// Mirrors the cell's selection state on the styled row.
@@ -373,17 +388,6 @@ public abstract class ListPaneBase<T> extends StackPane {
         );
         placeholderContainer.getChildren().add(placeholderLabel);
         listView.setPlaceholder(placeholderContainer);
-    }
-
-    /// Runs `action` and clears selection when a context menu is requested on a single selected item.
-    protected final void setOnSingleItemContextMenu(Consumer<T> action) {
-        listView.setOnContextMenuRequested(event -> {
-            @Nullable T selectedItem = listView.getSelectionModel().getSelectedItem();
-            if (selectedItem != null && getSelectedItems().size() == 1) {
-                listView.getSelectionModel().clearSelection();
-                action.accept(selectedItem);
-            }
-        });
     }
 
     /// Installs [#toolbarPane] if needed and refreshes its visible child.

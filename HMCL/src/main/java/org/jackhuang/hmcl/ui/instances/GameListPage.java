@@ -11,8 +11,10 @@ import javafx.scene.control.ListView;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.ModpackHelper;
+import org.jackhuang.hmcl.setting.GameDirectory;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.decorator.DecoratorAnimatedPage;
@@ -21,6 +23,7 @@ import org.jackhuang.hmcl.ui.directory.GameDirectoryListItem;
 import org.jackhuang.hmcl.ui.directory.GameDirectoryPage;
 import org.jackhuang.hmcl.ui.download.ModpackInstallWizardProvider;
 import org.jackhuang.hmcl.util.FXThread;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.javafx.MappedObservableList;
 
@@ -52,7 +55,10 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
                                 SVG.FOLDER_OPEN,
                                 i18n("button.reveal_dir"),
                                 () -> FXUtils.openFolder(gameDirectory.getPath().toPath()),
-                                popup));
+                                popup),
+                        new MenuSeparator(),
+                        new IconedMenuItem(null, i18n("game_directory.remove_assets"), () -> this.removeAssets(gameDirectory), popup),
+                        new IconedMenuItem(null, i18n("game_directory.remove_libraries"), () -> this.removeLibraries(gameDirectory), popup));
                 popup.show(item, JFXPopup.PopupVPosition.TOP, JFXPopup.PopupHPosition.LEFT, item.getWidth(), 0);
             });
             return item;
@@ -88,6 +94,29 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
 
     public void modifyGlobalGameSettings() {
         Instances.modifyGlobalSettings(GameDirectoryManager.getSelectedRepository());
+    }
+
+    private void removeLibraries(GameDirectory directory) {
+        Controllers.confirm(i18n("game_directory.remove_libraries.confirm"), i18n("message.confirm"), () -> {
+            var libraries = directory.getPath().toPath().resolve("libraries");
+            Task.runAsync(Schedulers.io(), () -> FileUtils.deleteDirectoryQuietly(libraries)).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
+                if (exception != null) {
+                    Controllers.dialog(i18n("game_directory.remove_libraries.failed") + "\n" + StringUtils.getStackTrace(exception), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                }
+            }).start();
+        }, null);
+    }
+
+    private void removeAssets(GameDirectory directory) {
+        Controllers.confirm(i18n("game_directory.remove_assets.confirm"), i18n("message.confirm"), () -> {
+            Path assetsDir = directory.getPath().toPath().resolve("assets");
+
+            Task.runAsync(Schedulers.io(), () -> FileUtils.deleteDirectoryQuietly(assetsDir)).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
+                if (exception != null) {
+                    Controllers.dialog(i18n("game_directory.remove_assets.failed") + "\n" + StringUtils.getStackTrace(exception), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                }
+            }).start();
+        }, null);
     }
 
     @Override

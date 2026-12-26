@@ -175,7 +175,6 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 )
         ));
         setEmptyPlaceholder(i18n("mods.empty"));
-        setOnSingleItemContextMenu(this::showModInfo);
     }
 
     /// Opens mod details for the current instance, if one is selected.
@@ -594,6 +593,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             container.setPadding(new Insets(0, 8, 0, 8));
             HBox.setHgrow(content, Priority.ALWAYS);
             setSelectable();
+            onRightClick(infoButton::fire);
 
             imageContainer.setImage(GameInstanceIconType.COMMAND.getIcon());
 
