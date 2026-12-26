@@ -450,6 +450,8 @@ val validateTerracottaConfig = tasks.register<TerracottaConfigValidateTask>("val
 // Check Translations
 
 tasks.register<CheckTranslations>("checkTranslations") {
+    group = "localization"
+    
     val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
 
     englishFile.set(dir.file("I18N.properties"))
