@@ -45,6 +45,9 @@ final class DownloadSplitPolicyTest {
     @Test
     void customMirrorBoundary() {
         WebURL root = WebURL.parse("https://cdn.modrinth.com:9876/bmcl/");
+        WebURL dotted = WebURL.parse("https://cdn.modrinth.com.:9876/bmcl/");
+        assertTrue(matchesRoot(dotted.resolve("assets/aa/file"), root));
+        assertTrue(matchesRoot(root.resolve("assets/aa/file"), dotted));
         assertTrue(matchesRoot(root.resolve("assets/aa/file?key=value"), root));
         assertTrue(matchesRoot(root.resolve("/bmcl"), root));
         assertFalse(matchesRoot(root.resolve("/bmcl-alt/file"), root));

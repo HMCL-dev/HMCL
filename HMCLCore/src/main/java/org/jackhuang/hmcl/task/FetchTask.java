@@ -91,6 +91,12 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         return true;
     }
 
+    /// Returns whether a fresh request may need a cancellable response for
+    /// parallel writes to a [FileDownloadContext].
+    boolean supportsSplitting() {
+        return false;
+    }
+
     /// Opens a sink for a new response. A resumed response continues writing to the same sink.
     ///
     /// @param response HTTP response metadata, or `null` for other protocols
@@ -286,7 +292,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     private void download(TaskExecutionContext execution, Context<T> context,
                           @Nullable FetchTask.HttpResumeContext resume, InputStream inputStream,
                           long contentLength,
-                          ContentEncoding contentEncoding, @Nullable HttpSplitDownload split) throws IOException, InterruptedException {
+                          ContentEncoding contentEncoding) throws IOException, InterruptedException {
         try (var counter = new CounterInputStream(inputStream);
              var input = contentEncoding.wrap(counter)) {
             long lastDownloaded = 0L;
@@ -298,12 +304,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 int len = input.read(buffer);
                 if (len == -1) break;
 
-                try {
-                    context.write(buffer, 0, len);
-                } catch (Throwable e) {
-                    context.broken = true;
-                    throw e;
-                }
+                context.append(buffer, len);
 
                 if (resume != null)
                     resume.countUncompressed += len;
@@ -313,11 +314,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                 updateDownloadSpeed(counter.downloaded - lastDownloaded);
                 lastDownloaded = counter.downloaded;
-
-                if (split != null && split.tryStart(counter.downloaded)) {
-                    split.transfer(input);
-                    return;
-                }
             }
 
             if (execution.isCancelled())
@@ -363,6 +359,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     execution.progress().update(0);
 
                     @Nullable HttpURLConnection connection;
+                    @Nullable InputStream inputStream;
+                    @Nullable SplitHttpClient client;
                     UrlResponseInfo responseInfo;
                     @Nullable String bmclapiHash;
                     int responseCode;
@@ -381,14 +379,24 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     }
 
                     do {
-                        connection = NetworkUtils.createHttpConnection(currentURI);
-                        connection.setConnectTimeout((int) connectTimeout.toMillis());
-                        connection.setReadTimeout((int) readTimeout.toMillis());
+                        client = policy.maxConnections() > 1 && !resumeRequested && supportsSplitting()
+                                ? SplitHttpClient.create(currentURI, connectTimeout, readTimeout, execution) : null;
+                        connection = null;
+                        inputStream = null;
                         boolean keepConnection = false;
                         try {
-                            headers.forEach(connection::setRequestProperty);
-                            responseCode = connection.getResponseCode();
-                            responseInfo = UrlResponseInfo.of(connection);
+                            if (client != null) {
+                                var response = client.get(headers, () -> false);
+                                inputStream = response.body();
+                                responseInfo = new UrlResponseInfo(response.statusCode(), currentURI, response.headers());
+                            } else {
+                                connection = NetworkUtils.createHttpConnection(currentURI);
+                                connection.setConnectTimeout((int) connectTimeout.toMillis());
+                                connection.setReadTimeout((int) readTimeout.toMillis());
+                                headers.forEach(connection::setRequestProperty);
+                                responseInfo = UrlResponseInfo.of(connection);
+                            }
+                            responseCode = responseInfo.responseCode();
 
                             bmclapiHash = responseInfo.headers().firstValue("x-bmclapi-hash").orElse(null);
                             if (bmclapiHash != null)
@@ -412,7 +420,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                     throw new IOException("Too much redirects");
                                 }
 
-                                @Nullable String location = connection.getHeaderField("Location");
+                                @Nullable String location = responseInfo.headers().firstValue("location").orElse(null);
                                 if (StringUtils.isBlank(location))
                                     throw new IOException("Redirected to an empty location");
 
@@ -429,14 +437,14 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                 break;
                             }
                         } finally {
-                            if (!keepConnection && connection != null) {
-                                closeHttpConnection(connection);
-                                connection = null;
+                            if (!keepConnection) {
+                                IOUtils.closeQuietly(inputStream);
+                                if (connection != null)
+                                    closeHttpConnection(connection);
                             }
                         }
                     } while (true);
 
-                    @Nullable InputStream inputStream = null;
                     boolean responseBodyConsumed = false;
                     try {
                         if (resumeRequested && responseCode == 416) {
@@ -493,24 +501,29 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         }
 
                         try {
-                            inputStream = connection.getInputStream();
-                            @Nullable HttpSplitDownload split = resumeRequested ? null : HttpSplitDownload.create(
-                                    policy, context, responseInfo, contentLength, contentEncoding,
-                                    connectTimeout, readTimeout, execution);
-                            download(execution, context, resumeContext, inputStream, contentLength, contentEncoding, split);
-                            inputStream = null;
-                            if (context instanceof FileDownloadContext<?> file && file.isSplit()) {
-                                // Retry sequentially if verification of the assembled file fails.
-                                policy = DownloadSplitPolicy.NEVER;
+                            if (inputStream == null)
+                                inputStream = Objects.requireNonNull(connection).getInputStream();
+                            @Nullable HttpSplitDownload split = client == null ? null : HttpSplitDownload.create(
+                                    policy, context, responseInfo, contentLength, contentEncoding, client, execution);
+                            if (split == null) {
+                                download(execution, context, resumeContext, inputStream, contentLength, contentEncoding);
                             } else {
-                                responseBodyConsumed = true;
+                                try {
+                                    split.transfer(inputStream);
+                                } finally {
+                                    if (split.isSplit()) {
+                                        // Discard noncontiguous content on failure and retry sequentially.
+                                        policy = DownloadSplitPolicy.NEVER;
+                                        resumeContext = null;
+                                    } else if (resumeContext != null) {
+                                        resumeContext.countUncompressed = split.written();
+                                    }
+                                }
                             }
+                            inputStream = null;
+                            responseBodyConsumed = true;
                         } catch (IOException | InterruptedException | RuntimeException | Error e) {
-                            // A positional sink may contain holes. Only sequential prefixes can be resumed.
-                            boolean splitFailed = context instanceof FileDownloadContext<?> file && file.isSplit();
-                            if (splitFailed)
-                                policy = DownloadSplitPolicy.NEVER;
-                            if (context.broken || splitFailed) {
+                            if (context.broken || resumeContext == null) {
                                 IOUtils.closeQuietly(context, e);
                                 context = null;
                                 resumeContext = null;
@@ -585,7 +598,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     download(execution, context,
                             null, conn.getInputStream(),
                             conn.getContentLengthLong(),
-                            ContentEncoding.fromConnection(conn), null);
+                            ContentEncoding.fromConnection(conn));
                     return context.finish();
                 }
             } catch (InterruptedException | CancellationException e) {
@@ -706,6 +719,16 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     protected abstract static class Context<R extends @Nullable Object> implements Closeable {
         /// Marks a sink that has failed during a write and cannot resume.
         private boolean broken;
+
+        /// Appends one sequential read, invalidating the sink on partial or failed writes.
+        final void append(byte[] buffer, int len) throws IOException {
+            try {
+                write(buffer, 0, len);
+            } catch (Throwable e) {
+                broken = true;
+                throw e;
+            }
+        }
 
         /// Appends `len` bytes starting at `offset`. The downloader may reuse the buffer
         /// as soon as this method returns. A write failure prevents resumption of this sink.

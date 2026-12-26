@@ -128,6 +128,12 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         return cache;
     }
 
+    /// Allows parallel writes to the cache's staging file.
+    @Override
+    boolean supportsSplitting() {
+        return true;
+    }
+
     /// Creates a temporary sink that publishes a successful download to the cache repository.
     ///
     /// @param response     the HTTP response metadata

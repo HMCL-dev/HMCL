@@ -79,6 +79,32 @@ class FetchTaskSplitTest {
         }
     }
 
+    /// The primary passes the first split point before the range headers arrive.
+    /// Once it slows again, a second request can take over the remaining tail.
+    @Test
+    void retriesAnOvertakenSplit(@TempDir Path directory) throws Exception {
+        try (var source = new Source(directory, Reply.OVERTAKEN)) {
+            Path file = directory.resolve("artifact");
+            source.run(source.download(file, 0));
+            assertArrayEquals(BODY, Files.readAllBytes(file));
+            assertEquals(1, source.requests.get());
+            assertEquals(2, source.ranges.get());
+        }
+    }
+
+    /// A rejected split leaves all sequential bytes available for a validated resume,
+    /// including the bytes read after the split request was sent.
+    @Test
+    void resumesAfterRejectedSplit(@TempDir Path directory) throws Exception {
+        try (var source = new Source(directory, Reply.REJECT_AND_RESUME)) {
+            Path file = directory.resolve("artifact");
+            source.run(source.download(file, 1));
+            assertArrayEquals(BODY, Files.readAllBytes(file));
+            assertEquals(1, source.requests.get());
+            assertEquals(2, source.ranges.get());
+        }
+    }
+
     /// An expected SHA-1 allows a verified cache download without an entity tag.
     @Test
     void cachesAssembledFileWithoutETag(@TempDir Path directory) throws Exception {
@@ -175,6 +201,10 @@ class FetchTaskSplitTest {
         VALID,
         /// Keeps both first-round requests active for a second throughput sample.
         EXPAND,
+        /// Delays the first range response until its start has already been written.
+        OVERTAKEN,
+        /// Rejects the first bounded range, then accepts an open-ended resume.
+        REJECT_AND_RESUME,
         /// Omits entity tags on both responses.
         NO_TAG,
         /// Returns an unrelated full response to the range request.
@@ -216,6 +246,10 @@ class FetchTaskSplitTest {
         private final CountDownLatch started = new CountDownLatch(1);
         /// Starts the second sampling interval after the first worker has written data.
         private final CountDownLatch workerStarted = new CountDownLatch(1);
+        /// Allows the original connection to overtake the first pending range.
+        private final CountDownLatch firstRange = new CountDownLatch(1);
+        /// Signals that the first range is obsolete before it sends its headers.
+        private final CountDownLatch overtaken = new CountDownLatch(1);
         /// Releases the primary response once the worker makes progress or is rejected.
         private final CountDownLatch release = new CountDownLatch(1);
 
@@ -245,16 +279,23 @@ class FetchTaskSplitTest {
         private <T extends @Nullable Object> T run(FetchTask<T> task) throws Exception {
             task.setCacheRepository(repository);
             task.addTaskListener(new TaskListener() {
-                /// Only the worker can advance past the short prefix while the server waits.
+                /// Releases the appropriate response only after the client has written its prerequisite bytes.
                 @Override
                 public void onTaskProgress(Task<?> task, double fraction) {
                     if (fraction > 0)
                         started.countDown();
                     if (fraction * BODY.length >= 4096)
                         workerStarted.countDown();
-                    // In the four-connection test, 3/8 requires bytes from both new workers.
-                    if (fraction >= (reply == Reply.EXPAND ? 0.375 : 0.125))
+                    if (reply == Reply.OVERTAKEN) {
+                        if (fraction * BODY.length >= 70 * 1024)
+                            overtaken.countDown();
+                        // Only a successful second split can pass 90 KiB while the primary waits.
+                        if (fraction * BODY.length > 90 * 1024)
+                            release.countDown();
+                    } else if (fraction >= (reply == Reply.EXPAND ? 0.375 : 0.125)) {
+                        // In the four-connection test, 3/8 requires bytes from both new workers.
                         release.countDown();
+                    }
                 }
             });
             return task.run();
@@ -280,6 +321,8 @@ class FetchTaskSplitTest {
         private void sendPrimary(HttpExchange exchange) throws IOException, InterruptedException {
             if (reply == Reply.BMCLAPI)
                 exchange.getResponseHeaders().set("X-BMCLAPI-Hash", SHA1);
+            if (reply == Reply.REJECT_AND_RESUME)
+                exchange.getResponseHeaders().set("Connection", "close");
             exchange.sendResponseHeaders(200, BODY.length);
             var output = exchange.getResponseBody();
             if (requests.incrementAndGet() > 1) {
@@ -293,10 +336,31 @@ class FetchTaskSplitTest {
             Thread.sleep(1100);
             output.write(BODY, 1024, 1024);
             output.flush();
+            if (reply == Reply.OVERTAKEN) {
+                if (!firstRange.await(5, TimeUnit.SECONDS))
+                    return;
+                int pos = 70 * 1024;
+                output.write(BODY, 2048, pos - 2048);
+                output.flush();
+                // Allow a full high-speed window followed by a slow one.
+                while (pos < 90 * 1024 && !release.await(200, TimeUnit.MILLISECONDS)) {
+                    output.write(BODY, pos, 1024);
+                    output.flush();
+                    pos += 1024;
+                }
+                output.write(BODY, pos, BODY.length - pos - 1);
+                output.write(BODY[BODY.length - 1] ^ 1);
+                return;
+            }
             if (reply == Reply.BMCLAPI || reply == Reply.SEQUENTIAL)
                 release.await(300, TimeUnit.MILLISECONDS);
             else if (!release.await(5, TimeUnit.SECONDS))
                 return;
+            if (reply == Reply.REJECT_AND_RESUME) {
+                output.write(BODY, 2048, 2048);
+                output.flush();
+                return;
+            }
             output.write(BODY, 2048, BODY.length - 2049);
             int last = BODY[BODY.length - 1];
             output.write(reply == Reply.VALID || reply == Reply.NO_TAG ? last ^ 1 : last);
@@ -307,6 +371,13 @@ class FetchTaskSplitTest {
             int request = ranges.incrementAndGet();
             var matcher = RANGE.matcher(range);
             @Nullable String ifRange = exchange.getRequestHeaders().getFirst("If-Range");
+            if (reply == Reply.REJECT_AND_RESUME && request == 2
+                    && range.equals("bytes=4096-") && ETAG.equals(ifRange)) {
+                exchange.getResponseHeaders().set("Content-Range", "bytes 4096-" + (BODY.length - 1) + "/" + BODY.length);
+                exchange.sendResponseHeaders(206, BODY.length - 4096);
+                exchange.getResponseBody().write(BODY, 4096, BODY.length - 4096);
+                return;
+            }
             if (!matcher.matches() || !Objects.equals(reply == Reply.NO_TAG ? null : ETAG, ifRange)
                     || !"identity".equals(exchange.getRequestHeaders().getFirst("Accept-Encoding"))) {
                 exchange.sendResponseHeaders(400, -1);
@@ -315,6 +386,16 @@ class FetchTaskSplitTest {
             }
             int start = Integer.parseInt(matcher.group(1));
             int end = Integer.parseInt(matcher.group(2));
+            if (reply == Reply.REJECT_AND_RESUME) {
+                exchange.sendResponseHeaders(416, -1);
+                release.countDown();
+                return;
+            }
+            if (reply == Reply.OVERTAKEN && request == 1) {
+                firstRange.countDown();
+                if (!overtaken.await(5, TimeUnit.SECONDS))
+                    return;
+            }
             if (reply == Reply.IGNORED) {
                 exchange.sendResponseHeaders(200, BODY.length);
                 release.countDown();

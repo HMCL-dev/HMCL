@@ -57,13 +57,18 @@ public record DownloadSplitPolicy(int maxConnections, long minSplitSize) {
     public static boolean isBmclapi(WebURL url) {
         if (!NetworkUtils.isHttpUri(url))
             return false;
-        return "bmclapi2.bangbang93.com".equals(StringUtils.removeSuffix(url.getWebHostname(), "."))
+        return "bmclapi2.bangbang93.com".equals(hostname(url))
                 || matchesRoot(url, DownloadProvider.BMCLAPI_ROOT);
+    }
+
+    /// Ignores the DNS root label when comparing mirror hostnames.
+    private static String hostname(WebURL url) {
+        return StringUtils.removeSuffix(url.getWebHostname(), ".");
     }
 
     /// Tests the host, port and path boundary of a mirror root, ignoring query parameters.
     static boolean matchesRoot(WebURL url, WebURL root) {
-        if (!url.getWebHostname().equals(root.getWebHostname()) || url.getPort() != root.getPort())
+        if (!hostname(url).equals(hostname(root)) || url.getPort() != root.getPort())
             return false;
         String path = StringUtils.removeSuffix(root.getPath(), "/");
         return path.isEmpty() || url.getPath().equals(path) || url.getPath().startsWith(path + "/");

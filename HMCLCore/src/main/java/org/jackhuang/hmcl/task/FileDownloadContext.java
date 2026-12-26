@@ -53,7 +53,8 @@ abstract class FileDownloadContext<R extends @Nullable Object> extends FetchTask
         return expectedChecksum;
     }
 
-    /// Ends sequential writing. Any running digest now covers only the sequential prefix.
+    /// Switches new writes to positional mode. A sequential prefix write already
+    /// reserved by the downloader may still finish concurrently.
     final void beginSplit() {
         split = true;
     }
@@ -63,7 +64,7 @@ abstract class FileDownloadContext<R extends @Nullable Object> extends FetchTask
         return split;
     }
 
-    /// Appends bytes before [#beginSplit()]. The caller must serialize these writes.
+    /// Appends bytes reserved before [#beginSplit()]. The caller must serialize appends.
     @Override
     public void write(byte[] buffer, int offset, int len) throws IOException {
         ByteBuffer bytes = ByteBuffer.wrap(buffer, offset, len);

@@ -163,6 +163,12 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         }
     }
 
+    /// Allows parallel writes to the destination's staging file.
+    @Override
+    boolean supportsSplitting() {
+        return true;
+    }
+
     /// {@inheritDoc}
     @Override
     protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {

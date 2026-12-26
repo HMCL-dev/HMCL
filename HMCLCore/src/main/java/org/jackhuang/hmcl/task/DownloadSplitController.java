@@ -22,46 +22,89 @@ final class DownloadSplitController {
     private long start;
     /// Total bytes written at the start of the interval.
     private long initialBytes;
+    /// Number of unfinished ranges at the start of the interval.
+    private int sampleActive = 1;
     /// Throughput in bytes per second measured in the latest full interval.
     private double speed;
-    /// Throughput before the last increase, or zero when no comparison is pending.
+    /// Throughput before the latest probe, or zero when no comparison is pending.
     private double baseline;
-    /// Whether growth has stopped for this attempt.
-    private boolean stopped;
+    /// Whether the first full sample after a probe fell short of the required gain.
+    private boolean missedGain;
+    /// Highest parallelism that has demonstrated sufficient throughput gain.
+    private int verified = 1;
+    /// Optional bound imposed by an unsuccessful probe or a rejected request.
+    private int ceiling = Integer.MAX_VALUE;
 
     /// Starts the first sample before reading the original response body.
     DownloadSplitController(long now) {
         start = now;
     }
 
-    /// Returns true at most once per window, when the estimated time left is sufficient
-    /// and the last expansion, if any, increased aggregate throughput by at least 20%.
-    /// A skipped expansion due to unavailable slots does not require a subsequent gain.
-    boolean shouldExpand(long now, long written, long total) {
+    /// Returns the desired number of unfinished ranges, including the original if
+    /// still active. Returns `active` when no additional request is warranted.
+    /// The caller supplies the cumulative bytes written and total file length in
+    /// bytes, and calls this method only when no range handshakes are pending.
+    ///
+    /// Each round can at most double parallelism. Replacing completed requests up to
+    /// the verified level does not require a new gain. Two consecutive insufficient
+    /// samples at a higher level suspend further probes without cancelling any work.
+    int target(long now, long written, long total, int active, int maxConnections) {
+        if (active == 0 || active >= ceiling)
+            return active;
+
+        if (active != sampleActive) {
+            // A fast range finished. Measure the remaining work at its own speed.
+            restart(now, written, active);
+            return active;
+        }
+
         long elapsed = now - start;
-        if (stopped || elapsed < WINDOW)
-            return false;
+        if (elapsed < WINDOW)
+            return active;
 
         speed = (written - initialBytes) * 1_000_000_000.0 / elapsed;
         initialBytes = written;
         start = now;
-        if (speed < baseline * REQUIRED_GAIN) {
-            stop();
-            return false;
+        if (baseline > 0) {
+            if (speed < baseline * REQUIRED_GAIN) {
+                if (missedGain)
+                    ceiling = verified;
+                missedGain = true;
+                return active;
+            }
+            verified = active;
+            baseline = 0;
         }
-        baseline = 0;
-        return speed > 0 && total - written >= MIN_REMAINING_SECONDS * speed;
+
+        if (speed <= 0 || total - written < MIN_REMAINING_SECONDS * speed || active >= maxConnections)
+            return active;
+
+        int limit = active < verified ? Math.min(verified, maxConnections) : maxConnections;
+        return active + Math.min(active, limit - active);
     }
 
-    /// Starts measuring the gain after the new requests have received their headers.
-    void expanded(long now, long written) {
+    /// Starts a full sample when the last handshake of a round with at least one
+    /// accepted request resolves. A denied reservation does not start a probe.
+    void expanded(long now, long written, int active) {
+        if (ceiling == 1)
+            return;
         baseline = speed;
+        restart(now, written, active);
+    }
+
+    /// Discards mixed samples and keeps a pending comparison only while the
+    /// active range count still exceeds the previously verified level.
+    private void restart(long now, long written, int active) {
+        if (active <= verified)
+            baseline = 0;
+        missedGain = false;
+        sampleActive = active;
         start = now;
         initialBytes = written;
     }
 
-    /// Prevents further expansion without stopping existing requests.
+    /// Disables both probes and replacements without stopping existing requests.
     void stop() {
-        stopped = true;
+        ceiling = 1;
     }
 }

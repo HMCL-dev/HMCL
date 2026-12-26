@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
-import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadSplitPolicy;
 import org.jackhuang.hmcl.util.io.ContentEncoding;
 import org.jackhuang.hmcl.util.io.IOUtils;
-import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -14,11 +12,10 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.time.Duration;
+import java.net.http.HttpResponse;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.concurrent.RejectedExecutionException;
-
-import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Coordinates the disjoint ranges of one HTTP response. The original request owns
 /// the entire file until a second request proves it can supply a specific suffix.
@@ -30,7 +27,7 @@ final class HttpSplitDownload {
     /// validate its contents, or null to keep using sequential download and resumption.
     static @Nullable HttpSplitDownload create(DownloadSplitPolicy policy, FetchTask.Context<?> sink,
                                               UrlResponseInfo response, long length, ContentEncoding encoding,
-                                              Duration connectTimeout, Duration readTimeout,
+                                              SplitHttpClient client,
                                               TaskExecutionContext execution) {
         if (policy.maxConnections() <= 1 || length / 2 < policy.minSplitSize()
                 || !(sink instanceof FileDownloadContext<?> file)
@@ -45,7 +42,7 @@ final class HttpSplitDownload {
                 return null;
             tag = null;
         }
-        return new HttpSplitDownload(policy, file, response.url(), length, tag, connectTimeout, readTimeout, execution);
+        return new HttpSplitDownload(policy, file, length, tag, client, execution);
     }
 
     /// Remaining half-open interval owned by one request.
@@ -74,16 +71,12 @@ final class HttpSplitDownload {
     private final DownloadSplitPolicy policy;
     /// Temporary file shared by the writers.
     private final FileDownloadContext<?> file;
-    /// Final URL of the original response, reused without following further redirects.
-    private final WebURL url;
     /// Number of bytes required to complete the file.
     private final long total;
     /// Strong validator sent with each request, absent only with an expected checksum.
     private final @Nullable String tag;
-    /// Candidate connection timeout in milliseconds.
-    private final int connectTimeout;
-    /// Candidate read timeout in milliseconds.
-    private final int readTimeout;
+    /// Shared cancellation state and connection pool for this target.
+    private final SplitHttpClient client;
     /// Cancellation source for the file and all its writers.
     private final TaskExecutionContext execution;
     /// Progress reporter obtained on the file task's thread.
@@ -97,50 +90,59 @@ final class HttpSplitDownload {
 
     /// Number of bytes successfully written across all disjoint intervals.
     private long written;
-    /// Number of auxiliary workers that have not yet returned their slots.
-    private int workers;
+    /// Requests still holding slots, including the original until it closes.
+    private int requests = 1;
     /// Number of unresolved range requests in the current expansion.
     private int pending;
-    /// First failure that requires abandoning the staged file.
+    /// Whether any split was accepted during the current round of handshakes.
+    private boolean expanded;
+    /// First failure of the transfer, superseded only by an error.
     private @Nullable Throwable failure;
 
     /// Initializes the original interval before any bytes are read.
-    private HttpSplitDownload(DownloadSplitPolicy policy, FileDownloadContext<?> file, WebURL url,
-                              long total, @Nullable String tag, Duration connectTimeout,
-                              Duration readTimeout, TaskExecutionContext execution) {
+    private HttpSplitDownload(DownloadSplitPolicy policy, FileDownloadContext<?> file,
+                              long total, @Nullable String tag, SplitHttpClient client, TaskExecutionContext execution) {
         this.policy = policy;
         this.file = file;
-        this.url = url;
         this.total = total;
         this.tag = tag;
-        this.connectTimeout = (int) connectTimeout.toMillis();
-        this.readTimeout = (int) readTimeout.toMillis();
+        this.client = client;
         this.execution = execution;
         this.progress = execution.progress();
         this.primary = new Segment(0, total);
         segments.add(primary);
     }
 
-    /// Samples the sequential prefix. When true, the caller must immediately pass the
-    /// remainder of the original stream to [#transfer(InputStream)].
-    synchronized boolean tryStart(long prefix) {
-        primary.position = written = prefix;
-        expand();
-        if (workers == 0)
-            return false;
-
-        file.beginSplit();
-        return true;
+    /// Returns whether any suffix acquired ownership. Call only after transfer ends.
+    boolean isSplit() {
+        return file.isSplit();
     }
 
-    /// Tries to double the current parallelism, splitting each selected interval at
-    /// most once per round. Must be called with the monitor held.
+    /// Returns the number of successful bytes, a contiguous prefix only if no split was accepted.
+    long written() {
+        return written;
+    }
+
+    /// Counts confirmed intervals with bytes still to claim, under the monitor.
+    private int active() {
+        int count = 0;
+        for (Segment segment : segments) {
+            if (segment.remaining() > 0)
+                count++;
+        }
+        return count;
+    }
+
+    /// Samples throughput even at capacity and offers the largest remaining intervals
+    /// to new writers. Must be called with the monitor held.
     private void expand() {
-        if (pending != 0 || workers >= policy.maxConnections() - 1 || failure != null
-                || !controller.shouldExpand(System.nanoTime(), written, total) || execution.isCancelled())
+        if (pending != 0 || failure != null || execution.isCancelled())
             return;
 
-        int available = policy.maxConnections() - 1 - workers;
+        int active = active();
+        int target = controller.target(System.nanoTime(), written, total, active, policy.maxConnections());
+        int available = Math.min(target - active, policy.maxConnections() - requests);
+        expanded = false;
         while (available-- > 0) {
             @Nullable Segment largest = null;
             for (Segment segment : segments) {
@@ -157,23 +159,35 @@ final class HttpSplitDownload {
                 return;
             try {
                 Schedulers.io().execute(() -> runRange(source, suffix));
-            } catch (RejectedExecutionException e) {
-                FetchTask.SCHEDULER.release();
-                controller.stop();
-                return;
             } catch (Throwable e) {
                 FetchTask.SCHEDULER.release();
+                if (e instanceof RejectedExecutionException) {
+                    controller.stop();
+                    return;
+                }
                 throw e;
             }
-
             source.pending = true;
             pending++;
-            workers++;
+            requests++;
         }
     }
 
-    /// Finishes the original interval and waits for every admitted writer, including
-    /// on failure or interruption. The caller must discard the sink on failure.
+    /// Returns a borrowed slot when any request finishes, even if the original
+    /// finishes first. FetchTask retains the last slot until the task exits.
+    private void releaseRequest() {
+        if (--requests > 0)
+            FetchTask.SCHEDULER.release();
+        else
+            notifyAll();
+    }
+
+    /// Closes the original input after its interval and waits for every admitted writer, including
+    /// on failure or interruption. Until a range is accepted, successfully appended
+    /// bytes remain a sequential prefix that the caller may resume.
+    ///
+    /// @throws IOException if a transfer or write fails or the file is incomplete
+    /// @throws InterruptedException if cancellation or interruption is detected
     void transfer(InputStream input) throws IOException, InterruptedException {
         try (input) {
             copy(primary, input);
@@ -183,7 +197,8 @@ final class HttpSplitDownload {
 
         boolean interrupted = false;
         synchronized (this) {
-            while (workers != 0) {
+            releaseRequest();
+            while (requests != 0) {
                 try {
                     wait();
                 } catch (InterruptedException e) {
@@ -206,14 +221,29 @@ final class HttpSplitDownload {
             throw new IOException("Incomplete parallel download: " + written + " of " + total, failure);
     }
 
-    /// Stops the other writers on the next cancellation check.
+    /// Stops sibling exchanges, including those waiting for a response header.
     private synchronized void fail(Throwable cause) {
         if (failure == null || cause instanceof Error)
             failure = cause;
+        client.abort();
     }
 
-    /// Fetches a proposed suffix. Until its headers have been accepted, a failed
-    /// request leaves the original writer free to finish its entire interval.
+    /// Returns whether the old owner reached the proposed boundary before the handshake.
+    private synchronized boolean overtaken(Segment source, Segment suffix) {
+        return source.position >= suffix.position;
+    }
+
+    /// Resolves exactly one handshake, including stale proposals. A mixed round
+    /// starts its measurement when the last proposal resolves, in any order.
+    private void resolved(Segment source, boolean accepted) {
+        source.pending = false;
+        expanded |= accepted;
+        if (--pending == 0 && expanded)
+            controller.expanded(System.nanoTime(), written, active());
+    }
+
+    /// Fetches a proposed suffix. Only a validated response transfers ownership.
+    /// A late response leaves the original request and future probes intact.
     private void runRange(Segment source, Segment suffix) {
         boolean accepted = false;
         try {
@@ -222,61 +252,55 @@ final class HttpSplitDownload {
                     return;
             }
 
-            HttpURLConnection connection = NetworkUtils.createHttpConnection(url);
-            try {
-                connection.setConnectTimeout(connectTimeout);
-                connection.setReadTimeout(readTimeout);
-                connection.setRequestProperty("Accept-Encoding", "identity");
-                connection.setRequestProperty("Range", "bytes=" + suffix.position + "-" + (suffix.end - 1));
-                if (tag != null)
-                    connection.setRequestProperty("If-Range", tag);
+            var headers = new HashMap<String, String>();
+            headers.put("Accept-Encoding", "identity");
+            headers.put("Range", "bytes=" + suffix.position + "-" + (suffix.end - 1));
+            if (tag != null)
+                headers.put("If-Range", tag);
 
-                if (!matches(UrlResponseInfo.of(connection), suffix))
-                    return;
-
-                try (InputStream input = connection.getInputStream()) {
-                    synchronized (this) {
-                        if (failure != null || execution.isCancelled() || source.position >= suffix.position)
-                            return;
-                        source.end = suffix.position;
-                        source.pending = false;
-                        segments.add(suffix);
-                        accepted = true;
-                        if (--pending == 0)
-                            controller.expanded(System.nanoTime(), written);
+            var response = client.get(headers, () -> overtaken(source, suffix));
+            try (InputStream input = response.body()) {
+                boolean matches = matches(response, suffix);
+                synchronized (this) {
+                    if (failure != null || execution.isCancelled() || source.position >= suffix.position)
+                        return;
+                    if (!matches) {
+                        controller.stop();
+                        return;
                     }
-                    copy(suffix, input);
+                    source.end = suffix.position;
+                    if (!file.isSplit())
+                        file.beginSplit();
+                    segments.add(suffix);
+                    accepted = true;
+                    resolved(source, true);
                 }
-            } finally {
-                connection.disconnect();
+                copy(suffix, input);
             }
         } catch (Throwable e) {
             if (!accepted && (e instanceof IOException || e instanceof NumberFormatException)) {
-                LOG.trace("Range request failed for " + NetworkUtils.dropQuery(url), e);
+                synchronized (this) {
+                    if (failure == null && source.position < suffix.position)
+                        controller.stop();
+                }
             } else {
                 fail(e);
             }
         } finally {
             synchronized (this) {
-                if (accepted) {
+                if (accepted)
                     segments.remove(suffix);
-                } else {
-                    source.pending = false;
-                    pending--;
-                    controller.stop();
-                }
-                FetchTask.SCHEDULER.release();
-                workers--;
-                notifyAll();
+                else
+                    resolved(source, false);
+                releaseRequest();
             }
         }
     }
 
     /// Accepts only the exact byte range of the original representation.
-    private boolean matches(UrlResponseInfo response, Segment suffix) throws IOException {
+    private boolean matches(HttpResponse<?> response, Segment suffix) throws IOException {
         var headers = response.headers();
-        return response.responseCode() == HttpURLConnection.HTTP_PARTIAL
-                && url.equals(response.url())
+        return response.statusCode() == HttpURLConnection.HTTP_PARTIAL
                 && headers.firstValue("x-bmclapi-hash").isEmpty()
                 && ContentEncoding.fromHeaders(headers) == ContentEncoding.IDENTITY
                 && headers.firstValueAsLong("content-length").orElse(-1) == suffix.remaining()
@@ -300,19 +324,29 @@ final class HttpSplitDownload {
             }
 
             int n = input.read(buffer, 0, requested);
-            if (n < 0)
-                throw new IOException("Unexpected end of HTTP range");
-            FetchTask.updateDownloadSpeed(n);
+            if (n > 0)
+                FetchTask.updateDownloadSpeed(n);
 
             long offset;
+            boolean positional;
             synchronized (this) {
-                if (failure != null)
+                if (failure != null || segment.remaining() == 0)
                     return;
+                if (n < 0)
+                    throw new IOException("Unexpected end of HTTP range");
+                if (n == 0)
+                    continue;
                 offset = segment.position;
                 n = (int) Math.min(n, segment.remaining());
                 segment.position += n;
+                positional = file.isSplit();
             }
-            file.writeAt(offset, buffer, 0, n);
+            // A sequential write claimed before the first split still owns its
+            // prefix even if the suffix starts writing before this call returns.
+            if (positional)
+                file.writeAt(offset, buffer, 0, n);
+            else
+                file.append(buffer, n);
             synchronized (this) {
                 written += n;
                 progress.update(written, total);
