@@ -1,5 +1,6 @@
 package org.jackhuang.hmcl.ui.skin;
 
+import javafx.geometry.Point3D;
 import javafx.scene.*;
 import javafx.scene.image.Image;
 import javafx.scene.input.MouseEvent;
@@ -208,17 +209,27 @@ public class SkinCanvas extends Group {
     }
 
     protected SubScene createSubScene() {
-        Group group = new Group();
+        // Avatar Model Group Binded with Z
+        Group avatarGroup = new Group();
+        avatarGroup.getChildren().add(createPlayerModel());
+        avatarGroup.getTransforms().add(zRotate);
 
-        AmbientLight light = new AmbientLight(Color.WHITE);
-        group.getChildren().add(light);
+        // Light Source Group Binded with Y
+        Group lightGroup = new Group();
+        AmbientLight light = new AmbientLight(Color.color(0.4, 0.4, 0.4));
+        DirectionalLight sun = new DirectionalLight(Color.WHITE);
+        sun.setDirection(new Point3D(0, -0.3, 1));
+        lightGroup.getChildren().addAll(light, sun);
+        lightGroup.getTransforms().add(yRotate);
 
-        group.getChildren().add(createPlayerModel());
-        group.getTransforms().add(zRotate);
+        // Assemble
+        Group sceneRoot = new Group();
+        sceneRoot.getChildren().addAll(avatarGroup, lightGroup);
 
+        // Camera Transform
         camera.getTransforms().addAll(yRotate, translate, scale);
 
-        subScene = new SubScene(group, preW, preH, true,
+        subScene = new SubScene(sceneRoot, preW, preH, true,
                 msaa ? SceneAntialiasing.BALANCED : SceneAntialiasing.DISABLED);
         subScene.setCamera(camera);
 
