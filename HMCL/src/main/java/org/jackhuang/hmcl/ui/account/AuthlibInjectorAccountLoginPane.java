@@ -26,7 +26,6 @@ import org.jackhuang.hmcl.game.TexturesLoader;
 import org.jackhuang.hmcl.setting.Accounts;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
@@ -84,7 +83,7 @@ public class AuthlibInjectorAccountLoginPane extends JFXDialogLayout implements 
     private final JFXButton btnAccept;
     private final SpinnerPane spinner;
 
-    private TaskExecutor loginTask;
+    private Task<?> loginTask;
 
     public AuthlibInjectorAccountLoginPane() {
         this(Accounts.FACTORY_AUTHLIB_INJECTOR, false);
@@ -353,7 +352,8 @@ public class AuthlibInjectorAccountLoginPane extends JFXDialogLayout implements 
                         }
                         body.setDisable(false);
                         spinner.hideSpinner();
-                    }).executor(true);
+                    });
+            loginTask.start();
             return;
         }
 
@@ -383,7 +383,8 @@ public class AuthlibInjectorAccountLoginPane extends JFXDialogLayout implements 
                     }
                     body.setDisable(false);
                     spinner.hideSpinner();
-                }).executor(true);
+                });
+        loginTask.start();
     }
 
     /// Adds the logged-in account, selects it, and closes the dialog.

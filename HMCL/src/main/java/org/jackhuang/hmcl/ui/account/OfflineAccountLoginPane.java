@@ -26,7 +26,6 @@ import org.jackhuang.hmcl.auth.yggdrasil.YggdrasilService;
 import org.jackhuang.hmcl.setting.Accounts;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.construct.*;
@@ -51,7 +50,7 @@ public class OfflineAccountLoginPane extends JFXDialogLayout implements DialogAw
     private final JFXButton btnAccept;
     private final SpinnerPane spinner;
 
-    private TaskExecutor loginTask;
+    private Task<?> loginTask;
 
     public OfflineAccountLoginPane() {
         this(false);
@@ -207,7 +206,8 @@ public class OfflineAccountLoginPane extends JFXDialogLayout implements DialogAw
                         }
                         body.setDisable(false);
                         spinner.hideSpinner();
-                    }).executor(true);
+                    });
+            loginTask.start();
         };
 
         if (username != null && (!USERNAME_CHECKER_PATTERN.matcher(username).matches() || username.length() > 16)) {
