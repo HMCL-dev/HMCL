@@ -118,7 +118,7 @@ public final class PatchpackSelectionPage extends VBox implements WizardPage {
             try {
                 Controllers.taskDialog(
                         new FileDownloadTask(url, patchPack)
-                                .whenComplete(Schedulers.javafx(), e -> {
+                                .whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
                                     if (e == null) {
                                         handler.resolve();
                                         controller.getSettings().put(PatchpackInstallWizardProvider.PATCH_PACK_FILE, patchPack);

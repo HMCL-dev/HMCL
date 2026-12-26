@@ -90,7 +90,7 @@ public final class LocalPatchpackPage extends SpinnerPane implements WizardPage 
         }
 
         showSpinner();
-        Task.supplyAsync(() -> PatchpackHelper.findSuitableEncoding(file)).thenApplyAsync(encoding -> new LoadedPatchpack(encoding, PatchpackHelper.readPatchPackInfo(file, encoding))).whenComplete(Schedulers.javafx(), (loaded, exception) -> {
+        Task.supplyAsync(() -> PatchpackHelper.findSuitableEncoding(file)).thenApplyAsync(encoding -> new LoadedPatchpack(encoding, PatchpackHelper.readPatchPackInfo(file, encoding))).whenCompleteAsync(Schedulers.javafx(), (loaded, exception) -> {
             hideSpinner();
 
             if (exception != null) {

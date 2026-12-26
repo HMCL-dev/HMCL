@@ -70,7 +70,7 @@ public final class PatchpackHelper {
         return info;
     }
 
-    public static PatchpackInstallTask getInstallTask(Path zipFile, Charset charset, PatchpackInfo info, Path runDirectory) {
-        return new PatchpackInstallTask(zipFile, charset, info, runDirectory);
+    public static PatchpackInstallTask getInstallTask(Path zipFile, PatchpackInfo info, Path runDirectory) {
+        return new PatchpackInstallTask(zipFile, info, runDirectory);
     }
 }

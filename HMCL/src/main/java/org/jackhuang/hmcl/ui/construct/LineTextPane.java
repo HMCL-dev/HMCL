@@ -26,8 +26,6 @@ public final class LineTextPane extends LineComponent {
     public StringProperty textProperty() {
         if (text == null) {
             text = new StringPropertyBase() {
-                /// The reusable right-side label, created when nonempty text is assigned.
-                private @Nullable Label rightLabel;
 
                 /// Returns the pane owning this property.
                 @Override

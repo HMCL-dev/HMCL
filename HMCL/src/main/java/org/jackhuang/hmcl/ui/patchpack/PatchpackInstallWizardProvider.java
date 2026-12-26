@@ -107,9 +107,9 @@ public final class PatchpackInstallWizardProvider implements WizardProvider {
                 Controllers.dialog(StringUtils.getStackTrace(exception), i18n("install.failed"), MessageDialogPane.MessageType.ERROR, next));
 
         Path runDirectory = instance.getRunDirectory();
-        return PatchpackHelper.getInstallTask(selected, charset, info, runDirectory)
+        return PatchpackHelper.getInstallTask(selected, info, runDirectory)
                 .setName(i18n("install.patchpack"))
-                .thenComposeAsync(repository.refreshAsync());
+                .thenCompose(repository.refreshAsync());
     }
 
     @Override

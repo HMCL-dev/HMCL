@@ -18,13 +18,14 @@
 package org.jackhuang.hmcl.patchpack;
 
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.Unzipper;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -32,27 +33,35 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
+/// Applies a patch pack's diff and extracts its files into an instance directory.
 @NotNullByDefault
 public final class PatchpackInstallTask extends Task<Void> {
+    /// Stage for installing a patch pack.
+    public static final TaskStage STAGE = new TaskStage.Simple("patchpack.installing");
 
     private final Path zipFile;
-    private final Charset charset;
     private final PatchpackInfo info;
     private final Path destination;
 
-    public PatchpackInstallTask(Path zipFile, Charset charset, PatchpackInfo info, Path destination) {
+    /// Creates a task installing the given patch pack into `destination`.
+    public PatchpackInstallTask(Path zipFile, PatchpackInfo info, Path destination) {
         this.zipFile = zipFile;
-        this.charset = charset;
         this.info = info;
         this.destination = destination;
-
-        setStage("hmcl.patchpack");
     }
 
+    /// Returns the stage shared by this task.
     @Override
-    public void execute() throws Exception {
+    public TaskStage getStage() {
+        return STAGE;
+    }
+
+    /// Applies the patch diff and unpacks the patch archive.
+    @Override
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         applyDiff();
         extract();
+        return null;
     }
 
     private void applyDiff() throws IOException {
@@ -103,7 +112,6 @@ public final class PatchpackInstallTask extends Task<Void> {
 
         new Unzipper(zipFile, destination)
                 .setReplaceExistentFile(true)
-                .setEncoding(charset)
                 .setFilter((entry, destFile, relativePath) -> !PatchpackInfo.FILE_NAME.equals(relativePath))
                 .unzip();
     }
