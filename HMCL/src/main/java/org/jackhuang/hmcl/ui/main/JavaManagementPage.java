@@ -38,6 +38,7 @@ import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.UnsupportedPlatformException;
 import org.jackhuang.hmcl.util.tree.ArchiveFileTree;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -126,7 +127,7 @@ public final class JavaManagementPage extends ListPaneBase<JavaRuntime> {
     }
 
     @Override
-    protected ItemCell<JavaRuntime> createItemCell(ListView<JavaRuntime> listView) {
+    protected ItemCell<JavaRuntime> createItemCell(@NotNull ListView<JavaRuntime> listView) {
         return new JavaRuntimeCell(listView);
     }
 

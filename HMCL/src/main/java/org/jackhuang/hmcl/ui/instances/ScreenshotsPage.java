@@ -65,7 +65,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
     }
 
     @Override
-    protected ItemCell<Screenshot> createItemCell(ListView<Screenshot> listView) {
+    protected ItemCell<Screenshot> createItemCell(@NotNull ListView<Screenshot> listView) {
         return new ScreenshotCell(listView, this);
     }
 

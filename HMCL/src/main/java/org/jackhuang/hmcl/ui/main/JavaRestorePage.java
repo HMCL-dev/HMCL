@@ -23,6 +23,7 @@ import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.PageCloseEvent;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
+import org.jetbrains.annotations.NotNull;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -75,7 +76,7 @@ public final class JavaRestorePage extends ListPaneBase<JavaRestorePage.Disabled
     }
 
     @Override
-    protected ItemCell<DisabledJavaItem> createItemCell(ListView<DisabledJavaItem> listView) {
+    protected ItemCell<DisabledJavaItem> createItemCell(@NotNull ListView<DisabledJavaItem> listView) {
         ItemCell<DisabledJavaItem> cell = ItemCell.forNode(listView);
         cell.getFeedbackContainer().setPressFeedbackEnabled(false);
         return cell;

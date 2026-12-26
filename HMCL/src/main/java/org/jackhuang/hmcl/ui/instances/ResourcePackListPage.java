@@ -40,6 +40,7 @@ import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -81,7 +82,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
     }
 
     @Override
-    protected ItemCell<ResourcePackInfoObject> createItemCell(ListView<ResourcePackInfoObject> listView) {
+    protected ItemCell<ResourcePackInfoObject> createItemCell(@NotNull ListView<ResourcePackInfoObject> listView) {
         return new ResourcePackCell(listView, this);
     }
 

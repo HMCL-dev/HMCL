@@ -115,7 +115,7 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
     }
 
     @Override
-    protected ItemCell<Item> createItemCell(ListView<Item> listView) {
+    protected ItemCell<Item> createItemCell(@NotNull ListView<Item> listView) {
         return new SchematicCell(listView);
     }
 

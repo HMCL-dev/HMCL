@@ -16,6 +16,7 @@ import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.download.UpdateInstallerWizardProvider;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
@@ -53,7 +54,7 @@ public class InstallerListPage extends ListPaneBase<InstallerItem> {
 
     /// Styles the cell surface and forwards single clicks to the current installer item.
     @Override
-    protected ItemCell<InstallerItem> createItemCell(ListView<InstallerItem> listView) {
+    protected ItemCell<InstallerItem> createItemCell(@NotNull ListView<InstallerItem> listView) {
         var cell = ItemCell.forNode(listView);
         var feedback = cell.getFeedbackContainer();
         feedback.getStyleClass().add("installer-item-wrapper");

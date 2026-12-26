@@ -85,7 +85,7 @@ public final class WorldBackupsPage extends ListPaneBase<WorldBackupsPage.Backup
     }
 
     @Override
-    protected ItemCell<BackupInfo> createItemCell(ListView<BackupInfo> listView) {
+    protected ItemCell<BackupInfo> createItemCell(@NotNull ListView<BackupInfo> listView) {
         return ItemCell.forNode(listView);
     }
 

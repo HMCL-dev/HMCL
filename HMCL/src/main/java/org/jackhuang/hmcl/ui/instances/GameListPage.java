@@ -26,6 +26,7 @@ import org.jackhuang.hmcl.util.FXThread;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.javafx.MappedObservableList;
+import org.jetbrains.annotations.NotNull;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -134,7 +135,7 @@ public class GameListPage extends DecoratorAnimatedPage implements DecoratorPage
         }
 
         @Override
-        protected ItemCell<GameListItem> createItemCell(ListView<GameListItem> listView) {
+        protected ItemCell<GameListItem> createItemCell(@NotNull ListView<GameListItem> listView) {
             return new GameListCell(listView);
         }
 

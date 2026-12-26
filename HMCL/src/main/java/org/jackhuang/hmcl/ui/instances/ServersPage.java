@@ -71,7 +71,7 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
     }
 
     @Override
-    protected ItemCell<ServerListItem> createItemCell(ListView<ServerListItem> listView) {
+    protected ItemCell<ServerListItem> createItemCell(@NotNull ListView<ServerListItem> listView) {
         return new ServerCell(listView, this);
     }
 

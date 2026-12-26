@@ -28,6 +28,7 @@ import org.jackhuang.hmcl.util.ChunkBaseApp;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -92,7 +93,7 @@ public final class WorldListPage extends ListPaneBase<World> {
     }
 
     @Override
-    protected ItemCell<World> createItemCell(ListView<World> listView) {
+    protected ItemCell<World> createItemCell(@NotNull ListView<World> listView) {
         return new WorldCell(listView, this);
     }
 

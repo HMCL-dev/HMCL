@@ -59,6 +59,7 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -109,7 +110,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     }
 
     @Override
-    protected ItemCell<ModInfoObject> createItemCell(ListView<ModInfoObject> listView) {
+    protected ItemCell<ModInfoObject> createItemCell(@NotNull ListView<ModInfoObject> listView) {
         return new ModListPage.ModCell(listView, this);
     }
 
