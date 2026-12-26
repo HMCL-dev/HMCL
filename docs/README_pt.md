@@ -60,7 +60,7 @@ Antes de contribuir, leia o [guia de contribuição](./Contributing.md), que inc
 
 ## Colaboradores
 
-Desde 2015, mais de 150 colaboradores participaram do HMCL. Obrigado pelo trabalho de vocês!
+Desde 2015, muitos colaboradores participaram do HMCL. Obrigado pelo trabalho de vocês!
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 
