@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.auth.yggdrasil;
 
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.auth.AuthenticationException;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
 
@@ -42,5 +43,10 @@ public interface YggdrasilProvider {
 
     /// Returns the endpoint for reading the profile properties of the given player UUID.
     WebURL getProfilePropertiesURL(UUID uuid) throws AuthenticationException;
+
+    /// Returns the optional friendship endpoint.
+    default @Nullable WebURL getFriendsURL() {
+        return null;
+    }
 
 }
