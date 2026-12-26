@@ -208,12 +208,10 @@ public final class I18n {
             return i18n("install.installer.install", i18n("install.installer.optifine"));
         } else if (task instanceof FabricInstallTask) {
             return i18n("install.installer.install", i18n("install.installer.fabric"));
-        } else if (task instanceof FabricAPILikeInstallTask fabricAPILikeInstallTask && fabricAPILikeInstallTask.getRemoteVersion().getComponentType() == GameComponentType.FABRIC_API) {
-            return i18n("install.installer.install", i18n("install.installer.fabric-api"));
         } else if (task instanceof QuiltInstallTask) {
             return i18n("install.installer.install", i18n("install.installer.quilt"));
-        } else if (task instanceof FabricAPILikeInstallTask fabricAPILikeInstallTask && fabricAPILikeInstallTask.getRemoteVersion().getComponentType() == GameComponentType.QUILT_API) {
-            return i18n("install.installer.install", i18n("install.installer.quilt-api"));
+        } else if (task instanceof FabricAPILikeInstallTask fabricAPILikeInstallTask && fabricAPILikeInstallTask.getRemoteVersion().getComponentType() == GameComponentType.FABRIC_API) {
+            return i18n("install.installer.install", i18n("install.installer.fabric-api"));
         } else if (task instanceof CurseCompletionTask || task instanceof ModrinthCompletionTask || task instanceof ServerModpackCompletionTask || task instanceof McbbsModpackCompletionTask) {
             return i18n("modpack.completion");
         } else if (task instanceof ModpackInstallTask) {
