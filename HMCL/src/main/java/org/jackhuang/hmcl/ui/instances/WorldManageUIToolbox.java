@@ -25,15 +25,19 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 @NotNullByDefault
 public record WorldManageUIToolbox(World world) {
-    /// Asks for confirmation and runs the callback after successful deletion.
-    public void delete(Runnable runnable) {
+    /// Asks for confirmation and runs callbacks according to the deletion result.
+    public void delete(Runnable onSuccess, @Nullable Runnable onFailure) {
         Controllers.confirm(
                 i18n("button.remove.confirm"),
                 i18n("world.delete"),
                 () -> Task.runAsync(world::delete).whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable exception) -> {
                     if (exception == null) {
-                        runnable.run();
-                    } else if (exception instanceof WorldLockedException) {
+                        onSuccess.run();
+                        return;
+                    }
+                    if (onFailure != null)
+                        onFailure.run();
+                    if (exception instanceof WorldLockedException) {
                         Controllers.dialog(i18n("world.locked.failed"), null, MessageDialogPane.MessageType.WARNING);
                     } else {
                         Controllers.dialog(i18n("world.delete.failed", StringUtils.getStackTrace(exception)), null, MessageDialogPane.MessageType.WARNING);

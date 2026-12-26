@@ -117,7 +117,7 @@ public final class WorldManager {
 
     public void delete(World world) throws IOException {
         if (world.worldManager != this)
-            return;
+            throw new IOException("The world is not managed by this manager");
         synchronized (lock) {
             if (world.isLocked())
                 throw new WorldLockedException("The world " + world.getFile() + " has been locked");
