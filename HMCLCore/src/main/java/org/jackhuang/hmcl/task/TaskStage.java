@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.task;
 
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.List;
@@ -40,6 +41,41 @@ public interface TaskStage {
         /// Creates a hint for a single stage.
         public Hint(TaskStage stage) {
             this(stage, List.of());
+        }
+    }
+
+    /// A stage scope opened by one task. Children inherit it until they declare a stage of their own.
+    @NotNullByDefault
+    final class Scope {
+        /// The stage declared by the task.
+        private final TaskStage stage;
+
+        /// The task whose outcome determines the outcome of this scope.
+        private final Task<?> task;
+
+        /// The enclosing scope, or `null` at the top level.
+        private final @Nullable Scope parent;
+
+        /// Opens a scope for the stage declared by the task.
+        Scope(TaskStage stage, Task<?> task, @Nullable Scope parent) {
+            this.stage = stage;
+            this.task = task;
+            this.parent = parent;
+        }
+
+        /// Returns the stage declared by [#task()].
+        public TaskStage stage() {
+            return stage;
+        }
+
+        /// Returns the task that opened this scope.
+        public Task<?> task() {
+            return task;
+        }
+
+        /// Returns the enclosing scope, or `null` at the top level.
+        public @Nullable Scope parent() {
+            return parent;
         }
     }
 }

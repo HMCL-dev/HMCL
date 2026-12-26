@@ -129,17 +129,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
             });
         }
 
-        {
-            listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
-
-            listView.setOnContextMenuRequested(event -> {
-                Screenshot selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    Controllers.dialog(new ScreenshotDialog(selectedItem));
-                }
-            });
-        }
+        listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
@@ -372,6 +362,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
                 }
             });
             FXUtils.onDoubleClicked(this, infoButton::fire);
+            onRightClick(infoButton::fire);
 
             JFXButton deleteButton = FXUtils.newToggleButton4(SVG.DELETE_FOREVER);
             deleteButton.setOnAction(e -> {

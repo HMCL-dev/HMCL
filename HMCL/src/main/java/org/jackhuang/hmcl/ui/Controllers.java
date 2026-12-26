@@ -31,7 +31,6 @@ import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.setting.*;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.ui.account.AccountListPage;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.construct.*;
@@ -670,9 +669,9 @@ public final class Controllers {
         return pane.getCompletableFuture();
     }
 
-    /// Creates a task dialog and submits its executor to the serial business-task queue.
+    /// Creates a task dialog and submits it to the serial business-task queue.
     ///
-    /// Submits the executor even if the pane cannot be shown, and returns the pane.
+    /// Submits the task even if the pane cannot be shown, and returns the pane.
     public static TaskDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel) {
         return taskDialog(task, title, onCancel, null);
     }
@@ -686,12 +685,11 @@ public final class Controllers {
     /// @return the submitted task dialog
     public static TaskDialogPane taskDialog(Task<?> task, @Nullable String title, TaskCancellationAction onCancel,
                                             @Nullable TaskDialogPane parent) {
-        TaskExecutor executor = task.executor();
         TaskDialogPane pane = new TaskDialogPane(onCancel);
         pane.setTitle(title);
-        pane.setExecutor(executor);
+        pane.setTask(task);
         dialog(pane);
-        pane.startExecutor(parent);
+        pane.startTask(parent);
         return pane;
     }
 
