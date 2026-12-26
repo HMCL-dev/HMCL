@@ -5,7 +5,6 @@ package org.jackhuang.hmcl.util;
 import javafx.application.Platform;
 import javafx.scene.control.ButtonBase;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -22,12 +21,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/// Verifies serial business execution with real asynchronous executors and explicit child tasks.
+/// Verifies serial business execution with real asynchronous tasks and explicit child tasks.
 @NotNullByDefault
 @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
 final class TaskManagerTest {
 
-    /// Keeps a following task queued until work and blocking stop-listener cleanup both finish.
+    /// Keeps a following task queued until work and blocking completion-listener cleanup both finish.
     @Test
     void waitsForWorkAndCleanupBeforeStartingNext() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
@@ -41,7 +40,7 @@ final class TaskManagerTest {
         }), new TaskListener() {
             /// Keeps the execution slot occupied until cleanup is explicitly released.
             @Override
-            public void onStop(boolean success, TaskExecutor executor) {
+            public void onExecutionFinished(Task<?> task, boolean success) {
                 cleanupEntered.countDown();
                 try {
                     await(releaseCleanup);
@@ -59,7 +58,7 @@ final class TaskManagerTest {
                 assertTrue(second.pane().queuedProperty().get());
                 assertTrue(third.pane().queuedProperty().get());
                 assertEquals(TaskManager.Status.PENDING, TaskManager.getInstance().statusProperty().get());
-                assertSame(second.completion(), second.pane().startExecutor());
+                assertSame(second.completion(), second.pane().startTask());
                 return true;
             });
             release.countDown();
@@ -84,9 +83,9 @@ final class TaskManagerTest {
         AtomicInteger cleanups = new AtomicInteger();
         Submission first = submit(Task.runAsync(() -> await(release)), null);
         Submission second = submit(Task.runAsync(bodies::incrementAndGet), new TaskListener() {
-            /// Records cleanup even when cancellation precedes executor start.
+            /// Records cleanup even when cancellation precedes task start.
             @Override
-            public void onStop(boolean success, TaskExecutor executor) {
+            public void onExecutionFinished(Task<?> task, boolean success) {
                 assertFalse(success);
                 cleanups.incrementAndGet();
             }
@@ -159,12 +158,12 @@ final class TaskManagerTest {
         await(parentEntered);
         Submission child = onFxThread(() -> {
             TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
-            pane.setExecutor(Task.runAsync(() -> {
+            pane.setTask(Task.runAsync(() -> {
                 await(releaseChild);
                 assertEquals(0, order.getAndIncrement());
                 childFinished.countDown();
-            }).executor());
-            return new Submission(pane, pane.startExecutor(parent.pane()));
+            }));
+            return new Submission(pane, pane.startTask(parent.pane()));
         });
         try {
             onFxThread(() -> {
@@ -190,13 +189,13 @@ final class TaskManagerTest {
         Submission parent = submit(Task.runAsync(() -> await(releaseParent)), null);
         Submission child = onFxThread(() -> {
             TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
-            pane.setExecutor(Task.runAsync(() -> await(releaseChild)).executor());
-            return new Submission(pane, pane.startExecutor(parent.pane()));
+            pane.setTask(Task.runAsync(() -> await(releaseChild)));
+            return new Submission(pane, pane.startTask(parent.pane()));
         });
         Submission next = submit(Task.runAsync(nextBodies::incrementAndGet), null);
         try {
             onFxThread(() -> {
-                parent.pane().setExecutor(null);
+                parent.pane().setTask(null);
                 return true;
             });
             releaseParent.countDown();
@@ -228,12 +227,11 @@ final class TaskManagerTest {
     /// Attaches listeners before submitting an independent task on the JavaFX thread.
     private static Submission submit(Task<?> task, @Nullable TaskListener listener) throws Exception {
         return onFxThread(() -> {
-            TaskExecutor executor = task.executor();
             if (listener != null)
-                executor.addTaskListener(listener);
+                task.addTaskListener(listener);
             TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
-            pane.setExecutor(executor);
-            return new Submission(pane, pane.startExecutor());
+            pane.setTask(task);
+            return new Submission(pane, pane.startTask());
         });
     }
 
@@ -252,7 +250,7 @@ final class TaskManagerTest {
     /// Retains a dialog and its queue completion for assertions outside the JavaFX thread.
     ///
     /// @param pane the submitted dialog
-    /// @param completion completion after the executor's cleanup listeners
+    /// @param completion completion after the task's cleanup listeners
     @NotNullByDefault
     private record Submission(TaskDialogPane pane, CompletableFuture<Boolean> completion) {
     }

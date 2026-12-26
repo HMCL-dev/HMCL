@@ -180,7 +180,7 @@ public final class TerracottaManager {
                     } else {
                         compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
                     }
-                }).executor(preparing.downloadListener()).start();
+                }).addTaskListener(preparing.downloadListener()).start();
 
         return preparing;
     }

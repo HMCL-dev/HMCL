@@ -3,19 +3,20 @@
 package org.jackhuang.hmcl.modpack;
 
 import org.jackhuang.hmcl.game.DefaultGameInstance;
+import org.jackhuang.hmcl.game.DefaultGameRepository;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collection;
-import java.util.Collections;
 
 /// Runs a modpack update with an instance-directory backup and rollback on failure.
 @NotNullByDefault
-public class ModpackUpdateTask extends Task<Void> {
+public class ModpackUpdateTask extends Task<@Nullable Void> {
 
     /// The fixed pre-update instance snapshot.
     private final DefaultGameInstance instance;
@@ -45,42 +46,44 @@ public class ModpackUpdateTask extends Task<Void> {
         }
     }
 
-    /// Returns the update task that runs after this task creates the backup.
+    /// Backs up the current instance and runs the update. If the update fails, attempts
+    /// to restore the backup and rethrows the update failure with any distinct rollback
+    /// failure suppressed.
     ///
-    /// @return a singleton containing the update task
+    /// @throws IllegalStateException if the instance is no longer current before backup
     @Override
-    public Collection<Task<?>> getDependencies() {
-        return Collections.singleton(updateTask);
-    }
-
-    /// Copies the instance directory into the backup directory.
-    @Override
-    public void execute() throws Exception {
-        FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
-    }
-
-    /// Requests post-execution cleanup or rollback after the update task terminates.
-    ///
-    /// @return `true`
-    @Override
-    public boolean doPostExecute() {
-        return true;
-    }
-
-    /// Retains the backup after success, or restores it and refreshes the repository after failure.
-    @Override
-    public void postExecute() throws Exception {
-        if (isDependenciesSucceeded()) {
-            // Keep backup game version for further repair.
-            return;
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        if (instance.getRepository().getSnapshot().findInstance(instance.getId()) != instance) {
+            throw new IllegalStateException("Game instance has changed: " + instance.getId());
         }
+        FileUtils.copyDirectory(instance.getInstanceRoot(), backupFolder);
+        context.checkCancellation();
+        try {
+            context.run(updateTask);
+            // Keep backup game version for further repair.
+            return null;
+        } catch (Exception | Error failure) {
+            try {
+                restoreBackup();
+            } catch (Exception | Error rollbackFailure) {
+                if (rollbackFailure != failure)
+                    failure.addSuppressed(rollbackFailure);
+            }
+            throw failure;
+        }
+    }
 
-        // Restore backup
-        if (!instance.getRepository().removeInstanceFromDisk(instance.getId())) {
+    /// Restores the backup directory and refreshes the repository.
+    ///
+    /// @throws IOException if the existing instance cannot be removed or the backup cannot be copied back
+    /// @throws IllegalStateException if another repository draft prevents removal
+    private void restoreBackup() throws IOException {
+        DefaultGameRepository repository = instance.getRepository();
+        if (!repository.removeInstanceFromDisk(instance.getId())) {
             throw new IOException("Failed to remove instance before restoring backup: " + instance.getId());
         }
 
         FileUtils.copyDirectory(backupFolder, instance.getInstanceRoot());
-        instance.getRepository().refresh();
+        repository.refresh();
     }
 }

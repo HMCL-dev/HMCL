@@ -14,6 +14,8 @@ import org.jackhuang.hmcl.modpack.curse.CurseManifest;
 import org.jackhuang.hmcl.modpack.curse.CurseManifestMinecraft;
 import org.jackhuang.hmcl.modpack.curse.CurseManifestModLoader;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
@@ -32,7 +34,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.game.GameComponentType.*;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -62,22 +63,22 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
 
     /// Replaces the destination only after the archive has closed and cancellation has been checked.
     ///
-    /// @throws CancellationException if cancellation is detected during export
+    /// @throws java.util.concurrent.CancellationException if cancellation is detected during export
     /// @throws Exception if the archive cannot be built or moved into place
     @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        TaskProgress taskProgress = context.progress();
         var instanceId = instance.getId();
         ArrayList<String> blackList = new ArrayList<>(ModAdviser.MODPACK_BLACK_LIST);
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        ModpackArchive.write(this::isCancelled, modpackFile, (zip, isOutput) -> {
+        ModpackArchive.write(context::isCancelled, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
 
             List<Path> paths = new ArrayList<>();
             zip.putDirectoryProgressed(runDirectory, "overrides", path -> {
-                if (isCancelled())
-                    throw new CancellationException();
+                context.checkCancellation();
                 Path file = runDirectory.resolve(path);
                 if (isOutput.test(file))
                     return false;
@@ -89,16 +90,15 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
                 } else {
                     return false;
                 }
-            }, progress -> updateProgress(0.5 * progress));
+            }, progress -> taskProgress.update(0.5 * progress));
 
             List<McbbsModpackManifest.File> files = new ArrayList<>();
             long current = 0;
             for (Path file : paths) {
-                if (isCancelled())
-                    throw new CancellationException();
+                context.checkCancellation();
                 String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
                 files.add(new McbbsModpackManifest.AddonFile(true, relativePath, DigestUtils.digestToString("SHA-1", file)));
-                updateProgress(0.5 + 0.5 * ++current / paths.size());
+                taskProgress.update(0.5 + 0.5 * ++current / paths.size());
             }
 
             GameVersionNumber version = instance.getVersion();
@@ -143,7 +143,8 @@ public class McbbsModpackExportTask extends Task<@Nullable Void> {
             CurseManifest curseManifest = new CurseManifest(CurseManifest.MINECRAFT_MODPACK, 1, info.getName(), info.getVersion(), info.getAuthor(), "overrides", new CurseManifestMinecraft(gameVersion, modLoaders), Collections.emptyList());
             zip.putTextFile(JsonUtils.GSON.toJson(curseManifest), "manifest.json");
         });
-        updateProgress(1);
+        taskProgress.update(1);
+        return null;
     }
 
     /// Export options supported by the MCBBS format.
