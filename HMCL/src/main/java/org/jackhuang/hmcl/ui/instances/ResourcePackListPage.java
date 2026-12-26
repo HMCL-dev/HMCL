@@ -241,14 +241,6 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             );
             placeholderContainer.getChildren().add(placeholderLabel);
             listView.setPlaceholder(placeholderContainer);
-
-            listView.setOnContextMenuRequested(event -> {
-                ResourcePackInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    showResourcePackInfo(selectedItem);
-                }
-            });
         }
     }
 
@@ -575,6 +567,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             root.getChildren().setAll(imageContainer, content, actions);
 
             setSelectable();
+            onRightClick(btnInfo::fire);
 
             StackPane.setMargin(root, new Insets(8));
             setContent(root);
