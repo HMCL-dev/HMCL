@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
+import com.jfoenix.controls.JFXTooltip;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
@@ -57,7 +58,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static org.jackhuang.hmcl.ui.FXUtils.*;
+import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -757,7 +758,7 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
         private final BooleanProperty isFileProperty = new SimpleBooleanProperty(this, "isFile", false);
         private final BooleanProperty isDirectoryProperty = new SimpleBooleanProperty(this, "isDirectory", false);
 
-        private final Tooltip tooltip = new Tooltip();
+        private final Tooltip tooltip = new JFXTooltip();
 
         public SchematicCell(ListView<Item> listView) {
             super(listView);
@@ -788,7 +789,7 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
                     var f = SVG.FOLDER.createIcon();
                     btnReveal.graphicProperty().bind(Bindings.when(isDirectoryProperty).then(fo).otherwise(f));
 
-                    var tooltip = new Tooltip();
+                    var tooltip = new JFXTooltip();
                     tooltip.textProperty().bind(Bindings.when(isDirectoryProperty).then(i18n("button.reveal_dir")).otherwise(i18n("reveal.in_file_manager")));
                     FXUtils.installFastTooltip(btnReveal, tooltip);
                 }
