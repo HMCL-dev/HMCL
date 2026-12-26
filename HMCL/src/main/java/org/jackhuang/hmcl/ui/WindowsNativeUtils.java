@@ -3,7 +3,6 @@
 package org.jackhuang.hmcl.ui;
 
 import javafx.stage.Stage;
-import javafx.stage.Window;
 import javafx.stage.WindowEvent;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -16,9 +15,6 @@ import org.jackhuang.hmcl.util.platform.windows.Shell32;
 import org.jackhuang.hmcl.util.platform.windows.WinTypes;
 import org.jetbrains.annotations.Nullable;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.OptionalLong;
@@ -28,29 +24,9 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// @author Glavo
 public final class WindowsNativeUtils {
 
+    /// Returns the stage's current native handle if accessible on the JavaFX thread.
     public static OptionalLong getWindowHandle(Stage stage) {
-        try {
-            Class<?> windowStageClass = Class.forName("com.sun.javafx.tk.quantum.WindowStage");
-            Class<?> glassWindowClass = Class.forName("com.sun.glass.ui.Window");
-            Class<?> tkStageClass = Class.forName("com.sun.javafx.tk.TKStage");
-
-            Object tkStage = MethodHandles.privateLookupIn(Window.class, MethodHandles.lookup())
-                    .findVirtual(Window.class, "getPeer", MethodType.methodType(tkStageClass))
-                    .invoke(stage);
-
-            MethodHandles.Lookup windowStageLookup = MethodHandles.privateLookupIn(windowStageClass, MethodHandles.lookup());
-            MethodHandle getPlatformWindow = windowStageLookup.findVirtual(windowStageClass, "getPlatformWindow", MethodType.methodType(glassWindowClass));
-            Object platformWindow = getPlatformWindow.invoke(tkStage);
-
-            long handle = (long) MethodHandles.privateLookupIn(glassWindowClass, MethodHandles.lookup())
-                    .findVirtual(glassWindowClass, "getNativeWindow", MethodType.methodType(long.class))
-                    .invoke(platformWindow);
-
-            return OptionalLong.of(handle);
-        } catch (Throwable ex) {
-            LOG.warning("Failed to get window handle", ex);
-            return OptionalLong.empty();
-        }
+        return NativeWindowUtils.getWindowHandle(stage);
     }
 
     /// Installs permanent window listeners that keep AppUserModel relaunch properties in sync
@@ -192,6 +168,7 @@ public final class WindowsNativeUtils {
         }
     }
 
+    /// Prevents instantiation.
     private WindowsNativeUtils() {
     }
 }
