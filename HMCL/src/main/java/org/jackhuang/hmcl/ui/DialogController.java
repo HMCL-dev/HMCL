@@ -3,7 +3,7 @@
 package org.jackhuang.hmcl.ui;
 
 import org.jackhuang.hmcl.auth.*;
-import org.jackhuang.hmcl.ui.account.ClassicAccountLoginDialog;
+import org.jackhuang.hmcl.ui.account.AuthlibInjectorAccountLoginPane;
 import org.jackhuang.hmcl.ui.account.MicrosoftAccountLoginPane;
 
 import java.util.Optional;
@@ -18,14 +18,14 @@ public final class DialogController {
     }
 
     public static AuthInfo logIn(Account account) throws CancellationException, AuthenticationException, InterruptedException {
-        if (account instanceof ClassicAccount) {
+        if (account instanceof ClassicAccount classicAccount) {
             CountDownLatch latch = new CountDownLatch(1);
             AtomicReference<AuthInfo> res = new AtomicReference<>(null);
             runInFX(() -> {
-                ClassicAccountLoginDialog pane = new ClassicAccountLoginDialog((ClassicAccount) account, it -> {
+                AuthlibInjectorAccountLoginPane pane = new AuthlibInjectorAccountLoginPane(classicAccount, it -> {
                     res.set(it);
                     latch.countDown();
-                }, latch::countDown);
+                }, latch::countDown, false);
                 Controllers.dialog(pane);
             });
             latch.await();

@@ -15,7 +15,6 @@ import javafx.scene.control.Tooltip;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.auth.Account;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorServer;
-import org.jackhuang.hmcl.setting.Accounts;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.construct.AdvancedListItem;
@@ -106,9 +105,9 @@ public final class AccountListPage extends DecoratorAnimatedPage implements Deco
             } else {
                 offlineItem.setOnAction(e -> {
                     if (SettingsManager.isUserGameAccountsReadOnly()) {
-                        confirmOverwriteUserAccounts(() -> Controllers.dialog(new CreateAccountPane(Accounts.FACTORY_OFFLINE)));
+                        confirmOverwriteUserAccounts(OfflineAccountLoginPane::new);
                     } else {
-                        Controllers.dialog(new CreateAccountPane(Accounts.FACTORY_OFFLINE));
+                        Controllers.dialog(new OfflineAccountLoginPane());
                     }
                 });
             }
@@ -139,9 +138,9 @@ public final class AccountListPage extends DecoratorAnimatedPage implements Deco
                     tooltip.textProperty().bind(Bindings.format("%s (%s)", title, server.getUrl()));
                     item.setOnAction(e -> {
                         if (SettingsManager.isUserGameAccountsReadOnly()) {
-                            confirmOverwriteUserAccounts(() -> Controllers.dialog(new CreateAccountPane(server)));
+                            confirmOverwriteUserAccounts(() -> Controllers.dialog(new AuthlibInjectorAccountLoginPane(server)));
                         } else {
-                            Controllers.dialog(new CreateAccountPane(server));
+                            Controllers.dialog(new AuthlibInjectorAccountLoginPane(server));
                         }
                     });
                 }

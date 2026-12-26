@@ -1,136 +1,58 @@
-// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.account;
 
-import com.jfoenix.controls.*;
-import com.jfoenix.validation.base.ValidatorBase;
-import javafx.application.Platform;
-import javafx.beans.NamedArg;
-import javafx.beans.binding.BooleanBinding;
-import javafx.beans.property.BooleanProperty;
-import javafx.beans.property.SimpleBooleanProperty;
-import javafx.geometry.HPos;
+import com.jfoenix.controls.JFXDialogLayout;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
-import javafx.scene.canvas.Canvas;
-import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
-import javafx.scene.control.TextInputControl;
-import javafx.scene.layout.*;
-import org.glavo.uuid.UUIDs;
-import org.jackhuang.hmcl.auth.Account;
+import javafx.scene.layout.Pane;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.auth.AccountFactory;
-import org.jackhuang.hmcl.auth.CharacterSelector;
-import org.jackhuang.hmcl.auth.NoSelectedCharacterException;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorAccountFactory;
-import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorServer;
 import org.jackhuang.hmcl.auth.authlibinjector.BoundAuthlibInjectorAccountFactory;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccountFactory;
 import org.jackhuang.hmcl.auth.offline.OfflineAccountFactory;
-import org.jackhuang.hmcl.auth.yggdrasil.GameProfile;
-import org.jackhuang.hmcl.auth.yggdrasil.YggdrasilService;
-import org.jackhuang.hmcl.game.TexturesLoader;
 import org.jackhuang.hmcl.setting.Accounts;
-import org.jackhuang.hmcl.task.Schedulers;
-import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.ui.Controllers;
-import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.ui.SVG;
-import org.jackhuang.hmcl.ui.construct.*;
-import org.jackhuang.hmcl.upgrade.IntegrityChecker;
-import org.jackhuang.hmcl.util.StringUtils;
-import org.jackhuang.hmcl.util.javafx.BindingMapping;
+import org.jackhuang.hmcl.ui.construct.DialogAware;
+import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
+import org.jackhuang.hmcl.ui.construct.TabHeader;
+import org.jackhuang.hmcl.ui.construct.TabItem;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.*;
-import java.util.concurrent.CountDownLatch;
-import java.util.regex.Pattern;
+import java.util.IdentityHashMap;
 
-import static java.util.Collections.emptyList;
-import static java.util.Collections.unmodifiableList;
-import static javafx.beans.binding.Bindings.bindContent;
-import static javafx.beans.binding.Bindings.createBooleanBinding;
-import static org.jackhuang.hmcl.setting.SettingsManager.getAuthlibInjectorServers;
 import static org.jackhuang.hmcl.setting.SettingsManager.settings;
-import static org.jackhuang.hmcl.ui.FXUtils.*;
+import static org.jackhuang.hmcl.ui.FXUtils.onChange;
+import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
-    private static final Pattern USERNAME_CHECKER_PATTERN = Pattern.compile("^[A-Za-z0-9_]+$");
-
-    private boolean showMethodSwitcher;
     private AccountFactory<?> factory;
 
-    private final Label lblErrorMessage;
-    private final JFXButton btnAccept;
-    private final SpinnerPane spinner;
-    private final Node body;
-    private final HBox actions;
-    private Node detailsPane; // AccountDetailsInputPane for Offline / Mojang / authlib-injector, Label for Microsoft
     private final Pane detailsContainer;
-
-    private final BooleanProperty logging = new SimpleBooleanProperty();
-
-    /// The most recent login attempt, available for cancellation.
-    private @Nullable Task<?> loginTask;
+    private Node detailsPane;
 
     public CreateAccountPane() {
-        this((AccountFactory<?>) null);
-    }
+        boolean showMethodSwitcher;
 
-    public CreateAccountPane(AccountFactory<?> factory) {
-        if (factory == null) {
-            if (AccountListPage.RESTRICTED.get()) {
-                showMethodSwitcher = false;
-                factory = Accounts.FACTORY_MICROSOFT;
-            } else {
-                showMethodSwitcher = true;
-                String preferred = settings().preferredLoginTypeProperty().get();
-                try {
-                    factory = Accounts.getAccountFactory(preferred);
-                } catch (IllegalArgumentException e) {
-                    factory = Accounts.FACTORY_OFFLINE;
-                }
-            }
-        } else {
+        if (AccountListPage.RESTRICTED.get()) {
             showMethodSwitcher = false;
-        }
-        this.factory = factory;
-
-        {
-            String title;
-            if (showMethodSwitcher) {
-                title = "account.create";
-            } else {
-                title = "account.create." + Accounts.getLoginType(factory);
+            factory = Accounts.FACTORY_MICROSOFT;
+        } else {
+            showMethodSwitcher = true;
+            String preferred = settings().preferredLoginTypeProperty().get();
+            try {
+                factory = Accounts.getAccountFactory(preferred);
+            } catch (IllegalArgumentException e) {
+                factory = Accounts.FACTORY_OFFLINE;
             }
-            setHeading(new Label(i18n(title)));
         }
 
-        {
-            lblErrorMessage = new Label();
-            lblErrorMessage.setWrapText(true);
-            lblErrorMessage.setMaxWidth(400);
-
-            btnAccept = new JFXButton(i18n("account.login"));
-            btnAccept.getStyleClass().add("dialog-accept");
-            btnAccept.setOnAction(e -> onAccept());
-
-            spinner = new SpinnerPane();
-            spinner.getStyleClass().add("small-spinner-pane");
-            spinner.setContent(btnAccept);
-
-            JFXButton btnCancel = new JFXButton(i18n("button.cancel"));
-            btnCancel.getStyleClass().add("dialog-cancel");
-            btnCancel.setOnAction(e -> onCancel());
-            onEscPressed(this, btnCancel::fire);
-
-            actions = new HBox(spinner, btnCancel);
-            actions.setAlignment(Pos.CENTER_RIGHT);
-
-            setActions(lblErrorMessage, actions);
-        }
+        setHeading(new Label(i18n(showMethodSwitcher ? "account.create" : "account.create." + Accounts.getLoginType(factory))));
+        setActions();
 
         if (showMethodSwitcher) {
             TabItem<?>[] tabs = new TabItem<?>[Accounts.FACTORIES.size()];
@@ -153,525 +75,52 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
             tabHeader.getStyleClass().add("add-account-tab-header");
             tabHeader.setMinWidth(USE_PREF_SIZE);
             tabHeader.setMaxWidth(USE_PREF_SIZE);
-            if (selected != null)
+            if (selected != null) {
                 tabHeader.getController().selectTab(selected);
-            onChange(tabHeader.getController().selectedTabProperty(),
-                    newItem -> {
-                        if (newItem == null)
-                            return;
-                        AccountFactory<?> newMethod = tabToFactory.get(newItem);
-                        settings().preferredLoginTypeProperty().set(Accounts.getLoginType(newMethod));
-                        this.factory = newMethod;
-                        initDetailsPane();
-                    });
+            }
+            onChange(tabHeader.getController().selectedTabProperty(), newItem -> {
+                if (newItem == null) return;
+                AccountFactory<?> newMethod = tabToFactory.get(newItem);
+                settings().preferredLoginTypeProperty().set(Accounts.getLoginType(newMethod));
+                this.factory = newMethod;
+                initDetailsPane();
+            });
 
             detailsContainer = new StackPane();
             detailsContainer.setPadding(new Insets(15, 0, 0, 0));
 
             VBox boxBody = new VBox(tabHeader, detailsContainer);
             boxBody.setAlignment(Pos.CENTER);
-            body = boxBody;
-            setBody(body);
-
+            setBody(boxBody);
         } else {
             detailsContainer = new StackPane();
             detailsContainer.setPadding(new Insets(10, 0, 0, 0));
-            body = detailsContainer;
-            setBody(body);
+            setBody(detailsContainer);
         }
-        initDetailsPane();
 
+        onEscPressed(this, () -> fireEvent(new DialogCloseEvent()));
+        initDetailsPane();
         setPrefWidth(560);
     }
 
-    public CreateAccountPane(AuthlibInjectorServer authServer) {
-        this(Accounts.getAccountFactoryByAuthlibInjectorServer(authServer));
-    }
-
-    private void onAccept() {
-        spinner.showSpinner();
-        lblErrorMessage.setText("");
-
-        if (!(factory instanceof MicrosoftAccountFactory)) {
-            body.setDisable(true);
-        }
-
-        String username;
-        String password;
-        Object additionalData;
-        if (detailsPane instanceof AccountDetailsInputPane) {
-            AccountDetailsInputPane details = (AccountDetailsInputPane) detailsPane;
-            username = details.getUsername();
-            password = details.getPassword();
-            additionalData = details.getAdditionalData();
-        } else {
-            username = null;
-            password = null;
-            additionalData = null;
-        }
-
-        Runnable doCreate = () -> {
-            logging.set(true);
-
-            loginTask = Task.supplyAsync(() -> factory.create(new DialogCharacterSelector(), username, password, null, additionalData))
-                    .thenAcceptAsync(Schedulers.javafx(), account -> {
-                        if (Accounts.isAccountFilesReadOnly(account)) {
-                            body.setDisable(false);
-                            spinner.hideSpinner();
-                            Controllers.confirmBackupAndOverwrite(i18n("account.storage.read_only"), () -> {
-                                Accounts.forceOverwriteAccountFiles(account);
-                                completeLogin(account);
-                            });
-                            return;
-                        }
-
-                        completeLogin(account);
-                    }).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
-                        if (exception == null) return;
-                        if (exception instanceof NoSelectedCharacterException) {
-                            fireEvent(new DialogCloseEvent());
-                        } else {
-                            lblErrorMessage.setText(Accounts.localizeErrorMessage(exception));
-                        }
-                        body.setDisable(false);
-                        spinner.hideSpinner();
-                    });
-            loginTask.start();
-        };
-
-        if (factory instanceof OfflineAccountFactory && username != null && (!USERNAME_CHECKER_PATTERN.matcher(username).matches() || username.length() > 16)) {
-            Controllers.confirmWithCountdown(i18n("account.methods.offline.name.invalid"), i18n("message.warning"), 10,
-                    MessageDialogPane.MessageType.WARNING,
-                    doCreate, () -> {
-                        body.setDisable(false);
-                        spinner.hideSpinner();
-                    });
-        } else {
-            doCreate.run();
-        }
-    }
-
-    /// Adds the logged-in account, selects it, and closes the dialog.
-    private void completeLogin(Account account) {
-        int oldIndex = Accounts.getAccounts().indexOf(account);
-        if (oldIndex == -1) {
-            Accounts.getAccounts().add(account);
-        } else {
-            // Add an already-added account by replacing the existing entry with the new credentials.
-            Accounts.getAccounts().remove(oldIndex);
-            Accounts.getAccounts().add(oldIndex, account);
-        }
-
-        Accounts.setSelectedAccount(account);
-
-        spinner.hideSpinner();
-        fireEvent(new DialogCloseEvent());
-    }
-
-    private void onCancel() {
-        if (loginTask != null) {
-            loginTask.cancel();
-        }
-        fireEvent(new DialogCloseEvent());
-    }
-
     private void initDetailsPane() {
-        if (detailsPane != null) {
-            btnAccept.disableProperty().unbind();
-            detailsContainer.getChildren().remove(detailsPane);
-            lblErrorMessage.setText("");
-            setActions(lblErrorMessage, actions);
-        }
-
-        if (factory == Accounts.FACTORY_MICROSOFT) {
+        if (factory instanceof MicrosoftAccountFactory) {
             detailsPane = new MicrosoftAccountLoginPane(true);
-            setActions();
+        } else if (factory instanceof OfflineAccountFactory) {
+            detailsPane = new OfflineAccountLoginPane(true);
+        } else if (factory instanceof AuthlibInjectorAccountFactory || factory instanceof BoundAuthlibInjectorAccountFactory) {
+            detailsPane = new AuthlibInjectorAccountLoginPane(factory, true);
         } else {
-            detailsPane = new AccountDetailsInputPane(factory, btnAccept::fire);
-            btnAccept.disableProperty().bind(((AccountDetailsInputPane) detailsPane).validProperty().not());
-            setActions(lblErrorMessage, actions);
+            throw new IllegalArgumentException("Unsupported account factory: " + factory);
         }
 
-        detailsContainer.getChildren().add(detailsPane);
-    }
-
-    private static class AccountDetailsInputPane extends GridPane {
-
-        // ==== authlib-injector hyperlinks ====
-        private static final String[] ALLOWED_LINKS = {"homepage", "register"};
-
-        private static List<Hyperlink> createHyperlinks(AuthlibInjectorServer server) {
-            if (server == null) {
-                return emptyList();
-            }
-
-            Map<String, String> links = server.getLinks();
-            List<Hyperlink> result = new ArrayList<>();
-            for (String key : ALLOWED_LINKS) {
-                String value = links.get(key);
-                if (value != null) {
-                    JFXHyperlink link = new JFXHyperlink(i18n("account.injector.link." + key));
-                    FXUtils.installSlowTooltip(link, value);
-                    link.setOnAction(e -> FXUtils.openLink(value));
-                    result.add(link);
-                }
-            }
-            return unmodifiableList(result);
-        }
-        // =====
-
-        private final AccountFactory<?> factory;
-        private @Nullable AuthlibInjectorServer server;
-        private @Nullable JFXComboBox<AuthlibInjectorServer> cboServers;
-        private @Nullable JFXTextField txtUsername;
-        private @Nullable JFXPasswordField txtPassword;
-        private @Nullable JFXTextField txtUUID;
-        private final BooleanBinding valid;
-
-        public AccountDetailsInputPane(AccountFactory<?> factory, Runnable onAction) {
-            this.factory = factory;
-
-            setVgap(22);
-            setHgap(15);
-            setAlignment(Pos.CENTER);
-
-            ColumnConstraints col0 = new ColumnConstraints();
-            col0.setMinWidth(USE_PREF_SIZE);
-            getColumnConstraints().add(col0);
-            ColumnConstraints col1 = new ColumnConstraints();
-            col1.setHgrow(Priority.ALWAYS);
-            getColumnConstraints().add(col1);
-
-            int rowIndex = 0;
-
-            if (!IntegrityChecker.isOfficial() && !(factory instanceof OfflineAccountFactory)) {
-                HintPane hintPane = new HintPane(MessageDialogPane.MessageType.WARNING);
-                hintPane.setSegment(i18n("unofficial.hint"));
-                GridPane.setColumnSpan(hintPane, 2);
-                add(hintPane, 0, rowIndex);
-
-                rowIndex++;
-            }
-
-            if (factory instanceof BoundAuthlibInjectorAccountFactory) {
-                this.server = ((BoundAuthlibInjectorAccountFactory) factory).getServer();
-
-                Label lblServers = new Label(i18n("account.injector.server"));
-                setHalignment(lblServers, HPos.LEFT);
-                add(lblServers, 0, rowIndex);
-
-                Label lblServerName = new Label(this.server.getName());
-                lblServerName.setMaxWidth(Double.MAX_VALUE);
-                HBox.setHgrow(lblServerName, Priority.ALWAYS);
-
-                HBox linksContainer = new HBox();
-                linksContainer.setAlignment(Pos.CENTER);
-                linksContainer.getChildren().setAll(createHyperlinks(this.server));
-                linksContainer.setMinWidth(USE_PREF_SIZE);
-
-                HBox boxServers = new HBox(lblServerName, linksContainer);
-                boxServers.setAlignment(Pos.CENTER_LEFT);
-                add(boxServers, 1, rowIndex);
-
-                rowIndex++;
-            } else if (factory instanceof AuthlibInjectorAccountFactory) {
-                Label lblServers = new Label(i18n("account.injector.server"));
-                setHalignment(lblServers, HPos.LEFT);
-                add(lblServers, 0, rowIndex);
-
-                cboServers = new JFXComboBox<>();
-                cboServers.setConverter(stringConverter(it -> String.format("%s (%s)", it.getName(), it.getDisplayHostUrl())));
-                bindContent(cboServers.getItems(), getAuthlibInjectorServers());
-                cboServers.getItems().addListener(onInvalidating(
-                        () -> Platform.runLater( // the selection will not be updated as expected if we call it immediately
-                                cboServers.getSelectionModel()::selectFirst)));
-                cboServers.getSelectionModel().selectFirst();
-
-                Label noServersLabel = new Label(i18n("account.injector.empty"));
-                BooleanBinding noServers = createBooleanBinding(cboServers.getItems()::isEmpty, cboServers.getItems());
-
-                HBox.setHgrow(cboServers, Priority.ALWAYS);
-                HBox.setMargin(cboServers, new Insets(0, 10, 0, 0));
-                cboServers.setMaxWidth(Double.MAX_VALUE);
-                HBox.setHgrow(noServersLabel, Priority.ALWAYS);
-                HBox.setMargin(noServersLabel, new Insets(0, 10, 0, 0));
-                noServersLabel.setMaxWidth(Double.MAX_VALUE);
-
-                HBox linksContainer = new HBox();
-                linksContainer.setAlignment(Pos.CENTER);
-                onChangeAndOperate(cboServers.valueProperty(), server -> {
-                    this.server = server;
-                    linksContainer.getChildren().setAll(createHyperlinks(server));
-
-                    if (txtUsername != null)
-                        txtUsername.validate();
-                });
-                linksContainer.setMinWidth(USE_PREF_SIZE);
-
-                JFXButton btnAddServer = FXUtils.newToggleButton4(SVG.ADD, 20);
-                btnAddServer.setOnAction(e -> {
-                    Controllers.dialog(new AddAuthlibInjectorServerPane());
-                });
-
-                noServersLabel.visibleProperty().bind(noServers);
-                noServersLabel.managedProperty().bind(noServers);
-                cboServers.visibleProperty().bind(noServers.not());
-                cboServers.managedProperty().bind(noServers.not());
-
-                HBox boxServers = new HBox(cboServers, noServersLabel, linksContainer, btnAddServer);
-                boxServers.setAlignment(Pos.CENTER_LEFT);
-                add(boxServers, 1, rowIndex);
-
-                rowIndex++;
-            }
-
-            if (factory.getLoginType().requiresUsername) {
-                Label lblUsername = new Label(i18n("account.username"));
-                setHalignment(lblUsername, HPos.LEFT);
-                add(lblUsername, 0, rowIndex);
-
-                txtUsername = new JFXTextField();
-                txtUsername.setValidators(
-                        new RequiredValidator(),
-                        new Validator(i18n("input.email"), username -> {
-                            if (requiresEmailAsUsername()) {
-                                return username.contains("@");
-                            } else {
-                                return true;
-                            }
-                        }));
-                setValidateWhileTextChanged(txtUsername, true);
-                txtUsername.setOnAction(e -> onAction.run());
-                add(txtUsername, 1, rowIndex);
-
-                rowIndex++;
-            }
-
-            if (factory.getLoginType().requiresPassword) {
-                Label lblPassword = new Label(i18n("account.password"));
-                setHalignment(lblPassword, HPos.LEFT);
-                add(lblPassword, 0, rowIndex);
-
-                txtPassword = new JFXPasswordField();
-                txtPassword.setValidators(new RequiredValidator());
-                setValidateWhileTextChanged(txtPassword, true);
-                txtPassword.setOnAction(e -> onAction.run());
-                add(txtPassword, 1, rowIndex);
-
-                rowIndex++;
-            }
-
-            if (factory instanceof OfflineAccountFactory) {
-                txtUsername.setPromptText(i18n("account.methods.offline.name.special_characters"));
-                FXUtils.installFastTooltip(txtUsername, i18n("account.methods.offline.name.special_characters"));
-
-                JFXHyperlink purchaseLink = new JFXHyperlink(i18n("account.methods.microsoft.purchase"));
-                purchaseLink.setExternalLink(YggdrasilService.PURCHASE_URL);
-                HBox linkPane = new HBox(purchaseLink);
-                GridPane.setColumnSpan(linkPane, 2);
-                add(linkPane, 0, rowIndex);
-
-                rowIndex++;
-
-                HBox box = new HBox();
-                ExpandablePane advancedPane = new ExpandablePane();
-                box.getChildren().setAll(advancedPane);
-                advancedPane.setText(i18n("settings.advanced"));
-                GridPane.setColumnSpan(box, 2);
-                add(box, 0, rowIndex);
-
-                GridPane advancedMenu = new GridPane();
-                advancedMenu.setPadding(new Insets(8, 0, 0, 0));
-                advancedMenu.setHgap(8);
-                advancedMenu.setVgap(8);
-
-                Label lblUUID = new Label(i18n("account.methods.offline.uuid"));
-                setHalignment(lblUUID, HPos.LEFT);
-                advancedMenu.add(lblUUID, 0, 0);
-
-                txtUUID = new JFXTextField();
-                txtUUID.setValidators(new UUIDValidator());
-                txtUUID.promptTextProperty().bind(BindingMapping.of(txtUsername.textProperty()).map(name -> OfflineAccountFactory.getUUIDFromUserName(name).toString()));
-                txtUUID.setOnAction(e -> onAction.run());
-                advancedMenu.add(txtUUID, 1, 0);
-
-                HintPane hintPane = new HintPane(MessageDialogPane.MessageType.WARNING);
-                hintPane.setText(i18n("account.methods.offline.uuid.hint"));
-                GridPane.setColumnSpan(hintPane, 2);
-                advancedMenu.add(hintPane, 0, 1);
-
-                advancedPane.getContent().add(advancedMenu);
-            }
-
-            valid = new BooleanBinding() {
-                {
-                    if (cboServers != null)
-                        bind(cboServers.valueProperty());
-                    if (txtUsername != null)
-                        bind(txtUsername.textProperty());
-                    if (txtPassword != null)
-                        bind(txtPassword.textProperty());
-                    if (txtUUID != null)
-                        bind(txtUUID.textProperty());
-                }
-
-                @Override
-                protected boolean computeValue() {
-                    if (cboServers != null && cboServers.getValue() == null)
-                        return false;
-                    if (txtUsername != null && !txtUsername.validate())
-                        return false;
-                    if (txtPassword != null && !txtPassword.validate())
-                        return false;
-                    if (txtUUID != null && !txtUUID.validate())
-                        return false;
-                    return true;
-                }
-            };
-        }
-
-        private boolean requiresEmailAsUsername() {
-            if ((factory instanceof AuthlibInjectorAccountFactory) && this.server != null) {
-                return !server.isNonEmailLogin();
-            }
-            if (factory instanceof BoundAuthlibInjectorAccountFactory bound) {
-                return !bound.getServer().isNonEmailLogin();
-            }
-            return false;
-        }
-
-        public Object getAdditionalData() {
-            if (factory instanceof AuthlibInjectorAccountFactory) {
-                return getAuthServer();
-            } else if (factory instanceof OfflineAccountFactory) {
-                UUID uuid = txtUUID == null ? null : StringUtils.isBlank(txtUUID.getText()) ? null : UUIDs.parse(txtUUID.getText());
-                return new OfflineAccountFactory.AdditionalData(uuid, null);
-            } else {
-                return null;
-            }
-        }
-
-        public @Nullable AuthlibInjectorServer getAuthServer() {
-            return this.server;
-        }
-
-        public @Nullable String getUsername() {
-            return txtUsername == null ? null : txtUsername.getText();
-        }
-
-        public @Nullable String getPassword() {
-            return txtPassword == null ? null : txtPassword.getText();
-        }
-
-        public BooleanBinding validProperty() {
-            return valid;
-        }
-
-        public void focus() {
-            if (txtUsername != null) {
-                txtUsername.requestFocus();
-            }
-        }
-    }
-
-    public static class DialogCharacterSelector extends JFXDialogLayout implements CharacterSelector {
-
-        private final AdvancedListBox listBox = new AdvancedListBox();
-        private final JFXButton cancel = new JFXButton();
-
-        private final CountDownLatch latch = new CountDownLatch(1);
-        private GameProfile selectedProfile = null;
-
-        public DialogCharacterSelector() {
-            setStyle("-fx-padding: 8px;");
-
-            cancel.setText(i18n("button.cancel"));
-            cancel.setOnAction(e -> latch.countDown());
-            cancel.getStyleClass().add("dialog-cancel");
-
-            listBox.startCategory(i18n("account.choose").toUpperCase(Locale.ROOT));
-
-            setBody(listBox);
-
-            HBox hbox = new HBox();
-            hbox.setAlignment(Pos.CENTER_RIGHT);
-            hbox.getChildren().add(cancel);
-            setActions(hbox);
-
-            onEscPressed(this, cancel::fire);
-        }
-
-        @Override
-        public GameProfile select(YggdrasilService service, List<GameProfile> profiles) throws NoSelectedCharacterException {
-            Platform.runLater(() -> {
-                for (GameProfile profile : profiles) {
-                    Canvas portraitCanvas = new Canvas(32, 32);
-                    TexturesLoader.bindAvatar(portraitCanvas, service, profile.getId());
-
-                    IconedItem accountItem = new IconedItem(portraitCanvas, profile.getName());
-                    accountItem.setOnAction(event -> {
-                        selectedProfile = profile;
-                        latch.countDown();
-                    });
-                    listBox.add(accountItem);
-                }
-                Controllers.dialog(this);
-            });
-
-            try {
-                latch.await();
-
-                if (selectedProfile == null)
-                    throw new NoSelectedCharacterException();
-
-                return selectedProfile;
-            } catch (InterruptedException ignored) {
-                throw new NoSelectedCharacterException();
-            } finally {
-                Platform.runLater(() -> fireEvent(new DialogCloseEvent()));
-            }
-        }
+        detailsContainer.getChildren().setAll(detailsPane);
     }
 
     @Override
     public void onDialogShown() {
-        if (detailsPane instanceof AccountDetailsInputPane) {
-            ((AccountDetailsInputPane) detailsPane).focus();
+        if (detailsPane instanceof DialogAware aware) {
+            aware.onDialogShown();
         }
     }
-
-    private static class UUIDValidator extends ValidatorBase {
-
-        public UUIDValidator() {
-            this(i18n("account.methods.offline.uuid.malformed"));
-        }
-
-        public UUIDValidator(@NamedArg("message") String message) {
-            super(message);
-        }
-
-        @Override
-        protected void eval() {
-            if (srcControl.get() instanceof TextInputControl) {
-                evalTextInputField();
-            }
-        }
-
-        private void evalTextInputField() {
-            TextInputControl textField = ((TextInputControl) srcControl.get());
-            if (StringUtils.isBlank(textField.getText())) {
-                hasErrors.set(false);
-                return;
-            }
-
-            try {
-                UUIDs.parse(textField.getText());
-                hasErrors.set(false);
-            } catch (IllegalArgumentException ignored) {
-                hasErrors.set(true);
-            }
-        }
-    }
-
-    private static final String MICROSOFT_ACCOUNT_EDIT_PROFILE_URL = "https://support.microsoft.com/account-billing/837badbc-999e-54d2-2617-d19206b9540a";
 }
