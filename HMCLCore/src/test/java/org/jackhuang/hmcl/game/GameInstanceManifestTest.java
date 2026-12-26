@@ -119,6 +119,34 @@ public final class GameInstanceManifestTest {
         assertNull(vanilla.root());
     }
 
+    /// Removing a legacy component preserves the independent manifest and remaining patches.
+    @Test
+    public void testRemoveComponentFromLegacyManifest() {
+        GameInstanceManifest legacy = GameInstanceManifest.fromJson(JsonParser.parseString("""
+                {
+                    "id": "legacy-instance",
+                    "jar": "1.8.9",
+                    "unknownField": "keep",
+                    "patches": [
+                        {"id": "game", "version": "1.8.9"},
+                        {"id": "forge", "version": "11.15.1.2318", "inheritsFrom": "1.8.9"},
+                        {"id": "optifine", "version": "HD_U_M5", "minecraftArguments": "--tweakClass optifine.OptiFineTweaker"}
+                    ]
+                }
+                """).getAsJsonObject(), true);
+        assertTrue(legacy.isModifiable());
+        assertFalse(legacy.isRoot());
+        assertTrue(legacy.hasPatch(GameComponentType.OPTIFINE));
+
+        JsonObject expected = legacy.toJsonObject();
+        expected.getAsJsonArray("patches").remove(2);
+        GameInstanceManifest removed = legacy.removeComponent(GameComponentType.OPTIFINE);
+        assertEquals(expected, removed.toJsonObject());
+        assertFalse(removed.hasPatch(GameComponentType.OPTIFINE));
+        assertTrue(removed.isModifiable());
+        assertSame(removed, removed.removeComponent(GameComponentType.OPTIFINE));
+    }
+
     /// Ordinary manifest edits preserve absent nullable Boolean fields.
     @Test
     public void testNullableBooleanFieldsAreNotMaterialized() {
