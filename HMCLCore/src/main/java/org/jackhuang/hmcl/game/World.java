@@ -280,6 +280,16 @@ public final class World implements AutoCloseable, Comparable<World> {
         return getFile().compareTo(o.getFile());
     }
 
+    @Override
+    public boolean equals(Object obj) {
+        return obj instanceof World world && getFile().equals(world.getFile());
+    }
+
+    @Override
+    public int hashCode() {
+        return getFile().hashCode();
+    }
+
     private record WorldGenSettingsData(@Nullable Path file, @Nullable CompoundTag back, @Nullable CompoundTag data) {
     }
 
