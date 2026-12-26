@@ -61,8 +61,8 @@ public record WorldManageUIToolbox(World world) {
         Controllers.getDecorator().startWizard(new SinglePageWizardProvider(controller -> new WorldExportPage(world, file, controller::onFinish)));
     }
 
-    /// Prompts for a copy name and invokes the callback after either outcome of the copy task.
-    public void copyWorld(@Nullable Runnable onComplete) {
+    /// Prompts for a copy name and invokes the matching callback when the copy task finishes.
+    public void copyWorld(@Nullable Runnable onSuccess, @Nullable Runnable onFailure) {
         Path worldPath = world.getFile();
         Controllers.prompt(i18n("world.duplicate.prompt"), (result, handler) -> {
             Path targetDir = worldPath.resolveSibling(result);
@@ -71,14 +71,15 @@ public record WorldManageUIToolbox(World world) {
                 return;
             }
 
-            world.close();
             Task.runAsync(Schedulers.io(), () -> world.copy(result)).whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable throwable) -> {
-                if (onComplete != null)
-                    onComplete.run();
                 if (throwable == null) {
+                    if (onSuccess != null)
+                        onSuccess.run();
                     Controllers.showToast(i18n("world.duplicate.success.toast"));
                     handler.resolve();
                 } else {
+                    if (onFailure != null)
+                        onFailure.run();
                     handler.reject(i18n("world.duplicate.failed"));
                     LOG.warning("Failed to duplicate world " + world.getFile(), throwable);
                 }

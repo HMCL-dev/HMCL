@@ -105,10 +105,15 @@ public final class WorldManager {
 
     public void copy(World world, String newName) throws IOException {
         synchronized (lock) {
-            if (world.isLocked())
+            boolean holdsLock = world.holdsLock();
+            if (!holdsLock && world.isLocked())
                 throw new WorldLockedException("The world " + world.getFile() + " has been locked");
             Path newPath = world.file.resolveSibling(newName);
-            FileUtils.copyDirectory(world.file, newPath);
+            if (holdsLock) {
+                FileUtils.copyDirectory(world.file, newPath, path -> !path.equals("session.lock"));
+            } else {
+                FileUtils.copyDirectory(world.file, newPath);
+            }
             World w = new World(this, newPath);
             w.setWorldName(newName);
             localFiles.add(w);

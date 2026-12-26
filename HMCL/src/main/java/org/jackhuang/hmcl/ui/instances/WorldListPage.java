@@ -380,7 +380,7 @@ public final class WorldListPage extends ListPaneBase<World> {
             IconedMenuItem deleteMenuItem = new IconedMenuItem(SVG.DELETE_FOREVER, i18n("world.delete"), () -> uiToolbox.delete(page::refresh, null), popup);
             deleteMenuItem.setDisable(worldLocked);
 
-            IconedMenuItem duplicateMenuItem = new IconedMenuItem(SVG.CONTENT_COPY, i18n("world.duplicate"), () -> uiToolbox.copyWorld(page::refresh), popup);
+            IconedMenuItem duplicateMenuItem = new IconedMenuItem(SVG.CONTENT_COPY, i18n("world.duplicate"), () -> uiToolbox.copyWorld(page::refresh, null), popup);
             duplicateMenuItem.setDisable(worldLocked);
 
             popupMenu.getContent().addAll(
