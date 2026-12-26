@@ -396,7 +396,10 @@ public abstract class DefaultGameRepository implements GameRepository {
             draft.rename(from, to);
             draft.commit();
             return true;
-        } catch (IOException | JsonParseException | NoSuchGameInstanceException | IllegalArgumentException e) {
+        } catch (IOException | JsonParseException | NoSuchGameInstanceException | IllegalArgumentException
+                 | IllegalStateException e) {
+            // A background task (e.g. an installation) may hold the exclusive draft;
+            // report the rename as failed instead of letting the exception crash the caller.
             LOG.warning("Unable to rename instance " + from + " to " + to, e);
             return false;
         }
@@ -418,13 +421,18 @@ public abstract class DefaultGameRepository implements GameRepository {
                 draft.remove(id);
                 draft.commit();
                 return true;
-            } catch (IOException e) {
+            } catch (IOException | IllegalStateException e) {
                 LOG.warning("Unable to remove instance " + id, e);
                 return false;
             }
         }
 
-        checkNoActiveDraft("remove instance");
+        try {
+            checkNoActiveDraft("remove instance");
+        } catch (IllegalStateException e) {
+            LOG.warning("Unable to remove instance " + id, e);
+            return false;
+        }
         try {
             Path file = getLayout().getInstanceRoot(id);
             if (Files.notExists(file)) {
