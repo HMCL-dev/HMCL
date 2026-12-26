@@ -23,8 +23,8 @@ import javafx.scene.control.Toggle;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.Metadata;
-import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
+import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jackhuang.hmcl.ui.construct.ComponentList;
 import org.jackhuang.hmcl.ui.construct.LineButton;
 import org.jackhuang.hmcl.ui.construct.LineRadioButton;
@@ -41,7 +41,7 @@ public class LanguageSettingsPage extends ScrollPane {
         VBox rootPane = new VBox(10);
         rootPane.setPadding(new Insets(10));
         this.setContent(rootPane);
-        FXUtils.smoothScrolling(this);
+        ScrollUtils.installSmoothScrolling(this);
 
         {
             ComponentList contributionPaneList = new ComponentList();

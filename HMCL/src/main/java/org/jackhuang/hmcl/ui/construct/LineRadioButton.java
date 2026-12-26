@@ -34,7 +34,7 @@ public final class LineRadioButton extends LineButtonBase {
         this.radioButton = new JFXRadioButton();
         this.radioButton.setToggleGroup(group);
         FXUtils.setLimitHeight(radioButton, 30);
-        setNode(IDX_LEADING, radioButton);
+        setLeading(radioButton);
         container.setPadding(Insets.EMPTY);
     }
 

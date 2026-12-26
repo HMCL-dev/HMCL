@@ -8,10 +8,12 @@ import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.setting.GameSettings;
-import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
-import org.jackhuang.hmcl.ui.construct.*;
+import org.jackhuang.hmcl.ui.construct.Navigator;
+import org.jackhuang.hmcl.ui.construct.PageAware;
+import org.jackhuang.hmcl.ui.construct.TabController;
+import org.jackhuang.hmcl.ui.construct.TabItem;
 import org.jackhuang.hmcl.ui.decorator.DecoratorAnimatedPage;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
 import org.jackhuang.hmcl.ui.game.GameSettingsPage;
@@ -41,7 +43,7 @@ public class LauncherSettingsPage extends DecoratorAnimatedPage implements Decor
     /// The tab displaying feedback and contact information.
     private final TabItem<FeedbackPage> feedbackTab;
     /// The tab for language.
-    private final TabHeader.Tab<LanguageSettingsPage> languageTab = new TabHeader.Tab<>("languagePage");
+    private final TabItem<LanguageSettingsPage> languageTab;
 
     private final TransitionPane transitionPane = new TransitionPane();
 
@@ -50,8 +52,8 @@ public class LauncherSettingsPage extends DecoratorAnimatedPage implements Decor
         gameTab = new TabItem<>(() -> new GameSettingsPage<>(GameSettings.Preset.class, null));
         javaManagementTab = new TabItem<>(JavaManagementPage::new);
         settingsTab = new TabItem<>(SettingsPage::new);
-        languageTab.setNodeSupplier(LanguageSettingsPage::new);
-        personalizationTab= new TabItem<>(PersonalizationPage::new);
+        languageTab = new TabItem<>(LanguageSettingsPage::new);
+        personalizationTab = new TabItem<>(PersonalizationPage::new);
         downloadTab = new TabItem<>(DownloadSettingsPage::new);
         helpTab = new TabItem<>(HelpPage::new);
         feedbackTab = new TabItem<>(FeedbackPage::new);
@@ -71,7 +73,7 @@ public class LauncherSettingsPage extends DecoratorAnimatedPage implements Decor
                 .startCategory(i18n("launcher").toUpperCase(Locale.ROOT))
                 .addNavigationDrawerTab(tabController, settingsTab, i18n("settings.launcher.general"), SVG.TUNE)
                 .addNavigationDrawerTab(tabController, languageTab, i18n("settings.launcher.language"), SVG.TRANSLATE)
-                .addNavigationDrawerTab(tab, personalizationTab, i18n("settings.launcher.appearance"), SVG.STYLE, SVG.STYLE_FILL)
+                .addNavigationDrawerTab(tabController, personalizationTab, i18n("settings.launcher.appearance"), SVG.STYLE, SVG.STYLE_FILL)
                 .addNavigationDrawerTab(tabController, downloadTab, i18n("download"), SVG.DOWNLOAD)
                 .startCategory(i18n("help").toUpperCase(Locale.ROOT))
                 .addNavigationDrawerTab(tabController, helpTab, i18n("help"), SVG.HELP, SVG.HELP_FILL)
