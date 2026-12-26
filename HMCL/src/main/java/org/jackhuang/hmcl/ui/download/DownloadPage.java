@@ -84,6 +84,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
     private final TabItem<DownloadListPage> worldTab;
     private final TransitionPane transitionPane = new TransitionPane();
     private final DownloadNavigator versionPageNavigator = new DownloadNavigator();
+    private final @Nullable GameInstanceID uploadInstance;
 
     private WeakListenerHolder listenerHolder;
 
@@ -94,16 +95,18 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
     /// Creates download navigation, optionally targeting an existing instance for modpack installation.
     public DownloadPage(@Nullable GameInstanceID uploadInstance) {
+        this.uploadInstance = uploadInstance;
         this.newGameTab = new TabItem<>(() -> new VersionsPage(
                 versionPageNavigator,
                 i18n("install.installer.choose", i18n("install.installer.game")),
                 GameVersionNumber.unknown(),
                 DownloadProviders.getDownloadProvider(),
                 GameComponentType.GAME, versionPageNavigator::onGameSelected));
-        this.modpackTab = newDownloadListTab(() -> {
+        this.modpackTab = new TabItem<>(() -> {
             DownloadListPage page = HMCLLocalizedDownloadListPage.ofModPack((downloadProvider, repository, __, modpack, file) -> {
                 Instances.downloadModpackImpl(downloadProvider, repository, uploadInstance, modpack, file);
             }, false);
+            page.loadInstance(HMCLGameInstance.Optional.of(GameDirectoryManager.getSelectedRepository(), uploadInstance));
 
             JFXButton installLocalModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
             installLocalModpackButton.setOnAction(e -> Instances.importModpack());
@@ -196,7 +199,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                         modTab.getNode().loadInstance(HMCLGameInstance.Optional.empty(repository));
                     }
                     if (modpackTab.isInitialized()) {
-                        modpackTab.getNode().loadInstance(HMCLGameInstance.Optional.empty(repository));
+                        modpackTab.getNode().loadInstance(HMCLGameInstance.Optional.of(repository, uploadInstance));
                     }
                     if (resourcePackTab.isInitialized()) {
                         resourcePackTab.getNode().loadInstance(HMCLGameInstance.Optional.empty(repository));
