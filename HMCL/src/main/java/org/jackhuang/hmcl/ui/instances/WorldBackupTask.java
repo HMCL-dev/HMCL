@@ -11,7 +11,6 @@ import org.jetbrains.annotations.Nullable;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.LocalDateTime;
@@ -28,20 +27,17 @@ public final class WorldBackupTask extends Task<Path> {
     private final World world;
     /// Directory in which to create the backup.
     private final Path backupsDir;
-    /// Whether the task must acquire the world lock before backing up files.
-    private final boolean needLock;
 
-    /// Creates a backup task that holds the world lock during the backup if requested.
-    public WorldBackupTask(World world, Path backupsDir, boolean needLock) {
+    /// Creates a task that reuses the world's existing lock or acquires its own.
+    public WorldBackupTask(World world, Path backupsDir) {
         this.world = world;
         this.backupsDir = backupsDir;
-        this.needLock = needLock;
     }
 
     /// Creates a ZIP backup and returns its absolute path.
     @Override
     public Path execute(TaskExecutionContext context) throws Exception {
-        try (@Nullable FileChannel lockChannel = needLock ? world.lock() : null) {
+        try (@Nullable World acquiredLock = world.holdsLock() ? null : world.lock()) {
             Files.createDirectories(backupsDir);
             String time = LocalDateTime.now().format(WorldBackupsPage.TIME_FORMATTER);
             String baseName = time + "_" + world.getFileName();
@@ -64,7 +60,7 @@ public final class WorldBackupTask extends Task<Path> {
             try (ZipOutputStream zipOutputStream = new ZipOutputStream(new BufferedOutputStream(outputStream))) {
                 String rootName = world.getFileName();
                 Path rootDir = this.world.getFile();
-                Files.walkFileTree(this.world.getFile(), new SimpleFileVisitor<Path>() {
+                Files.walkFileTree(this.world.getFile(), new SimpleFileVisitor<>() {
                     /// Copies a file under the world directory in the ZIP, skipping `session.lock`.
                     @Override
                     public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) throws IOException {

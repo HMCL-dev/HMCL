@@ -12,28 +12,29 @@ import javafx.beans.value.ObservableValue;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Label;
-import javafx.scene.control.Tooltip;
 import javafx.scene.control.ListView;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.MouseButton;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import javafx.stage.FileChooser;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
+import org.jackhuang.hmcl.game.QuickPlayOption;
 import org.jackhuang.hmcl.game.World;
+import org.jackhuang.hmcl.game.WorldManager;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.util.ChunkBaseApp;
+import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -49,13 +50,12 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public final class WorldListPage extends ListPaneBase<World> {
     private final BooleanProperty showAll = new SimpleBooleanProperty(this, "showAll", false);
+    @SuppressWarnings("FieldCanBeLocal")
     private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
-
-    private Path savesDir;
+    private final BooleanProperty supportQuickPlay = new SimpleBooleanProperty(this, "supportQuickPlay", false);
     private List<World> worlds;
     private @Nullable HMCLGameInstance gameInstance;
-    private final BooleanProperty supportQuickPlay = new SimpleBooleanProperty(this, "supportQuickPlay", false);
-
+    private @Nullable WorldManager worldManager;
     private int refreshCount = 0;
 
     /// Creates a world list that reloads when `instanceContext` changes.
@@ -63,9 +63,7 @@ public final class WorldListPage extends ListPaneBase<World> {
     /// @param instanceContext the parent page's instance property
     public WorldListPage(ObservableValue<? extends HMCLGameInstance.Optional> instanceContext) {
         Objects.requireNonNull(instanceContext, "instanceContext");
-        FXUtils.applyDragListener(this, it -> "zip".equals(FileUtils.getExtension(it)), modpacks -> {
-            installWorld(modpacks.get(0));
-        });
+        FXUtils.applyDragListener(this, it -> "zip".equals(FileUtils.getExtension(it)), modpacks -> installWorld(modpacks.get(0)));
 
         showAll.addListener(e -> updateWorldList());
 
@@ -101,8 +99,8 @@ public final class WorldListPage extends ListPaneBase<World> {
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
-        this.gameInstance = instance.instance();
-        this.savesDir = gameInstance != null ? gameInstance.getSavesDirectory() : null;
+        gameInstance = instance.instance();
+        worldManager = gameInstance == null ? null : new WorldManager(gameInstance.getSavesDirectory());
         refresh();
     }
 
@@ -120,31 +118,32 @@ public final class WorldListPage extends ListPaneBase<World> {
     }
 
     public void refresh() {
-        if (gameInstance == null || savesDir == null)
-            return;
-
         int currentRefresh = ++refreshCount;
-        HMCLGameInstance gameInstance = this.gameInstance;
+        if (worldManager == null || gameInstance == null) {
+            updateWorldList();
+            setLoading(false);
+            return;
+        }
+        WorldManager manager = worldManager;
+        HMCLGameInstance instance = gameInstance;
 
         setLoading(true);
         Task.supplyAsync(Schedulers.io(), () -> {
-            // Ensure the game version number is parsed
-            gameInstance.getVersion();
-            return World.getWorlds(savesDir);
+            manager.refresh();
+            return Pair.pair(manager.getLocalFiles(), QuickPlayOption.isSupportedVersion(instance.getVersion()));
         }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-            if (refreshCount != currentRefresh) {
-                // A newer refresh task is running, discard this result
-                return;
-            }
+            if (refreshCount != currentRefresh)
+                return; // A newer refresh task is running, discard this result
 
-            supportQuickPlay.set(World.supportQuickPlay(gameInstance.getVersion()));
-
-            worlds = result;
-            updateWorldList();
-
-            if (exception != null)
+            if (exception != null) {
                 LOG.warning("Failed to load world list page", exception);
-
+                worlds = List.of();
+                supportQuickPlay.set(false);
+            } else {
+                worlds = result.getKey();
+                supportQuickPlay.set(result.getValue());
+            }
+            updateWorldList();
             setLoading(false);
         }).start();
     }
@@ -170,30 +169,36 @@ public final class WorldListPage extends ListPaneBase<World> {
         Controllers.navigate(Controllers.getDownloadPage());
     }
 
+    /// Reads the archive and prompts for a destination name before installing the world.
     private void installWorld(Path zipFile) {
-        // Only accept one world file because user is required to confirm the new world name
-        // Or too many input dialogs are popped.
-        Task.supplyAsync(() -> new World(zipFile))
-                .thenAcceptAsync(Schedulers.javafx(), world -> {
-                    Controllers.prompt(i18n("world.name.enter"), (name, handler) -> {
-                        Task.runAsync(() -> world.install(savesDir, name))
-                                .thenRunAsync(Schedulers.javafx(), () -> {
-                                    handler.resolve();
-                                    refresh();
-                                }).whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
-                                    if (e == null) return;
-                                    if (e instanceof FileAlreadyExistsException)
-                                        handler.reject(i18n("world.add.failed", i18n("world.add.already_exists")));
-                                    else if (e instanceof IOException && e.getCause() instanceof InvalidPathException)
-                                        handler.reject(i18n("world.add.failed", i18n("install.new_game.malformed")));
-                                    else
-                                        handler.reject(i18n("world.add.failed", e.getClass().getName() + ": " + e.getLocalizedMessage()));
-                                }).start();
-                    }, world.getWorldName(), new Validator(i18n("install.new_game.malformed"), FileUtils::isNameValid));
-                }).whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
-                    if (e == null) return;
-                    LOG.warning("Unable to parse world file " + zipFile, e);
-                    Controllers.dialog(i18n("world.add.invalid"));
+        if (worldManager == null)
+            return;
+        WorldManager manager = worldManager;
+
+        Task.supplyAsync(() -> WorldManager.getWorldInfoFromZip(zipFile, false))
+                .whenCompleteAsync(Schedulers.javafx(), (@Nullable WorldManager.WorldInfo world, @Nullable Throwable exception) -> {
+                    if (exception != null) {
+                        LOG.warning("Unable to parse world file " + zipFile, exception);
+                        Controllers.dialog(i18n("world.add.invalid"));
+                        return;
+                    }
+
+                    Controllers.prompt(
+                            i18n("world.name.enter"),
+                            (name, handler) -> Task.runAsync(() -> manager.install(zipFile, name))
+                                    .whenCompleteAsync(Schedulers.javafx(), (@Nullable Void ignored, @Nullable Throwable e) -> {
+                                        if (e == null) {
+                                            handler.resolve();
+                                            refresh();
+                                        } else if (e instanceof FileAlreadyExistsException) {
+                                            handler.reject(i18n("world.add.failed", i18n("world.add.already_exists")));
+                                        } else {
+                                            handler.reject(i18n("world.add.failed", e.getClass().getName() + ": " + e.getLocalizedMessage()));
+                                        }
+                                    }).start(),
+                            world.levelData().levelName().get(),
+                            new Validator(i18n("install.new_game.malformed"), FileUtils::isNameValid)
+                    );
                 }).start();
     }
 
@@ -201,18 +206,6 @@ public final class WorldListPage extends ListPaneBase<World> {
         if (gameInstance != null) {
             Controllers.navigate(new WorldManagePage(world, gameInstance));
         }
-    }
-
-    public void export(World world) {
-        WorldManageUIUtils.export(world);
-    }
-
-    public void delete(World world) {
-        WorldManageUIUtils.delete(world, this::refresh);
-    }
-
-    public void copy(World world) {
-        WorldManageUIUtils.copyWorld(world, this::refresh);
     }
 
     public void reveal(World world) {
@@ -327,7 +320,7 @@ public final class WorldListPage extends ListPaneBase<World> {
             } else {
                 imageView.setImage(world.getIcon() == null ? FXUtils.newBuiltinImage("/assets/img/unknown_server.png") : world.getIcon());
                 leftTooltip.setText(world.getFile().toString());
-                content.setTitle(world.getWorldName() != null ? parseColorEscapes(world.getWorldName()) : "");
+                content.setTitle(parseColorEscapes(world.getWorldName()));
 
                 var tags = new ArrayList<Tag>(2);
                 if (world.getGameVersion() != null)
@@ -380,13 +373,14 @@ public final class WorldListPage extends ListPaneBase<World> {
                 }
             }
 
-            IconedMenuItem exportMenuItem = new IconedMenuItem(SVG.OUTPUT, i18n("world.export"), () -> page.export(world), popup);
+            var uiToolbox = new WorldManageUIToolbox(world);
+            IconedMenuItem exportMenuItem = new IconedMenuItem(SVG.OUTPUT, i18n("world.export"), uiToolbox::export, popup);
             exportMenuItem.setDisable(worldLocked);
 
-            IconedMenuItem deleteMenuItem = new IconedMenuItem(SVG.DELETE_FOREVER, i18n("world.delete"), () -> page.delete(world), popup);
+            IconedMenuItem deleteMenuItem = new IconedMenuItem(SVG.DELETE_FOREVER, i18n("world.delete"), () -> uiToolbox.delete(page::refresh, null), popup);
             deleteMenuItem.setDisable(worldLocked);
 
-            IconedMenuItem duplicateMenuItem = new IconedMenuItem(SVG.CONTENT_COPY, i18n("world.duplicate"), () -> page.copy(world), popup);
+            IconedMenuItem duplicateMenuItem = new IconedMenuItem(SVG.CONTENT_COPY, i18n("world.duplicate"), () -> uiToolbox.copyWorld(page::refresh, null), popup);
             duplicateMenuItem.setDisable(worldLocked);
 
             popupMenu.getContent().addAll(

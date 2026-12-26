@@ -5,8 +5,7 @@ package org.jackhuang.hmcl.ui.instances;
 import com.jfoenix.controls.JFXPopup;
 import javafx.application.Platform;
 import javafx.beans.property.*;
-import org.jackhuang.hmcl.game.HMCLGameInstance;
-import org.jackhuang.hmcl.game.World;
+import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
@@ -16,10 +15,8 @@ import org.jackhuang.hmcl.ui.decorator.DecoratorAnimatedPage;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
 import org.jackhuang.hmcl.util.ChunkBaseApp;
 import org.jackhuang.hmcl.util.StringUtils;
-import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
@@ -32,13 +29,12 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
     private final Path backupsDir;
     private final HMCLGameInstance gameInstance;
     private final boolean supportQuickPlay;
-    /// The active world lock, or null when the world is read-only.
-    private @Nullable FileChannel sessionLockChannel;
 
     private final ObjectProperty<State> state;
     private boolean isFirstNavigation = true;
+    private boolean exited;
     private final BooleanProperty refreshable = new SimpleBooleanProperty(true);
-    private final BooleanProperty readOnly = new SimpleBooleanProperty(false);
+    private final BooleanProperty readOnly = new SimpleBooleanProperty(true);
 
     private final TransitionPane transitionPane = new TransitionPane();
     /// Manages tab selection and content transitions independently of the sidebar.
@@ -56,7 +52,7 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
         this.gameInstance = gameInstance;
         this.backupsDir = gameInstance.getBackupsDirectory();
 
-        updateSessionLockChannel();
+        readOnly.set(world.tryLock() == null);
 
         try {
             this.world.reloadWorldData();
@@ -71,9 +67,12 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
 
         this.state = new SimpleObjectProperty<>(new State(i18n("world.manage.title", StringUtils.parseColorEscapes(world.getWorldName())), null, true, true, true));
 
-        supportQuickPlay = World.supportQuickPlay(gameInstance.getVersion());
+        supportQuickPlay = QuickPlayOption.isSupportedVersion(gameInstance.getVersion());
 
-        this.addEventHandler(Navigator.NavigationEvent.EXITED, this::onExited);
+        this.addEventHandler(Navigator.NavigationEvent.EXITED, event -> {
+            exited = true;
+            world.close();
+        });
         this.addEventHandler(Navigator.NavigationEvent.NAVIGATED, this::onNavigated);
 
         setContent(transitionPane);
@@ -81,10 +80,13 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
         setSidebarBottom(createToolBar());
     }
 
-    /// Reloads world metadata and refreshes only tab pages whose content is already initialized.
+    /// Reloads world metadata and refreshes initialized tabs unless the page has exited.
     @Override
     public void refresh() {
-        updateSessionLockChannel();
+        if (exited)
+            return;
+
+        readOnly.set(world.tryLock() == null);
         try {
             world.reloadWorldData();
         } catch (IOException e) {
@@ -107,25 +109,11 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
         });
     }
 
-    private void updateSessionLockChannel() {
-        if (sessionLockChannel == null || !sessionLockChannel.isOpen()) {
-            sessionLockChannel = WorldManageUIUtils.getSessionLockChannel(world);
-            readOnly.set(sessionLockChannel == null);
-        }
-    }
-
     private void onNavigated(Navigator.NavigationEvent event) {
         if (isFirstNavigation)
             isFirstNavigation = false;
         else
             refresh();
-    }
-
-    public void onExited(Navigator.NavigationEvent event) {
-        try {
-            WorldManageUIUtils.closeSessionLockChannel(world, sessionLockChannel);
-        } catch (IOException ignored) {
-        }
     }
 
     public void launch() {
@@ -186,7 +174,7 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
         AdvancedListBox toolbar = new AdvancedListBox();
         {
             if (supportQuickPlay) {
-                toolbar.addNavigationDrawerItem(i18n("instance.launch"), SVG.ROCKET_LAUNCH, () -> launch(), advancedListItem -> advancedListItem.disableProperty().bind(readOnlyProperty()));
+                toolbar.addNavigationDrawerItem(i18n("instance.launch"), SVG.ROCKET_LAUNCH, this::launch, advancedListItem -> advancedListItem.disableProperty().bind(readOnlyProperty()));
             }
 
             if (ChunkBaseApp.isSupported(world)) {
@@ -219,16 +207,17 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
 
                 if (supportQuickPlay) {
                     managePopupMenu.getContent().addAll(
-                            new IconedMenuItem(SVG.ROCKET_LAUNCH, i18n("instance.launch"), () -> launch(), managePopup),
-                            new IconedMenuItem(SVG.SCRIPT, i18n("instance.launch_script"), () -> generateLaunchScript(), managePopup),
+                            new IconedMenuItem(SVG.ROCKET_LAUNCH, i18n("instance.launch"), this::launch, managePopup),
+                            new IconedMenuItem(SVG.SCRIPT, i18n("instance.launch_script"), this::generateLaunchScript, managePopup),
                             new MenuSeparator()
                     );
                 }
 
+                WorldManageUIToolbox uiToolbox = new WorldManageUIToolbox(world);
                 managePopupMenu.getContent().addAll(
-                        new IconedMenuItem(SVG.OUTPUT, i18n("world.export"), () -> WorldManageUIUtils.export(world, sessionLockChannel), managePopup),
-                        new IconedMenuItem(SVG.DELETE_FOREVER, i18n("world.delete"), () -> WorldManageUIUtils.delete(world, () -> fireEvent(new PageCloseEvent()), sessionLockChannel), managePopup),
-                        new IconedMenuItem(SVG.CONTENT_COPY, i18n("world.duplicate"), () -> WorldManageUIUtils.copyWorld(world, null), managePopup)
+                        new IconedMenuItem(SVG.OUTPUT, i18n("world.export"), uiToolbox::export, managePopup),
+                        new IconedMenuItem(SVG.DELETE_FOREVER, i18n("world.delete"), () -> uiToolbox.delete(() -> fireEvent(new PageCloseEvent()), this::refresh), managePopup),
+                        new IconedMenuItem(SVG.CONTENT_COPY, i18n("world.duplicate"), () -> uiToolbox.copyWorld(this::refresh, this::refresh), managePopup)
                 );
 
                 toolbar.addNavigationDrawerItem(i18n("settings.game.management"), SVG.MENU, null, managePopupMenuItem ->
