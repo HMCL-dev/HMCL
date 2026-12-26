@@ -73,7 +73,7 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
         this.loginCallback = callback;
         this.cancelCallback = onCancel;
 
-        getStyleClass().add("microsoft-login-dialog");
+        getStyleClass().add("login-dialog");
         if (bodyonly) {
             this.pseudoClassStateChanged(PseudoClass.getPseudoClass("bodyonly"), true);
         } else {

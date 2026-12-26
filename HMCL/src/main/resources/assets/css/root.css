@@ -587,15 +587,15 @@
     -fx-text-fill: -monet-on-surface;
 }
 
+.login-dialog:bodyonly {
+    -fx-padding: 0px 0px 0px 0px;
+}
+
 /*******************************************************************************
  *                                                                             *
  * Microsoft Login Dialog                                                      *
  *                                                                             *
  ******************************************************************************/
-
-.microsoft-login-dialog:bodyonly {
-    -fx-padding: 0px 0px 0px 0px;
-}
 
 .method-title {
     -fx-text-fill: -monet-on-surface;
