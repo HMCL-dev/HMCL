@@ -8,12 +8,15 @@ import javafx.application.Platform;
 import org.jackhuang.hmcl.EntryPoint;
 import org.jackhuang.hmcl.Main;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.PackageInfo;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.ui.Controllers;
+import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.UpgradeDialog;
+import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.util.FileSaver;
 import org.jackhuang.hmcl.util.StringUtils;
@@ -85,17 +88,27 @@ public final class UpdateHandler {
         return false;
     }
 
-    /// Prompts for an update, then downloads and hands it off while holding one business-task slot.
-    /// Must be invoked on the JavaFX thread; a successful handoff exits this launcher process.
+    /// Prompts for an update according to the active packaging policy.
+    ///
+    /// For standalone installations, downloads the replacement JAR and hands off in-place replacement
+    /// while holding one business-task slot (exiting this process on success). For packaged builds,
+    /// redirects to an external download page or displays package-manager instructions instead of
+    /// overwriting the installed binary. Must be invoked on the JavaFX thread.
     public static void updateFrom(RemoteVersion version) {
         checkFxUserThread();
+
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+        if (packageInfo != null) {
+            handlePackagedUpdate(packageInfo, version);
+            return;
+        }
 
         if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS && !SystemInfo.SYSTEM_VERSION.isAtLeast(OSVersion.WINDOWS_7)) {
             Controllers.dialog(i18n("fatal.apply_update_need_win7", Metadata.PUBLISH_URL), i18n("message.error"), MessageType.ERROR);
             return;
         }
 
-        Controllers.dialog(new UpgradeDialog(version, () -> {
+        Controllers.dialog(new UpgradeDialog(version, i18n("update.accept"), false, () -> {
             Path downloaded;
             try {
                 downloaded = Files.createTempFile("hmcl-update-", ".jar");
@@ -144,8 +157,64 @@ public final class UpdateHandler {
         }));
     }
 
+    /// Formats the package-manager update notice and any configured upgrade command.
+    public static String formatManagedUpdateMessage(PackageInfo packageInfo) {
+        @Nullable String distributor = packageInfo.distributor();
+        String base = distributor != null
+                ? i18n("update.managed.distributor", distributor)
+                : i18n("update.managed");
+        @Nullable String command = packageInfo.update().command();
+        return command != null
+                ? base + "\n" + i18n("update.managed.command", command)
+                : base;
+    }
+
+    /// Presents external download or package-manager guidance without overwriting a packaged binary.
+    private static void handlePackagedUpdate(PackageInfo packageInfo, RemoteVersion version) {
+        PackageInfo.UpdatePolicy policy = packageInfo.update();
+        switch (policy.mode()) {
+            case DISABLED -> {
+            }
+            case MANUAL -> {
+                String downloadUrl = policy.resolveDownloadUrl();
+                Controllers.dialog(new UpgradeDialog(
+                        version,
+                        i18n("update.manual_download"),
+                        true,
+                        () -> FXUtils.openLink(downloadUrl)
+                ));
+            }
+            case MANAGED -> {
+                @Nullable String command = policy.command();
+                String message = formatManagedUpdateMessage(packageInfo);
+
+                var builder = new MessageDialogPane.Builder(message, i18n("update"), MessageType.INFO).plainText();
+                if (command != null) {
+                    builder.addAction(i18n("button.copy"), () -> FXUtils.copyText(command));
+                    builder.addCancel(null);
+                } else if (policy.downloadUrl() != null) {
+                    String downloadUrl = policy.downloadUrl();
+                    builder.addAction(i18n("update.manual_download"), () -> FXUtils.openLink(downloadUrl));
+                    builder.addCancel(null);
+                } else {
+                    builder.ok(null);
+                }
+                Controllers.dialog(builder.build());
+            }
+        }
+    }
+
+    /// Replaces an existing standalone launcher with the verified update and restarts it.
+    ///
+    /// @throws IOException if the target cannot be resolved, package metadata prevents replacement,
+    ///                     or verification, copying, or restarting fails
     private static void applyUpdate(Path target) throws IOException {
         LOG.info("Applying update to " + target);
+
+        // The running JAR is the downloaded update, which may be in a different directory.
+        if (PackageInfo.loadForJar(target) != null) {
+            throw new IOException("Refusing to overwrite packaged installation in place: " + target);
+        }
 
         Path self = getCurrentLocation();
         if (!IntegrityChecker.DISABLE_SELF_INTEGRITY_CHECK && !IntegrityChecker.isSelfVerified()) {

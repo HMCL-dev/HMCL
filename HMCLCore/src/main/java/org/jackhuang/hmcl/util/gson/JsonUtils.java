@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /// Utility class providing shared [Gson] instances and convenience methods for
@@ -236,6 +237,68 @@ public final class JsonUtils {
     /// Returns a JSON primitive member, or `null` if the object is absent or the member is not primitive.
     public static @Nullable JsonPrimitive getPrimitive(@Nullable JsonObject object, String key) {
         return object != null && object.get(key) instanceof JsonPrimitive primitive ? primitive : null;
+    }
+
+    /// Reads an optional string member strictly, without coercing non-string primitives.
+    ///
+    /// @param object the JSON object to read from
+    /// @param key    the member name
+    /// @return the raw string value (without trimming), or `null` if absent or JSON `null`
+    /// @throws JsonParseException if the member is present and not a JSON string or JSON `null`
+    public static @Nullable String readOptionalString(JsonObject object, String key) throws JsonParseException {
+        Objects.requireNonNull(object);
+        Objects.requireNonNull(key);
+
+        @Nullable JsonElement element = object.get(key);
+        if (element == null || element.isJsonNull()) {
+            return null;
+        }
+        if (!(element instanceof JsonPrimitive primitive) || !primitive.isString()) {
+            throw new JsonParseException("Expected '" + key + "' to be a string, got: " + element);
+        }
+        return primitive.getAsString();
+    }
+
+    /// Reads an optional boolean member strictly, without coercing non-boolean primitives.
+    ///
+    /// @param object       the JSON object to read from
+    /// @param key          the member name
+    /// @param defaultValue the value returned when the member is absent or JSON `null`
+    /// @return the boolean value, or `defaultValue` if absent or JSON `null`
+    /// @throws JsonParseException if the member is present and not a JSON boolean or JSON `null`
+    public static boolean readOptionalBoolean(JsonObject object, String key, boolean defaultValue)
+            throws JsonParseException {
+        Objects.requireNonNull(object);
+        Objects.requireNonNull(key);
+
+        @Nullable JsonElement element = object.get(key);
+        if (element == null || element.isJsonNull()) {
+            return defaultValue;
+        }
+        if (!(element instanceof JsonPrimitive primitive) || !primitive.isBoolean()) {
+            throw new JsonParseException("Expected '" + key + "' to be a boolean, got: " + element);
+        }
+        return primitive.getAsBoolean();
+    }
+
+    /// Reads an optional nested JSON object member strictly.
+    ///
+    /// @param object the JSON object to read from
+    /// @param key    the member name
+    /// @return the nested [JsonObject], or `null` if absent or JSON `null`
+    /// @throws JsonParseException if the member is present and not a JSON object or JSON `null`
+    public static @Nullable JsonObject readOptionalObject(JsonObject object, String key) throws JsonParseException {
+        Objects.requireNonNull(object);
+        Objects.requireNonNull(key);
+
+        @Nullable JsonElement element = object.get(key);
+        if (element == null || element.isJsonNull()) {
+            return null;
+        }
+        if (!(element instanceof JsonObject nested)) {
+            throw new JsonParseException("Expected '" + key + "' to be a JSON object, got: " + element);
+        }
+        return nested;
     }
 
     /// Deserializes the JSON string into an object of the given class using the provided [Gson]
@@ -478,6 +541,69 @@ public final class JsonUtils {
     /// @throws JsonParseException if the JSON is `null` or cannot be deserialized
     public static <T> T fromNonNullJson(String json, TypeToken<T> type) throws JsonParseException {
         return fromNonNullJson(GSON, json, type);
+    }
+
+    /// Reads and deserializes a JSON file at the given [Path] into a non-null object of the given
+    /// class using the provided [Gson] instance. Throws [JsonParseException] if the file is empty
+    /// or its root value is JSON `null`.
+    ///
+    /// @param <T>      the target type
+    /// @param gson     the [Gson] instance to use
+    /// @param file     the path to the JSON file
+    /// @param classOfT the target class
+    /// @return the deserialized object, never `null`
+    /// @throws IOException        if an I/O error occurs reading the file
+    /// @throws JsonParseException if the JSON is empty, `null`, or cannot be deserialized
+    public static <T> T fromNonNullJsonFile(Gson gson, Path file, Class<T> classOfT)
+            throws IOException, JsonParseException {
+        return fromNonNullJsonFile(gson, file, TypeToken.get(classOfT));
+    }
+
+    /// Reads and deserializes a JSON file at the given [Path] into a non-null object of the given
+    /// class using [GSON]. Throws [JsonParseException] if the file is empty or its root value is
+    /// JSON `null`.
+    ///
+    /// @param <T>      the target type
+    /// @param file     the path to the JSON file
+    /// @param classOfT the target class
+    /// @return the deserialized object, never `null`
+    /// @throws IOException        if an I/O error occurs reading the file
+    /// @throws JsonParseException if the JSON is empty, `null`, or cannot be deserialized
+    public static <T> T fromNonNullJsonFile(Path file, Class<T> classOfT) throws IOException, JsonParseException {
+        return fromNonNullJsonFile(GSON, file, classOfT);
+    }
+
+    /// Reads and deserializes a JSON file at the given [Path] into a non-null object described by
+    /// the given [TypeToken] using the provided [Gson] instance. Throws [JsonParseException] if
+    /// the file is empty or its root value is JSON `null`.
+    ///
+    /// @param <T>  the target type
+    /// @param gson the [Gson] instance to use
+    /// @param file the path to the JSON file
+    /// @param type a [TypeToken] describing the target type
+    /// @return the deserialized object, never `null`
+    /// @throws IOException        if an I/O error occurs reading the file
+    /// @throws JsonParseException if the JSON is empty, `null`, or cannot be deserialized
+    public static <T> T fromNonNullJsonFile(Gson gson, Path file, TypeToken<T> type)
+            throws IOException, JsonParseException {
+        @Nullable T parsed = fromJsonFile(gson, file, type);
+        if (parsed == null)
+            throw new JsonParseException("Json object cannot be null.");
+        return parsed;
+    }
+
+    /// Reads and deserializes a JSON file at the given [Path] into a non-null object described by
+    /// the given [TypeToken] using [GSON]. Throws [JsonParseException] if the file is empty or its
+    /// root value is JSON `null`.
+    ///
+    /// @param <T>  the target type
+    /// @param file the path to the JSON file
+    /// @param type a [TypeToken] describing the target type
+    /// @return the deserialized object, never `null`
+    /// @throws IOException        if an I/O error occurs reading the file
+    /// @throws JsonParseException if the JSON is empty, `null`, or cannot be deserialized
+    public static <T> T fromNonNullJsonFile(Path file, TypeToken<T> type) throws IOException, JsonParseException {
+        return fromNonNullJsonFile(GSON, file, type);
     }
 
     /// Reads and deserializes JSON from an [InputStream] (UTF-8) into a non-null object of the

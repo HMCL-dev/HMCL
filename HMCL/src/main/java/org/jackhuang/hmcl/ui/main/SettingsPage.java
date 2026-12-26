@@ -17,6 +17,7 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.PackageInfo;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
@@ -32,6 +33,7 @@ import org.jackhuang.hmcl.util.i18n.SupportedLocale;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.tukaani.xz.XZInputStream;
 
 import java.io.IOException;
@@ -54,11 +56,15 @@ import static org.jackhuang.hmcl.setting.SettingsManager.settings;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Displays launcher update, language, and miscellaneous debugging settings.
 public final class SettingsPage extends ScrollPane {
+    /// Strong reference keeping the weak `UpdateChecker` listener alive while this page exists.
     @SuppressWarnings("FieldCanBeLocal")
-    private final InvalidationListener updateListener;
+    private final @Nullable InvalidationListener updateListener;
 
+    /// Builds the launcher settings page according to the active packaging update policy.
     public SettingsPage() {
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
         this.setFitToWidth(true);
 
         VBox rootPane = new VBox(10);
@@ -69,75 +75,147 @@ public final class SettingsPage extends ScrollPane {
         {
             ComponentList updatePaneList = new ComponentList();
             {
-                ObjectProperty<UpdateChannel> updateChannel;
-                {
+                @Nullable PackageInfo.UpdatePolicy policy = packageInfo != null ? packageInfo.update() : null;
+                PackageInfo.@Nullable UpdateMode mode = policy != null ? policy.mode() : null;
+                boolean checkEnabled = policy == null || policy.check();
+                boolean channelLocked = policy != null && policy.channelLocked();
+                @Nullable ObjectProperty<UpdateChannel> updateChannel;
+                if (mode == PackageInfo.UpdateMode.DISABLED) {
+                    updateListener = null;
+                    updateChannel = null;
+                    LinePane disabledPane = new LinePane();
+                    disabledPane.setTitle(i18n("update"));
+                    disabledPane.setSubtitle(i18n("update.disabled"));
+                    updatePaneList.getContent().add(disabledPane);
+                } else if (mode == PackageInfo.UpdateMode.MANAGED) {
+                    updateChannel = null;
+                    String baseSubtitle = UpdateHandler.formatManagedUpdateMessage(packageInfo);
+                    @Nullable String command = policy.command();
+                    @Nullable String downloadUrl = policy.downloadUrl();
 
+                    LineComponent managedPane;
+                    if (command != null) {
+                        LinePane pane = new LinePane();
+                        JFXButton copyButton = FXUtils.newBorderButton(i18n("button.copy"));
+                        copyButton.setOnAction(e -> FXUtils.copyText(command));
+                        pane.setRight(copyButton);
+                        managedPane = pane;
+                    } else if (downloadUrl != null) {
+                        managedPane = LineButton.createExternalLinkButton(downloadUrl);
+                    } else {
+                        managedPane = new LinePane();
+                    }
+                    managedPane.setTitle(i18n("update"));
+
+                    if (checkEnabled) {
+                        StringProperty subtitleProperty = managedPane.subtitleProperty();
+                        updateListener = any -> {
+                            @Nullable RemoteVersion latest = UpdateChecker.getLatestVersion();
+                            if (UpdateChecker.isOutdated() && latest != null) {
+                                subtitleProperty.set(baseSubtitle + "\n" + i18n("update.newest_version", latest.version()));
+                            } else {
+                                subtitleProperty.set(baseSubtitle);
+                            }
+                        };
+                        UpdateChecker.latestVersionProperty().addListener(new WeakInvalidationListener(updateListener));
+                        UpdateChecker.outdatedProperty().addListener(new WeakInvalidationListener(updateListener));
+                        updateListener.invalidated(null);
+                    } else {
+                        updateListener = null;
+                        managedPane.setSubtitle(baseSubtitle);
+                    }
+
+                    updatePaneList.getContent().add(managedPane);
+                } else if (mode == PackageInfo.UpdateMode.MANUAL && !checkEnabled) {
+                    updateListener = null;
+                    updateChannel = null;
+                    LineButton downloadPane = LineButton.createExternalLinkButton(policy.resolveDownloadUrl());
+                    downloadPane.setTitle(i18n("update"));
+                    downloadPane.setSubtitle(i18n("update.manual_download"));
+                    updatePaneList.getContent().add(downloadPane);
+                } else {
                     JFXButton updateButton = FXUtils.newToggleButton4(SVG.UPDATE, 20);
                     updateButton.setOnAction(e -> onUpdate());
                     updateButton.setPadding(Insets.EMPTY);
                     FXUtils.installFastTooltip(updateButton, i18n("update.tooltip"));
 
-                    var updatePane = new UpdateChannelButton(updateButton);
-                    updateChannel = updatePane.valueProperty();
-                    updatePane.setTitle(i18n("update"));
-                    updatePane.setValue(UpdateChannel.getChannel());
+                    LineComponent updatePane;
+                    if (channelLocked) {
+                        LinePane lockedPane = new LinePane();
+                        lockedPane.getStyleClass().add("update-pane");
+                        lockedPane.setTitle(i18n("update"));
 
-                    updatePane.setNullSafeConverter(channel -> i18n("update.channel." + channel.channelName));
-                    updatePane.setItems(List.of(UpdateChannel.STABLE, UpdateChannel.DEVELOPMENT));
-                    updatePane.setDescriptionConverter(channel -> i18n("update.note." + channel.channelName));
+                        Label channelLabel = new Label(i18n("update.channel." + UpdateChannel.getChannel().channelName));
+                        channelLabel.getStyleClass().add("trailing-label");
+                        HBox trailing = new HBox(LineComponent.SPACING, updateButton, channelLabel);
+                        trailing.setAlignment(Pos.CENTER_LEFT);
+                        trailing.setPickOnBounds(false);
+                        lockedPane.setRight(trailing);
+
+                        updatePane = lockedPane;
+                        updateChannel = null;
+                    } else {
+                        var selectablePane = new UpdateChannelButton(updateButton);
+                        updateChannel = selectablePane.valueProperty();
+                        selectablePane.setTitle(i18n("update"));
+                        selectablePane.setValue(UpdateChannel.getChannel());
+
+                        selectablePane.setNullSafeConverter(channel -> i18n("update.channel." + channel.channelName));
+                        selectablePane.setItems(List.of(UpdateChannel.STABLE, UpdateChannel.DEVELOPMENT));
+                        selectablePane.setDescriptionConverter(channel -> i18n("update.note." + channel.channelName));
+                        updatePane = selectablePane;
+                    }
 
                     final StringProperty lblUpdateSubProperty = updatePane.subtitleProperty();
+                    updateListener = any -> {
+                        @Nullable RemoteVersion latest = UpdateChecker.getLatestVersion();
+                        boolean outdated = UpdateChecker.isOutdated() && latest != null;
 
-                    {
-                        updateListener = any -> {
-                            boolean outdated = UpdateChecker.isOutdated();
+                        updateButton.setVisible(outdated);
+                        updateButton.setManaged(outdated);
+                        updatePane.pseudoClassStateChanged(PseudoClass.getPseudoClass("active"), outdated);
 
-                            updateButton.setVisible(outdated);
-                            updateButton.setManaged(outdated);
-                            updatePane.pseudoClassStateChanged(PseudoClass.getPseudoClass("active"), outdated);
-
-                            if (UpdateChecker.isCheckingUpdate()) {
-                                lblUpdateSubProperty.set(i18n("update.checking"));
-                            } else if (outdated) {
-                                lblUpdateSubProperty.set(i18n("update.newest_version", UpdateChecker.getLatestVersion().version()));
-                            } else if (UpdateChecker.errorProperty().get() != null) {
-                                Throwable t = UpdateChecker.errorProperty().get();
-                                if (t instanceof SelfVerificationException) {
-                                    lblUpdateSubProperty.set(i18n("update.unverified"));
-                                } else {
-                                    String msg = t.getClass().getSimpleName() + ": " + t.getLocalizedMessage();
-                                    lblUpdateSubProperty.set(i18n("update.check_failed", msg));
-                                }
-                            } else {
-                                lblUpdateSubProperty.set(i18n("update.latest"));
-                            }
-                        };
-                        UpdateChecker.latestVersionProperty().addListener(new WeakInvalidationListener(updateListener));
-                        UpdateChecker.outdatedProperty().addListener(new WeakInvalidationListener(updateListener));
-                        UpdateChecker.checkingUpdateProperty().addListener(new WeakInvalidationListener(updateListener));
-                        UpdateChecker.errorProperty().addListener(new WeakInvalidationListener(updateListener));
-                        updateListener.invalidated(null);
-                    }
+                        @Nullable Throwable error = UpdateChecker.errorProperty().get();
+                        if (UpdateChecker.isCheckingUpdate()) {
+                            lblUpdateSubProperty.set(i18n("update.checking"));
+                        } else if (outdated) {
+                            lblUpdateSubProperty.set(i18n("update.newest_version", latest.version()));
+                        } else if (error instanceof SelfVerificationException) {
+                            lblUpdateSubProperty.set(i18n("update.unverified"));
+                        } else if (error != null) {
+                            String msg = error.getClass().getSimpleName() + ": " + error.getLocalizedMessage();
+                            lblUpdateSubProperty.set(i18n("update.check_failed", msg));
+                        } else {
+                            lblUpdateSubProperty.set(i18n("update.latest"));
+                        }
+                    };
+                    UpdateChecker.latestVersionProperty().addListener(new WeakInvalidationListener(updateListener));
+                    UpdateChecker.outdatedProperty().addListener(new WeakInvalidationListener(updateListener));
+                    UpdateChecker.checkingUpdateProperty().addListener(new WeakInvalidationListener(updateListener));
+                    UpdateChecker.errorProperty().addListener(new WeakInvalidationListener(updateListener));
+                    updateListener.invalidated(null);
 
                     updatePaneList.getContent().add(updatePane);
                 }
 
-                {
+                if (checkEnabled && !channelLocked) {
                     LineSwitch previewPane = new LineSwitch();
                     previewPane.setTitle(i18n("update.preview"));
                     previewPane.setSubtitle(i18n("update.preview.subtitle"));
                     previewPane.selectedProperty().bindBidirectional(settings().acceptPreviewUpdateProperty());
 
                     InvalidationListener checkUpdateListener = e -> {
-                        UpdateChecker.requestCheckUpdate(updateChannel.get(), previewPane.isSelected());
+                        UpdateChannel channel = updateChannel != null ? updateChannel.get() : UpdateChannel.getChannel();
+                        UpdateChecker.requestCheckUpdate(channel, previewPane.isSelected());
                     };
-                    updateChannel.addListener(checkUpdateListener);
+                    if (updateChannel != null) {
+                        updateChannel.addListener(checkUpdateListener);
+                    }
                     previewPane.selectedProperty().addListener(checkUpdateListener);
-
                     updatePaneList.getContent().add(previewPane);
                 }
 
-                {
+                if (policy == null || policy.autoPrompt()) {
                     LineSwitch disableAutoShowUpdateDialogPane = new LineSwitch();
                     disableAutoShowUpdateDialogPane.setTitle(i18n("update.disable_auto_show_update_dialog"));
                     disableAutoShowUpdateDialogPane.setSubtitle(i18n("update.disable_auto_show_update_dialog.subtitle"));
@@ -239,8 +317,9 @@ public final class SettingsPage extends ScrollPane {
         FXUtils.openFolder(LOG.getLogFile().getParent());
     }
 
+    /// Initiates the update flow for the currently discovered latest remote version, if any.
     private void onUpdate() {
-        RemoteVersion target = UpdateChecker.getLatestVersion();
+        @Nullable RemoteVersion target = UpdateChecker.getLatestVersion();
         if (target == null) {
             return;
         }

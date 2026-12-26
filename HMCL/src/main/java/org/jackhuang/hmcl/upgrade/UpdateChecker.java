@@ -8,6 +8,7 @@ import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.*;
 import javafx.beans.value.ObservableBooleanValue;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.PackageInfo;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.Nullable;
@@ -23,10 +24,12 @@ public final class UpdateChecker {
     private UpdateChecker() {
     }
 
-    private static final ObjectProperty<RemoteVersion> latestVersion = new SimpleObjectProperty<>();
+    /// Holds the most recently fetched remote version, or `null` before a successful check.
+    private static final ObjectProperty<@Nullable RemoteVersion> latestVersion = new SimpleObjectProperty<>();
+    /// Tracks whether [#latestVersion] represents an actionable update over [Metadata#VERSION].
     private static final BooleanBinding outdated = Bindings.createBooleanBinding(
             () -> {
-                RemoteVersion latest = latestVersion.get();
+                @Nullable RemoteVersion latest = latestVersion.get();
                 if (latest == null || isDevelopmentVersion(Metadata.VERSION)) {
                     return false;
                 } else if (latest.force()
@@ -42,15 +45,18 @@ public final class UpdateChecker {
     private static final ReadOnlyBooleanWrapper checkingUpdate = new ReadOnlyBooleanWrapper(false);
     private static final ReadOnlyObjectWrapper<@Nullable Throwable> error = new ReadOnlyObjectWrapper<>();
 
+    /// Triggers the initial update check when permitted by the active packaging policy.
     public static void init() {
         requestCheckUpdate(UpdateChannel.getChannel(), settings().acceptPreviewUpdateProperty().get());
     }
 
-    public static RemoteVersion getLatestVersion() {
+    /// Returns the most recently fetched remote version, or `null` if none is available.
+    public static @Nullable RemoteVersion getLatestVersion() {
         return latestVersion.get();
     }
 
-    public static ReadOnlyObjectProperty<RemoteVersion> latestVersionProperty() {
+    /// Returns the observable property holding the latest fetched remote version.
+    public static ReadOnlyObjectProperty<@Nullable RemoteVersion> latestVersionProperty() {
         return latestVersion;
     }
 
@@ -92,7 +98,19 @@ public final class UpdateChecker {
                 version.contains("SNAPSHOT"); // eg. 3.5.SNAPSHOT
     }
 
+    /// Asynchronously checks for updates on `channel` when update checking is enabled.
+    ///
+    /// When the active packaging policy locks the update channel, the build's own channel is
+    /// enforced and preview builds are excluded regardless of the supplied arguments.
     public static void requestCheckUpdate(UpdateChannel channel, boolean preview) {
+        @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+        if (packageInfo != null && !packageInfo.update().check()) {
+            return;
+        }
+        boolean channelLocked = packageInfo != null && packageInfo.update().channelLocked();
+        UpdateChannel effectiveChannel = channelLocked ? UpdateChannel.getChannel() : channel;
+        boolean effectivePreview = !channelLocked && preview;
+
         Platform.runLater(() -> {
             if (isCheckingUpdate() || error.get() instanceof SelfVerificationException)
                 return;
@@ -106,18 +124,18 @@ public final class UpdateChecker {
             checkingUpdate.set(true);
 
             thread(() -> {
-                RemoteVersion result = null;
-                Throwable t = null;
+                @Nullable RemoteVersion result = null;
+                @Nullable Throwable t = null;
                 try {
-                    result = checkUpdate(channel, preview);
-                    LOG.info("Latest version (" + channel + ", preview=" + preview + ") is " + result);
+                    result = checkUpdate(effectiveChannel, effectivePreview);
+                    LOG.info("Latest version (" + effectiveChannel + ", preview=" + effectivePreview + ") is " + result);
                 } catch (Throwable e) {
                     t = e;
                     LOG.warning("Failed to check for update", e);
                 }
-                Throwable throwable = t;
+                @Nullable Throwable throwable = t;
 
-                RemoteVersion finalResult = result;
+                @Nullable RemoteVersion finalResult = result;
                 Platform.runLater(() -> {
                     if (throwable != null) {
                         latestVersion.set(null);

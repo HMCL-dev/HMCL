@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.util.platform.SystemUtils;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.EnumSet;
 
@@ -37,6 +38,8 @@ public final class Metadata {
     public static final int RECOMMENDED_JAVA_VERSION = 21;
 
     public static final String PUBLISH_URL = "https://hmcl.huangyuhui.net";
+    /// Official download page listing platform packages and standalone artifacts.
+    public static final String DOWNLOAD_URL = PUBLISH_URL + "/download/";
     public static final String REPOSITORY_URL = "https://github.com/HMCL-dev/HMCL";
     public static final String HMCL_UPDATE_URL = System.getProperty("hmcl.update_source.override", PUBLISH_URL + "/api/update_link");
     public static final String MANUAL_UPDATE_URL = "https://github.com/HMCL-dev/HMCL/releases";
@@ -52,8 +55,24 @@ public final class Metadata {
 
     public static final Path CURRENT_DIRECTORY = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
     public static final Path MINECRAFT_DIRECTORY = SystemUtils.getWorkingDirectory("minecraft");
+
+    /// Data directory shared by the user's launcher installations.
     public static final Path HMCL_USER_HOME;
+
+    /// Local data directory, defaulting to `.hmcl` in the working directory.
     public static final Path HMCL_LOCAL_HOME;
+
+    /// Installation data directory override shared by the launcher and update target lookups.
+    static final @Nullable String INSTALL_DATA_HOME_OVERRIDE =
+            System.getProperty("hmcl.install.data.home", System.getenv("HMCL_INSTALL_DATA_HOME"));
+
+    /// Installation data directory for package metadata, or `null` if the override is invalid.
+    /// The `hmcl.install.data.home` system property takes precedence over the
+    /// `HMCL_INSTALL_DATA_HOME` environment variable.
+    /// A missing or blank value selects `.hmcl` beside the launcher JAR, or [#HMCL_LOCAL_HOME]
+    /// if the JAR location is unavailable. The directory may be absent or read-only.
+    public static final @Nullable Path HMCL_INSTALL_DATA_HOME;
+
     public static final Path DEPENDENCIES_DIRECTORY;
 
     static {
@@ -73,15 +92,34 @@ public final class Metadata {
             HMCL_USER_HOME = Path.of(hmclHome).toAbsolutePath().normalize();
         }
 
-        String hmclCurrentDir = System.getProperty("hmcl.dir", System.getenv("HMCL_LOCAL_HOME"));
+        @Nullable String hmclCurrentDir = System.getProperty("hmcl.dir", System.getenv("HMCL_LOCAL_HOME"));
         HMCL_LOCAL_HOME = StringUtils.isNotBlank(hmclCurrentDir)
                 ? Path.of(hmclCurrentDir).toAbsolutePath().normalize()
                 : CURRENT_DIRECTORY.resolve(".hmcl");
+
+        HMCL_INSTALL_DATA_HOME = resolveInstallDataHome(JarUtils.thisJarPath(), INSTALL_DATA_HOME_OVERRIDE);
 
         String hmclDependencies = System.getProperty("hmcl.dependencies.dir", System.getenv("HMCL_DEPENDENCIES_DIR"));
         DEPENDENCIES_DIRECTORY = StringUtils.isNotBlank(hmclDependencies)
                 ? Path.of(hmclDependencies).toAbsolutePath().normalize()
                 : HMCL_LOCAL_HOME.resolve("dependencies");
+    }
+
+    /// Resolves the installation data directory without creating it.
+    ///
+    /// @param jarPath the real launcher path, or `null` to use [#HMCL_LOCAL_HOME] by default
+    /// @param override a directory path, or `null` or blank to use the default
+    /// @return the installation data directory, or `null` if the override is invalid
+    static @Nullable Path resolveInstallDataHome(@Nullable Path jarPath, @Nullable String override) {
+        if (StringUtils.isBlank(override)) {
+            return jarPath != null ? jarPath.resolveSibling(".hmcl") : HMCL_LOCAL_HOME;
+        }
+
+        try {
+            return Path.of(override).toAbsolutePath().normalize();
+        } catch (InvalidPathException e) {
+            return null;
+        }
     }
 
     public static boolean isStable() {

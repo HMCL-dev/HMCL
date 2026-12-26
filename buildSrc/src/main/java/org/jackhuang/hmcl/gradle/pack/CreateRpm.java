@@ -142,6 +142,7 @@ public abstract class CreateRpm extends DefaultTask {
 
         int rpmTimestamp = getRpmTimestamp(buildTime);
         String rpmVersion = sanitizeRpmVersion(version);
+        String rpmPackageVersion = rpmVersion + "-" + RPM_RELEASE;
         LinuxPackageFiles files = new LinuxPackageFiles(
                 releaseType,
                 appShFile.getFileName().toString(),
@@ -161,7 +162,7 @@ public abstract class CreateRpm extends DefaultTask {
                 options
         )) {
             configurePackageInformation(builder, releaseType, rpmVersion, rpmTimestamp);
-            addPayload(builder.newContext(), files, appShFile, iconFile, buildTime);
+            addPayload(builder.newContext(), files, appShFile, iconFile, rpmPackageVersion, buildTime);
             addDependenciesAndScripts(builder, files, releaseType);
             builder.build();
         }
@@ -199,9 +200,15 @@ public abstract class CreateRpm extends DefaultTask {
 
     /// Adds installed directories and files in a stable order with explicit RPM ownership and modes.
     private static void addPayload(BuilderContext context, LinuxPackageFiles files, Path appShFile,
-                                   Path iconFile, Instant buildTime) throws IOException {
+                                   Path iconFile, String packageVersion, Instant buildTime) throws IOException {
         context.addDirectory(LinuxPackageFiles.INSTALL_DIRECTORY, fileInformation(EXECUTABLE_MODE, buildTime));
+        context.addDirectory(files.targetDirectory(), fileInformation(EXECUTABLE_MODE, buildTime));
+        context.addDirectory(files.hmclDirectory(), fileInformation(EXECUTABLE_MODE, buildTime));
+        context.addDirectory(files.packageInfoDirectory(), fileInformation(EXECUTABLE_MODE, buildTime));
         context.addFile(files.targetPath(), appShFile, fileInformation(EXECUTABLE_MODE, buildTime));
+        context.addFile(files.packageInfoTargetPath(),
+                files.packageInfoJson("rpm", packageVersion).getBytes(StandardCharsets.UTF_8),
+                fileInformation(REGULAR_FILE_MODE, buildTime));
         context.addFile(files.launcherPath(), files.launcherScript().getBytes(StandardCharsets.UTF_8),
                 fileInformation(EXECUTABLE_MODE, buildTime));
         context.addFile(files.desktopFilePath(), files.desktopInfo().getBytes(StandardCharsets.UTF_8),

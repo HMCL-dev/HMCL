@@ -312,7 +312,12 @@ public final class Launcher extends Application {
             LOG.info("Current Directory: " + Metadata.CURRENT_DIRECTORY);
             LOG.info("HMCL User Home: " + Metadata.HMCL_USER_HOME);
             LOG.info("HMCL Local Home: " + Metadata.HMCL_LOCAL_HOME);
+            LOG.info("HMCL Install Data Home: " + Objects.requireNonNullElse(Metadata.HMCL_INSTALL_DATA_HOME, "Invalid path"));
             LOG.info("HMCL Jar Path: " + Objects.requireNonNullElse(JarUtils.thisJarPath(), "Not Found"));
+            @Nullable PackageInfo packageInfo = PackageInfo.getCurrent();
+            if (packageInfo != null) {
+                LOG.info("HMCL Package: " + packageInfo.toLogSummary());
+            }
             LOG.info("HMCL Log File: " + Objects.requireNonNullElse(LOG.getLogFile(), "In Memory"));
             LOG.info("JVM Max Memory: " + MEGABYTES.formatBytes(Runtime.getRuntime().maxMemory()));
             try {

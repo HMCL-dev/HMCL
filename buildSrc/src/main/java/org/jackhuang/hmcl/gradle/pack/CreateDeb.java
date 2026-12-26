@@ -15,6 +15,8 @@ import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFile;
 import org.gradle.api.tasks.OutputFile;
 import org.gradle.api.tasks.TaskAction;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -30,9 +32,10 @@ import java.util.zip.GZIPOutputStream;
 ///
 /// ## Package layout
 ///
-/// The generated `data.tar.gz` contains four installed artifacts:
+/// The generated `data.tar.gz` contains five installed artifacts:
 ///
-/// - the bundled HMCL shell launcher under `/usr/share/java/hmcl/`
+/// - the bundled HMCL shell launcher under `/usr/share/java/hmcl/<channel>/`
+/// - a `package-info.json` descriptor under `/usr/share/java/hmcl/<channel>/.hmcl/config/`
 /// - a channel-specific command under `/usr/bin/`
 /// - a desktop entry under `/usr/share/applications/`
 /// - the HMCL icon under `/usr/share/icons/hicolor/256x256/apps/`
@@ -46,11 +49,18 @@ import java.util.zip.GZIPOutputStream;
 /// coexist without file conflicts.
 ///
 /// @author Glavo
+@NotNullByDefault
 public abstract class CreateDeb extends DefaultTask {
+    /// Task logger used for Debian package build progress messages.
     public static final Logger LOGGER = Logging.getLogger(CreateDeb.class);
 
+    /// Directory permission mode written to tar directory entries.
     private static final int DIRECTORY_MODE = 0755;
+
+    /// File permission mode written to executable scripts and launchers.
     private static final int EXECUTABLE_MODE = 0755;
+
+    /// File permission mode written to regular data and metadata files.
     private static final int REGULAR_FILE_MODE = 0644;
 
     /// Debian version written into the `control` file and output filename.
@@ -77,24 +87,9 @@ public abstract class CreateDeb extends DefaultTask {
     @OutputFile
     public abstract RegularFileProperty getOutputFile();
 
+    /// Returns the configured release channel for this packaging task.
     private ReleaseType getCurrentType() {
         return getReleaseType().get();
-    }
-
-    private String getLauncherPath() {
-        return getPackageFiles().launcherPath();
-    }
-
-    private String getTargetPath() {
-        return getPackageFiles().targetPath();
-    }
-
-    private String getDesktopFilePath() {
-        return getPackageFiles().desktopFilePath();
-    }
-
-    private String getIconTargetPath() {
-        return getPackageFiles().iconTargetPath();
     }
 
     /// Creates the shared Linux package path helper for this task.
@@ -165,6 +160,7 @@ public abstract class CreateDeb extends DefaultTask {
         LinuxPackageFiles files = getPackageFiles();
         byte[] launcherScriptBytes = files.launcherScript().getBytes(StandardCharsets.UTF_8);
         byte[] desktopInfoBytes = files.desktopInfo().getBytes(StandardCharsets.UTF_8);
+        byte[] packageInfoBytes = files.packageInfoJson("deb", getVersion().get()).getBytes(StandardCharsets.UTF_8);
 
         LOGGER.lifecycle("Creating control.tar.gz");
         var controlData = new ByteArrayOutputStream();
@@ -172,13 +168,16 @@ public abstract class CreateDeb extends DefaultTask {
             output.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU);
 
             Set<String> directories = new HashSet<>();
-            putEntry(directories, output, "./control", getControl(appShBytes.length, launcherScriptBytes.length, desktopInfoBytes.length, iconBytes.length), REGULAR_FILE_MODE);
-            putEntry(directories, output, "./postinst", getPostinst(), EXECUTABLE_MODE);
-            putEntry(directories, output, "./prerm", getPrerm(), EXECUTABLE_MODE);
+            putEntry(directories, output, "./control", getControl(appShBytes.length, packageInfoBytes.length, launcherScriptBytes.length, desktopInfoBytes.length, iconBytes.length), REGULAR_FILE_MODE);
+            putEntry(directories, output, "./postinst", getPostinst(files), EXECUTABLE_MODE);
+            putEntry(directories, output, "./prerm", getPrerm(files), EXECUTABLE_MODE);
         }
 
         Path outputFile = getOutputFile().get().getAsFile().toPath();
-        Files.createDirectories(outputFile.getParent());
+        @Nullable Path outputParent = outputFile.getParent();
+        if (outputParent != null) {
+            Files.createDirectories(outputParent);
+        }
 
         LOGGER.lifecycle("Creating data.tar.gz");
         var dataTarBuffer = new ByteArrayOutputStream(12 * 1024 * 1024);
@@ -186,10 +185,11 @@ public abstract class CreateDeb extends DefaultTask {
             output.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU);
 
             Set<String> directories = new HashSet<>();
-            putEntry(directories, output, "." + getTargetPath(), appShBytes, EXECUTABLE_MODE);
-            putEntry(directories, output, "." + getLauncherPath(), launcherScriptBytes, EXECUTABLE_MODE);
-            putEntry(directories, output, "." + getDesktopFilePath(), desktopInfoBytes, REGULAR_FILE_MODE);
-            putEntry(directories, output, "." + getIconTargetPath(), iconBytes, REGULAR_FILE_MODE);
+            putEntry(directories, output, "." + files.targetPath(), appShBytes, EXECUTABLE_MODE);
+            putEntry(directories, output, "." + files.packageInfoTargetPath(), packageInfoBytes, REGULAR_FILE_MODE);
+            putEntry(directories, output, "." + files.launcherPath(), launcherScriptBytes, EXECUTABLE_MODE);
+            putEntry(directories, output, "." + files.desktopFilePath(), desktopInfoBytes, REGULAR_FILE_MODE);
+            putEntry(directories, output, "." + files.iconTargetPath(), iconBytes, REGULAR_FILE_MODE);
         }
 
         LOGGER.lifecycle("Creating deb file");
@@ -213,8 +213,8 @@ public abstract class CreateDeb extends DefaultTask {
     ///
     /// `Depends` is deliberately omitted so the package stays policy-light and
     /// leaves runtime dependency resolution to the target environment.
-    private String getControl(long appSize, long launcherScriptSize, long desktopInfoSize, long iconSize) {
-        long installedSize = (appSize + launcherScriptSize + desktopInfoSize + iconSize + 1023) / 1024;
+    private String getControl(long appSize, long packageInfoSize, long launcherScriptSize, long desktopInfoSize, long iconSize) {
+        long installedSize = (appSize + packageInfoSize + launcherScriptSize + desktopInfoSize + iconSize + 1023) / 1024;
 
         return """
                 Package: %s
@@ -230,7 +230,7 @@ public abstract class CreateDeb extends DefaultTask {
     }
 
     /// Registers the channel command into the shared `hmcl` alternatives group.
-    private String getPostinst() {
+    private String getPostinst(LinuxPackageFiles files) {
         return """
                 #!/bin/sh
                 set -e
@@ -238,11 +238,11 @@ public abstract class CreateDeb extends DefaultTask {
                 if [ "$1" = configure ]; then
                     update-alternatives --install %s hmcl %s %d
                 fi
-                """.formatted(LinuxPackageFiles.COMMON_LAUNCHER_PATH, getLauncherPath(), getCurrentType().getAlternativesPriority());
+                """.formatted(LinuxPackageFiles.COMMON_LAUNCHER_PATH, files.launcherPath(), getCurrentType().getAlternativesPriority());
     }
 
     /// Removes the channel command from the shared `hmcl` alternatives group.
-    private String getPrerm() {
+    private String getPrerm(LinuxPackageFiles files) {
         return """
                 #!/bin/sh
                 set -e
@@ -250,7 +250,6 @@ public abstract class CreateDeb extends DefaultTask {
                 if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
                     update-alternatives --remove hmcl %s
                 fi
-                """.formatted(getLauncherPath());
+                """.formatted(files.launcherPath());
     }
-
 }

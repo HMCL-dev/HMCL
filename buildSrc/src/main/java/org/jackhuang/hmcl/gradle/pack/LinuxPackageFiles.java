@@ -17,20 +17,32 @@
  */
 package org.jackhuang.hmcl.gradle.pack;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
 import org.jetbrains.annotations.NotNullByDefault;
 
 /// Shared Linux package paths and generated file contents for HMCL packages.
 ///
 /// Debian and RPM packages intentionally install the same launcher layout so
-/// channel-specific commands, desktop entries, and alternatives registration
-/// behave consistently across package formats.
+/// channel-specific commands, `package-info.json` descriptors, desktop entries,
+/// and alternatives registration behave consistently across package formats.
 @NotNullByDefault
 final class LinuxPackageFiles {
-    /// Directory containing the installed HMCL shell artifact.
+    /// Root directory containing channel-isolated HMCL installations.
     static final String INSTALL_DIRECTORY = "/usr/share/java/hmcl";
 
     /// Generic command managed by the alternatives system.
     static final String COMMON_LAUNCHER_PATH = "/usr/bin/hmcl";
+
+    /// JSON schema URL written to the bundled `package-info.json` descriptor.
+    private static final String PACKAGE_INFO_SCHEMA = "https://schemas.glavo.site/hmcl/package-info/1.0.0";
+
+    /// Official download page opened when manually updating a standalone Linux package.
+    private static final String DOWNLOAD_URL = "https://hmcl.huangyuhui.net/download/";
+
+    /// Pretty-printing Gson serializer used to emit `package-info.json`.
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     /// Release channel metadata used for names and alternatives priority.
     private final ReleaseType releaseType;
@@ -53,9 +65,29 @@ final class LinuxPackageFiles {
         return "/usr/bin/hmcl-" + releaseType.getName();
     }
 
-    /// Returns the installed location of the bundled HMCL shell artifact.
+    /// Returns the channel-isolated installation directory under [#INSTALL_DIRECTORY].
+    String targetDirectory() {
+        return INSTALL_DIRECTORY + "/" + releaseType.getName();
+    }
+
+    /// Returns the installed location of the bundled HMCL shell artifact inside [#targetDirectory()].
     String targetPath() {
-        return INSTALL_DIRECTORY + "/" + appFileName;
+        return targetDirectory() + "/" + appFileName;
+    }
+
+    /// Returns the `.hmcl` metadata directory inside [#targetDirectory()].
+    String hmclDirectory() {
+        return targetDirectory() + "/.hmcl";
+    }
+
+    /// Returns the `.hmcl/config` directory containing `package-info.json`.
+    String packageInfoDirectory() {
+        return hmclDirectory() + "/config";
+    }
+
+    /// Returns the installed path of the `package-info.json` file for this package channel.
+    String packageInfoTargetPath() {
+        return packageInfoDirectory() + "/package-info.json";
     }
 
     /// Returns the installed desktop entry path for this channel.
@@ -88,6 +120,24 @@ final class LinuxPackageFiles {
                 fi
                 exec %s "$@"
                 """.formatted(releaseType.getName(), targetPath());
+    }
+
+    /// Generates the `package-info.json` payload identifying this Linux package and its manual update policy.
+    String packageInfoJson(String format, String packageVersion) {
+        JsonObject root = new JsonObject();
+        root.addProperty("$schema", PACKAGE_INFO_SCHEMA);
+        root.addProperty("format", format);
+        root.addProperty("packageName", releaseType.getPackageName());
+        root.addProperty("packageVersion", packageVersion);
+        root.addProperty("distributor", "HMCL");
+
+        JsonObject update = new JsonObject();
+        update.addProperty("mode", "manual");
+        update.addProperty("channelLocked", true);
+        update.addProperty("downloadUrl", DOWNLOAD_URL);
+        root.add("update", update);
+
+        return GSON.toJson(root) + "\n";
     }
 
     /// Creates the desktop entry that points to the channel-specific command.

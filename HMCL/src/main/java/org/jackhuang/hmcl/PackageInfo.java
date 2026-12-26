@@ -1,0 +1,303 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
+package org.jackhuang.hmcl;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.gson.JsonSchema;
+import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.io.NetworkUtils;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.Objects;
+
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
+
+/// Describes external packaging metadata and update policy for a packaged HMCL distribution.
+///
+/// The metadata file is stored outside the signed launcher JAR so official build signatures remain
+/// intact across downstream and platform-specific packages.
+///
+/// @param format the package format identifier (for example `deb`, `rpm`, `pacman`, `flatpak`, `scoop`),
+///               or `"unknown"` when a conservative fallback policy is active
+/// @param packageName the package name in the target package manager, or `null` when unspecified
+/// @param packageVersion the package version including any distribution revision, or `null` when unspecified
+/// @param distributor the organization or repository distributing the package, or `null` when unspecified
+/// @param update the policy controlling update channels, checks, prompts, and actions
+@NotNullByDefault
+public record PackageInfo(
+        String format,
+        @Nullable String packageName,
+        @Nullable String packageVersion,
+        @Nullable String distributor,
+        UpdatePolicy update
+) {
+    /// Current JSON schema supported for `package-info.json` files.
+    public static final JsonSchema CURRENT_SCHEMA =
+            new JsonSchema("package-info", new JsonSchema.Version(1, 0, 0));
+
+    /// Default filename for the packaging metadata file.
+    private static final String FILE_NAME = "package-info.json";
+
+    /// Sentinel format value used when a detected packaging metadata source cannot be parsed.
+    private static final String UNKNOWN_FORMAT = "unknown";
+
+    /// Conservative fallback policy that disables in-place self-updates when a detected
+    /// packaging metadata file is unreadable or invalid.
+    private static final PackageInfo FALLBACK = new PackageInfo(
+            UNKNOWN_FORMAT,
+            null,
+            null,
+            null,
+            UpdatePolicy.MANAGED_DEFAULT
+    );
+
+    /// Validates record components and normalizes blank optional strings to `null`.
+    public PackageInfo {
+        Objects.requireNonNull(format, "format");
+        Objects.requireNonNull(update, "update");
+
+        format = format.trim();
+        if (format.isEmpty()) {
+            throw new IllegalArgumentException("Package format must not be blank");
+        }
+        packageName = normalizeOptional(packageName);
+        packageVersion = normalizeOptional(packageVersion);
+        distributor = normalizeOptional(distributor);
+    }
+
+    /// Returns the packaging metadata cached on first access. If no path is configured and
+    /// `config/package-info.json` is absent from [Metadata#HMCL_INSTALL_DATA_HOME], returns `null`.
+    /// An invalid path or unreadable or malformed file selects the conservative fallback policy.
+    public static @Nullable PackageInfo getCurrent() {
+        return Holder.CURRENT;
+    }
+
+    /// Reads the package metadata for an existing launcher without using the process-wide cache.
+    /// Explicit file and installation directory overrides take precedence over discovery beside
+    /// the target of any symbolic links.
+    ///
+    /// @param jarPath the launcher to be updated
+    /// @return the package metadata, the conservative fallback if metadata cannot be read,
+    ///         or `null` if the default file is absent
+    /// @throws IOException if the real path of the launcher cannot be determined
+    public static @Nullable PackageInfo loadForJar(Path jarPath) throws IOException {
+        @Nullable Path home = Metadata.resolveInstallDataHome(jarPath.toRealPath(), Metadata.INSTALL_DATA_HOME_OVERRIDE);
+        return load(home, getFileOverride());
+    }
+
+    /// Returns whether this instance represents the conservative fallback for invalid or unreadable metadata.
+    public boolean isFallback() {
+        return UNKNOWN_FORMAT.equals(format);
+    }
+
+    /// Parses a validated [PackageInfo] from a JSON object.
+    ///
+    /// @param jsonObject the root JSON object of `package-info.json`
+    /// @return the parsed packaging metadata
+    /// @throws JsonParseException if the schema is incompatible or any field is malformed
+    public static PackageInfo parse(JsonObject jsonObject) throws JsonParseException {
+        Objects.requireNonNull(jsonObject, "jsonObject");
+
+        JsonSchema.CompatibilityResult compatibility = JsonSchema.check(jsonObject, CURRENT_SCHEMA);
+        if (!compatibility.readable()) {
+            throw new JsonParseException("Incompatible package-info schema (" + compatibility.status() + "): "
+                    + (compatibility.actual() != null ? compatibility.actual() : compatibility.invalidValue()));
+        }
+
+        @Nullable String format = normalizeOptional(JsonUtils.readOptionalString(jsonObject, "format"));
+        if (format == null) {
+            throw new JsonParseException("Missing or blank required string member 'format'");
+        }
+        if (UNKNOWN_FORMAT.equals(format)) {
+            throw new JsonParseException("Package format 'unknown' is reserved");
+        }
+
+        @Nullable String packageName = JsonUtils.readOptionalString(jsonObject, "packageName");
+        @Nullable String packageVersion = JsonUtils.readOptionalString(jsonObject, "packageVersion");
+        @Nullable String distributor = JsonUtils.readOptionalString(jsonObject, "distributor");
+
+        @Nullable JsonObject updateObject = JsonUtils.readOptionalObject(jsonObject, "update");
+        UpdatePolicy updatePolicy = updateObject != null
+                ? parseUpdatePolicy(updateObject)
+                : UpdatePolicy.MANAGED_DEFAULT;
+
+        return new PackageInfo(
+                format,
+                packageName,
+                packageVersion,
+                distributor,
+                updatePolicy
+        );
+    }
+
+    /// Formats a single-line summary suitable for startup diagnostics in the launcher log.
+    public String toLogSummary() {
+        StringBuilder builder = new StringBuilder(format);
+        builder.append(" (");
+        if (packageName != null) {
+            builder.append("package=").append(packageName).append(", ");
+        }
+        if (packageVersion != null) {
+            builder.append("version=").append(packageVersion).append(", ");
+        }
+        if (distributor != null) {
+            builder.append("distributor=").append(distributor).append(", ");
+        }
+        builder.append("channelLocked=").append(update.channelLocked());
+        builder.append(", update=").append(update.mode().name().toLowerCase(Locale.ROOT));
+        builder.append(')');
+        return builder.toString();
+    }
+
+    /// Parses the nested `update` JSON object into an [UpdatePolicy].
+    private static UpdatePolicy parseUpdatePolicy(JsonObject updateObject) throws JsonParseException {
+        @Nullable String modeName = normalizeOptional(JsonUtils.readOptionalString(updateObject, "mode"));
+        UpdateMode mode = modeName == null ? UpdateMode.MANAGED : switch (modeName) {
+            case "manual" -> UpdateMode.MANUAL;
+            case "managed" -> UpdateMode.MANAGED;
+            case "disabled" -> UpdateMode.DISABLED;
+            default -> throw new JsonParseException("Unsupported update mode: " + modeName);
+        };
+
+        boolean check = JsonUtils.readOptionalBoolean(updateObject, "check", mode == UpdateMode.MANUAL);
+        boolean autoPrompt = JsonUtils.readOptionalBoolean(updateObject, "autoPrompt", mode == UpdateMode.MANUAL && check);
+        boolean channelLocked = JsonUtils.readOptionalBoolean(updateObject, "channelLocked", true);
+
+        @Nullable String downloadUrl = normalizeOptional(JsonUtils.readOptionalString(updateObject, "downloadUrl"));
+        if (downloadUrl != null) {
+            if (downloadUrl.indexOf('\n') >= 0 || downloadUrl.indexOf('\r') >= 0) {
+                throw new JsonParseException("Invalid update downloadUrl (must be a single line): " + downloadUrl);
+            }
+            @Nullable WebURL parsedUrl = NetworkUtils.toWebURLOrNull(downloadUrl);
+            if (parsedUrl == null || !NetworkUtils.isHttpUri(parsedUrl)) {
+                throw new JsonParseException("Invalid update downloadUrl (must be an HTTP or HTTPS URL): " + downloadUrl);
+            }
+            downloadUrl = parsedUrl.toString();
+        }
+
+        @Nullable String command = normalizeOptional(JsonUtils.readOptionalString(updateObject, "command"));
+        if (command != null && (command.indexOf('\n') >= 0 || command.indexOf('\r') >= 0)) {
+            throw new JsonParseException("Update command must be a single line");
+        }
+
+        return new UpdatePolicy(mode, check, autoPrompt, channelLocked, downloadUrl, command);
+    }
+
+    /// Trims an optional string and converts empty or whitespace-only strings to `null`.
+    private static @Nullable String normalizeOptional(@Nullable String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /// Returns the explicit metadata path, with the system property taking precedence over the environment.
+    private static @Nullable String getFileOverride() {
+        return System.getProperty("hmcl.package.info", System.getenv("HMCL_PACKAGE_INFO"));
+    }
+
+    /// Reads the explicit metadata file or discovers it under the installation data directory.
+    /// A `null` directory denotes an invalid override and requires conservative handling unless
+    /// an explicit file was supplied. Only an absent default file denotes a standalone launcher.
+    static @Nullable PackageInfo load(@Nullable Path installDataHome, @Nullable String override) {
+        @Nullable Path file = null;
+        try {
+            if (StringUtils.isNotBlank(override)) {
+                file = Path.of(override.trim()).toAbsolutePath().normalize();
+            } else {
+                if (installDataHome == null) {
+                    LOG.warning("Invalid HMCL installation data directory; disabling in-place self-update as a precaution");
+                    return FALLBACK;
+                }
+                file = installDataHome.resolve("config").resolve(FILE_NAME);
+                if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+                    return null;
+                }
+            }
+            if (!Files.isRegularFile(file)) {
+                throw new IOException("Missing or non-regular package info file: " + file);
+            }
+            return parse(JsonUtils.fromNonNullJsonFile(file, JsonObject.class));
+        } catch (InvalidPathException | IOException | JsonParseException e) {
+            String source = file != null ? file.toString() : Objects.requireNonNullElse(override, "<default>");
+            LOG.warning("Failed to load package info from " + source + "; disabling in-place self-update as a precaution", e);
+            return FALLBACK;
+        }
+    }
+
+    /// Lazily loads the process-wide [PackageInfo] after the logger has been initialized.
+    @NotNullByDefault
+    private static final class Holder {
+        /// Cached process-wide packaging metadata, or `null` when running as a standalone build.
+        private static final @Nullable PackageInfo CURRENT = load(Metadata.HMCL_INSTALL_DATA_HOME, getFileOverride());
+
+        /// Prevents instantiation.
+        private Holder() {
+        }
+    }
+
+    /// Defines how updates are delivered and presented for a packaged HMCL installation.
+    @NotNullByDefault
+    public enum UpdateMode {
+        /// Checks for updates and guides the user to download a replacement package externally.
+        MANUAL,
+
+        /// Delegates updates to an external package manager or repository.
+        MANAGED,
+
+        /// Completely disables update checks and update UI actions.
+        DISABLED
+    }
+
+    /// Configures update checking, startup notifications, and external update guidance for a package.
+    ///
+    /// @param mode the high-level update handling strategy
+    /// @param check whether background update checks against HMCL's update server are permitted
+    /// @param autoPrompt whether startup update notifications and automatic dialogs are permitted
+    /// @param channelLocked whether checks are restricted to the build's own channel with previews excluded.
+    ///                      Defaults to `true` when omitted from the JSON policy.
+    /// @param downloadUrl optional HTTP(S) URL opened when the user chooses to download an update manually
+    /// @param command optional single-line shell command shown or copied for package-manager updates
+    @NotNullByDefault
+    public record UpdatePolicy(
+            UpdateMode mode,
+            boolean check,
+            boolean autoPrompt,
+            boolean channelLocked,
+            @Nullable String downloadUrl,
+            @Nullable String command
+    ) {
+        /// Default policy for package-manager-managed installations.
+        static final UpdatePolicy MANAGED_DEFAULT =
+                new UpdatePolicy(UpdateMode.MANAGED, false, false, true, null, null);
+
+        /// Enforces consistency between `mode`, `check`, and `autoPrompt`, and normalizes optional strings.
+        public UpdatePolicy {
+            Objects.requireNonNull(mode, "mode");
+            if (mode == UpdateMode.DISABLED) {
+                check = false;
+                autoPrompt = false;
+            } else if (!check) {
+                autoPrompt = false;
+            }
+            downloadUrl = normalizeOptional(downloadUrl);
+            command = normalizeOptional(command);
+        }
+
+        /// Returns the external download URL to open, falling back to [Metadata#DOWNLOAD_URL].
+        public String resolveDownloadUrl() {
+            return downloadUrl != null ? downloadUrl : Metadata.DOWNLOAD_URL;
+        }
+    }
+}
