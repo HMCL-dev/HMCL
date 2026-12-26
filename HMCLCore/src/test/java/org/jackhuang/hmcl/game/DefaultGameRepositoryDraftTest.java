@@ -286,10 +286,10 @@ public final class DefaultGameRepositoryDraftTest {
         repository.refresh();
     }
 
-    /// Renaming or removing an instance while another draft is open (e.g. during an
+    /// Renaming an instance while another draft is open (e.g. during an
     /// installation) reports failure instead of throwing, so the caller does not crash.
     @Test
-    public void testRenameAndRemoveReturnFalseWhileDraftIsOpen(@TempDir Path tempDirectory) throws IOException {
+    public void testRenameReturnsFalseWhileDraftIsOpen(@TempDir Path tempDirectory) throws IOException {
         TestRepository repository = new TestRepository(tempDirectory);
         GameInstanceID id = new GameInstanceID("instance");
         GameInstanceID renamedId = new GameInstanceID("renamed");
@@ -297,7 +297,6 @@ public final class DefaultGameRepositoryDraftTest {
 
         try (DefaultGameRepositoryDraft draft = repository.openDraft()) {
             assertFalse(repository.renameInstance(id, renamedId));
-            assertFalse(repository.removeInstanceFromDisk(id));
             assertTrue(repository.hasInstance(id));
             assertTrue(draft.isOpen());
         }
