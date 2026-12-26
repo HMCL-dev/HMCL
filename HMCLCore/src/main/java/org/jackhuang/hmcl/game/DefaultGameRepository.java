@@ -396,7 +396,9 @@ public abstract class DefaultGameRepository implements GameRepository {
             draft.rename(from, to);
             draft.commit();
             return true;
-        } catch (IOException | JsonParseException | NoSuchGameInstanceException | IllegalArgumentException e) {
+        } catch (IOException | JsonParseException | NoSuchGameInstanceException | IllegalArgumentException | IllegalStateException e) {
+            // A background task (e.g. an installation) may hold the exclusive draft;
+            // report the rename as failed instead of letting the exception crash the caller.
             LOG.warning("Unable to rename instance " + from + " to " + to, e);
             return false;
         }
