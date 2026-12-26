@@ -136,13 +136,12 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
     /// Creates a temporary sink that publishes a successful download to the cache repository.
     ///
     /// @param response     the HTTP response metadata
-    /// @param checkETag    whether remote cache metadata is being checked
-    /// @param bmclapiHash  the hash supplied by BMCLAPI, or `null`
+    /// @param cacheRequest the URL mapping captured before the request, or null for checksum-only caching
     /// @return the temporary download sink
     /// @throws IOException if required response metadata is missing or the temporary file cannot be opened
     @Override
-    protected Context<@Nullable Path> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-        if (expectedSha1 == null && (!checkETag || response == null)) {
+    protected Context<@Nullable Path> getContext(@Nullable UrlResponseInfo response, CacheRepository.@Nullable CacheRequest cacheRequest) throws IOException {
+        if (expectedSha1 == null && (cacheRequest == null || response == null)) {
             throw new IOException("Remote response metadata is unavailable");
         }
 
@@ -181,8 +180,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
                     return repository.cacheFile(
                             temp, CacheRepository.SHA1, expectedSha1);
                 } else {
-                    return repository.cacheRemoteFile(
-                            Objects.requireNonNull(response), temp);
+                    return Objects.requireNonNull(cacheRequest).cacheRemoteFile(Objects.requireNonNull(response), temp);
                 }
             }
 

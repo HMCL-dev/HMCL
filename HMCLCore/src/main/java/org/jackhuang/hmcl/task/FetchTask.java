@@ -94,11 +94,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Opens a sink for a new response. A resumed response continues writing to the same sink.
     ///
     /// @param response HTTP response metadata, or `null` for other protocols
-    /// @param checkETag whether to use HTTP cache metadata
-    /// @param bmclapiHash the BMCLAPI hash header, or `null` if absent
+    /// @param cacheRequest the snapshot for this response, or null if URL caching is disabled
     /// @throws IOException if the sink cannot be opened
-    protected abstract Context<T> getContext(@Nullable UrlResponseInfo response, boolean checkETag,
-                                             @Nullable String bmclapiHash) throws IOException;
+    protected abstract Context<T> getContext(@Nullable UrlResponseInfo response,
+                                             CacheRepository.@Nullable CacheRequest cacheRequest) throws IOException;
 
     /// Returns the result of a cache hit or a completed download.
     ///
@@ -160,17 +159,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         throw last;
     }
 
-
-    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
-    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
-
-    /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
-    @VisibleForTesting
-    @Contract(value = "null -> false", pure = true)
-    static boolean isStrongETag(@Nullable String eTag) {
-        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
-    }
-
     private static final class HttpResumeContext {
         private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
 
@@ -191,7 +179,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 return null;
 
             @Nullable String eTag = response.headers().firstValue("etag").orElse(null);
-            @Nullable String strongETag = isStrongETag(eTag) ? eTag : null;
+            @Nullable String strongETag = UrlResponseInfo.isStrongETag(eTag) ? eTag : null;
             @Nullable String entityTag = StringUtils.isNotBlank(eTag) ? eTag : null;
             @Nullable String lastModified = response.headers().firstValue("last-modified").orElse(null);
             if (strongETag == null && StringUtils.isBlank(lastModified))
@@ -351,7 +339,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                     @Nullable HttpURLConnection connection;
                     UrlResponseInfo responseInfo;
-                    @Nullable String bmclapiHash;
                     int responseCode;
 
                     WebURL currentURI = url;
@@ -360,29 +347,35 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     headers.put("accept-encoding", "gzip");
 
                     boolean resumeRequested = resumeContext != null && resumeContext.hasPartialContent();
-                    if (useETag && !resumeRequested)
-                        headers.putAll(repository.injectConnection(url));
                     if (resumeRequested) {
                         headers.put("range", "bytes=" + resumeContext.countUncompressed + "-");
                         headers.put("if-range", resumeContext.ifRange());
                     }
 
+                    CacheRepository.@Nullable CacheRequest cacheRequest;
                     do {
+                        // Validators belong to the target URL, including after a redirect.
+                        cacheRequest = checkETag ? repository.prepareRequest(currentURI) : null;
                         connection = NetworkUtils.createHttpConnection(currentURI);
                         connection.setConnectTimeout((int) connectTimeout.toMillis());
                         connection.setReadTimeout((int) readTimeout.toMillis());
                         boolean keepConnection = false;
                         try {
                             headers.forEach(connection::setRequestProperty);
-                            responseCode = connection.getResponseCode();
+                            if (cacheRequest != null && useETag && !resumeRequested)
+                                cacheRequest.headers().forEach(connection::setRequestProperty);
                             responseInfo = UrlResponseInfo.of(connection);
+                            responseCode = responseInfo.responseCode();
 
-                            bmclapiHash = responseInfo.headers().firstValue("x-bmclapi-hash").orElse(null);
-                            if (DigestUtils.isSha1Digest(bmclapiHash)) {
+                            @Nullable String bmclapiHash = responseInfo.bmclapiHash();
+                            if (responseCode != HttpURLConnection.HTTP_NOT_MODIFIED && bmclapiHash != null) {
                                 Optional<Path> cache = repository.checkExistentFile(null, CacheRepository.SHA1, bmclapiHash);
                                 if (cache.isPresent()) {
                                     try {
-                                        return useRemoteCachedResult(url, cache.get());
+                                        T result = useRemoteCachedResult(url, cache.get());
+                                        if (cacheRequest != null)
+                                            cacheRequest.recordHashHit(responseInfo);
+                                        return result;
                                     } catch (IOException e) {
                                         // The current response may still contain the requested file or a redirect.
                                         LOG.warning("Unable to use BMCLAPI cache for " + NetworkUtils.dropQuery(url), e);
@@ -432,18 +425,14 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         }
 
                         if (useETag && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
-                            // Handle cache
                             try {
-                                Path cache = repository.getCachedRemoteFile(responseInfo.url(), false);
-                                return useRemoteCachedResult(url, cache);
-                            } catch (CacheRepository.CacheExpiredException e) {
-                                LOG.info("Cache expired for " + NetworkUtils.dropQuery(url));
+                                if (cacheRequest == null || resumeRequested)
+                                    throw new IOException("Unexpected 304 response to an unconditional request");
+                                return cacheRequest.use(responseInfo, cache -> useRemoteCachedResult(url, cache));
                             } catch (IOException e) {
                                 LOG.warning("Unable to use cached file, redownload " + NetworkUtils.dropQuery(url), e);
-                                repository.removeRemoteEntry(currentURI);
                                 useETag = false;
-                                // Now we must reconnect the server since 304 may result in empty content,
-                                // if we want to redownload the file, we must reconnect the server without etag settings.
+                                // A 304 has no body. Retry once without validators.
                                 attemptsLimit++;
                                 continue;
                             }
@@ -472,7 +461,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             IOUtils.closeQuietly(context);
                             context = null;
                             resumeContext = null;
-                            context = getContext(responseInfo, checkETag, bmclapiHash);
+                            context = getContext(responseInfo, cacheRequest);
                             resumeContext = HttpResumeContext.of(responseInfo);
                         }
 
@@ -556,7 +545,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 URLConnection conn = NetworkUtils.createConnection(url);
                 conn.setConnectTimeout((int) connectTimeout.toMillis());
                 conn.setReadTimeout((int) readTimeout.toMillis());
-                try (Context<T> context = getContext(null, false, null)) {
+                try (Context<T> context = getContext(null, null)) {
                     download(execution, context,
                             null, conn.getInputStream(),
                             conn.getContentLengthLong(),

@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -200,7 +201,7 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
 
         /// {@inheritDoc}
         @Override
-        protected Context<InputStream> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
+        protected Context<InputStream> getContext(@Nullable UrlResponseInfo response, CacheRepository.@Nullable CacheRequest cacheRequest) throws IOException {
             return new Context<>() {
                 /// Accumulates texture bytes until the response is complete.
                 private final ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -215,8 +216,8 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
                 @Override
                 public InputStream finish() throws IOException {
                     byte[] bytes = baos.toByteArray();
-                    if (checkETag) {
-                        repository.cacheBytes(Objects.requireNonNull(response), bytes);
+                    if (cacheRequest != null) {
+                        cacheRequest.cacheBytes(Objects.requireNonNull(response), bytes);
                     }
                     return new ByteArrayInputStream(bytes);
                 }

@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.task;
 import com.google.gson.reflect.TypeToken;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidates;
+import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
@@ -47,7 +48,7 @@ public final class GetTask extends FetchTask<String> {
 
     /// {@inheritDoc}
     @Override
-    protected Context<String> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) {
+    protected Context<String> getContext(@Nullable UrlResponseInfo response, CacheRepository.@Nullable CacheRequest cacheRequest) {
         long length = -1;
         if (response != null)
             length = response.headers().firstValueAsLong("content-length").orElse(-1L);
@@ -69,8 +70,8 @@ public final class GetTask extends FetchTask<String> {
 
                 String result = baos.toString(charset);
 
-                if (checkETag) {
-                    repository.cacheText(Objects.requireNonNull(response), result);
+                if (cacheRequest != null) {
+                    cacheRequest.cacheText(Objects.requireNonNull(response), result);
                 }
                 return result;
             }
