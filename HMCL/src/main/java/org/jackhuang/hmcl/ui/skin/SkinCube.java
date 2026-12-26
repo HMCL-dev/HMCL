@@ -83,7 +83,7 @@ public class SkinCube extends MeshView {
                     bottom_x + scaleX, bottom_y                      // T12 ---
             };
         }
-        
+
         // Generate triangles per face
         public static int[] createFaces() {
             int[][] faceTriangles = {
