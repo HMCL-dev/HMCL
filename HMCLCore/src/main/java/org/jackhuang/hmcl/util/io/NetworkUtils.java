@@ -206,25 +206,36 @@ public final class NetworkUtils {
                 && (domain.length() == suffix.length() || domain.charAt(domain.length() - suffix.length() - 1) == '.');
     }
 
+    /// Supplies an API key only for a matching service, leaving an existing key untouched.
     public static void injectApiKey(WebURL url, URLConnection connection) {
-        if (!(connection instanceof HttpURLConnection))
-            return;
-
-        if (connection.getRequestProperty("x-api-key") != null) {
-            return;
+        if (connection instanceof HttpURLConnection && connection.getRequestProperty("x-api-key") == null) {
+            @Nullable String key = apiKey(url);
+            if (key != null)
+                connection.addRequestProperty("x-api-key", key);
         }
+    }
 
-        String host = url.getHost();
+    /// Applies the same service and client headers as [#createHttpConnection(WebURL)]
+    /// to a new request for the given URL.
+    public static void configureRequest(WebURL url, java.net.http.HttpRequest.Builder request) {
+        request.header("Accept-Language", Locale.getDefault().toLanguageTag());
+        request.header("User-Agent", USER_AGENT);
+        @Nullable String key = apiKey(url);
+        if (key != null)
+            request.header("x-api-key", key);
+    }
+
+    /// Returns the key for the target host, or null if no configured suffix matches.
+    private static @Nullable String apiKey(WebURL url) {
+        @Nullable String host = url.getHost();
         if (host == null || host.isEmpty())
-            return;
+            return null;
 
         for (Pair<String, String> pair : API_KEYS) {
-            String hostSuffix = pair.getKey();
-            if (matchDomainSuffix(host, hostSuffix)) {
-                connection.addRequestProperty("x-api-key", pair.getValue());
-                return;
-            }
+            if (matchDomainSuffix(host, pair.getKey()))
+                return pair.getValue();
         }
+        return null;
     }
 
     public static URLConnection createConnection(WebURL url) throws IOException {

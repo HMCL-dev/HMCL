@@ -13,13 +13,9 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.*;
 
@@ -167,73 +163,60 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         }
     }
 
+    /// Allows parallel writes to the destination's staging file.
+    @Override
+    boolean supportsSplitting() {
+        return true;
+    }
+
     /// {@inheritDoc}
     @Override
     protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-        @Nullable String algorithm;
-        @Nullable String checksum;
+        @Nullable IntegrityCheck check;
         if (integrityCheck != null) {
-            algorithm = integrityCheck.algorithm();
-            checksum = integrityCheck.checksum();
+            check = integrityCheck;
         } else if (bmclapiHash != null && DigestUtils.isSha1Digest(bmclapiHash)) {
-            algorithm = "SHA-1";
-            checksum = bmclapiHash;
+            check = new IntegrityCheck("SHA-1", bmclapiHash);
         } else {
-            algorithm = null;
-            checksum = null;
+            check = null;
         }
 
-        @Nullable MessageDigest digest = algorithm != null ? DigestUtils.getDigest(algorithm) : null;
-
-        Path temp = Files.createTempFile(null, null);
-        FileChannel fileOutput = FileChannel.open(temp,
-                StandardOpenOption.WRITE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.CREATE);
-        return new Context<>() {
-            /// Whether the temporary file has been moved to the destination.
-            private boolean moved;
-
+        @Nullable MessageDigest digest = check == null ? null : DigestUtils.getDigest(check.algorithm());
+        return new FileDownloadContext<>(integrityCheck != null && !integrityCheck.checksum().isEmpty()) {
             /// {@inheritDoc}
             @Override
             public void write(byte[] buffer, int offset, int len) throws IOException {
-                if (digest != null) {
+                if (digest != null)
                     digest.update(buffer, offset, len);
-                }
-
-                ByteBuffer byteBuffer = ByteBuffer.wrap(buffer, offset, len);
-                while (byteBuffer.hasRemaining()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    fileOutput.write(byteBuffer);
-                }
+                super.write(buffer, offset, len);
             }
 
-            /// {@inheritDoc}
+            /// Checks the staged file and installs it before updating the caches.
             @Override
-            public @Nullable Void finish() throws IOException {
-                fileOutput.close();
-
+            @Nullable Void publish() throws IOException {
                 checkIntegrity(temp);
 
-                if (checksum != null && !checksum.isEmpty()) {
-                    String actualChecksum = HexFormat.of().formatHex(digest.digest());
-                    if (!checksum.equalsIgnoreCase(actualChecksum)) {
-                        throw new ChecksumMismatchException(algorithm, checksum, actualChecksum);
+                if (check != null && !check.checksum().isEmpty()) {
+                    // Positional writes may have reached the file out of order.
+                    String actualChecksum = isSplit()
+                            ? DigestUtils.digestToString(check.algorithm(), temp)
+                            : HexFormat.of().formatHex(requireNonNull(digest).digest());
+                    if (!check.checksum().equalsIgnoreCase(actualChecksum)) {
+                        throw new ChecksumMismatchException(check.algorithm(), check.checksum(), actualChecksum);
                     }
                 }
 
                 Files.createDirectories(file.toAbsolutePath().getParent());
 
                 try {
-                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-                    moved = true;
+                    moveTo(file);
                 } catch (Exception e) {
                     throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
                 }
 
-                if (caching && algorithm != null) {
+                if (caching && check != null) {
                     try {
-                        repository.cacheFile(file, algorithm, checksum);
+                        repository.cacheFile(file, check.algorithm(), check.checksum());
                     } catch (IOException e) {
                         LOG.warning("Failed to cache file", e);
                     }
@@ -247,30 +230,6 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                     }
                 }
                 return null;
-            }
-
-            /// {@inheritDoc}
-            @Override
-            public void close() throws IOException {
-                try {
-                    fileOutput.close();
-                } catch (IOException e) {
-                    LOG.warning("Failed to close file: " + temp, e);
-                    throw e;
-                } finally {
-                    if (!moved) {
-                        deleteTempFile();
-                    }
-                }
-            }
-
-            /// Removes an unpublished file, logging any cleanup failure.
-            private void deleteTempFile() {
-                try {
-                    Files.deleteIfExists(temp);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete file: " + temp, e);
-                }
             }
         };
     }
