@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
 import com.google.gson.reflect.TypeToken;
@@ -32,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 
 /// Downloads text, decoding HTTP responses using their declared charset or UTF-8.
 public final class GetTask extends FetchTask<String> {
@@ -53,48 +39,40 @@ public final class GetTask extends FetchTask<String> {
         setName(candidates.getPrimaryCandidate().displayUrl());
     }
 
+    /// {@inheritDoc}
     @Override
-    protected EnumCheckETag shouldCheckETag() {
-        return EnumCheckETag.CHECK_E_TAG;
+    protected String useCachedResult(Path cachedFile) throws IOException {
+        return Files.readString(cachedFile);
     }
 
+    /// {@inheritDoc}
     @Override
-    protected void useCachedResult(Path cachedFile) throws IOException {
-        setResult(Files.readString(cachedFile));
-    }
-
-    @Override
-    protected Context getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) {
+    protected Context<String> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) {
         long length = -1;
         if (response != null)
             length = response.headers().firstValueAsLong("content-length").orElse(-1L);
         final var baos = new ByteArrayOutputStream(length <= 0 ? 8192 : (int) length);
 
-        return new Context() {
-            @Override
-            public void reset() throws IOException {
-                baos.reset();
-            }
-
+        return new Context<>() {
+            /// {@inheritDoc}
             @Override
             public void write(byte[] buffer, int offset, int len) {
                 baos.write(buffer, offset, len);
             }
 
+            /// {@inheritDoc}
             @Override
-            public void close() throws IOException {
-                if (!isSuccess()) return;
-
+            public String finish() throws IOException {
                 Charset charset = StandardCharsets.UTF_8;
                 if (response != null)
                     charset = NetworkUtils.getCharsetFromContentType(response.headers().firstValue("content-type").orElse(null));
 
                 String result = baos.toString(charset);
-                setResult(result);
 
                 if (checkETag) {
-                    repository.cacheText(response, result);
+                    repository.cacheText(Objects.requireNonNull(response), result);
                 }
+                return result;
             }
         };
     }

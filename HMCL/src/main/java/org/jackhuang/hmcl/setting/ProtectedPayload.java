@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.setting;
 
 import com.google.gson.JsonArray;
@@ -23,6 +8,7 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import org.jackhuang.hmcl.util.Base64Utils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -241,13 +227,13 @@ final class ProtectedPayload {
                         throw new JsonParseException("Missing protected payload member: nonce");
                     }
 
-                    byte[] nonce = Base64.getDecoder().decode(encodedNonce);
+                    byte[] nonce = Base64Utils.decode(encodedNonce);
                     if (nonce.length != NONCE_SIZE) {
                         throw new JsonParseException("Protected payload nonce has invalid length");
                     }
 
                     String encodedPayload = joinObfuscatedPayload(envelope);
-                    byte[] encryptedPayload = Base64.getDecoder().decode(encodedPayload);
+                    byte[] encryptedPayload = Base64Utils.decode(encodedPayload);
                     byte[] payloadBytes = decryptPayload(encryptedPayload, nonce);
                     return JsonParser.parseString(new String(payloadBytes, StandardCharsets.UTF_8));
                 } catch (IllegalArgumentException e) {

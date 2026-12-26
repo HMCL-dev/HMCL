@@ -1,37 +1,30 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.fabriclike;
 
 import org.jackhuang.hmcl.game.GameInstancePatch;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
 
-public final class FabricAPILikeInstallTask extends Task<GameInstancePatch> {
+/// Downloads a Fabric-like API mod (Fabric API, Legacy Fabric API or Quilt API) into the instance
+/// mods directory without producing a manifest patch.
+@NotNullByDefault
+public final class FabricAPILikeInstallTask extends Task<@Nullable GameInstancePatch> {
+
+    /// Selected API version, which also identifies the component type.
     private final FabricAPILikeRemoteVersion remoteVersion;
+    /// Directory in which to save the API JAR.
     private final Path modsDirectory;
-    private final List<Task<?>> dependencies = new ArrayList<>(1);
 
+    /// Creates a task for the selected API release.
+    ///
+    /// @param remoteVersion the selected API remote version
+    /// @param modsDirectory the target mods directory (must already be resolved by the caller)
     public FabricAPILikeInstallTask(
             FabricAPILikeRemoteVersion remoteVersion,
             Path modsDirectory) {
@@ -39,26 +32,20 @@ public final class FabricAPILikeInstallTask extends Task<GameInstancePatch> {
         this.modsDirectory = modsDirectory;
     }
 
-    @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public boolean isRelyingOnDependencies() {
-        return false;
-    }
-
-    @Override
-    public void execute() throws IOException {
-        dependencies.add(new FileDownloadTask(
-                remoteVersion.getVersion().file().url(),
-                modsDirectory.resolve(remoteVersion.getVersion().file().filename()),
-                remoteVersion.getVersion().file().getIntegrityCheck())
-        );
-    }
-
+    /// Returns the selected API version.
     public FabricAPILikeRemoteVersion getRemoteVersion() {
         return remoteVersion;
+    }
+
+    /// Attempts to download the API mod. A download failure allows the installation to continue.
+    ///
+    /// @return `null` because the mod requires no manifest patch
+    @Override
+    public @Nullable GameInstancePatch execute(TaskExecutionContext context) {
+        context.tryRun(new FileDownloadTask(
+                remoteVersion.getVersion().file().url(),
+                modsDirectory.resolve(remoteVersion.getVersion().file().filename()),
+                remoteVersion.getVersion().file().getIntegrityCheck()));
+        return null;
     }
 }

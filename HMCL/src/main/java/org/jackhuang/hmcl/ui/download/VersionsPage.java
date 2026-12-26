@@ -1,25 +1,13 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.download;
 
 import com.jfoenix.controls.*;
 import javafx.beans.InvalidationListener;
+import javafx.beans.binding.Bindings;
+import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -33,12 +21,15 @@ import javafx.scene.layout.*;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.cleanroom.CleanroomRemoteVersion;
+import org.jackhuang.hmcl.download.fabric.FabricRemoteVersion;
 import org.jackhuang.hmcl.download.fabriclike.FabricAPILikeRemoteVersion;
 import org.jackhuang.hmcl.download.forge.ForgeRemoteVersion;
 import org.jackhuang.hmcl.download.game.GameRemoteVersion;
+import org.jackhuang.hmcl.download.legacyfabric.LegacyFabricRemoteVersion;
 import org.jackhuang.hmcl.download.liteloader.LiteLoaderRemoteVersion;
 import org.jackhuang.hmcl.download.neoforge.NeoForgeRemoteVersion;
 import org.jackhuang.hmcl.download.optifine.OptiFineRemoteVersion;
+import org.jackhuang.hmcl.download.quilt.QuiltRemoteVersion;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.setting.GameInstanceIconType;
 import org.jackhuang.hmcl.task.Schedulers;
@@ -47,26 +38,23 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
-import org.jackhuang.hmcl.ui.construct.ComponentList;
-import org.jackhuang.hmcl.ui.construct.RipplerContainer;
-import org.jackhuang.hmcl.ui.construct.SpinnerPane;
-import org.jackhuang.hmcl.ui.construct.TwoLineListItem;
+import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.wizard.Navigation;
 import org.jackhuang.hmcl.ui.wizard.Refreshable;
 import org.jackhuang.hmcl.ui.wizard.WizardPage;
 import org.jackhuang.hmcl.util.NativePatcher;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.i18n.I18n;
-import org.jackhuang.hmcl.util.platform.OperatingSystem;
-import org.jackhuang.hmcl.util.platform.Platform;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.jackhuang.hmcl.setting.SettingsManager.state;
 import static org.jackhuang.hmcl.ui.FXUtils.*;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -110,7 +98,7 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
     private void load(boolean refresh) {
         status.set(Status.LOADING);
         Task<?> task = downloadProvider.getVersionsAsync(componentType, gameVersion, refresh)
-                .whenComplete(Schedulers.javafx(), (items, exception) -> {
+                .whenCompleteAsync(Schedulers.javafx(), (items, exception) -> {
                     if (exception == null) {
                         versions.setAll(items);
                         status.set(Status.SUCCESS);
@@ -154,21 +142,23 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
 
         private final TwoLineListItem twoLineListItem = new TwoLineListItem();
         private final ImageView imageView = new ImageView();
-        private final StackPane pane = new StackPane();
         private final RipplerContainer ripplerContainer;
 
-        RemoteVersionListCell(VersionsPage control) {
+        /// Creates a version row constrained to its list viewport; null creates a sizing-only row.
+        RemoteVersionListCell(VersionsPage control, @Nullable ListView<ComponentRemoteVersion> listView) {
             this.control = control;
+
+            if (listView != null)
+                FXUtils.limitCellWidth(listView, this);
 
             imageView.setMouseTransparent(true);
 
-            HBox hbox = new HBox(16);
-            HBox.setHgrow(twoLineListItem, Priority.ALWAYS);
-            twoLineListItem.setAlignment(Pos.CENTER);
-            hbox.setAlignment(Pos.CENTER);
+            TwoLineListItem.setMargin(imageView, new Insets(0, 16, 0, 0));
+            twoLineListItem.setLeading(imageView);
 
             HBox actions = new HBox(8);
             actions.setAlignment(Pos.CENTER);
+            actions.setPickOnBounds(false);
             {
                 if (control.componentType == GameComponentType.GAME) {
                     JFXButton wikiButton = newToggleButton4(SVG.GLOBE_BOOK);
@@ -182,13 +172,13 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                 actions.getChildren().add(actionButton);
             }
 
-            hbox.getChildren().setAll(imageView, twoLineListItem, actions);
+            TwoLineListItem.setMargin(actions, new Insets(0, 0, 0, 16));
+            twoLineListItem.setTrailing(actions);
+            twoLineListItem.getStyleClass().add("md-list-cell");
+            twoLineListItem.setPadding(new Insets(10, 16, 10, 16));
+            ripplerContainer = new RipplerContainer(twoLineListItem);
 
-            pane.getStyleClass().add("md-list-cell");
-            StackPane.setMargin(hbox, new Insets(10, 16, 10, 16));
-            pane.getChildren().setAll(ripplerContainer = new RipplerContainer(hbox));
-
-            FXUtils.onClicked(this, this::onAction);
+            ripplerContainer.setOnAction(event -> this.onAction());
         }
 
         private void onAction() {
@@ -208,22 +198,23 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
             FXUtils.openLink(I18n.getWikiLink((GameRemoteVersion) item));
         }
 
+        /// Updates the shared row for a remote version or clears the graphic for an empty cell.
         @Override
-        public void updateItem(ComponentRemoteVersion remoteVersion, boolean empty) {
-            ComponentRemoteVersion oldRemoteVersion = getItem();
+        public void updateItem(@Nullable ComponentRemoteVersion remoteVersion, boolean empty) {
+            @Nullable ComponentRemoteVersion oldRemoteVersion = getItem();
             boolean oldEmpty = isEmpty();
 
             super.updateItem(remoteVersion, empty);
 
             if (oldRemoteVersion == remoteVersion && oldEmpty == empty) return;
 
-            ripplerContainer.releaseRippleImmediately();
+            ripplerContainer.resetFeedback();
 
-            if (empty) {
+            if (empty || remoteVersion == null) {
                 setGraphic(null);
                 return;
             }
-            setGraphic(pane);
+            setGraphic(ripplerContainer);
 
             twoLineListItem.setTitle(I18n.getDisplayVersion(remoteVersion));
             if (remoteVersion.getReleaseDate() != null) {
@@ -232,7 +223,7 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                 twoLineListItem.setSubtitle(null);
             }
 
-            twoLineListItem.getTags().clear();
+            var tags = new ArrayList<Tag>(2);
 
             if (remoteVersion instanceof GameRemoteVersion) {
                 ComponentRemoteVersion.Type versionType = remoteVersion.getVersionType();
@@ -240,27 +231,27 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
 
                 switch (versionType) {
                     case RELEASE -> {
-                        twoLineListItem.addTag(i18n("instance.game.release"));
+                        tags.add(new Tag(i18n("instance.game.release")));
                         imageView.setImage(GameInstanceIconType.GRASS.getIcon());
                     }
                     case SNAPSHOT, PENDING, UNOBFUSCATED -> {
                         if (versionType == ComponentRemoteVersion.Type.SNAPSHOT && gameVersion.isAprilFools()) {
-                            twoLineListItem.addTag(i18n("instance.game.april_fools"));
+                            tags.add(new Tag(i18n("instance.game.april_fools")));
                             imageView.setImage(GameInstanceIconType.APRIL_FOOLS.getIcon());
                         } else {
-                            twoLineListItem.addTag(i18n("instance.game.snapshot"));
+                            tags.add(new Tag(i18n("instance.game.snapshot")));
                             imageView.setImage(GameInstanceIconType.COMMAND.getIcon());
                         }
                     }
                     default -> {
-                        twoLineListItem.addTag(i18n("instance.game.old"));
+                        tags.add(new Tag(i18n("instance.game.old")));
                         imageView.setImage(GameInstanceIconType.CRAFT_TABLE.getIcon());
                     }
                 }
 
-                switch (NativePatcher.checkSupportedStatus(gameVersion, Platform.SYSTEM_PLATFORM, OperatingSystem.SYSTEM_VERSION)) {
-                    case UNTESTED -> twoLineListItem.addTagWarning(i18n("instance.game.support_status.untested"));
-                    case UNSUPPORTED -> twoLineListItem.addTagWarning(i18n("instance.game.support_status.unsupported"));
+                switch (NativePatcher.checkSupportedStatus(gameVersion, SystemInfo.SYSTEM_PLATFORM, SystemInfo.SYSTEM_VERSION)) {
+                    case UNTESTED -> tags.add(Tag.warning(i18n("instance.game.support_status.untested")));
+                    case UNSUPPORTED -> tags.add(Tag.warning(i18n("instance.game.support_status.unsupported")));
                 }
             } else {
                 GameInstanceIconType iconType;
@@ -274,11 +265,11 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     iconType = GameInstanceIconType.CLEANROOM;
                 else if (remoteVersion instanceof NeoForgeRemoteVersion)
                     iconType = GameInstanceIconType.NEO_FORGE;
-                else if (remoteVersion instanceof FabricAPILikeRemoteVersion remote && remote.getComponentType() == GameComponentType.LEGACY_FABRIC_API)
+                else if (remoteVersion instanceof LegacyFabricRemoteVersion || remoteVersion instanceof FabricAPILikeRemoteVersion remote && remote.getComponentType() == GameComponentType.LEGACY_FABRIC_API)
                     iconType = GameInstanceIconType.LEGACY_FABRIC;
-                else if (remoteVersion instanceof FabricAPILikeRemoteVersion remote && remote.getComponentType() == GameComponentType.FABRIC_API)
+                else if (remoteVersion instanceof FabricRemoteVersion || remoteVersion instanceof FabricAPILikeRemoteVersion remote && remote.getComponentType() == GameComponentType.FABRIC_API)
                     iconType = GameInstanceIconType.FABRIC;
-                else if (remoteVersion instanceof FabricAPILikeRemoteVersion remote && remote.getComponentType() == GameComponentType.QUILT_API)
+                else if (remoteVersion instanceof QuiltRemoteVersion || remoteVersion instanceof FabricAPILikeRemoteVersion remote && remote.getComponentType() == GameComponentType.QUILT_API)
                     iconType = GameInstanceIconType.QUILT;
                 else
                     iconType = GameInstanceIconType.COMMAND;
@@ -289,8 +280,9 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                 if (twoLineListItem.getSubtitle() == null)
                     twoLineListItem.setSubtitle(displayGameVersion);
                 else
-                    twoLineListItem.addTag(displayGameVersion);
+                    tags.add(new Tag(displayGameVersion));
             }
+            twoLineListItem.getTags().setAll(tags);
         }
     }
 
@@ -300,9 +292,12 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
         private final TransitionPane transitionPane;
         private final JFXSpinner spinner;
 
-        private final JFXTextField nameField;
+        private final JFXTextField searchField;
         private final JFXComboBox<VersionTypeFilter> categoryField = new JFXComboBox<>();
 
+        private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
+
+        /// Creates the searchable version list with viewport-constrained cells and loading states.
         VersionsPageSkin(VersionsPage control) {
             super(control);
 
@@ -333,9 +328,9 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                 int rowIndex = 0;
 
                 {
-                    nameField = new JFXTextField();
-                    nameField.setPromptText(i18n("instance.search.prompt"));
-                    nameField.textProperty().addListener(o -> updateList());
+                    searchField = new JFXTextField();
+                    searchField.setPromptText(i18n("instance.search.prompt"));
+                    searchField.textProperty().addListener(o -> updateList());
 
                     if (control.componentType == GameComponentType.GAME) {
                         categoryField.getItems().setAll(
@@ -345,7 +340,12 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                                 VersionTypeFilter.APRIL_FOOLS,
                                 VersionTypeFilter.OLD
                         );
-                        categoryField.getSelectionModel().select(VersionTypeFilter.RELEASE);
+                        String savedFilter = state().getGameDownloadVersionTypeFilter();
+                        VersionTypeFilter filter = categoryField.getItems().stream()
+                                .filter(type -> type.name().equals(savedFilter))
+                                .findFirst()
+                                .orElse(VersionTypeFilter.RELEASE);
+                        categoryField.getSelectionModel().select(filter);
                     } else {
                         categoryField.getItems().setAll(
                                 VersionTypeFilter.ALL,
@@ -355,20 +355,26 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                         categoryField.getSelectionModel().select(VersionTypeFilter.ALL);
                     }
                     categoryField.setConverter(stringConverter(type -> i18n("instance.game." + type.name().toLowerCase(Locale.ROOT))));
-                    categoryField.getSelectionModel().selectedItemProperty().addListener(o -> updateList());
+                    categoryField.getSelectionModel().selectedItemProperty().addListener(o -> {
+                        VersionTypeFilter filter = categoryField.getSelectionModel().getSelectedItem();
+                        if (control.componentType == GameComponentType.GAME && filter != null) {
+                            state().setGameDownloadVersionTypeFilter(filter.name());
+                        }
+                        updateList();
+                    });
 
                     JFXButton refreshButton = FXUtils.newRaisedButton(i18n("button.refresh"));
                     refreshButton.setOnAction(event -> control.onRefresh());
 
                     if (control.downloadProvider.hasType(control.componentType)) {
                         searchPane.addRow(rowIndex++,
-                                new Label(i18n("instance.search")), nameField,
+                                new Label(i18n("instance.search")), searchField,
                                 new Label(i18n("instance.game.type")), categoryField,
                                 refreshButton
                         );
                     } else {
                         searchPane.addRow(rowIndex++,
-                                new Label(i18n("instance.search")), nameField,
+                                new Label(i18n("instance.search")), searchField,
                                 refreshButton
                         );
                     }
@@ -381,6 +387,7 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
 
                 transitionPane = new TransitionPane();
                 spinner = new JFXSpinner();
+                TransitionPane.setCacheAllowed(spinner, false);
 
                 StackPane centerWrapper = new StackPane();
                 centerWrapper.setStyle("-fx-padding: 10;");
@@ -390,19 +397,23 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     {
                         list = new JFXListView<>();
                         list.getStyleClass().add("jfx-list-view-float");
+                        list.getStyleClass().add("no-horizontal-scrollbar");
 
-                        RemoteVersionListCell dummyCell = new RemoteVersionListCell(control);
+                        RemoteVersionListCell dummyCell = new RemoteVersionListCell(control, null);
                         dummyCell.twoLineListItem.setTitle("Dummy");
                         dummyCell.twoLineListItem.setSubtitle("Dummy");
                         dummyCell.imageView.setImage(GameInstanceIconType.GRASS.getIcon());
-                        prepareNode(dummyCell.pane);
-                        list.setFixedCellSize(dummyCell.pane.prefHeight(-1));
+                        // Prepare the unattached row root; its content already belongs to the rippler.
+                        prepareNode(dummyCell.ripplerContainer);
+                        list.setFixedCellSize(dummyCell.ripplerContainer.prefHeight(-1));
 
                         VBox.setVgrow(list, Priority.ALWAYS);
 
                         control.versions.addListener((InvalidationListener) o -> updateList());
+                        if (!control.versions.isEmpty())
+                            updateList();
 
-                        list.setCellFactory(listView -> new RemoteVersionListCell(control));
+                        list.setCellFactory(listView -> new RemoteVersionListCell(control, listView));
 
                         ComponentList.setVgrow(list, Priority.ALWAYS);
 
@@ -433,10 +444,20 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     emptyPane.getChildren().setAll(label);
                 }
 
+                StackPane placeholderContainer = new StackPane();
+                placeholderContainer.getStyleClass().add("notice-pane");
+                Label placeholderLabel = new Label();
+                placeholderLabel.textProperty().bind(
+                    Bindings.when(isSearching).then(i18n("search.no_results_found")).otherwise("")
+                );
+                placeholderContainer.getChildren().add(placeholderLabel);
+                list.setPlaceholder(placeholderContainer);
+
                 FXUtils.onChangeAndOperate(control.status, status -> {
-                    if (status == Status.LOADING)
+                    TransitionPane.setCacheAllowed(control, status != Status.LOADING);
+                    if (status == Status.LOADING) {
                         transitionPane.setContent(spinner, ContainerAnimations.FADE);
-                    else if (status == Status.SUCCESS)
+                    } else if (status == Status.SUCCESS)
                         if (control.versions.isEmpty()) {
                             transitionPane.setContent(emptyPane, ContainerAnimations.FADE);
                         } else {
@@ -472,23 +493,26 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     };
                 });
 
-            String nameQuery = nameField.getText();
-            if (!StringUtils.isBlank(nameQuery)) {
-                if (nameQuery.startsWith("regex:")) {
+            String searchQuery = searchField.getText();
+            boolean hasSearchQuery = !StringUtils.isBlank(searchQuery);
+            if (hasSearchQuery) {
+                if (searchQuery.startsWith("regex:")) {
                     try {
-                        Pattern pattern = Pattern.compile(nameQuery.substring("regex:".length()));
+                        Pattern pattern = Pattern.compile(searchQuery.substring("regex:".length()));
                         versions = versions.filter(it -> pattern.matcher(it.getSelfVersion()).find());
                     } catch (Throwable e) {
-                        LOG.warning("Illegal regular expression: " + nameQuery, e);
+                        LOG.warning("Illegal regular expression: " + searchQuery, e);
                     }
                 } else {
-                    String lowerQueryString = nameQuery.toLowerCase(Locale.ROOT);
+                    String lowerQueryString = searchQuery.toLowerCase(Locale.ROOT);
                     versions = versions.filter(it -> it.getSelfVersion().toLowerCase(Locale.ROOT).contains(lowerQueryString));
                 }
             }
 
+            isSearching.set(hasSearchQuery);
+
             //noinspection DataFlowIssue
-            list.getItems().setAll(versions.collect(Collectors.toList()));
+            list.getItems().setAll(versions.toList());
             list.scrollTo(0);
         }
     }

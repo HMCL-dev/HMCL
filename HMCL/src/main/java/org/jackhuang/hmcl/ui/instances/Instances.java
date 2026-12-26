@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.JFXButton;
@@ -30,17 +15,20 @@ import org.jackhuang.hmcl.download.game.GameAssetDownloadTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameLibrariesTask;
 import org.jackhuang.hmcl.game.*;
-import org.jackhuang.hmcl.setting.*;
+import org.jackhuang.hmcl.setting.Accounts;
+import org.jackhuang.hmcl.setting.AuthlibInjectorServers;
+import org.jackhuang.hmcl.setting.GameDirectoryManager;
+import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.task.TaskExecutor;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.account.CreateAccountPane;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.PromptDialogPane;
+import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jackhuang.hmcl.ui.construct.Validator;
 import org.jackhuang.hmcl.ui.download.ModpackInstallWizardProvider;
 import org.jackhuang.hmcl.ui.export.ExportWizardProvider;
@@ -50,6 +38,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -79,7 +68,15 @@ public final class Instances {
         }
     }
 
-    public static void downloadModpackImpl(DownloadProvider downloadProvider, HMCLGameRepository repository, GameInstanceID instanceId, RemoteAddon mod, RemoteAddon.Version file) {
+    /// Downloads a modpack and opens its installation wizard for the supplied repository.
+    /// Downloads completed in the background retain an installation action in the task list.
+    ///
+    /// @param downloadProvider the provider used to download the archive
+    /// @param repository the installation target, retained if the selected directory changes
+    /// @param instanceId the instance to update, or `null` to install a new instance
+    /// @param mod the modpack metadata
+    /// @param file the archive version to download
+    public static void downloadModpackImpl(DownloadProvider downloadProvider, HMCLGameRepository repository, @Nullable GameInstanceID instanceId, RemoteAddon mod, RemoteAddon.Version file) {
         Path modpack;
         DownloadCandidates downloadURLs;
         try {
@@ -91,28 +88,32 @@ public final class Instances {
                     i18n("download.failed.no_code"), MessageDialogPane.MessageType.ERROR);
             return;
         }
-        Controllers.taskDialog(
-                new FileDownloadTask(downloadURLs, modpack)
-                        .setName(file.name())
-                        .whenComplete(Schedulers.javafx(), e -> {
-                            if (e == null) {
-                                ModpackInstallWizardProvider installWizardProvider;
-                                if (instanceId != null)
-                                    installWizardProvider = new ModpackInstallWizardProvider(repository, modpack, instanceId);
-                                else
-                                    installWizardProvider = new ModpackInstallWizardProvider(repository, modpack);
-                                if (StringUtils.isNotBlank(mod.iconUrl()))
-                                    installWizardProvider.setIconUrl(mod.iconUrl());
-                                Controllers.getDecorator().startWizard(installWizardProvider);
-                            } else if (!(e instanceof CancellationException)) {
-                                Controllers.dialog(
-                                        i18n("install.failed.downloading.detail", file.file().url()) + "\n" + StringUtils.getStackTrace(e),
-                                        i18n("download.failed.no_code"), MessageDialogPane.MessageType.ERROR);
-                            }
-                        }),
-                i18n("message.downloading"),
-                TaskCancellationAction.NORMAL
-        );
+        TaskDialogPane pane = new TaskDialogPane(TaskCancellationAction.NORMAL);
+        pane.setTitle(i18n("modpack.download.title", file.file().filename()));
+        Task<?> task = new FileDownloadTask(downloadURLs, modpack)
+                .setName(file.name())
+                .whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
+                    if (e == null) {
+                        ModpackInstallWizardProvider installWizardProvider;
+                        if (instanceId != null)
+                            installWizardProvider = new ModpackInstallWizardProvider(repository, modpack, instanceId);
+                        else
+                            installWizardProvider = new ModpackInstallWizardProvider(repository, modpack);
+                        if (StringUtils.isNotBlank(mod.iconUrl()))
+                            installWizardProvider.setIconUrl(mod.iconUrl());
+                        if (!pane.runOrDeferCompletionAction(i18n("button.install"), i18n("modpack.install.ready"),
+                                () -> Controllers.getDecorator().startWizard(installWizardProvider))) {
+                            Controllers.showToast(i18n("modpack.download.completed"));
+                        }
+                    } else if (!(e instanceof CancellationException)) {
+                        Controllers.dialog(
+                                i18n("install.failed.downloading.detail", file.file().url()) + "\n" + StringUtils.getStackTrace(e),
+                                i18n("download.failed.no_code"), MessageDialogPane.MessageType.ERROR);
+                    }
+                });
+        pane.setTask(task);
+        Controllers.dialog(pane);
+        pane.startTask();
     }
 
     public static void deleteInstance(HMCLGameInstance gameInstance) {
@@ -127,7 +128,7 @@ public final class Instances {
         deleteButton.getStyleClass().add("dialog-error");
         deleteButton.setOnAction(e -> {
             Task.supplyAsync(Schedulers.io(), () -> repository.removeInstanceFromDisk(instanceId))
-                    .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                    .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                         if (exception != null || !Boolean.TRUE.equals(result)) {
                             Controllers.dialog(i18n("instance.manage.remove.failed"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
                         }
@@ -212,25 +213,23 @@ public final class Instances {
                                                     GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY,
                                                     true),
                                             new GameLibrariesTask(dependencyManager, newManifest, true))
-                                            .withRunAsync(() -> {
-                                                // ignore failure
-                                            })))
+                                            .handle((ignored, failure) -> null)))
                             .thenAcceptAsync(ignored -> {
                                 GameRepositoryDraft draft = activeDraft.get();
                                 if (draft == null) {
                                     throw new IllegalStateException("Game repository draft is unavailable");
                                 }
                                 draft.put(newManifest);
-                                draft.putPrimaryJar(instanceId, gameDownloadTask.getResult());
+                                draft.putPrimaryJar(instanceId, gameDownloadTask.resultNow());
                                 draft.commit();
                             })
-                            .whenComplete(exception -> {
+                            .whenCompleteAsync((ignored, exception) -> {
                                 GameRepositoryDraft draft = activeDraft.getAndSet(null);
                                 if (draft != null && draft.isOpen()) {
                                     draft.abort();
                                 }
                             })
-                            .whenComplete(Schedulers.javafx(), (exception) -> {
+                            .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                                 if (exception == null) {
                                     repository.setSelectedInstance(repository.getInstance(instanceId));
                                 } else {
@@ -250,8 +249,8 @@ public final class Instances {
                     GameInstanceID newInstanceId = new GameInstanceID(newInstanceName);
                     boolean copySaves = ((PromptDialogPane.Builder.BooleanQuestion) res.get(2)).getValue();
                     Task.runAsync(() -> repository.duplicateInstance(instanceId, newInstanceId, copySaves))
-                            .thenComposeAsync(repository.refreshAsync())
-                            .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                            .thenCompose(repository.refreshAsync())
+                            .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                                 if (exception == null) {
                                     handler.resolve();
                                 } else {
@@ -273,14 +272,15 @@ public final class Instances {
         Controllers.getDecorator().startWizard(new ModpackInstallWizardProvider(gameInstance.getRepository(), gameInstance.getId()));
     }
 
+    /// Queues an asset check with a fresh asset index for the supplied instance.
+    /// The progress dialog does not permit cancellation.
     public static void updateGameAssets(HMCLGameInstance gameInstance) {
-        TaskExecutor executor = new GameAssetDownloadTask(
+        Task<?> task = new GameAssetDownloadTask(
                 gameInstance.getRepository().getDependency(),
                 gameInstance.getResolvedManifest(),
                 GameAssetDownloadTask.DOWNLOAD_INDEX_FORCIBLY,
-                true).executor();
-        Controllers.taskDialog(executor, i18n("instance.manage.redownload_assets_index"), TaskCancellationAction.NO_CANCEL);
-        executor.start();
+                true);
+        Controllers.taskDialog(task, i18n("instance.manage.redownload_assets_index"), TaskCancellationAction.NO_CANCEL);
     }
 
     public static void cleanInstance(HMCLGameInstance gameInstance) {
@@ -299,12 +299,12 @@ public final class Instances {
             if (Files.isDirectory(runDirectory))
                 chooser.setInitialDirectory(runDirectory.toFile());
             chooser.setTitle(i18n("instance.launch_script.save"));
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS) {
+            if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS) {
                 chooser.getExtensionFilters().add(
                         new FileChooser.ExtensionFilter(i18n("extension.command"), "*.command")
                 );
             }
-            chooser.getExtensionFilters().add(OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS
+            chooser.getExtensionFilters().add(SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS
                     ? new FileChooser.ExtensionFilter(i18n("extension.bat"), "*.bat")
                     : new FileChooser.ExtensionFilter(i18n("extension.sh"), "*.sh"));
             chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(i18n("extension.ps1"), "*.ps1"));
@@ -325,14 +325,14 @@ public final class Instances {
     }
 
     private static boolean isValidScriptExtension(String ext) {
-        if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+        if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
             return ext.equalsIgnoreCase("bat") || ext.equalsIgnoreCase("ps1");
         }
         return ext.equalsIgnoreCase("sh") || ext.equalsIgnoreCase("bash") || ext.equalsIgnoreCase("command") || ext.equalsIgnoreCase("ps1");
     }
 
     private static String getDefaultScriptExtension() {
-        return switch (OperatingSystem.CURRENT_OS) {
+        return switch (SystemInfo.CURRENT_OS) {
             case WINDOWS -> "bat";
             case MACOS -> "command";
             default -> "sh";
@@ -378,9 +378,19 @@ public final class Instances {
                 launcherHelper.setQuickPlayOption(new QuickPlayOption.SinglePlayer(worldFolderName)));
     }
 
+    public static void launchAndEnterServer(@Nullable HMCLGameInstance gameInstance, @Nullable String ip) {
+        launch(gameInstance, launcherHelper ->
+                launcherHelper.setQuickPlayOption(new QuickPlayOption.MultiPlayer(ip)));
+    }
+
     public static void generateLaunchScriptForQuickEnterWorld(HMCLGameInstance gameInstance, String worldFolderName) {
         generateLaunchScript(gameInstance, launcherHelper ->
                 launcherHelper.setQuickPlayOption(new QuickPlayOption.SinglePlayer(worldFolderName)));
+    }
+
+    public static void generateLaunchScriptForQuickConnectServer(HMCLGameInstance gameInstance, String ip) {
+        generateLaunchScript(gameInstance, launcherHelper ->
+                launcherHelper.setQuickPlayOption(new QuickPlayOption.MultiPlayer(ip)));
     }
 
     private static void ensureSelectedAccount(Consumer<Account> action) {

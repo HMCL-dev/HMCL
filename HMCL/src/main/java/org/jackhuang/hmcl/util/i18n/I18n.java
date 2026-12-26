@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.i18n;
 
 import org.jackhuang.hmcl.addon.AddonLoader;
@@ -22,6 +7,7 @@ import org.jackhuang.hmcl.addon.AddonLoaderType;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.download.ArtifactMalformedException;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.download.cleanroom.CleanroomInstallTask;
 import org.jackhuang.hmcl.download.fabric.FabricInstallTask;
 import org.jackhuang.hmcl.download.fabriclike.FabricAPILikeInstallTask;
@@ -39,6 +25,7 @@ import org.jackhuang.hmcl.download.optifine.OptiFineInstallTask;
 import org.jackhuang.hmcl.download.quilt.QuiltInstallTask;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.game.HMCLModpackInstallTask;
+import org.jackhuang.hmcl.game.LaunchStage;
 import org.jackhuang.hmcl.java.JavaInstallTask;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
@@ -56,6 +43,8 @@ import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackLocalInstallTask;
 import org.jackhuang.hmcl.task.DownloadException;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskName;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.i18n.translator.Translator;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
@@ -193,7 +182,12 @@ public final class I18n {
                 : StringUtils.capitalizeWords(loader.name());
     }
 
-    public static @Nullable String translateTaskName(Task<?> task) {
+    /// Returns the task name if present, otherwise a localized title for known task types
+    /// or the task's string representation.
+    public static String translateTaskName(Task<?> task) {
+        @Nullable TaskName name = task.getName();
+        if (name != null)
+            return name.text();
         if (task instanceof GameAssetDownloadTask) {
             return i18n("assets.download_all");
         } else if (task instanceof GameInstallTask) {
@@ -246,7 +240,32 @@ public final class I18n {
             return i18n("java.installing");
         }
 
-        return null;
+        return task.toString();
+    }
+
+    /// Returns the localized progress row title, falling back to the stage's string representation.
+    public static String translateTaskStage(TaskStage stage) {
+        if (stage instanceof TaskStage.Simple simple) {
+            return i18n(simple.key());
+        } else if (stage instanceof InstallStage.Component component) {
+            String name = i18n("install.installer." + component.type().getPatchId());
+            return i18n("install.installer.install", name + " " + component.version());
+        } else if (stage instanceof InstallStage install) {
+            return switch (install) {
+                case ASSETS -> i18n("assets.download");
+                case LIBRARIES -> i18n("libraries.download");
+                case MODPACK -> i18n("install.modpack");
+                case MODPACK_DOWNLOAD -> i18n("launch.state.modpack");
+            };
+        } else if (stage instanceof LaunchStage launch) {
+            return switch (launch) {
+                case JAVA -> i18n("launch.state.java");
+                case DEPENDENCIES -> i18n("launch.state.dependencies");
+                case LOGIN -> i18n("launch.state.logging_in");
+                case LAUNCH -> i18n("launch.state.waiting_launching");
+            };
+        }
+        return stage.toString();
     }
 
     public static String localizeErrorMessage(Throwable exception) {

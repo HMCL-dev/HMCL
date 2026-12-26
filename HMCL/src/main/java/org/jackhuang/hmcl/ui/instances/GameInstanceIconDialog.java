@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.JFXButton;
@@ -29,7 +14,6 @@ import org.jackhuang.hmcl.setting.GameSettings;
 import org.jackhuang.hmcl.setting.GameInstanceIconType;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.RipplerContainer;
 import org.jetbrains.annotations.Nullable;
@@ -53,9 +37,9 @@ public class GameInstanceIconDialog extends JFXDialogLayout {
 
         setHeading(new Label(i18n("settings.icon")));
 
-        FlowPane pane = new FlowPane();
+        FlowPane pane = new FlowPane(8, 8);
+        pane.setPrefWrapLength(384);
         pane.getChildren().setAll(
-                createCustomIcon(),
                 createIcon(GameInstanceIconType.GRASS),
                 createIcon(GameInstanceIconType.CHEST),
                 createIcon(GameInstanceIconType.CHICKEN),
@@ -78,7 +62,11 @@ public class GameInstanceIconDialog extends JFXDialogLayout {
         cancelButton.setOnAction(event -> fireEvent(new DialogCloseEvent()));
         onEscPressed(this, cancelButton::fire);
 
-        setActions(cancelButton);
+        JFXButton chooseFileButton = new JFXButton(i18n("selector.custom"));
+        chooseFileButton.getStyleClass().add("dialog-accept");
+        chooseFileButton.setOnAction(event -> exploreIcon());
+
+        setActions(cancelButton, chooseFileButton);
     }
 
     private void exploreIcon() {
@@ -100,23 +88,13 @@ public class GameInstanceIconDialog extends JFXDialogLayout {
         }
     }
 
-    private Node createCustomIcon() {
-        Node shape = SVG.ADD_CIRCLE.createIcon(32);
-        shape.setMouseTransparent(true);
-        RipplerContainer container = new RipplerContainer(shape);
-        FXUtils.setLimitWidth(container, 36);
-        FXUtils.setLimitHeight(container, 36);
-        FXUtils.onClicked(container, this::exploreIcon);
-        return container;
-    }
-
     private Node createIcon(GameInstanceIconType type) {
         ImageView imageView = new ImageView(type.getIcon());
         imageView.setMouseTransparent(true);
         RipplerContainer container = new RipplerContainer(imageView);
-        FXUtils.setLimitWidth(container, 36);
-        FXUtils.setLimitHeight(container, 36);
-        FXUtils.onClicked(container, () -> {
+        FXUtils.setLimitWidth(container, 48);
+        FXUtils.setLimitHeight(container, 48);
+        container.setOnAction(event -> {
             if (setting != null) {
                 setting.iconProperty().setValue(type);
                 onAccept();
