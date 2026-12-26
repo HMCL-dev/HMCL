@@ -38,7 +38,9 @@ language-subtag-registry
 /buildSrc/build/
 
 # idea
-.idea
+.idea/*
+!.idea/copyright/
+!.idea/copyright/**
 /out/
 /HMCL/out/
 /HMCLCore/out/

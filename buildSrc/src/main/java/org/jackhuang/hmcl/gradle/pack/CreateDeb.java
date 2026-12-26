@@ -234,7 +234,7 @@ public abstract class CreateDeb extends DefaultTask {
         return """
                 #!/bin/sh
                 set -e
-                
+
                 if [ "$1" = configure ]; then
                     update-alternatives --install %s hmcl %s %d
                 fi
@@ -246,7 +246,7 @@ public abstract class CreateDeb extends DefaultTask {
         return """
                 #!/bin/sh
                 set -e
-                
+
                 if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
                     update-alternatives --remove hmcl %s
                 fi

@@ -9,7 +9,6 @@ import com.ibm.icu.lang.UCharacter;
 import com.ibm.icu.lang.UCharacterCategory;
 import com.ibm.icu.lang.UProperty;
 import com.ibm.icu.text.BreakIterator;
-import com.ibm.icu.util.ULocale;
 import org.glavo.url.WebURL;
 import org.gradle.api.DefaultTask;
 import org.gradle.api.GradleException;
@@ -74,13 +73,13 @@ public abstract class UpdateAddonProjectInfos extends DefaultTask {
         Files.createDirectories(outputFile.getParent());
         try (var writer = new CSVWriter(Files.newBufferedWriter(outputFile))) {
             writer.writeComment("""
-                    
+
                     Hello Minecraft! Launcher
                     Copyright (C) 2026 The HMCL Authors
-                    
+
                     mcmod.cn
                     Copyright (C) 2026. All Rights Reserved.
-                    
+
                     """);
 
             Map<String, TreeSet<Integer>> modIdTomcmodId = new HashMap<>();
