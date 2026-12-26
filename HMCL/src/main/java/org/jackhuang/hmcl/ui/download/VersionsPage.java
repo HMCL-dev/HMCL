@@ -265,11 +265,11 @@ public final class VersionsPage extends Control implements WizardPage, Refreshab
                     iconType = GameInstanceIconType.CLEANROOM;
                 else if (remoteVersion instanceof NeoForgeRemoteVersion)
                     iconType = GameInstanceIconType.NEO_FORGE;
-                else if (remoteVersion instanceof LegacyFabricRemoteVersion || remoteVersion instanceof FabricAPILikeRemoteVersion remote && remote.getComponentType() == GameComponentType.LEGACY_FABRIC_API)
+                else if (remoteVersion instanceof LegacyFabricRemoteVersion || remoteVersion.getComponentType() == GameComponentType.LEGACY_FABRIC_API)
                     iconType = GameInstanceIconType.LEGACY_FABRIC;
-                else if (remoteVersion instanceof FabricRemoteVersion || remoteVersion instanceof FabricAPILikeRemoteVersion remote && remote.getComponentType() == GameComponentType.FABRIC_API)
+                else if (remoteVersion instanceof FabricRemoteVersion || remoteVersion.getComponentType() == GameComponentType.FABRIC_API)
                     iconType = GameInstanceIconType.FABRIC;
-                else if (remoteVersion instanceof QuiltRemoteVersion || remoteVersion instanceof FabricAPILikeRemoteVersion remote && remote.getComponentType() == GameComponentType.QUILT_API)
+                else if (remoteVersion instanceof QuiltRemoteVersion || remoteVersion.getComponentType() == GameComponentType.QUILT_API)
                     iconType = GameInstanceIconType.QUILT;
                 else
                     iconType = GameInstanceIconType.COMMAND;
