@@ -106,6 +106,8 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
             }
         });
 
+        SearchableListPane.installShortcuts(this, transitionPane::getCurrentNode);
+
         // Page chrome that depends on the current instance.
         listenerHolder.add(FXUtils.onWeakChange(instance, current -> {
             observeRepository(current);
