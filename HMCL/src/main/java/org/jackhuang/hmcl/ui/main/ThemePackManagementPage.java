@@ -4,33 +4,23 @@ package org.jackhuang.hmcl.ui.main;
 
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
-import com.jfoenix.controls.JFXTextField;
-import javafx.animation.PauseTransition;
-import javafx.beans.binding.Bindings;
-import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
-import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
-import javafx.collections.FXCollections;
-import javafx.collections.ObservableList;
-import javafx.collections.transformation.FilteredList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Cursor;
 import javafx.scene.Node;
-import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.image.Image;
-import javafx.scene.control.ListView;
-import javafx.scene.layout.*;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
 import javafx.stage.FileChooser;
-import javafx.util.Duration;
 import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.theme.*;
 import org.jackhuang.hmcl.ui.*;
-import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
-import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
@@ -43,27 +33,15 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
-import static org.jackhuang.hmcl.ui.FXUtils.*;
+import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Shows installed theme packs and common theme-pack actions.
 @NotNullByDefault
 public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager.InstalledThemePack> implements DecoratorPage {
-    /// Toolbar container used to switch between normal and search actions.
-    private final TransitionPane toolbarPane = new TransitionPane();
-    /// Toolbar shown during normal browsing.
-    private final HBox toolbarNormal = new HBox();
-    /// Search toolbar.
-    private final HBox searchBar = new HBox();
-    /// Search input.
-    private final JFXTextField searchField = new JFXTextField();
-    /// Whether the search mechanism is currently active.
-    private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
-
     /// The icon container size used by theme-pack icons.
     private static final double ICON_SIZE = 40;
 
@@ -72,13 +50,6 @@ public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager
 
     /// The decorator title state for this page.
     private final ObjectProperty<State> state = new SimpleObjectProperty<>(State.fromTitle(i18n("theme_pack.manage")));
-
-    /// Source list containing all installed theme packs.
-    private final ObservableList<ThemePackManager.InstalledThemePack> sourceList =
-            FXCollections.observableArrayList();
-
-    /// Filtered list shown by the current search query.
-    private final FilteredList<ThemePackManager.InstalledThemePack> filteredList = new FilteredList<>(sourceList);
 
     /// Page-scoped icon image cache cleared when installed theme packs are reloaded.
     private final IconCache iconCache = new IconCache();
@@ -93,7 +64,6 @@ public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager
         getStyleClass().add("gray-background");
 
         this.onThemePacksChanged = Objects.requireNonNull(onThemePacksChanged);
-        getListView().setItems(filteredList);
         setOnFailedAction(event -> refreshThemePacks());
         refreshThemePacks();
 
@@ -118,36 +88,16 @@ public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager
 
     /// Reloads installed theme packs from disk.
     private void refreshThemePacks() {
-        iconCache.clear();
-        try {
-            List<ThemePackManager.InstalledThemePack> themePacks = ThemePackManager.listInstalled();
-            sourceList.setAll(themePacks);
+        refreshAsync(ThemePackManager::listInstalled, themePacks -> {
+            iconCache.clear();
+            getSourceItems().setAll(themePacks);
             setFailedReason(themePacks.isEmpty() ? i18n("theme_pack.empty") : null);
-        } catch (IOException | RuntimeException e) {
+        }, e -> {
+            iconCache.clear();
             LOG.warning("Failed to load installed theme packs", e);
-            sourceList.clear();
+            getSourceItems().clear();
             setFailedReason(i18n("theme_pack.load.failed"));
-        }
-    }
-
-    /// Creates a predicate used by the theme-pack search field.
-    private Predicate<ThemePackManager.InstalledThemePack> createPredicate(String searchText) {
-        if (StringUtils.isBlank(searchText)) {
-            return themePack -> true;
-        }
-
-        String query = searchText.toLowerCase(Locale.ROOT);
-        return themePack -> {
-            ThemePackManifest manifest = themePack.manifest();
-            return containsIgnoreCase(manifest.displayName(), query)
-                    || containsIgnoreCase(manifest.id(), query)
-                    || containsIgnoreCase(manifest.version(), query)
-                    || containsIgnoreCase(manifest.displayDescription(), query)
-                    || manifest.authors().stream().anyMatch(author -> containsIgnoreCase(author.displayName(), query))
-                    || manifest.themes().stream()
-                            .flatMap(theme -> theme.authors().stream())
-                            .anyMatch(author -> containsIgnoreCase(author.displayName(), query));
-        };
+        });
     }
 
     /// Opens a theme-pack file and installs it.
@@ -283,11 +233,6 @@ public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager
         return Objects.requireNonNullElse(
                 theme.displayName(),
                 Objects.requireNonNullElse(theme.id(), manifest.displayName()));
-    }
-
-    /// Returns whether a nullable value contains the lower-cased query.
-    private static boolean containsIgnoreCase(@Nullable String value, String query) {
-        return value != null && value.toLowerCase(Locale.ROOT).contains(query);
     }
 
     /// Creates an icon node for a theme-pack asset path.
@@ -491,75 +436,29 @@ public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager
 
     /// Initializes toolbar actions and search.
     private void initializeToolbar() {
-        searchBar.setAlignment(Pos.CENTER);
-        searchBar.setPadding(new Insets(0, 5, 0, 5));
-        searchField.setPromptText(i18n("search"));
-        HBox.setHgrow(searchField, Priority.ALWAYS);
-
-        PauseTransition pause = new PauseTransition(Duration.millis(100));
-        pause.setOnFinished(event ->
-                filteredList.setPredicate(createPredicate(searchField.getText())));
-        searchField.textProperty().addListener((observable, oldValue, newValue) -> {
-            if (isSearching.get() || !StringUtils.isBlank(newValue)) {
-                pause.setRate(1);
-                pause.playFromStart();
-            }
-        });
-
-        JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, () -> {
-            changeToolbar(toolbarNormal);
-
-            searchField.clear();
-            pause.stop();
-
-            filteredList.setPredicate(null);
-            isSearching.set(false);
-        });
-        onEscPressed(searchField, closeSearchBar::fire);
-
-        searchBar.getChildren().setAll(searchField, closeSearchBar);
-
-        toolbarNormal.setAlignment(Pos.CENTER_LEFT);
-        toolbarNormal.setPickOnBounds(false);
-        toolbarNormal.getChildren().setAll(
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refreshThemePacks),
+        setToolbarButtons(List.of(
+                createRefreshButton(this::refreshThemePacks),
                 createToolbarButton(i18n("theme_pack.import"), SVG.FILE_OPEN, this::importThemePack),
                 createToolbarButton(i18n("theme_pack.directory"), SVG.FOLDER_OPEN,
-                        () -> FXUtils.openFolder(ThemePackManager.THEME_PACKS_DIRECTORY)),
-                createToolbarButton(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar)));
-
-        toolbarPane.setContent(toolbarNormal, ContainerAnimations.FADE);
-        FXUtils.setOverflowHidden(toolbarPane, 8);
-
-        setToolbar(toolbarPane);
+                        () -> FXUtils.openFolder(ThemePackManager.THEME_PACKS_DIRECTORY))
+        ));
+        enableSearch((themePack, predicate) -> {
+            ThemePackManifest manifest = themePack.manifest();
+            return predicate.test(manifest.displayName())
+                    || predicate.test(manifest.id())
+                    || predicate.test(manifest.version())
+                    || predicate.test(manifest.displayDescription())
+                    || manifest.authors().stream().anyMatch(author -> predicate.test(author.displayName()))
+                    || manifest.themes().stream()
+                    .flatMap(theme -> theme.authors().stream())
+                    .anyMatch(author -> predicate.test(author.displayName()));
+        });
     }
 
     /// Initializes the installed theme-pack list.
     private void initializeList() {
-        var listView = getListView();
-        listView.setPadding(Insets.EMPTY);
-
-        StackPane placeholderContainer = new StackPane();
-        placeholderContainer.getStyleClass().add("notice-pane");
-        Label placeholderLabel = new Label();
-        placeholderLabel.textProperty().bind(
-            Bindings.when(isSearching).then(i18n("search.no_results_found")).otherwise("")
-        );
-        placeholderContainer.getChildren().add(placeholderLabel);
-        listView.setPlaceholder(placeholderContainer);
-    }
-
-    /// Switches the visible toolbar.
-    private void changeToolbar(HBox newToolbar) {
-        Node oldToolbar = toolbarPane.getCurrentNode();
-        if (newToolbar != oldToolbar) {
-            toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
-            if (newToolbar == searchBar) {
-                runInFX(searchField::requestFocus);
-
-                isSearching.set(true);
-            }
-        }
+        getListView().setPadding(Insets.EMPTY);
+        setEmptyPlaceholder("");
     }
 
     /// List cell that renders one installed theme pack.

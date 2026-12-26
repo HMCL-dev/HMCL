@@ -11,9 +11,8 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.value.ObservableValue;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
-import javafx.scene.control.Label;
-import javafx.scene.control.Tooltip;
 import javafx.scene.control.ListView;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.MouseButton;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -29,6 +28,7 @@ import org.jackhuang.hmcl.util.ChunkBaseApp;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -37,7 +37,6 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -56,8 +55,6 @@ public final class WorldListPage extends ListPaneBase<World> {
     private @Nullable HMCLGameInstance gameInstance;
     private final BooleanProperty supportQuickPlay = new SimpleBooleanProperty(this, "supportQuickPlay", false);
 
-    private int refreshCount = 0;
-
     /// Creates a world list that reloads when `instanceContext` changes.
     ///
     /// @param instanceContext the parent page's instance property
@@ -75,28 +72,28 @@ public final class WorldListPage extends ListPaneBase<World> {
             }
         }));
 
-        StackPane placeholderContainer = new StackPane();
-        placeholderContainer.getStyleClass().add("notice-pane");
-        var listView = getListView();
-        listView.setPadding(Insets.EMPTY);
-        Label placeholderLabel = new Label(i18n("world.empty"));
-        placeholderContainer.getChildren().add(placeholderLabel);
-        listView.setPlaceholder(placeholderContainer);
+        getListView().setPadding(Insets.EMPTY);
+        setEmptyPlaceholder(i18n("world.empty"));
 
         JFXCheckBox chkShowAll = new JFXCheckBox(i18n("world.show_all"));
         chkShowAll.selectedProperty().bindBidirectional(showAllProperty());
 
-        setToolbarButtons(Arrays.asList(
+        setToolbarButtons(List.of(
                 chkShowAll,
-                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createRefreshButton(this::refresh),
                 createToolbarButton(i18n("world.add"), SVG.ADD, this::add),
                 createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::openSavesFolder),
                 createToolbarButton(i18n("world.download"), SVG.DOWNLOAD, this::download)
         ));
+        enableSearch((world, predicate) ->
+                predicate.test(world.getWorldName())
+                        || predicate.test(world.getFileName())
+                        || (world.getGameVersion() != null && predicate.test(I18n.getDisplayVersion(world.getGameVersion())))
+        );
     }
 
     @Override
-    protected ItemCell<World> createItemCell(ListView<World> listView) {
+    protected ItemCell<World> createItemCell(@NotNull ListView<World> listView) {
         return new WorldCell(listView, this);
     }
 
@@ -108,12 +105,12 @@ public final class WorldListPage extends ListPaneBase<World> {
 
     private void updateWorldList() {
         if (worlds == null || gameInstance == null) {
-            getItems().clear();
+            getSourceItems().clear();
         } else if (showAll.get()) {
-            getItems().setAll(worlds);
+            getSourceItems().setAll(worlds);
         } else {
             GameVersionNumber gameVersion = gameInstance.getVersion();
-            getItems().setAll(worlds.stream()
+            getSourceItems().setAll(worlds.stream()
                     .filter(world -> world.getGameVersion() == null || world.getGameVersion().equals(gameVersion))
                     .toList());
         }
@@ -123,30 +120,23 @@ public final class WorldListPage extends ListPaneBase<World> {
         if (gameInstance == null || savesDir == null)
             return;
 
-        int currentRefresh = ++refreshCount;
-        HMCLGameInstance gameInstance = this.gameInstance;
-
-        setLoading(true);
-        Task.supplyAsync(Schedulers.io(), () -> {
+        HMCLGameInstance currentInstance = this.gameInstance;
+        Path currentSavesDir = this.savesDir;
+        refreshAsync(() -> {
             // Ensure the game version number is parsed
-            gameInstance.getVersion();
-            return World.getWorlds(savesDir);
-        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-            if (refreshCount != currentRefresh) {
-                // A newer refresh task is running, discard this result
-                return;
-            }
-
-            supportQuickPlay.set(World.supportQuickPlay(gameInstance.getVersion()));
+            currentInstance.getVersion();
+            return World.getWorlds(currentSavesDir);
+        }, result -> {
+            supportQuickPlay.set(World.supportQuickPlay(currentInstance.getVersion()));
 
             worlds = result;
             updateWorldList();
-
-            if (exception != null)
-                LOG.warning("Failed to load world list page", exception);
-
-            setLoading(false);
-        }).start();
+        }, exception -> {
+            supportQuickPlay.set(World.supportQuickPlay(currentInstance.getVersion()));
+            worlds = null;
+            updateWorldList();
+            LOG.warning("Failed to load world list page", exception);
+        });
     }
 
     public void openSavesFolder() {

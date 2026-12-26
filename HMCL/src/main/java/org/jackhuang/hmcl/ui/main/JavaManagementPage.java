@@ -9,8 +9,8 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
-import javafx.scene.control.Tooltip;
 import javafx.scene.control.ListView;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import javafx.stage.FileChooser;
@@ -21,7 +21,10 @@ import org.jackhuang.hmcl.setting.DownloadProviders;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.ui.*;
+import org.jackhuang.hmcl.ui.Controllers;
+import org.jackhuang.hmcl.ui.FXUtils;
+import org.jackhuang.hmcl.ui.ListPaneBase;
+import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.Tag;
 import org.jackhuang.hmcl.ui.construct.TwoLineListItem;
@@ -30,14 +33,19 @@ import org.jackhuang.hmcl.util.FXThread;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.io.FileUtils;
-import org.jackhuang.hmcl.util.platform.*;
+import org.jackhuang.hmcl.util.platform.NativePlatform;
+import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
+import org.jackhuang.hmcl.util.platform.UnsupportedPlatformException;
 import org.jackhuang.hmcl.util.tree.ArchiveFileTree;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collection;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -53,8 +61,8 @@ public final class JavaManagementPage extends ListPaneBase<JavaRuntime> {
     private final Runnable onInstallJava;
 
     public JavaManagementPage() {
-        var listView = getListView();
-        listView.setPadding(Insets.EMPTY);
+        getListView().setPadding(Insets.EMPTY);
+        setEmptyPlaceholder("");
         this.listener = FXUtils.onWeakChangeAndOperate(JavaManager.getAllJavaProperty(), this::loadJava);
 
         if (SystemInfo.SYSTEM_PLATFORM.equals(NativePlatform.LINUX_LOONGARCH64_OW)) {
@@ -86,13 +94,10 @@ public final class JavaManagementPage extends ListPaneBase<JavaRuntime> {
 
         ArrayList<Node> res = new ArrayList<>(4);
 
-        JFXButton refreshButton = createToolbarButton(i18n("button.refresh"), SVG.REFRESH, () -> {
-            if (isLoading()) return;
-
+        JFXButton refreshButton = createRefreshButton(() -> {
             setLoading(true);
             JavaManager.refresh(() -> setLoading(false));
         });
-        refreshButton.disableProperty().bind(loadingProperty());
         res.add(refreshButton);
 
         if (onInstallJava != null) {
@@ -111,10 +116,18 @@ public final class JavaManagementPage extends ListPaneBase<JavaRuntime> {
         res.add(disableJava);
 
         setToolbarButtons(res);
+        enableSearch((java, predicate) -> {
+            @Nullable String vendor = JavaInfo.normalizeVendor(java.getVendor());
+            return predicate.test(vendor)
+                    || predicate.test(java.getVersion())
+                    || predicate.test(java.isJDK() ? "JDK" : "JRE")
+                    || predicate.test(java.getBinary().toString())
+                    || predicate.test(java.getArchitecture().getDisplayName());
+        });
     }
 
     @Override
-    protected ItemCell<JavaRuntime> createItemCell(ListView<JavaRuntime> listView) {
+    protected ItemCell<JavaRuntime> createItemCell(@NotNull ListView<JavaRuntime> listView) {
         return new JavaRuntimeCell(listView);
     }
 
@@ -197,8 +210,8 @@ public final class JavaManagementPage extends ListPaneBase<JavaRuntime> {
 
         // JavaRuntime equality is path-based. setAll can therefore retain a stale item when the
         // Java installation at an existing path has been upgraded.
-        this.getItems().clear();
-        this.getItems().addAll(javaRuntimes);
+        getSourceItems().clear();
+        getSourceItems().addAll(javaRuntimes);
 
         if (javaRuntimes.isEmpty()) {
             this.setFailedReason(i18n("java.empty"));
