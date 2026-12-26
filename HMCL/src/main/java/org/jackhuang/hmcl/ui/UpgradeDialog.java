@@ -49,7 +49,7 @@ public final class UpgradeDialog extends JFXDialogLayout {
                 // Downgrade update, no need to display changelog
                 return null;
 
-            String selector = "h1[data-version=\"%s\"]".formatted(targetVersion);
+            String selector = "section.hmcl-changelog-item:has(> h2[data-version=\"%s\"])".formatted(targetVersion);
             Element start;
             Element end = null;
             var connection = WebURL.toURL(url).openConnection();
@@ -63,9 +63,10 @@ public final class UpgradeDialog extends JFXDialogLayout {
                  var parser = new StreamParser(Parser.htmlParser()).parse(reader, connection.getURL().toExternalForm())) {
                 start = parser.selectNext(selector);
                 if (start != null) {
-                    var headings = Selector.evaluatorOf(selector + " ~ h1");
+                    var headings = Selector.evaluatorOf(selector + " ~ section.hmcl-changelog-item");
                     for (Element next = parser.selectNext(headings); next != null; next = parser.selectNext(headings)) {
-                        String version = next.attr("data-version");
+                        Element nextHeading = next.selectFirst("h2[data-version]");
+                        String version = nextHeading != null ? nextHeading.attr("data-version") : null;
                         if (StringUtils.isBlank(version) || currentVersion.compareTo(version) >= 0) {
                             end = next;
                             break;
