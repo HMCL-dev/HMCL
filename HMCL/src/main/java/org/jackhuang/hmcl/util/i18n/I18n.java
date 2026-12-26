@@ -41,6 +41,7 @@ import org.jackhuang.hmcl.modpack.multimc.MultiMCModpackInstallTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackCompletionTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackExportTask;
 import org.jackhuang.hmcl.modpack.server.ServerModpackLocalInstallTask;
+import org.jackhuang.hmcl.patchpack.PatchpackInstallTask;
 import org.jackhuang.hmcl.task.DownloadException;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskName;
@@ -60,7 +61,8 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.file.AccessDeniedException;
 import java.time.temporal.TemporalAccessor;
-import java.util.*;
+import java.util.Locale;
+import java.util.ResourceBundle;
 import java.util.concurrent.CancellationException;
 
 public final class I18n {
@@ -217,6 +219,8 @@ public final class I18n {
             return i18n("modpack.installing");
         } else if (task instanceof ModpackUpdateTask) {
             return i18n("modpack.update");
+        } else if (task instanceof PatchpackInstallTask) {
+            return i18n("patchpack.installing");
         } else if (task instanceof CurseInstallTask) {
             return i18n("modpack.installing.given", i18n("modpack.type.curse"));
         } else if (task instanceof MultiMCModpackInstallTask) {

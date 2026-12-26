@@ -154,6 +154,7 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 new IconedMenuItem(SVG.FOLDER_COPY, i18n("instance.manage.duplicate"), this::duplicate, managementPopup),
                 new IconedMenuItem(SVG.DELETE, i18n("instance.manage.remove"), this::remove, managementPopup),
                 new IconedMenuItem(SVG.OUTPUT, i18n("modpack.export"), this::export, managementPopup),
+                new IconedMenuItem(SVG.REBASE_EDIT, i18n("patchpack.task.install"), this::installPatchPack, managementPopup),
                 new MenuSeparator(),
                 // Due to the sidebar height limit, we temporarily place the entries for these tabs
                 // in the management menu; they will be moved back to the sidebar after a future UI refactor.
@@ -332,6 +333,13 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
         HMCLGameInstance gameInstance = requireGameInstance();
         if (gameInstance != null) {
             Instances.exportInstance(gameInstance);
+        }
+    }
+
+    private void installPatchPack() {
+        HMCLGameInstance gameInstance = requireGameInstance();
+        if (gameInstance != null) {
+            Instances.installPatchPack(gameInstance);
         }
     }
 

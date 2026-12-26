@@ -21,11 +21,11 @@ public final class LineTextPane extends LineComponent {
     private @Nullable StringProperty text;
 
     /// Returns the right-side text property; null and empty text omit the label.
+    private Label rightLabel;
+
     public StringProperty textProperty() {
         if (text == null) {
             text = new StringPropertyBase() {
-                /// The reusable right-side label, created when nonempty text is assigned.
-                private @Nullable Label rightLabel;
 
                 /// Returns the pane owning this property.
                 @Override
@@ -70,5 +70,9 @@ public final class LineTextPane extends LineComponent {
     /// Sets the right-side text; null and empty text omit the label.
     public void setText(@Nullable String text) {
         textProperty().set(text);
+    }
+
+    public Label getRightLabel() {
+        return rightLabel;
     }
 }
