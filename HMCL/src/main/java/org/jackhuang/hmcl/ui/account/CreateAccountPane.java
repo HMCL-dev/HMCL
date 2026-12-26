@@ -35,7 +35,6 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
     private final Pane detailsContainer;
     private Node detailsPane;
 
-
     public CreateAccountPane() {
         boolean showMethodSwitcher;
 
