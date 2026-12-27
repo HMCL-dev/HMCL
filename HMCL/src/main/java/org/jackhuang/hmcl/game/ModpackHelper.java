@@ -126,8 +126,10 @@ public final class ModpackHelper {
     /// recognizable, including a manually created modpack; otherwise it strips up to
     /// [ModpackHelper#MAX_MODPACK_UNWRAP_DEPTH] wrapping layers by extracting the single inner
     /// archive, or by repacking the entries without their common top-level folder, into a
-    /// temporary file. A stripped layer is kept only when the result is a recognizable modpack
-    /// archive. The temporary files are deleted when the application exits.
+    /// temporary file. Unwrapping continues through intermediate results that are not yet
+    /// recognizable, so several redundant folder layers or a nested archive below them are
+    /// stripped as well. The original file is returned when no recognizable modpack archive is
+    /// found. The temporary files are deleted when the application exits.
     ///
     /// @param file the user-selected archive
     /// @return the archive the installation should read; possibly `file` itself
@@ -140,12 +142,24 @@ public final class ModpackHelper {
             }
 
             Path unwrapped = unwrapModpackArchive(current);
+            // The intermediate archive has been fully copied into `unwrapped`, so it is no
+            // longer needed.
+            if (current != file) {
+                deleteTempModpackArchive(current);
+            }
             if (unwrapped == null) {
-                return current;
+                // No further wrapping layer; report the user-selected file to the caller.
+                return file;
             }
             current = unwrapped;
         }
-        return current;
+
+        // The last unwrapping result still needs the recognition check.
+        if (isRecognizedModpackArchive(current)) {
+            return current;
+        }
+        deleteTempModpackArchive(current);
+        return file;
     }
 
     /// Returns whether the archive can be read as some kind of modpack.
@@ -167,28 +181,17 @@ public final class ModpackHelper {
     /// Strips one wrapping layer from the archive.
     ///
     /// @param file the wrapped archive
-    /// @return the unwrapped archive, or `null` when no wrapping layer is found; temporary
-    ///         results that do not yield a recognizable modpack archive are deleted
+    /// @return the unwrapped archive, which may not be recognizable yet, or `null` when no
+    ///         wrapping layer is found
     /// @throws IOException if the archive cannot be read or a temporary file cannot be written
     private static @Nullable Path unwrapModpackArchive(Path file) throws IOException {
         try (ZipArchiveReader zip = CompressingUtils.openZipFile(file)) {
             Path extracted = extractSingleInnerArchive(zip);
             if (extracted != null) {
-                if (isRecognizedModpackArchive(extracted)) {
-                    return extracted;
-                }
-                deleteTempModpackArchive(extracted);
+                return extracted;
             }
-
-            Path repacked = repackWithoutCommonRootFolder(zip);
-            if (repacked != null) {
-                if (isRecognizedModpackArchive(repacked)) {
-                    return repacked;
-                }
-                deleteTempModpackArchive(repacked);
-            }
+            return repackWithoutCommonRootFolder(zip);
         }
-        return null;
     }
 
     /// Extracts the only archive entry inside the archive to a temporary file.

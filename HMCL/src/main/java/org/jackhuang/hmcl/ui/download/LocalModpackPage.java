@@ -9,6 +9,7 @@ import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.ObservableSet;
 import javafx.collections.transformation.FilteredList;
+import javafx.scene.Node;
 import javafx.stage.FileChooser;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.ManuallyCreatedModpackException;
@@ -106,10 +107,20 @@ public final class LocalModpackPage extends ModpackPage {
         showSpinner();
         Task.supplyAsync(() -> {
             Path resolvedFile = ModpackHelper.resolveModpackArchive(selectedFile);
+            if (!selectedFile.equals(controller.getSettings().get(MODPACK_FILE))) {
+                // The user has gone back and chosen another modpack; do not publish this
+                // stale result.
+                return null;
+            }
             controller.getSettings().put(MODPACK_FILE, resolvedFile);
             return ModpackHelper.readModpackManifest(resolvedFile);
         })
                 .whenCompleteAsync(Schedulers.javafx(), (manifest, exception) -> {
+                    if (!isActive()) {
+                        // The user has left this page; discard the stale result silently
+                        // because another page has taken over the wizard.
+                        return;
+                    }
                     if (exception instanceof ManuallyCreatedModpackException) {
                         hideSpinner();
                         nameProperty.set(FileUtils.getName(selectedFile));
@@ -176,6 +187,14 @@ public final class LocalModpackPage extends ModpackPage {
                         loadedOptionalFiles.set(true);
                     }
                 }).start();
+    }
+
+    /// Returns whether this page is still the top page of the wizard.
+    ///
+    /// @return `true` when the user has not navigated away from this page
+    private boolean isActive() {
+        List<Node> pages = controller.getPages();
+        return !pages.isEmpty() && pages.get(pages.size() - 1) == this;
     }
 
     @Override

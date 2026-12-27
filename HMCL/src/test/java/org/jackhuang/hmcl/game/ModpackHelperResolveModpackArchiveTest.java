@@ -2,17 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
-import org.jackhuang.hmcl.game.ManuallyCreatedModpackException;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.UnsupportedModpackException;
-import org.jackhuang.hmcl.modpack.mcbbs.McbbsModpackManifest;
 import org.jackhuang.hmcl.util.io.Zipper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -73,6 +70,18 @@ public final class ModpackHelperResolveModpackArchiveTest {
     @Test
     public void testSingleRootFolder() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
         Path file = createZip(tempDir.resolve("wrapped.zip"), zipper -> putMcbbsModpack(zipper, "MyPack/"));
+
+        Path resolved = ModpackHelper.resolveModpackArchive(file);
+        assertNotEquals(file, resolved);
+
+        Modpack modpack = ModpackHelper.readModpackManifest(resolved);
+        assertEquals("Test", modpack.getName());
+    }
+
+    @Test
+    public void testDoubleRootFolder() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
+        Path file = createZip(tempDir.resolve("doubly-wrapped.zip"),
+                zipper -> putMcbbsModpack(zipper, "Outer/Inner/"));
 
         Path resolved = ModpackHelper.resolveModpackArchive(file);
         assertNotEquals(file, resolved);
