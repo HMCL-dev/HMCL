@@ -43,7 +43,8 @@ public final class ModpackHelperResolveModpackArchiveTest {
     /// Writes the entries of a minimal Mcbbs modpack below the given prefix.
     private static void putMcbbsModpack(Zipper zipper, String prefix) throws IOException {
         putText(zipper, prefix + "mcbbs.packmeta",
-                "{\"manifestType\":\"minecraftModpack\",\"manifestVersion\":1,\"name\":\"Test\"}");
+                "{\"manifestType\":\"minecraftModpack\",\"manifestVersion\":1,\"name\":\"Test\","
+                        + "\"addons\":[{\"id\":\"game\",\"version\":\"1.20.1\"}]}");
         putText(zipper, prefix + "minecraft/mods/some-mod.jar", "dummy");
     }
 
