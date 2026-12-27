@@ -200,7 +200,17 @@ public final class ModpackHelper {
                 }
                 return repacked;
             }
-            return extracted != null ? extracted : repacked;
+
+            // Neither candidate is recognizable yet. Prefer the folder-stripped candidate:
+            // it may still contain redundant folder layers to unwrap, while the extracted
+            // archive is likely just an unrelated ZIP payload such as a resource pack.
+            if (repacked != null) {
+                if (extracted != null) {
+                    deleteTempModpackArchive(extracted);
+                }
+                return repacked;
+            }
+            return extracted;
         }
     }
 

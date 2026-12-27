@@ -119,6 +119,20 @@ public final class ModpackHelperResolveModpackArchiveTest {
     }
 
     @Test
+    public void testMultipleRootFoldersWrappingNonModpackZipPayload() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
+        Path file = createZip(tempDir.resolve("wrapper.zip"), zipper -> {
+            putMcbbsModpack(zipper, "Outer/pack/");
+            putText(zipper, "Outer/pack/textures.zip", "not a modpack archive");
+        });
+
+        Path resolved = ModpackHelper.resolveModpackArchive(file);
+        assertNotEquals(file, resolved);
+
+        Modpack modpack = ModpackHelper.readModpackManifest(resolved);
+        assertEquals("Test", modpack.getName());
+    }
+
+    @Test
     public void testMultipleInnerArchivesUnchanged() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
         Path first = createZip(tempDir.resolve("first.zip"), zipper -> putMcbbsModpack(zipper, ""));
         Path second = createZip(tempDir.resolve("second.zip"), zipper -> putMcbbsModpack(zipper, ""));

@@ -107,21 +107,29 @@ public final class LocalModpackPage extends ModpackPage {
         showSpinner();
         Task.supplyAsync(() -> {
             Path resolvedFile = ModpackHelper.resolveModpackArchive(selectedFile);
-            if (!selectedFile.equals(controller.getSettings().get(MODPACK_FILE))) {
-                // The user has gone back and chosen another modpack; do not publish this
-                // stale result.
-                return null;
+            try {
+                return new Resolved(resolvedFile, ModpackHelper.readModpackManifest(resolvedFile), null);
+            } catch (ManuallyCreatedModpackException e) {
+                // A manually created modpack is still installable, so the resolved archive
+                // must survive to the UI callback even though the manifest is rejected.
+                return new Resolved(resolvedFile, null, e);
             }
-            controller.getSettings().put(MODPACK_FILE, resolvedFile);
-            return ModpackHelper.readModpackManifest(resolvedFile);
         })
-                .whenCompleteAsync(Schedulers.javafx(), (manifest, exception) -> {
+                .whenCompleteAsync(Schedulers.javafx(), (resolved, exception) -> {
                     if (!isActive()) {
                         // The user has left this page; discard the stale result silently
                         // because another page has taken over the wizard.
                         return;
                     }
-                    if (exception instanceof ManuallyCreatedModpackException) {
+                    if (exception != null) {
+                        LOG.warning("Failed to read modpack manifest", exception);
+                        Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                        Platform.runLater(controller::onEnd);
+                    } else if (resolved == null) {
+                        Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                        Platform.runLater(controller::onEnd);
+                    } else if (resolved.manual() != null) {
+                        controller.getSettings().put(MODPACK_FILE, resolved.archive());
                         hideSpinner();
                         nameProperty.set(FileUtils.getName(selectedFile));
                         installAsVersion.set(false);
@@ -137,14 +145,9 @@ public final class LocalModpackPage extends ModpackPage {
                                 controller::onEnd);
 
                         controller.getSettings().put(MODPACK_MANUALLY_CREATED, true);
-                    } else if (exception != null) {
-                        LOG.warning("Failed to read modpack manifest", exception);
-                        Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
-                        Platform.runLater(controller::onEnd);
-                    } else if (manifest == null) {
-                        Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
-                        Platform.runLater(controller::onEnd);
                     } else {
+                        Modpack manifest = resolved.manifest();
+                        controller.getSettings().put(MODPACK_FILE, resolved.archive());
                         this.manifest = manifest;
                         hideSpinner();
                         controller.getSettings().put(MODPACK_MANIFEST, manifest);
@@ -254,4 +257,14 @@ public final class LocalModpackPage extends ModpackPage {
     public static final SettingsMap.Key<Boolean> MODPACK_MANUALLY_CREATED = new SettingsMap.Key<>("MODPACK_MANUALLY_CREATED");
     public static final SettingsMap.Key<String> MODPACK_ICON_URL = new SettingsMap.Key<>("MODPACK_ICON_URL");
     public static final SettingsMap.Key<Set<String>> MODPACK_EXCLUDED_FILES = new SettingsMap.Key<>("MODPACK_EXCLUDED_FILES");
+
+    /// The result of resolving and recognizing the user-selected archive.
+    ///
+    /// @param archive the resolved, ready-to-install modpack archive
+    /// @param manifest the recognized manifest, or `null` when the archive is a manually
+    ///                 created modpack
+    /// @param manual the reason the archive was recognized as manually created, or `null`
+    ///               when a manifest was recognized
+    private record Resolved(Path archive, @Nullable Modpack manifest, @Nullable ManuallyCreatedModpackException manual) {
+    }
 }
