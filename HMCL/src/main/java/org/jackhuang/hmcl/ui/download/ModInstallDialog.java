@@ -71,9 +71,11 @@ public final class ModInstallDialog extends JFXDialogLayout {
         Label status = new Label();
         status.setWrapText(true);
         ComponentList entries = new ComponentList();
+        entries.getStyleClass().add("mod-install-list");
         ScrollPane scroll = new ScrollPane(entries);
         scroll.setFitToWidth(true);
         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        FXUtils.setOverflowHidden(scroll, 8);
         scroll.prefViewportHeightProperty().bind(Bindings.min(entries.heightProperty(),
                 Controllers.getDecorator().contentHeightProperty().multiply(0.46)));
         ScrollUtils.installSmoothScrolling(scroll);
