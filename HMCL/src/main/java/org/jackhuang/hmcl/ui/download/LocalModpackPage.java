@@ -104,7 +104,11 @@ public final class LocalModpackPage extends ModpackPage {
         }
 
         showSpinner();
-        Task.supplyAsync(() -> ModpackHelper.readModpackManifest(selectedFile))
+        Task.supplyAsync(() -> {
+            Path resolvedFile = ModpackHelper.resolveModpackArchive(selectedFile);
+            controller.getSettings().put(MODPACK_FILE, resolvedFile);
+            return ModpackHelper.readModpackManifest(resolvedFile);
+        })
                 .whenCompleteAsync(Schedulers.javafx(), (manifest, exception) -> {
                     if (exception instanceof ManuallyCreatedModpackException) {
                         hideSpinner();

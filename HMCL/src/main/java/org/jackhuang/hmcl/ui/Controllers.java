@@ -471,9 +471,10 @@ public final class Controllers {
 
         Controllers.taskDialog(
                 Task.composeAsync(Schedulers.io(), () -> {
-                            Modpack modpack = ModpackHelper.readModpackManifest(modpackFile);
+                            Path resolvedFile = ModpackHelper.resolveModpackArchive(modpackFile);
+                            Modpack modpack = ModpackHelper.readModpackManifest(resolvedFile);
                             return ModpackHelper.getInstallTask(
-                                    repository, modpackFile, new GameInstanceID(modpack.getName()), modpack, null);
+                                    repository, resolvedFile, new GameInstanceID(modpack.getName()), modpack, null);
                         })
                         .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                             if (exception != null) {
