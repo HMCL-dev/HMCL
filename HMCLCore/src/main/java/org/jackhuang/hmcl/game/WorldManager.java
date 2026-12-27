@@ -33,7 +33,7 @@ public final class WorldManager {
 
     private static Path resolveRoot(FileSystem fs) throws IOException {
         Path root = fs.getPath("/");
-        if (Files.isRegularFile(root.resolve("level.dat")))
+        if (World.resolveDatFile(root) != null)
             return root;
 
         try (Stream<Path> stream = Files.list(root)) {
@@ -90,12 +90,14 @@ public final class WorldManager {
             Files.createDirectories(savesDirectory);
 
             Path worldDir = savesDirectory.resolve(newName);
-            if (Files.isDirectory(worldDir))
+            if (Files.exists(worldDir))
                 throw new FileAlreadyExistsException("World already exists");
 
+            String root;
             try (FileSystem fs = CompressingUtils.readonly(worldZip).build()) {
-                new Unzipper(worldZip, worldDir).setSubDirectory(resolveRoot(fs).toString()).unzip();
+                root = resolveRoot(fs).toString();
             }
+            new Unzipper(worldZip, worldDir).setSubDirectory(root).unzip();
 
             World world = new World(this, worldDir);
             world.setWorldName(newName);

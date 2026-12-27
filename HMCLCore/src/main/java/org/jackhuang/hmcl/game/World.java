@@ -57,12 +57,18 @@ public final class World implements AutoCloseable, Comparable<World> {
         return icon;
     }
 
-    static LevelData resolveLevelData(Path root, String missingLevelDataMessage) throws IOException {
+    static @Nullable Path resolveDatFile(Path root) {
         Path levelDataPath = root.resolve("level.dat");
         if (!Files.exists(levelDataPath)) // version 20w14infinite
             levelDataPath = root.resolve("special_level.dat");
-
         if (!Files.exists(levelDataPath))
+            return null;
+        return levelDataPath;
+    }
+
+    static LevelData resolveLevelData(Path root, String missingLevelDataMessage) throws IOException {
+        @Nullable Path levelDataPath = resolveDatFile(root);
+        if (levelDataPath == null)
             throw new IOException(missingLevelDataMessage);
 
         CompoundTag levelData = NBTCodec.of().readTag(levelDataPath, TagType.COMPOUND);
