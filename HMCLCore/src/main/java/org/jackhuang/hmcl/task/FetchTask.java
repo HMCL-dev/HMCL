@@ -9,7 +9,10 @@ import org.jackhuang.hmcl.event.Event;
 import org.jackhuang.hmcl.event.EventManager;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.io.*;
-import org.jetbrains.annotations.*;
+import org.jetbrains.annotations.Contract;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.VisibleForTesting;
 
 import java.io.*;
 import java.net.HttpURLConnection;
@@ -18,17 +21,12 @@ import java.net.URLConnection;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import static org.jackhuang.hmcl.util.Lang.*;
+import static org.jackhuang.hmcl.util.Lang.threadPool;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Downloads candidate URLs in order, with retries, HTTP caching, and supported range resumption.
@@ -39,6 +37,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
     protected final DownloadCandidates candidates;
     protected CacheRepository repository = CacheRepository.getInstance();
+    private boolean preferRangeRequests;
 
     /// Creates a download task that tries the supplied candidates in order.
     public FetchTask(DownloadCandidates candidates) {
@@ -54,6 +53,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Selects the repository used for cache lookups and writes.
     public void setCacheRepository(CacheRepository repository) {
         this.repository = repository;
+    }
+
+    public void setPreferRangeRequests(boolean preferRangeRequests) {
+        this.preferRangeRequests = preferRangeRequests;
     }
 
     /// Invoked before each download attempt, after any cache lookup.
@@ -357,9 +360,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     WebURL currentURI = url;
 
                     LinkedHashMap<String, String> headers = new LinkedHashMap<>();
-                    headers.put("accept-encoding", "gzip");
-
                     boolean resumeRequested = resumeContext != null && resumeContext.hasPartialContent();
+                    headers.put("accept-encoding", preferRangeRequests || resumeRequested ? "identity" : "gzip");
                     if (useETag && !resumeRequested)
                         headers.putAll(repository.injectConnection(url));
                     if (resumeRequested) {
@@ -451,6 +453,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             throw new FileNotFoundException(url.toString());
                         } else if (responseCode / 100 != 2) {
                             throw new ResponseCodeException(url, responseCode);
+                        } else if (responseCode == HttpURLConnection.HTTP_PARTIAL && !resumeRequested) {
+                            throw new IOException("Received partial content without a range request");
                         }
 
                         long contentLength = responseInfo.headers().firstValueAsLong("content-length").orElse(-1L);

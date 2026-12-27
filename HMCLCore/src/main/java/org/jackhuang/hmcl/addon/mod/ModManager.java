@@ -12,13 +12,17 @@ import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.game.NoSuchGameInstanceException;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.function.ExceptionalConsumer;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.tree.ZipFileTree;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
-import java.nio.file.*;
+import java.nio.file.FileSystem;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 
 import static org.jackhuang.hmcl.util.Pair.pair;
@@ -208,25 +212,8 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
 
             analyze();
 
-            boolean supportSubfolders = analyzer.has(GameComponentType.FORGE)
-                    || analyzer.has(GameComponentType.QUILT)
-                    || analyzer.has(GameComponentType.CLEANROOM)
-                    || analyzer.has(GameComponentType.LITELOADER);
-
             if (Files.isDirectory(getDirectory())) {
-                try (DirectoryStream<Path> modsDirectoryStream = Files.newDirectoryStream(getDirectory())) {
-                    for (Path subitem : modsDirectoryStream) {
-                        if (supportSubfolders && Files.isDirectory(subitem) && !".connector".equalsIgnoreCase(subitem.getFileName().toString())) {
-                            try (DirectoryStream<Path> subitemDirectoryStream = Files.newDirectoryStream(subitem)) {
-                                for (Path subsubitem : subitemDirectoryStream) {
-                                    addModInfo(subsubitem);
-                                }
-                            }
-                        } else {
-                            addModInfo(subitem);
-                        }
-                    }
-                }
+                visitModPaths(getDirectory(), analyzer, this::addModInfo);
             }
 
             updateSupportedLoaders();
@@ -234,6 +221,25 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
             loaded = true;
         } finally {
             lock.unlock();
+        }
+    }
+
+    static void visitModPaths(Path directory, GameComponentAnalyzer analyzer, ExceptionalConsumer<Path, IOException> visitor)
+            throws IOException {
+        boolean scanSubfolders = analyzer.has(GameComponentType.FORGE) || analyzer.has(GameComponentType.QUILT)
+                || analyzer.has(GameComponentType.CLEANROOM) || analyzer.has(GameComponentType.LITELOADER);
+        visitModPaths(directory, scanSubfolders, visitor);
+    }
+
+    private static void visitModPaths(Path directory, boolean scanSubfolders, ExceptionalConsumer<Path, IOException> visitor)
+            throws IOException {
+        try (var paths = Files.newDirectoryStream(directory)) {
+            for (Path path : paths) {
+                if (scanSubfolders && Files.isDirectory(path) && !".connector".equalsIgnoreCase(path.getFileName().toString()))
+                    visitModPaths(path, false, visitor);
+                else
+                    visitor.accept(path);
+            }
         }
     }
 
@@ -285,26 +291,12 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         for (GameComponentType type : GameComponentType.values()) {
             if (type.isModLoader() && this.analyzer.has(type)) {
                 ModLoaderType modLoaderType = type.getModLoaderType();
-                if (modLoaderType != null) {
+                if (modLoaderType != null)
                     supportedLoaders.add(modLoaderType);
-
-                    if (modLoaderType == ModLoaderType.CLEANROOM)
-                        supportedLoaders.add(ModLoaderType.FORGE);
-                }
             }
         }
 
-        if (this.analyzer.has(GameComponentType.NEO_FORGE) && "1.20.1".equals(gameVersion)) {
-            supportedLoaders.add(ModLoaderType.FORGE);
-        }
-
-        if (this.analyzer.has(GameComponentType.QUILT)) {
-            supportedLoaders.add(ModLoaderType.FABRIC);
-        }
-
-        if (this.analyzer.has(GameComponentType.LEGACY_FABRIC)) {
-            supportedLoaders.add(ModLoaderType.FABRIC);
-        }
+        addCompatibleLoaders(supportedLoaders, gameVersion);
 
         if (this.analyzer.has(GameComponentType.FABRIC) && hasMod("kilt", ModLoaderType.FABRIC)) {
             supportedLoaders.add(ModLoaderType.FORGE);
@@ -316,6 +308,14 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
                 || "1.20.1".equals(gameVersion) && this.analyzer.has(GameComponentType.FORGE) && hasMod("connectormod", ModLoaderType.FORGE)) {
             supportedLoaders.add(ModLoaderType.FABRIC);
         }
+    }
+
+    static void addCompatibleLoaders(Set<ModLoaderType> loaders, String gameVersion) {
+        if (loaders.contains(ModLoaderType.QUILT) || loaders.contains(ModLoaderType.LEGACY_FABRIC))
+            loaders.add(ModLoaderType.FABRIC);
+        if (loaders.contains(ModLoaderType.CLEANROOM)
+                || loaders.contains(ModLoaderType.NEO_FORGE) && "1.20.1".equals(gameVersion))
+            loaders.add(ModLoaderType.FORGE);
     }
 
     public void rollback(LocalModFile from, LocalModFile to) throws IOException {
@@ -387,6 +387,10 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
 
     public static boolean isFileNameMod(Path file) {
         String name = getLocalAddonName(file);
+        return isModArchive(name);
+    }
+
+    static boolean isModArchive(String name) {
         return MOD_EXTENSIONS.contains(FileUtils.getExtension(name).toLowerCase(Locale.ROOT));
     }
 

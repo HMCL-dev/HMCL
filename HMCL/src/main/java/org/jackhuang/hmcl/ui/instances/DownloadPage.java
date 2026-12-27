@@ -15,21 +15,23 @@ import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.FileChooser;
-import org.jackhuang.hmcl.addon.AddonLoader;
-import org.jackhuang.hmcl.addon.AddonProjectInfo;
-import org.jackhuang.hmcl.addon.AddonProjectInfoRegistry;
-import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.addon.*;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
-import org.jackhuang.hmcl.addon.RemoteAddon;
-import org.jackhuang.hmcl.addon.RemoteAddonRepository;
+import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.game.GameInstanceID;
+import org.jackhuang.hmcl.game.HMCLGameInstance;
+import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
-import org.jackhuang.hmcl.util.*;
+import org.jackhuang.hmcl.ui.download.ModInstallDialog;
+import org.jackhuang.hmcl.util.Pair;
+import org.jackhuang.hmcl.util.SimpleMultimap;
+import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
@@ -145,6 +147,15 @@ public class DownloadPage extends Control implements DecoratorPage {
     public void download(RemoteAddon addon, RemoteAddon.Version file) {
         if (this.callback == null) {
             saveAs(file);
+        } else if (this.callback == org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD) {
+            List<RemoteAddon.Version> knownVersions = Optional.ofNullable(instanceReference.instance())
+                    .flatMap(instance -> Optional.ofNullable(versions)
+                            .map(loadedVersions -> loadedVersions.get(instance.getVersion().toString())))
+                    .map(List::copyOf)
+                    .orElseGet(List::of);
+            ModInstallDialog.open(page.getDownloadProvider(), instanceReference.repository(), instanceReference.instanceId(),
+                    addon, file, knownVersions, List.of(versionLinks(file)),
+                    Optional.of(() -> saveAs(file)));
         } else {
             this.callback.download(page.getDownloadProvider(), instanceReference.repository(), instanceReference.instanceId(), addon, file);
         }
@@ -510,13 +521,40 @@ public class DownloadPage extends Control implements DecoratorPage {
 
             RipplerContainer container = new RipplerContainer(pane);
             container.setPressFeedbackEnabled(interactive);
-            if (interactive)
-                container.setOnAction(event -> Controllers.dialog(new AddonVersion(mod, dataItem, selfPage)));
+            boolean installable = selfPage.callback == org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD
+                    && selfPage.instanceReference.isPresent();
+            if (interactive) {
+                container.setOnAction(event -> {
+                    if (installable) {
+                        selfPage.download(mod, dataItem);
+                    } else {
+                        Controllers.dialog(new AddonVersion(mod, dataItem, selfPage));
+                    }
+                });
+            }
             getChildren().setAll(container);
 
             // Workaround for https://github.com/HMCL-dev/HMCL/issues/2129
             this.setMinHeight(50);
         }
+    }
+
+    private HBox versionLinks(RemoteAddon.Version version) {
+        JFXHyperlink changelog = new JFXHyperlink(i18n("addon.changelog"));
+        changelog.setOnAction(event -> Controllers.dialog(new AddonChangelog(version, repository, page.getDownloadProvider())));
+
+        JFXHyperlink officialPage = new JFXHyperlink(i18n("mods.url"));
+        officialPage.setDisable(true);
+        Task.supplyAsync(() -> repository.getVersionPageUrl(version))
+                .whenCompleteAsync(Schedulers.javafx(), (url, failure) -> {
+                    if (failure == null && StringUtils.isNotBlank(url)) {
+                        officialPage.setExternalLink(url);
+                        officialPage.setDisable(false);
+                    } else {
+                        LOG.warning("Failed to load addon version page url", failure);
+                    }
+                }).start();
+        return new HBox(changelog, officialPage);
     }
 
     private static final class AddonVersion extends JFXDialogLayout {
@@ -541,15 +579,7 @@ public class DownloadPage extends Control implements DecoratorPage {
             var addonItem = new AddonItem(mod, version, selfPage, false);
             box.getChildren().setAll(addonItem);
 
-            JFXHyperlink changelogButton = new JFXHyperlink(i18n("addon.changelog"));
-            changelogButton.setOnAction(__ -> Controllers.dialog(new AddonChangelog(version, selfPage.repository, selfPage.page.getDownloadProvider())));
-
-            JFXHyperlink versionPageBtn = new JFXHyperlink(i18n("mods.url"));
-            versionPageBtn.setDisable(true);
-            loadVersionPageUrl(version, selfPage.repository, versionPageBtn);
-
-            HBox additionalBox = new HBox(changelogButton, versionPageBtn);
-            box.getChildren().add(additionalBox);
+            box.getChildren().add(selfPage.versionLinks(version));
 
             SpinnerPane spinnerPane = new SpinnerPane();
             ScrollPane scrollPane = new ScrollPane();
@@ -575,7 +605,8 @@ public class DownloadPage extends Control implements DecoratorPage {
                 downloadButton = new JFXButton(type == RemoteAddon.Type.MODPACK ? i18n("install.modpack") : i18n("mods.install"));
                 downloadButton.getStyleClass().add("dialog-accept");
                 downloadButton.setOnAction(e -> {
-                    if (type == RemoteAddon.Type.MODPACK || !spinnerPane.isLoading() && spinnerPane.getFailedReason() == null) {
+                    if (type == RemoteAddon.Type.MODPACK || type == RemoteAddon.Type.MOD
+                            || !spinnerPane.isLoading() && spinnerPane.getFailedReason() == null) {
                         fireEvent(new DialogCloseEvent());
                     }
                     selfPage.download(mod, version);
@@ -671,18 +702,6 @@ public class DownloadPage extends Control implements DecoratorPage {
             }).start();
         }
 
-        private void loadVersionPageUrl(RemoteAddon.Version version, RemoteAddonRepository repo, JFXHyperlink button) {
-            Task.supplyAsync(() -> repo.getVersionPageUrl(version))
-                    .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-                        if (exception == null && StringUtils.isNotBlank(result)) {
-                            button.setExternalLink(result);
-                            button.setDisable(false);
-                        } else {
-                            LOG.warning("Failed to load addon version page url", exception);
-                        }
-                    })
-                    .start();
-        }
     }
 
     /// Displays an add-on version's changelog in a scrollable dialog.

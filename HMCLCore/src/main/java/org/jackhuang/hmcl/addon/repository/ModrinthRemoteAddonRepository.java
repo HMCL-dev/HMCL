@@ -328,6 +328,14 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
 
     @Override
     public String getAddonChangelog(DownloadProvider downloadProvider, String addonId, String versionId) throws IOException {
+        return fetchVersion(downloadProvider, versionId).changelog();
+    }
+
+    public static Optional<RemoteAddon.Version> getVersionById(DownloadProvider downloadProvider, String versionId) throws IOException {
+        return fetchVersion(downloadProvider, versionId).toVersion();
+    }
+
+    private static ProjectVersion fetchVersion(DownloadProvider downloadProvider, String versionId) throws IOException {
         SEMAPHORE.acquireUninterruptibly();
         try {
             DownloadCandidates candidates = downloadProvider.getVersionListCandidates(PREFIX + "/v2/version/" + versionId);
@@ -335,8 +343,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
 
             for (DownloadCandidate candidate : candidates.getCandidates()) {
                 try {
-                    ProjectVersion version = HttpRequest.GET(candidate.displayUrl()).getJson(ProjectVersion.class);
-                    return version.changelog();
+                    return HttpRequest.GET(candidate.displayUrl()).getJson(ProjectVersion.class);
                 } catch (IOException e) {
                     IOException wrapper = new IOException("Failed to get addon changelog: " + candidate.displayUrl(), e);
                     if (candidates.getCandidates().size() == 1) {
@@ -472,18 +479,12 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
                     versionNumber,
                     datePublished,
                     type,
-                    files.get(0).toFile(),
+                    files.stream().filter(ProjectVersionFile::primary).findFirst().orElse(files.get(0)).toFile(),
                     dependencies.stream().map(dependency -> {
-                        if (dependency.projectId == null) {
-                            return RemoteAddon.Dependency.ofBroken();
-                        }
-
-                        if (!DEPENDENCY_TYPE.containsKey(dependency.dependencyType)) {
-                            throw new IllegalStateException("Broken datas");
-                        }
-
-                        return RemoteAddon.Dependency.ofGeneral(DEPENDENCY_TYPE.get(dependency.dependencyType), RemoteAddon.Source.MODRINTH, dependency.projectId);
-                    }).filter(Objects::nonNull).collect(Collectors.toList()),
+                        var dependencyType = Objects.requireNonNull(DEPENDENCY_TYPE.get(dependency.dependencyType));
+                        return RemoteAddon.Dependency.ofModrinth(dependencyType,
+                                Optional.ofNullable(dependency.projectId), Optional.ofNullable(dependency.versionId));
+                    }).toList(),
                     gameVersions,
                     loaders.stream().map(AddonLoader::of).toList()
             ));
