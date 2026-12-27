@@ -5,7 +5,6 @@ package org.jackhuang.hmcl.ui.instances;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
-
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
@@ -103,17 +102,17 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
 
             // Toolbar Selecting
             {
-                JFXButton clearButton = createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
+                JFXButton removeButton = createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
                     Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () ->
                             delete(listView.getSelectionModel().getSelectedItems()), null);
                 });
-                clearButton.disableProperty().bind(Bindings.isEmpty(listView.getSelectionModel().getSelectedItems()));
+                removeButton.disableProperty().bind(Bindings.isEmpty(listView.getSelectionModel().getSelectedItems()));
 
                 toolbarSelecting.getChildren().setAll(
                         createToolbarButton(i18n("menu.copy"), SVG.FOLDER_COPY, () -> {
                             FXUtils.copyFiles(listView.getSelectionModel().getSelectedItems().stream().map(Screenshot::getPath).toList());
                         }),
-                        clearButton,
+                        removeButton,
                         createToolbarButton(i18n("button.select_all"), SVG.SELECT_ALL, () ->
                                 listView.getSelectionModel().selectAll()),
                         createToolbarButton(i18n("button.cancel"), SVG.CANCEL, () ->
