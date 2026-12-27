@@ -50,7 +50,7 @@ public final class WorldManager {
             Path root = resolveRoot(fs);
             World.LevelData levelData = World.resolveLevelData(root, "Not a valid world zip file since level.dat or special_level.dat cannot be found.");
             String name = FileUtils.getName(root.equals(fs.getPath("/")) ? worldZip : root);
-            return new WorldInfo(root, name, levelData, loadIcon ? World.loadIcon(root) : null);
+            return new WorldInfo(worldZip, name, levelData, loadIcon ? World.loadIcon(root) : null);
         }
     }
 
