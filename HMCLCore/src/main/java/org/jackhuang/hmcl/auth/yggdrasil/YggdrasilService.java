@@ -24,6 +24,8 @@ import org.jackhuang.hmcl.util.io.HttpMultipartRequest;
 import org.jackhuang.hmcl.util.io.HttpRequest;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
+import org.jackhuang.hmcl.util.javafx.ObservableCache.ExpiringValue;
+import org.jackhuang.hmcl.util.javafx.ObservableCache.RetryAt;
 import org.jackhuang.hmcl.util.javafx.ObservableOptionalCache;
 import org.jetbrains.annotations.Nullable;
 
@@ -32,6 +34,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
@@ -53,6 +56,7 @@ public class YggdrasilService {
     private static final ThreadPoolExecutor POOL = threadPool("YggdrasilProfileProperties", true, 2, 10, TimeUnit.SECONDS);
     private static final Executor FRIEND_PROFILE_POOL = threadPool("FriendProfileProperties", true, 2, 10, TimeUnit.SECONDS);
     private static final AtomicLong NEXT_PROFILE_CLEANUP = new AtomicLong();
+    private static final Duration FRIEND_PROFILE_LIFETIME = Duration.ofDays(1);
 
     private final YggdrasilProvider provider;
     private final ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> profileRepository;
@@ -73,10 +77,8 @@ public class YggdrasilService {
             ExceptionalFunction<UUID, Optional<CompleteGameProfile>, AuthenticationException> fetch, String provider) {
         AtomicLong retryAt = new AtomicLong(System.nanoTime());
         return new ObservableOptionalCache<>(uuid -> {
-            if (retryAt.get() - System.nanoTime() > 0) {
-                // A failed load leaves the key uncached so it can be retried after the pause.
-                throw new CancellationException("Profile lookups paused after HTTP 429");
-            }
+            long deadline = retryAt.get();
+            if (deadline - System.nanoTime() > 0) throw new RetryAt(deadline);
             try {
                 Optional<CompleteGameProfile> profile = fetch.apply(uuid);
                 saveCachedProfile(profileUrl, uuid, profile);
@@ -84,10 +86,13 @@ public class YggdrasilService {
             } catch (AuthenticationException e) {
                 if (e.getCause() instanceof ResponseCodeException response && response.getResponseCode() == 429) {
                     long now = System.nanoTime();
-                    if (retryAt.getAndSet(now + TimeUnit.MINUTES.toNanos(1)) - now <= 0) {
+                    long pauseEnd = now + TimeUnit.MINUTES.toNanos(1);
+                    long previous = retryAt.getAndUpdate(current -> current - now > 0 ? current : pauseEnd);
+                    if (previous - now <= 0) {
                         LOG.warning("Profile lookups to " + provider + " were rate-limited; pausing for one minute.");
+                        throw new RetryAt(pauseEnd);
                     }
-                    throw new CancellationException("Profile lookups paused after HTTP 429");
+                    throw new RetryAt(previous);
                 }
                 throw e;
             }
@@ -95,7 +100,7 @@ public class YggdrasilService {
             if (!(error instanceof CancellationException)) {
                 LOG.warning("Failed to fetch properties of " + uuid + " from " + provider + ": " + error.getMessage());
             }
-        }, FRIEND_PROFILE_POOL, uuid -> readCachedProfile(profileUrl, uuid));
+        }, FRIEND_PROFILE_POOL, FRIEND_PROFILE_LIFETIME, uuid -> readCachedProfile(profileUrl, uuid));
     }
 
     /// Locates a persisted public profile by endpoint and UUID in the configured cache directory.
@@ -132,15 +137,15 @@ public class YggdrasilService {
     }
 
     /// Reads a saved profile if its file exists and contains the requested player.
-    private static Optional<CompleteGameProfile> readCachedProfile(
+    private static Optional<ExpiringValue<CompleteGameProfile>> readCachedProfile(
             ExceptionalFunction<UUID, WebURL, AuthenticationException> profileUrl, UUID uuid) {
         try {
             @Nullable Path file = profileCacheFile(profileUrl.apply(uuid));
-            if (file != null && Files.isRegularFile(file)
-                    && Files.getLastModifiedTime(file).toInstant().isAfter(Instant.now().minus(1, ChronoUnit.DAYS))) {
-                @Nullable CompleteGameProfile profile = JsonUtils.fromJsonFile(file, CompleteGameProfile.class);
-                if (profile != null && uuid.equals(profile.getId())) return Optional.of(profile);
-            }
+            if (file == null || !Files.isRegularFile(file)) return Optional.empty();
+            Instant expiresAt = Files.getLastModifiedTime(file).toInstant().plus(FRIEND_PROFILE_LIFETIME);
+            if (!expiresAt.isAfter(Instant.now())) return Optional.empty();
+            var profile = JsonUtils.fromJsonFile(file, CompleteGameProfile.class);
+            if (profile != null && uuid.equals(profile.getId())) return Optional.of(new ExpiringValue<>(profile, expiresAt));
         } catch (AuthenticationException | IOException | JsonParseException e) {
             LOG.debug("Unable to read cached profile " + uuid + ": " + e.getMessage());
         }
@@ -354,9 +359,31 @@ public class YggdrasilService {
                     .authorization("Bearer", accessToken)
                     .accept("application/json"));
         } catch (ResponseCodeException e) {
-            if (e.getResponseCode() == 403 || e.getResponseCode() == 404 || e.getResponseCode() == 405 || e.getResponseCode() == 501)
+            if (e.getResponseCode() == 403 && !isFriendAuthenticationFailure(e)
+                    || e.getResponseCode() == 404 || e.getResponseCode() == 405 || e.getResponseCode() == 501)
                 throw new UnsupportedOperationException("Friendship endpoint unavailable", e);
             throw e;
+        }
+    }
+
+    public static boolean isFriendAuthenticationFailure(ResponseCodeException response) {
+        if (response.getResponseCode() != 403) return false;
+        String challenge = response.getAuthenticationChallenge();
+        if (challenge != null && challenge.toLowerCase(Locale.ROOT).contains("invalid_token")) return true;
+
+        String body = response.getData();
+        if (body == null) return false;
+        try {
+            ErrorResponse error = JsonUtils.fromJson(body, ErrorResponse.class);
+            if (error == null) return false;
+            String code = Objects.toString(error.error, "").toLowerCase(Locale.ROOT);
+            String message = Objects.toString(error.errorMessage, "").toLowerCase(Locale.ROOT);
+            return code.equals("forbiddenoperationexception") || code.equals("invalid_token")
+                    || code.equals("unauthorized") || message.contains("invalid token")
+                    || message.contains("invalid access token") || message.contains("expired token")
+                    || message.contains("token expired") || message.contains("token has expired");
+        } catch (JsonParseException ignored) {
+            return false;
         }
     }
 

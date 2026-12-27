@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.javafx;
 
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
+import org.jackhuang.hmcl.util.javafx.ObservableCache.ExpiringValue;
 import javafx.beans.binding.ObjectBinding;
 
 /**
@@ -22,8 +24,9 @@ public final class ObservableOptionalCache<K, V, E extends Exception> {
     }
 
     public ObservableOptionalCache(ExceptionalFunction<K, Optional<V>, E> source, BiConsumer<K, Throwable> exceptionHandler,
-                                   Executor executor, Function<K, Optional<V>> restore) {
-        backed = new ObservableCache<>(source, exceptionHandler, Optional.empty(), executor, key -> restore.apply(key).map(Optional::of));
+                                   Executor executor, Duration lifetime, Function<K, Optional<ExpiringValue<V>>> restore) {
+        backed = new ObservableCache<>(source, exceptionHandler, Optional.empty(), executor, lifetime,
+                key -> restore.apply(key).map(entry -> new ExpiringValue<>(Optional.of(entry.value()), entry.expiresAt())));
     }
 
     public Optional<V> getImmediately(K key) {

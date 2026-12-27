@@ -20,6 +20,7 @@ import org.jackhuang.hmcl.auth.Account;
 import org.jackhuang.hmcl.auth.Account.FriendControl;
 import org.jackhuang.hmcl.auth.Account.FriendControl.*;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
+import org.jackhuang.hmcl.auth.yggdrasil.YggdrasilService;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.Controllers;
@@ -40,6 +41,8 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
+    private static final Map<Account, CompletableFuture<Void>> ACTIVE_RENEWALS = new IdentityHashMap<>();
+
     private final Account account;
     private final FriendControl control;
     private final ObservableList<Row> rows = FXCollections.observableArrayList();
@@ -51,10 +54,9 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     private final JFXButton addButton;
     private final ReadOnlyBooleanWrapper updatingFriend = new ReadOnlyBooleanWrapper();
     private final ReadOnlyBooleanWrapper loaded = new ReadOnlyBooleanWrapper();
-    /// The latest friend list, or null before the first successful load.
-    private @Nullable FriendResponse currentFriends;
-    /// The active refresh task, which is cancelled when the page closes.
-    private @Nullable Task<FriendResponse> refreshTask;
+    private FriendResponse currentFriends;
+    private Task<FriendResponse> refreshTask;
+    private CompletableFuture<Void> sessionRenewal = CompletableFuture.completedFuture(null);
     private boolean closed;
 
     FriendListPage(Account account, FriendControl control, ObjectProperty<Category> category, Runnable onAddFriend) {
@@ -111,20 +113,37 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     }
 
     private <T> Task<T> retryAuthentication(Task<T> request, Callable<T> retry) {
+        var lastCompletedRenewal = sessionRenewal.isDone() ? sessionRenewal : null;
         return request.handleAsync(Schedulers.javafx(), (result, error) -> {
             if (error == null) return Task.completed(result);
             if (!closed && error instanceof ResponseCodeException response
                     && (response.getResponseCode() == 401
-                    || response.getResponseCode() == 403 && account instanceof MicrosoftAccount
-                    && FriendPage.isAuthenticationFailure(response))) {
-                return AccountListItem.refreshRejectedSessionAsync(account).thenCompose(Task.supplyAsync(Schedulers.io(), retry));
+                    || response.getResponseCode() == 403 && (account instanceof MicrosoftAccount
+                    ? FriendPage.isAuthenticationFailure(response) : YggdrasilService.isFriendAuthenticationFailure(response)))) {
+                if (sessionRenewal == lastCompletedRenewal) {
+                    sessionRenewal = renewSession(account);
+                }
+                return Task.fromCompletableFuture(sessionRenewal).thenCompose(Task.supplyAsync(Schedulers.io(), retry));
             }
             return Task.<T>failed(error);
         }).thenCompose(task -> task);
     }
 
-    /// Applies the refresh outcome on the JavaFX thread, preserving a newer list from a friend update.
-    private void finishRefresh(@Nullable FriendResponse beforeRefresh, @Nullable FriendResponse friends, @Nullable Throwable error) {
+    private static CompletableFuture<Void> renewSession(Account account) {
+        var active = ACTIVE_RENEWALS.get(account);
+        if (active != null) return active;
+
+        var renewal = new CompletableFuture<Void>();
+        ACTIVE_RENEWALS.put(account, renewal);
+        AccountListItem.refreshRejectedSessionAsync(account).whenCompleteAsync(Schedulers.javafx(), (unused, failure) -> {
+            ACTIVE_RENEWALS.remove(account);
+            if (failure == null) renewal.complete(null);
+            else renewal.completeExceptionally(failure);
+        }).start();
+        return renewal;
+    }
+
+    private void finishRefresh(FriendResponse beforeRefresh, FriendResponse friends, Throwable error) {
         if (closed) return;
         refreshTask = null;
         setLoading(false);
@@ -171,7 +190,8 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
     void confirmUpdateFriend(Row item, FriendUpdateType updateType, String text, String failedText) {
         Controllers.confirm(String.format(text, item.friend().name()), i18n("message.question"),
                 () -> updateFriend(null, item.friend().profileId(), updateType, error -> {
-                    if (!closed && error != null) Controllers.dialog(error, failedText, MessageDialogPane.MessageType.ERROR);
+                    if (!closed && error != null)
+                        Controllers.dialog(error, failedText, MessageDialogPane.MessageType.ERROR);
                 }), null);
     }
 
@@ -219,7 +239,7 @@ public final class FriendListPage extends ListPaneBase<FriendListPage.Row> {
 
     private void renderRows(FriendResponse friends) {
         List<Row> updatedRows = new ArrayList<>();
-        @Unmodifiable List<Map.Entry<List<FriendItem>, Relationship>> sources = List.of(
+        List<Map.Entry<List<FriendItem>, Relationship>> sources = List.of(
                 Map.entry(friends.incomingRequests(), Relationship.INCOMING),
                 Map.entry(friends.outgoingRequests(), Relationship.OUTGOING),
                 Map.entry(friends.friends(), Relationship.FRIEND)

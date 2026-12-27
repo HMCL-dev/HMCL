@@ -100,7 +100,7 @@ public final class FriendPage extends DecoratorAnimatedPage implements Decorator
         if (!(account instanceof FriendControl control)) {
             var empty = new SpinnerPane();
             empty.setFailedReason(i18n("account.empty"));
-            empty.setOnFailedAction(event -> Controllers.navigate(Controllers.getAccountListPage()));
+            empty.setOnFailedAction(event -> fireEvent(new PageCloseEvent()));
             setContent(empty);
             return;
         }

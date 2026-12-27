@@ -122,11 +122,19 @@ public abstract class HttpRequest {
         int code = con.getResponseCode();
         if (code / 100 != 2) {
             if (!ignoreHttpCode && !toleratedHttpCodes.contains(code)) {
+                String authenticationChallenge = con.getHeaderField("WWW-Authenticate");
+                String body;
                 try {
-                    throw new ResponseCodeException(this.url, code, NetworkUtils.readFullyAsString(con));
+                    body = NetworkUtils.readFullyAsString(con);
                 } catch (IOException e) {
+                    if (authenticationChallenge != null) {
+                        var failure = new ResponseCodeException(this.url, code, null, authenticationChallenge);
+                        failure.initCause(e);
+                        throw failure;
+                    }
                     throw new ResponseCodeException(this.url, code, e);
                 }
+                throw new ResponseCodeException(this.url, code, body, authenticationChallenge);
             }
         }
     }
@@ -139,7 +147,10 @@ public abstract class HttpRequest {
         @Override
         public String getString() throws IOException {
             return getStringWithRetry(() -> {
-                HttpURLConnection con = resolveConnection(createTextConnection());
+                String authorization = headers.entrySet().stream()
+                        .filter(entry -> entry.getKey().equalsIgnoreCase("Authorization"))
+                        .findFirst().map(Map.Entry::getValue).orElse(null);
+                HttpURLConnection con = resolveConnection(createTextConnection(), authorization);
                 checkResponseCode(con);
                 return NetworkUtils.readFullyAsString(con);
             }, retryTimes);

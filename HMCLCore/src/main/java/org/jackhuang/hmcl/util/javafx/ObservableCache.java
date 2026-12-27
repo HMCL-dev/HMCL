@@ -8,6 +8,8 @@ import javafx.beans.binding.ObjectBinding;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -16,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -30,11 +33,13 @@ public final class ObservableCache<K, V, E extends Exception> {
     private final BiConsumer<K, Throwable> exceptionHandler;
     private final V fallbackValue;
     private final Executor executor;
-    private final Function<K, Optional<V>> restore;
+    private final Function<K, Optional<ExpiringValue<V>>> restore;
+    private final Duration lifetime;
     private final ObservableHelper observable = new ObservableHelper();
-    private final Map<K, V> cache = new HashMap<>();
+    private final Map<K, ExpiringValue<V>> cache = new HashMap<>();
     private final Map<K, CompletableFuture<V>> pendings = new HashMap<>();
     private final Map<K, Boolean> invalidated = new HashMap<>();
+    private long scheduledRetry = System.nanoTime();
 
     public ObservableCache(ExceptionalFunction<K, V, E> source, BiConsumer<K, Throwable> exceptionHandler, V fallbackValue, Executor executor) {
         this(source, exceptionHandler, fallbackValue, executor, null);
@@ -42,17 +47,24 @@ public final class ObservableCache<K, V, E extends Exception> {
 
     public ObservableCache(ExceptionalFunction<K, V, E> source, BiConsumer<K, Throwable> exceptionHandler,
                            V fallbackValue, Executor executor, Function<K, Optional<V>> restore) {
+        this(source, exceptionHandler, fallbackValue, executor, null,
+                restore == null ? null : key -> restore.apply(key).map(value -> new ExpiringValue<>(value, Instant.MAX)));
+    }
+
+    ObservableCache(ExceptionalFunction<K, V, E> source, BiConsumer<K, Throwable> exceptionHandler,
+                    V fallbackValue, Executor executor, Duration lifetime, Function<K, Optional<ExpiringValue<V>>> restore) {
         this.source = source;
         this.exceptionHandler = exceptionHandler;
         this.fallbackValue = fallbackValue;
         this.executor = executor;
+        this.lifetime = lifetime;
         this.restore = restore;
     }
 
     public Optional<V> getImmediately(K key) {
         lock.lock();
         try {
-            return Optional.ofNullable(cache.get(key));
+            return Optional.ofNullable(freshEntry(key)).map(ExpiringValue::value);
         } finally {
             lock.unlock();
         }
@@ -61,12 +73,26 @@ public final class ObservableCache<K, V, E extends Exception> {
     public void put(K key, V value) {
         lock.lock();
         try {
-            cache.put(key, value);
+            cache.put(key, newEntry(value));
             invalidated.remove(key);
         } finally {
             lock.unlock();
         }
         Platform.runLater(observable::invalidate);
+    }
+
+    private ExpiringValue<V> newEntry(V value) {
+        return new ExpiringValue<>(value, lifetime == null ? Instant.MAX : Instant.now().plus(lifetime));
+    }
+
+    private ExpiringValue<V> freshEntry(K key) {
+        var entry = cache.get(key);
+        if (entry != null && lifetime != null && !entry.expiresAt().isAfter(Instant.now())) {
+            cache.remove(key);
+            invalidated.remove(key);
+            return null;
+        }
+        return entry;
     }
 
     private CompletableFuture<V> query(K key, Executor executor, boolean synchronous) {
@@ -92,12 +118,12 @@ public final class ObservableCache<K, V, E extends Exception> {
                 fail(key, future, ex);
                 return;
             }
-            complete(key, future, result);
+            complete(key, future, newEntry(result));
         };
 
         Runnable restoreOrLookup = () -> {
             if (restore != null && getImmediately(key).isEmpty()) {
-                Optional<V> restored;
+                Optional<ExpiringValue<V>> restored;
                 try {
                     restored = restore.apply(key);
                 } catch (Throwable error) {
@@ -127,7 +153,7 @@ public final class ObservableCache<K, V, E extends Exception> {
         }
     }
 
-    private void complete(K key, CompletableFuture<V> future, V result) {
+    private void complete(K key, CompletableFuture<V> future, ExpiringValue<V> result) {
         lock.lock();
         try {
             cache.put(key, result);
@@ -136,7 +162,7 @@ public final class ObservableCache<K, V, E extends Exception> {
         } finally {
             lock.unlock();
         }
-        future.complete(result);
+        future.complete(result.value());
         Platform.runLater(observable::invalidate);
     }
 
@@ -144,6 +170,16 @@ public final class ObservableCache<K, V, E extends Exception> {
         lock.lock();
         try {
             pendings.remove(key, future);
+            if (error instanceof RetryAt retry) {
+                long delay = retry.deadline - System.nanoTime();
+                if (delay <= 0) {
+                    Platform.runLater(observable::invalidate);
+                } else if (retry.deadline - scheduledRetry > 0) {
+                    scheduledRetry = retry.deadline;
+                    CompletableFuture.delayedExecutor(delay, TimeUnit.NANOSECONDS)
+                            .execute(() -> Platform.runLater(observable::invalidate));
+                }
+            }
         } finally {
             lock.unlock();
         }
@@ -154,9 +190,9 @@ public final class ObservableCache<K, V, E extends Exception> {
     public V get(K key) {
         lock.lock();
         try {
-            V cached = cache.get(key);
+            var cached = freshEntry(key);
             if (cached != null && !invalidated.containsKey(key)) {
-                return cached;
+                return cached.value();
             }
         } finally {
             lock.unlock();
@@ -191,11 +227,12 @@ public final class ObservableCache<K, V, E extends Exception> {
 
             lock.lock();
             try {
-                result = cache.get(key);
-                if (result == null) {
+                var cached = freshEntry(key);
+                if (cached == null) {
                     result = fallbackValue;
                     refresh = true;
                 } else {
+                    result = cached.value();
                     refresh = invalidated.containsKey(key);
                 }
             } finally {
@@ -218,5 +255,16 @@ public final class ObservableCache<K, V, E extends Exception> {
             lock.unlock();
         }
         Platform.runLater(observable::invalidate);
+    }
+
+    public record ExpiringValue<V>(V value, Instant expiresAt) {
+    }
+
+    public static final class RetryAt extends CancellationException {
+        private final long deadline;
+
+        public RetryAt(long deadline) {
+            this.deadline = deadline;
+        }
     }
 }
