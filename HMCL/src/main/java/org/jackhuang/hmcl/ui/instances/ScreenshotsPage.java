@@ -5,6 +5,8 @@ package org.jackhuang.hmcl.ui.instances;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
+
+import javafx.beans.binding.Bindings;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ObservableValue;
@@ -85,29 +87,39 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         {
 
             // Toolbar Normal
-            toolbarNormal.getChildren().setAll(
-                    createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
-                    createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::revealFolder),
-                    createToolbarButton(i18n("button.clear"), SVG.DELETE_FOREVER, () -> {
-                        Controllers.confirm(i18n("screenshots.clear.confirm"), i18n("button.clear"), this::clear, null);
-                    }),
-                    createToolbarButton(i18n("button.select_date"), SVG.DATE_RANGE, () -> selectDate(listView))
-            );
+            {
+                JFXButton clearButton = createToolbarButton(i18n("button.clear"), SVG.DELETE_FOREVER, () -> {
+                    Controllers.confirm(i18n("screenshots.clear.confirm"), i18n("button.clear"), this::clear, null);
+                });
+                clearButton.disableProperty().bind(Bindings.isEmpty(listView.getItems()));
+
+                toolbarNormal.getChildren().setAll(
+                        createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                        createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::revealFolder),
+                        clearButton,
+                        createToolbarButton(i18n("button.select_date"), SVG.DATE_RANGE, () -> selectDate(listView))
+                );
+            }
 
             // Toolbar Selecting
-            toolbarSelecting.getChildren().setAll(
-                    createToolbarButton(i18n("menu.copy"), SVG.FOLDER_COPY, () -> {
-                        FXUtils.copyFiles(listView.getSelectionModel().getSelectedItems().stream().map(Screenshot::getPath).toList());
-                    }),
-                    createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
-                        Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () ->
-                                delete(listView.getSelectionModel().getSelectedItems()), null);
-                    }),
-                    createToolbarButton(i18n("button.select_all"), SVG.SELECT_ALL, () ->
-                            listView.getSelectionModel().selectAll()),
-                    createToolbarButton(i18n("button.cancel"), SVG.CANCEL, () ->
-                            listView.getSelectionModel().clearSelection())
-            );
+            {
+                JFXButton clearButton = createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
+                    Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () ->
+                            delete(listView.getSelectionModel().getSelectedItems()), null);
+                });
+                clearButton.disableProperty().bind(Bindings.isEmpty(listView.getItems()));
+
+                toolbarSelecting.getChildren().setAll(
+                        createToolbarButton(i18n("menu.copy"), SVG.FOLDER_COPY, () -> {
+                            FXUtils.copyFiles(listView.getSelectionModel().getSelectedItems().stream().map(Screenshot::getPath).toList());
+                        }),
+                        clearButton,
+                        createToolbarButton(i18n("button.select_all"), SVG.SELECT_ALL, () ->
+                                listView.getSelectionModel().selectAll()),
+                        createToolbarButton(i18n("button.cancel"), SVG.CANCEL, () ->
+                                listView.getSelectionModel().clearSelection())
+                );
+            }
 
             FXUtils.onChangeAndOperate(listView.getSelectionModel().selectedItemProperty(),
                     selectedItem -> {
