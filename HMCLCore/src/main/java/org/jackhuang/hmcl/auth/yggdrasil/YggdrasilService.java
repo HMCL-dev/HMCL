@@ -19,11 +19,7 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.gson.ValidationTypeAdapterFactory;
-import org.jackhuang.hmcl.util.io.FileUtils;
-import org.jackhuang.hmcl.util.io.HttpMultipartRequest;
-import org.jackhuang.hmcl.util.io.HttpRequest;
-import org.jackhuang.hmcl.util.io.NetworkUtils;
-import org.jackhuang.hmcl.util.io.ResponseCodeException;
+import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.javafx.ObservableCache.ExpiringValue;
 import org.jackhuang.hmcl.util.javafx.ObservableCache.RetryAt;
 import org.jackhuang.hmcl.util.javafx.ObservableOptionalCache;
@@ -145,7 +141,8 @@ public class YggdrasilService {
             Instant expiresAt = Files.getLastModifiedTime(file).toInstant().plus(FRIEND_PROFILE_LIFETIME);
             if (!expiresAt.isAfter(Instant.now())) return Optional.empty();
             var profile = JsonUtils.fromJsonFile(file, CompleteGameProfile.class);
-            if (profile != null && uuid.equals(profile.getId())) return Optional.of(new ExpiringValue<>(profile, expiresAt));
+            if (profile != null && uuid.equals(profile.getId()))
+                return Optional.of(new ExpiringValue<>(profile, expiresAt));
         } catch (AuthenticationException | IOException | JsonParseException e) {
             LOG.debug("Unable to read cached profile " + uuid + ": " + e.getMessage());
         }

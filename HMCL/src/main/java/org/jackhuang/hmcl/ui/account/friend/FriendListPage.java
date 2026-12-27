@@ -18,7 +18,9 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import org.jackhuang.hmcl.auth.Account;
 import org.jackhuang.hmcl.auth.Account.FriendControl;
-import org.jackhuang.hmcl.auth.Account.FriendControl.*;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendItem;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendResponse;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
 import org.jackhuang.hmcl.auth.yggdrasil.YggdrasilService;
 import org.jackhuang.hmcl.task.Schedulers;
@@ -30,7 +32,6 @@ import org.jackhuang.hmcl.ui.account.AccountListItem;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.*;
 import java.util.concurrent.Callable;
