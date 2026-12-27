@@ -107,7 +107,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
                     Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () ->
                             delete(listView.getSelectionModel().getSelectedItems()), null);
                 });
-                clearButton.disableProperty().bind(Bindings.isEmpty(listView.getItems()));
+                clearButton.disableProperty().bind(Bindings.isEmpty(listView.getSelectionModel().getSelectedItems()));
 
                 toolbarSelecting.getChildren().setAll(
                         createToolbarButton(i18n("menu.copy"), SVG.FOLDER_COPY, () -> {
