@@ -51,8 +51,9 @@ public final class WorldManager {
         try (FileSystem fs = CompressingUtils.readonly(worldZip).build()) {
             Path root = resolveRoot(fs);
             World.LevelData levelData = World.resolveLevelData(root, "Not a valid world zip file since level.dat or special_level.dat cannot be found.");
+            World.LevelData worldInfoLevelData = new World.LevelData(levelData.data(), levelData.levelName(), levelData.lastPlayed(), levelData.rootTag(), worldZip);
             String name = FileUtils.getName(root.equals(fs.getPath("/")) ? worldZip : root);
-            return new WorldInfo(worldZip, name, levelData, loadIcon ? World.loadIcon(root) : null);
+            return new WorldInfo(worldZip, name, worldInfoLevelData, loadIcon ? World.loadIcon(root) : null);
         }
     }
 
@@ -114,10 +115,20 @@ public final class WorldManager {
         try (World.Lock ignored = world.lock()) {
             synchronized (lock) {
                 Path newPath = world.file.resolveSibling(newName);
-                FileUtils.copyDirectory(world.file, newPath, path -> !path.equals("session.lock"));
-                World duplicate = new World(this, newPath);
-                duplicate.setWorldName(newName);
-                localFiles.add(duplicate);
+                Files.createDirectory(newPath);
+                try {
+                    FileUtils.copyDirectory(world.file, newPath, path -> !path.equals("session.lock"));
+                    World duplicate = new World(this, newPath);
+                    duplicate.setWorldName(newName);
+                    localFiles.add(duplicate);
+                } catch (IOException | RuntimeException e) {
+                    try {
+                        FileUtils.deleteDirectory(newPath);
+                    } catch (IOException cleanupException) {
+                        e.addSuppressed(cleanupException);
+                    }
+                    throw e;
+                }
             }
         }
     }

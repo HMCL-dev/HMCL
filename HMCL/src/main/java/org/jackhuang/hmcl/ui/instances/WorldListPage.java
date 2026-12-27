@@ -120,6 +120,7 @@ public final class WorldListPage extends ListPaneBase<World> {
     public void refresh() {
         int currentRefresh = ++refreshCount;
         if (worldManager == null || gameInstance == null) {
+            supportQuickPlay.set(false);
             updateWorldList();
             setLoading(false);
             return;
