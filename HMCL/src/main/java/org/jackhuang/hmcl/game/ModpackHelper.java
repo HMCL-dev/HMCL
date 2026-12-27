@@ -187,10 +187,20 @@ public final class ModpackHelper {
     private static @Nullable Path unwrapModpackArchive(Path file) throws IOException {
         try (ZipArchiveReader zip = CompressingUtils.openZipFile(file)) {
             Path extracted = extractSingleInnerArchive(zip);
-            if (extracted != null) {
+            if (extracted != null && isRecognizedModpackArchive(extracted)) {
                 return extracted;
             }
-            return repackWithoutCommonRootFolder(zip);
+
+            // The extracted archive may be an ordinary ZIP payload rather than the modpack
+            // itself, so folder stripping is still tried before unwrapping the candidate.
+            Path repacked = repackWithoutCommonRootFolder(zip);
+            if (repacked != null && isRecognizedModpackArchive(repacked)) {
+                if (extracted != null) {
+                    deleteTempModpackArchive(extracted);
+                }
+                return repacked;
+            }
+            return extracted != null ? extracted : repacked;
         }
     }
 
