@@ -46,14 +46,14 @@ public final class ModpackHelperResolveModpackArchiveTest {
     }
 
     @Test
-    public void testPlainModpackUnchanged() throws IOException {
+    public void testPlainModpackUnchanged() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
         Path file = createZip(tempDir.resolve("plain.zip"), zipper -> putMcbbsModpack(zipper, ""));
 
         assertSame(file, ModpackHelper.resolveModpackArchive(file));
     }
 
     @Test
-    public void testNestedArchive() throws IOException {
+    public void testNestedArchive() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
         Path inner = createZip(tempDir.resolve("inner.zip"), zipper -> putMcbbsModpack(zipper, ""));
         Path wrapper = createZip(tempDir.resolve("wrapper.zip"), zipper -> {
             zipper.putFile(inner, "pack/Pack.zip");
@@ -68,7 +68,7 @@ public final class ModpackHelperResolveModpackArchiveTest {
     }
 
     @Test
-    public void testSingleRootFolder() throws IOException {
+    public void testSingleRootFolder() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
         Path file = createZip(tempDir.resolve("wrapped.zip"), zipper -> putMcbbsModpack(zipper, "MyPack/"));
 
         Path resolved = ModpackHelper.resolveModpackArchive(file);
@@ -79,7 +79,7 @@ public final class ModpackHelperResolveModpackArchiveTest {
     }
 
     @Test
-    public void testFolderWrappingNestedArchive() throws IOException {
+    public void testFolderWrappingNestedArchive() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
         Path inner = createZip(tempDir.resolve("inner.zip"), zipper -> putMcbbsModpack(zipper, ""));
         Path wrapper = createZip(tempDir.resolve("wrapper.zip"), zipper -> {
             zipper.putFile(inner, "outer/inner.zip");
@@ -93,7 +93,7 @@ public final class ModpackHelperResolveModpackArchiveTest {
     }
 
     @Test
-    public void testMultipleInnerArchivesUnchanged() throws IOException {
+    public void testMultipleInnerArchivesUnchanged() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
         Path first = createZip(tempDir.resolve("first.zip"), zipper -> putMcbbsModpack(zipper, ""));
         Path second = createZip(tempDir.resolve("second.zip"), zipper -> putMcbbsModpack(zipper, ""));
         Path wrapper = createZip(tempDir.resolve("wrapper.zip"), zipper -> {
@@ -105,7 +105,7 @@ public final class ModpackHelperResolveModpackArchiveTest {
     }
 
     @Test
-    public void testUnknownContentUnchanged() throws IOException {
+    public void testUnknownContentUnchanged() throws IOException, UnsupportedModpackException, ManuallyCreatedModpackException {
         Path file = createZip(tempDir.resolve("unknown.zip"), zipper -> putText(zipper, "hello.txt", "hello"));
 
         assertSame(file, ModpackHelper.resolveModpackArchive(file));
