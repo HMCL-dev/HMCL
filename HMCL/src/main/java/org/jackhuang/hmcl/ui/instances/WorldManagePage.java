@@ -52,7 +52,7 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
         this.gameInstance = gameInstance;
         this.backupsDir = gameInstance.getBackupsDirectory();
 
-        readOnly.set(world.tryLock() == null);
+        updateReadOnly();
 
         try {
             this.world.reloadWorldData();
@@ -69,10 +69,7 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
 
         supportQuickPlay = QuickPlayOption.isSupportedVersion(gameInstance.getVersion());
 
-        this.addEventHandler(Navigator.NavigationEvent.EXITED, event -> {
-            exited = true;
-            world.close();
-        });
+        this.addEventHandler(Navigator.NavigationEvent.EXITED, event -> exited = true);
         this.addEventHandler(Navigator.NavigationEvent.NAVIGATED, this::onNavigated);
 
         setContent(transitionPane);
@@ -86,7 +83,7 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
         if (exited)
             return;
 
-        readOnly.set(world.tryLock() == null);
+        updateReadOnly();
         try {
             world.reloadWorldData();
         } catch (IOException e) {
@@ -100,6 +97,10 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
                 r.refresh();
             }
         }
+    }
+
+    private void updateReadOnly() {
+        readOnly.set(world.isLocked());
     }
 
     private void closePageForLoadingFail() {

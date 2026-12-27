@@ -52,12 +52,11 @@ public record WorldManageUIToolbox(World world) {
         fileChooser.setTitle(i18n("world.export.title"));
         fileChooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(i18n("world"), "*.zip"));
         fileChooser.setInitialFileName(world.getWorldName() + ".zip");
-        Path file = Controllers.showSaveDialog(fileChooser);
+        @Nullable Path file = Controllers.showSaveDialog(fileChooser);
         if (file == null) {
             return;
         }
 
-        world.close();
         Controllers.getDecorator().startWizard(new SinglePageWizardProvider(controller -> new WorldExportPage(world, file, controller::onFinish)));
     }
 
@@ -80,7 +79,7 @@ public record WorldManageUIToolbox(World world) {
                 } else {
                     if (onFailure != null)
                         onFailure.run();
-                    handler.reject(i18n("world.duplicate.failed"));
+                    handler.reject(i18n(throwable instanceof WorldLockedException ? "world.locked.failed" : "world.duplicate.failed"));
                     LOG.warning("Failed to duplicate world " + world.getFile(), throwable);
                 }
             }).start();

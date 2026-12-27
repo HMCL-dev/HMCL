@@ -6,6 +6,7 @@ import javafx.scene.image.Image;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.Unzipper;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
@@ -21,6 +22,7 @@ import java.util.stream.Stream;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+@NotNullByDefault
 public final class WorldManager {
     private final Object lock = new Object();
     private final Set<World> localFiles = new LinkedHashSet<>();
@@ -106,19 +108,17 @@ public final class WorldManager {
     }
 
     public void copy(World world, String newName) throws IOException {
-        synchronized (lock) {
-            boolean holdsLock = world.holdsLock();
-            if (!holdsLock && world.isLocked())
-                throw new WorldLockedException("The world " + world.getFile() + " has been locked");
-            Path newPath = world.file.resolveSibling(newName);
-            if (holdsLock) {
+        if (world.worldManager != this)
+            throw new IOException("The world is not managed by this manager");
+
+        try (World.Lock ignored = world.lock()) {
+            synchronized (lock) {
+                Path newPath = world.file.resolveSibling(newName);
                 FileUtils.copyDirectory(world.file, newPath, path -> !path.equals("session.lock"));
-            } else {
-                FileUtils.copyDirectory(world.file, newPath);
+                World duplicate = new World(this, newPath);
+                duplicate.setWorldName(newName);
+                localFiles.add(duplicate);
             }
-            World w = new World(this, newPath);
-            w.setWorldName(newName);
-            localFiles.add(w);
         }
     }
 
@@ -126,8 +126,8 @@ public final class WorldManager {
         if (world.worldManager != this)
             throw new IOException("The world is not managed by this manager");
         synchronized (lock) {
-            if (world.isLocked())
-                throw new WorldLockedException("The world " + world.getFile() + " has been locked");
+            // Windows requires the lock file to be closed before it can be removed.
+            world.lock().close();
             FileUtils.deleteDirectory(world.file);
             localFiles.remove(world);
         }

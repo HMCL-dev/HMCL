@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXTextField;
+import javafx.application.Platform;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
@@ -19,6 +20,7 @@ import javafx.stage.FileChooser;
 import org.glavo.nbt.tag.*;
 import org.glavo.nbt.tag.Tag;
 import org.jackhuang.hmcl.game.World;
+import org.jackhuang.hmcl.game.WorldLockedException;
 import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
@@ -52,7 +54,7 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
     private boolean isReadOnly;
     private final World world;
     private CompoundTag levelData;
-    private CompoundTag playerData;
+    private @Nullable CompoundTag playerData;
 
     private final ImageContainer iconImageView = new ImageContainer(32);
 
@@ -64,7 +66,7 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
 
     private void updateControls() {
         CompoundTag dataTag = levelData;
-        CompoundTag playerTag = playerData;
+        @Nullable CompoundTag playerTag = playerData;
 
         ScrollPane scrollPane = new ScrollPane();
         scrollPane.setFitToHeight(true);
@@ -94,8 +96,8 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
                         try {
                             world.setWorldName(newValue);
                             worldManagePage.setTitle(i18n("world.manage.title", StringUtils.parseColorEscapes(world.getWorldName())));
-                        } catch (Exception e) {
-                            LOG.warning("Failed to set world name", e);
+                        } catch (IOException e) {
+                            handleWriteFailure(e);
                         }
                     }
                 });
@@ -248,15 +250,14 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
                 difficultyButton.setDisable(isReadOnly);
                 difficultyButton.setItems(Difficulty.items);
 
-                Difficulty difficulty;
+                @Nullable Difficulty difficulty;
                 // Valid before 26.1-snapshot-6
                 if (dataTag.get("Difficulty") instanceof ByteTag difficultyTag
                         && (difficulty = Difficulty.of(difficultyTag.getValue())) != null) {
                     difficultyButton.setValue(difficulty);
                     difficultyButton.valueProperty().addListener((o, oldValue, newValue) -> {
                         if (newValue != null) {
-                            difficultyTag.setValue((byte) newValue.ordinal());
-                            saveWorldData();
+                            saveWorldData(() -> difficultyTag.setValue((byte) newValue.ordinal()));
                         }
                     });
                 }
@@ -267,8 +268,7 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
                     difficultyButton.setValue(difficulty);
                     difficultyButton.valueProperty().addListener((o, oldValue, newValue) -> {
                         if (newValue != null) {
-                            difficultyTag.setValue(newValue.getTagStringValue());
-                            saveWorldData();
+                            saveWorldData(() -> difficultyTag.setValue(newValue.getTagStringValue()));
                         }
                     });
                 } else {
@@ -348,7 +348,7 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
                 playerGameTypePane.setItems(GameType.items);
 
                 // Valid before 26.1-snapshot-6
-                Tag rawHardcoreTag = dataTag.get("hardcore");
+                @Nullable Tag rawHardcoreTag = dataTag.get("hardcore");
                 // Valid after 26.1-snapshot-6
                 if (rawHardcoreTag == null && dataTag.get("difficulty_settings") instanceof CompoundTag difficultySettingsTag) {
                     rawHardcoreTag = difficultySettingsTag.get("hardcore");
@@ -356,19 +356,20 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
 
                 if (playerTag.get("playerGameType") instanceof IntTag playerGameTypeTag && rawHardcoreTag instanceof ByteTag hardcoreTag) {
                     boolean isHardcore = hardcoreTag.getValue() == 1;
-                    GameType gameType = GameType.of(playerGameTypeTag.getValue(), isHardcore);
+                    @Nullable GameType gameType = GameType.of(playerGameTypeTag.getValue(), isHardcore);
                     if (gameType != null) {
                         playerGameTypePane.setValue(gameType);
                         playerGameTypePane.valueProperty().addListener((o, oldValue, newValue) -> {
                             if (newValue != null) {
-                                if (newValue == GameType.HARDCORE) {
-                                    playerGameTypeTag.setValue(0); // survival (hardcore worlds are survival+hardcore flag)
-                                    hardcoreTag.setValue((byte) 1);
-                                } else {
-                                    playerGameTypeTag.setValue(newValue.ordinal());
-                                    hardcoreTag.setValue((byte) 0);
-                                }
-                                saveWorldData();
+                                saveWorldData(() -> {
+                                    if (newValue == GameType.HARDCORE) {
+                                        playerGameTypeTag.setValue(0); // Survival with the hardcore flag.
+                                        hardcoreTag.setValue((byte) 1);
+                                    } else {
+                                        playerGameTypeTag.setValue(newValue.ordinal());
+                                        hardcoreTag.setValue((byte) 0);
+                                    }
+                                });
                             }
                         });
                     } else {
@@ -436,15 +437,8 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
             byte value = byteTag.getValue();
             if (value == 0 || value == 1) {
                 switchControl.setSelected(value == 1);
-                switchControl.selectedProperty().addListener((o, oldValue, newValue) -> {
-                    try {
-                        byteTag.setValue((byte) (newValue ? 1 : 0));
-                        saveWorldData();
-                    } catch (Exception e) {
-                        switchControl.setSelected(oldValue);
-                        LOG.warning("Exception happened when saving world info", e);
-                    }
-                });
+                switchControl.selectedProperty().addListener((o, oldValue, newValue) ->
+                    saveWorldData(() -> byteTag.setValue((byte) (newValue ? 1 : 0))));
             } else {
                 switchControl.setDisable(true);
             }
@@ -458,15 +452,9 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
 
         jfxTextField.textProperty().addListener((o, oldValue, newValue) -> {
             if (newValue != null) {
-                try {
-                    Integer integer = Lang.toIntOrNull(newValue);
-                    if (integer != null) {
-                        intTag.setValue(integer);
-                        saveWorldData();
-                    }
-                } catch (Exception e) {
-                    jfxTextField.setText(oldValue);
-                    LOG.warning("Exception happened when saving world data", e);
+                @Nullable Integer integer = Lang.toIntOrNull(newValue);
+                if (integer != null) {
+                    saveWorldData(() -> intTag.setValue(integer));
                 }
             }
         });
@@ -479,15 +467,9 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
 
         jfxTextField.textProperty().addListener((o, oldValue, newValue) -> {
             if (newValue != null) {
-                try {
-                    Float floatValue = Lang.toFloatOrNull(newValue);
-                    if (floatValue != null) {
-                        floatTag.setValue(floatValue);
-                        saveWorldData();
-                    }
-                } catch (Exception e) {
-                    jfxTextField.setText(oldValue);
-                    LOG.warning("Exception happened when saving world data", e);
+                @Nullable Float floatValue = Lang.toFloatOrNull(newValue);
+                if (floatValue != null) {
+                    saveWorldData(() -> floatTag.setValue(floatValue));
                 }
             }
         });
@@ -495,13 +477,21 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
         jfxTextField.setValidators(new DoubleValidator(i18n("input.number"), true));
     }
 
-    private void saveWorldData() {
-        LOG.info("Saving data of world " + world.getWorldName());
+    private void saveWorldData(Runnable edit) {
         try {
-            this.world.writeWorldData();
+            world.editWorldData(edit);
         } catch (IOException e) {
-            LOG.warning("Failed to save world data", e);
+            handleWriteFailure(e);
         }
+    }
+
+    private void handleWriteFailure(IOException failure) {
+        LOG.warning("Failed to save world data for " + world.getFile(), failure);
+        Platform.runLater(worldManagePage::refresh);
+        String message = failure instanceof WorldLockedException
+                ? i18n("world.locked.failed")
+                : i18n("nbt.save.failed") + "\n" + failure.getMessage();
+        Controllers.dialog(message, null, MessageDialogPane.MessageType.WARNING);
     }
 
     @Override
@@ -646,24 +636,23 @@ public final class WorldInfoPage extends SpinnerPane implements WorldManagePage.
     }
 
     private void saveWorldIcon(Path sourcePath, Image image, Path targetPath) {
-        Image oldImage = iconImageView.getImage();
-        try {
+        try (World.Lock ignored = world.lock()) {
             FileUtils.copyFile(sourcePath, targetPath);
-            iconImageView.setImage(image);
-            Controllers.showToast(i18n("world.icon.change.succeed.toast"));
         } catch (IOException e) {
-            LOG.warning("Failed to save world icon " + e.getMessage());
-            iconImageView.setImage(oldImage);
+            handleWriteFailure(e);
+            return;
         }
+        iconImageView.setImage(image);
+        Controllers.showToast(i18n("world.icon.change.succeed.toast"));
     }
 
     private void clearWorldIcon() {
-        Path output = world.getFile().resolve("icon.png");
-        try {
-            Files.deleteIfExists(output);
-            iconImageView.setImage(FXUtils.newBuiltinImage("/assets/img/unknown_server.png"));
+        try (World.Lock ignored = world.lock()) {
+            Files.deleteIfExists(world.getFile().resolve("icon.png"));
         } catch (IOException e) {
-            LOG.warning("Failed to delete world icon ", e);
+            handleWriteFailure(e);
+            return;
         }
+        iconImageView.setImage(FXUtils.newBuiltinImage("/assets/img/unknown_server.png"));
     }
 }

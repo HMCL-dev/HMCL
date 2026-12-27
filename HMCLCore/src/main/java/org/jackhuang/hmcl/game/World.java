@@ -24,15 +24,14 @@ import java.util.zip.GZIPOutputStream;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 @NotNullByDefault
-public final class World implements AutoCloseable, Comparable<World> {
+public final class World implements Comparable<World> {
     final Path file;
     final WorldManager worldManager;
     private final String fileName;
     private final @Nullable Image icon;
-    private LevelData levelData;
-    private WorldGenSettingsData worldGenSettingsData;
-    private PlayerData playerData;
-    private @Nullable FileChannel worldLock;
+    private static final Object SESSION_LOCK_MONITOR = new Object();
+
+    private volatile WorldData worldData;
 
     public World(WorldManager worldManager, Path file) throws IOException {
         this.worldManager = worldManager;
@@ -96,50 +95,50 @@ public final class World implements AutoCloseable, Comparable<World> {
     }
 
     public String getWorldName() {
-        return levelData.levelName.get();
+        return worldData.levelData.levelName.get();
     }
 
     public LevelData getLevelData() {
-        return levelData;
+        return worldData.levelData;
     }
 
     public @Nullable CompoundTag getNormalizedWorldGenSettingsData() {
-        return worldGenSettingsData.data;
+        return worldData.worldGenSettingsData.data;
     }
 
     public @Nullable CompoundTag getPlayerData() {
-        return playerData.data;
+        return worldData.playerData.data;
     }
 
     public long getLastPlayed() {
-        return levelData.lastPlayed.get();
+        return worldData.levelData.lastPlayed.get();
     }
 
     public @Nullable GameVersionNumber getGameVersion() {
-        return levelData.getGameVersion();
+        return worldData.levelData.getGameVersion();
     }
 
     public @Nullable Long getSeed() {
         // Valid after 1.16(20w20a)
-        if (worldGenSettingsData.data != null
-                && worldGenSettingsData.data.get("seed") instanceof LongTag seedTag) {
+        CompoundTag worldGen = worldData.worldGenSettingsData.data;
+        if (worldGen != null && worldGen.get("seed") instanceof LongTag seedTag) {
             return seedTag.getValue();
         }
         // Valid before 1.16(20w20a)
-        if (levelData.data().get("RandomSeed") instanceof LongTag seedTag) {
+        if (worldData.levelData.data.get("RandomSeed") instanceof LongTag seedTag) {
             return seedTag.getValue();
         }
         return null;
     }
 
     public boolean isLargeBiomes() {
+        CompoundTag worldGen = worldData.worldGenSettingsData.data;
         // Valid before 1.16(20w20a)
-        if (levelData.data().get("generatorName") instanceof StringTag generatorNameTag) {
+        if (worldData.levelData.data.get("generatorName") instanceof StringTag generatorNameTag) {
             return "largeBiomes".equals(generatorNameTag.getValue());
         }
         // Unified handling of logic after version 1.16
-        else if (worldGenSettingsData.data() != null
-                && worldGenSettingsData.data().get("dimensions") instanceof CompoundTag dimensionsTag) {
+        else if (worldGen != null && worldGen.get("dimensions") instanceof CompoundTag dimensionsTag) {
             if (dimensionsTag.get("minecraft:overworld") instanceof CompoundTag overworldTag
                     && overworldTag.get("generator") instanceof CompoundTag generatorTag) {
                 // Valid between 1.16(20w20a) and 1.18(21w37a)
@@ -161,8 +160,9 @@ public final class World implements AutoCloseable, Comparable<World> {
     }
 
     public void reloadWorldData() throws IOException {
-        levelData = resolveLevelData(file, "Not a valid world directory since level.dat or special_level.dat cannot be found.");
+        LevelData levelData = resolveLevelData(file, "Not a valid world directory since level.dat or special_level.dat cannot be found.");
 
+        WorldGenSettingsData worldGenSettingsData;
         Path worldGenSettingsDatPath = file.resolve("data/minecraft/world_gen_settings.dat");
         if (levelData.data().get("WorldGenSettings") instanceof CompoundTag worldGenSettingsTag) {
             worldGenSettingsData = new WorldGenSettingsData(null, worldGenSettingsTag, worldGenSettingsTag);
@@ -177,6 +177,7 @@ public final class World implements AutoCloseable, Comparable<World> {
             worldGenSettingsData = new WorldGenSettingsData(null, null, null);
         }
 
+        PlayerData playerData;
         if (levelData.data().get("Player") instanceof CompoundTag playerTag) {
             playerData = new PlayerData(null, playerTag);
         } else if (levelData.data().get("singleplayer_uuid") instanceof IntArrayTag uuidTag && uuidTag.isUUID()) {
@@ -190,11 +191,15 @@ public final class World implements AutoCloseable, Comparable<World> {
         } else {
             playerData = new PlayerData(null, null);
         }
+        worldData = new WorldData(levelData, worldGenSettingsData, playerData);
     }
 
     public void setWorldName(String worldName) throws IOException {
-        levelData.levelName().setValue(worldName);
-        writeTag(levelData.rootTag(), levelData.file());
+        try (Lock ignored = lock()) {
+            LevelData levelData = requireCurrentWorldData().levelData;
+            levelData.levelName().setValue(worldName);
+            writeTag(levelData.rootTag(), levelData.file());
+        }
     }
 
     public Path getLockFile() {
@@ -202,7 +207,6 @@ public final class World implements AutoCloseable, Comparable<World> {
     }
 
     public void delete() throws IOException {
-        close();
         worldManager.delete(this);
     }
 
@@ -211,49 +215,56 @@ public final class World implements AutoCloseable, Comparable<World> {
     }
 
     public void export(Path zip, String worldName) throws IOException {
-        if (isLocked())
-            throw new WorldLockedException("The world " + getFile() + " has been locked");
-        try (Zipper zipper = new Zipper(zip)) {
-            zipper.putDirectory(file, worldName);
+        try (Lock ignored = lock(); Zipper zipper = new Zipper(zip)) {
+            zipper.putDirectory(file, worldName, path -> !path.equals("session.lock"));
         }
     }
 
-    public void writeWorldData() throws IOException {
-        writeTag(levelData.rootTag(), levelData.file());
-        writeTag(worldGenSettingsData.back, worldGenSettingsData.file);
-        writeTag(playerData.data, playerData.file);
-    }
-
-    public @Nullable World tryLock() {
-        if (worldLock != null)
-            return this;
-        try {
-            worldLock = FileChannel.open(getLockFile(), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-            worldLock.write(StandardCharsets.UTF_8.encode("☃"));
-            worldLock.force(true);
-            if (worldLock.tryLock() != null)
-                return this;
-        } catch (IOException | OverlappingFileLockException ignored) {
+    public void editWorldData(Runnable edit) throws IOException {
+        try (Lock ignored = lock()) {
+            WorldData snapshot = requireCurrentWorldData();
+            edit.run();
+            writeTag(snapshot.levelData.rootTag(), snapshot.levelData.file());
+            writeTag(snapshot.worldGenSettingsData.back, snapshot.worldGenSettingsData.file);
+            writeTag(snapshot.playerData.data, snapshot.playerData.file);
         }
-        close();
-        return null;
     }
 
-    public World lock() throws WorldLockedException {
-        World w = tryLock();
-        if (w == null)
-            throw new WorldLockedException("The world " + getFile() + " has been locked");
-        return w;
+    private WorldData requireCurrentWorldData() throws IOException {
+        WorldData origin = worldData;
+        reloadWorldData();
+        if (!origin.equals(worldData))
+            throw new IOException("World data changed on disk: " + file);
+        return worldData;
     }
 
-    @Override
-    public void close() {
-        IOUtils.closeQuietly(worldLock);
-        worldLock = null;
+    public Lock lock() throws IOException {
+        Path directory = file.toRealPath();
+        synchronized (SESSION_LOCK_MONITOR) {
+            @Nullable FileChannel channel = null;
+            boolean acquired = false;
+            try {
+                channel = FileChannel.open(directory.resolve("session.lock"),
+                        StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                if (channel.tryLock() == null)
+                    throw lockedException();
+
+                channel.write(StandardCharsets.UTF_8.encode("☃"));
+                channel.force(true);
+                Lock handle = new Lock(channel);
+                acquired = true;
+                return handle;
+            } catch (OverlappingFileLockException | AccessDeniedException e) {
+                throw new WorldLockedException("The world " + file + " has been locked", e);
+            } finally {
+                if (!acquired)
+                    IOUtils.closeQuietly(channel);
+            }
+        }
     }
 
-    public boolean holdsLock() {
-        return worldLock != null;
+    private WorldLockedException lockedException() {
+        return new WorldLockedException("The world " + file + " has been locked");
     }
 
     private void writeTag(@Nullable CompoundTag nbt, @Nullable Path path) throws IOException {
@@ -267,13 +278,16 @@ public final class World implements AutoCloseable, Comparable<World> {
     }
 
     public boolean isLocked() {
-        if (worldLock != null)
+        try {
+            Path directory = file.toRealPath();
+            synchronized (SESSION_LOCK_MONITOR) {
+                try (FileChannel channel = FileChannel.open(directory.resolve("session.lock"), StandardOpenOption.WRITE)) {
+                    return channel.tryLock() == null;
+                }
+            }
+        } catch (AccessDeniedException | OverlappingFileLockException e) {
             return true;
-        try (FileChannel fileChannel = FileChannel.open(getLockFile(), StandardOpenOption.WRITE)) {
-            return fileChannel.tryLock() == null;
-        } catch (AccessDeniedException | OverlappingFileLockException accessDeniedException) {
-            return true;
-        } catch (NoSuchFileException noSuchFileException) {
+        } catch (NoSuchFileException e) {
             return false;
         } catch (IOException e) {
             LOG.warning("Failed to open the lock file " + getLockFile(), e);
@@ -296,6 +310,9 @@ public final class World implements AutoCloseable, Comparable<World> {
         return getFile().hashCode();
     }
 
+    private record WorldData(LevelData levelData, WorldGenSettingsData worldGenSettingsData, PlayerData playerData) {
+    }
+
     private record WorldGenSettingsData(@Nullable Path file, @Nullable CompoundTag back, @Nullable CompoundTag data) {
     }
 
@@ -309,6 +326,25 @@ public final class World implements AutoCloseable, Comparable<World> {
                 return GameVersionNumber.asGameVersion(nameTag.getValue());
             }
             return null;
+        }
+    }
+
+    @NotNullByDefault
+    public static final class Lock implements AutoCloseable {
+        private @Nullable FileChannel channel;
+
+        private Lock(FileChannel channel) {
+            this.channel = channel;
+        }
+
+        @Override
+        public void close() {
+            synchronized (SESSION_LOCK_MONITOR) {
+                if (channel != null) {
+                    IOUtils.closeQuietly(channel);
+                    channel = null;
+                }
+            }
         }
     }
 }

@@ -28,7 +28,7 @@ public final class WorldBackupTask extends Task<Path> {
     /// Directory in which to create the backup.
     private final Path backupsDir;
 
-    /// Creates a task that reuses the world's existing lock or acquires its own.
+    /// Creates a task that holds the world's exclusive session lock while backing up the world.
     public WorldBackupTask(World world, Path backupsDir) {
         this.world = world;
         this.backupsDir = backupsDir;
@@ -37,7 +37,7 @@ public final class WorldBackupTask extends Task<Path> {
     /// Creates a ZIP backup and returns its absolute path.
     @Override
     public Path execute(TaskExecutionContext context) throws Exception {
-        try (@Nullable World acquiredLock = world.holdsLock() ? null : world.lock()) {
+        try (World.Lock ignored = world.lock()) {
             Files.createDirectories(backupsDir);
             String time = LocalDateTime.now().format(WorldBackupsPage.TIME_FORMATTER);
             String baseName = time + "_" + world.getFileName();
@@ -50,7 +50,7 @@ public final class WorldBackupTask extends Task<Path> {
                     backupFile = backupsDir.resolve(baseName + (count == 0 ? "" : " " + count) + ".zip").toAbsolutePath();
                     outputStream = Files.newOutputStream(backupFile, StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW);
                     break;
-                } catch (FileAlreadyExistsException ignored) {
+                } catch (FileAlreadyExistsException ignoredExistingFile) {
                 }
             }
 
