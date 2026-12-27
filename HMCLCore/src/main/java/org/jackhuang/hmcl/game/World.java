@@ -36,9 +36,9 @@ public final class World implements AutoCloseable, Comparable<World> {
 
     public World(WorldManager worldManager, Path file) throws IOException {
         this.worldManager = worldManager;
-        this.file = file;
-        icon = loadIcon(file);
-        fileName = FileUtils.getName(file);
+        this.file = file.toAbsolutePath().normalize();
+        icon = loadIcon(this.file);
+        fileName = FileUtils.getName(this.file);
         reloadWorldData();
     }
 

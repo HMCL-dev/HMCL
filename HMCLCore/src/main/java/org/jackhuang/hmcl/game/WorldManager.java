@@ -66,7 +66,7 @@ public final class WorldManager {
                 try (Stream<Path> stream = Files.list(savesDirectory)) {
                     stream.filter(Files::isDirectory).forEach(world -> {
                         try {
-                            localFiles.add(new World(this, world.toAbsolutePath().normalize()));
+                            localFiles.add(new World(this, world));
                         } catch (IOException e) {
                             LOG.warning("Failed to read world " + world, e);
                         }
