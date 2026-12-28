@@ -40,6 +40,11 @@ public abstract class AddonProjectInfo {
         this.abbrName = abbrName;
     }
 
+    /// Returns the recorded MCMod project ID, or zero if none is recorded.
+    public int mcmodId() {
+        return mcmodId;
+    }
+
     /// Returns the recorded CurseForge identifier, possibly empty.
     public String curseforgeId() {
         return curseforgeId;
