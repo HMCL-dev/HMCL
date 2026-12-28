@@ -19,15 +19,15 @@ jobs:
       fail-fast: false
       matrix:
         os: [ ubuntu-latest, windows-latest, macos-latest ]
-        java: ['17', '25']
+        java: ['25']
         include:
           - os: ubuntu-latest
             build-prefix: xvfb-run --auto-servernum
             java-tool-options: -Djava.awt.headless=true
-          - java: '17'
+          - java: '25'
             cache-write: true
           - os: ubuntu-latest
-            java: '17'
+            java: '25'
             upload-artifacts: true
 
     runs-on: ${{ matrix.os }}
@@ -42,7 +42,6 @@ jobs:
       with:
         distribution: 'liberica'
         java-version: ${{ matrix.java }}
-        java-package: 'jdk+fx'
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v5
       with:

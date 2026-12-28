@@ -51,6 +51,11 @@ subprojects {
         sourceSets = setOf()
     }
 
+    configurations.configureEach {
+        exclude(group = "org.openjfx")
+        exclude(group = "org.glavo.hmcl.openjfx")
+    }
+
     dependencies {
         "testImplementation"(rootProject.libs.junit.jupiter)
         "testRuntimeOnly"("org.junit.platform:junit-platform-launcher")
@@ -76,8 +81,6 @@ subprojects {
         dependsOn(tasks["checkstyleMain"], tasks["checkstyleTest"])
     }
 }
-
-org.jackhuang.hmcl.gradle.javafx.JavaFXUtils.register(rootProject)
 
 defaultTasks("clean", "build")
 

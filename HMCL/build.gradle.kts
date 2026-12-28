@@ -185,6 +185,7 @@ tasks.shadowJar {
     ).forEach { exclude("com/sun/jna/$it/**") }
 
     minimize {
+        exclude(dependency("com[.]github[.]Glavo[.]PureFX:.*:.*"))
         exclude(dependency("com.google.code.gson:.*:.*"))
         exclude(dependency("net.java.dev.jna:jna:.*"))
         exclude(dependency("libs:JFoenix:.*"))
@@ -377,7 +378,7 @@ fun parseToolOptions(options: String?): MutableList<String> {
     return result
 }
 
-// Tests use the same JavaFX reflective access as the packaged application.
+// Tests use the same reflective access as the packaged application.
 tasks.withType<Test> {
     jvmArgs(addOpens.map { "--add-opens=$it=ALL-UNNAMED" })
 }
