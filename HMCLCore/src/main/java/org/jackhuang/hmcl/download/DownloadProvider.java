@@ -192,7 +192,7 @@ public class DownloadProvider {
             );
             case LEGACY_FABRIC_API -> fetchModrinthVersionsAsync(
                     type,
-                    FabricAPILikeRemoteVersion.LEGACY_FABRC_API_MODRINTH_ID,
+                    FabricAPILikeRemoteVersion.LEGACY_FABRIC_API_MODRINTH_ID,
                     gameVersion,
                     it -> new FabricAPILikeRemoteVersion(
                             GameComponentType.LEGACY_FABRIC_API,

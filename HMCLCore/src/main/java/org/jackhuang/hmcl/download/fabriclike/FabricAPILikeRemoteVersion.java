@@ -24,7 +24,7 @@ public class FabricAPILikeRemoteVersion extends ComponentRemoteVersion {
     /// Modrinth project id for Fabric API.
     public static final String FABRIC_API_MODRINTH_ID = "fabric-api";
     /// Modrinth project id for Legacy Fabric API.
-    public static final String LEGACY_FABRC_API_MODRINTH_ID = "legacy-fabric-api";
+    public static final String LEGACY_FABRIC_API_MODRINTH_ID = "legacy-fabric-api";
     /// Modrinth project id for Quilt API (QSL).
     public static final String QSL_MODRINTH_ID = "qsl";
 
