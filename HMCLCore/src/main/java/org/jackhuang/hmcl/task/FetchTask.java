@@ -362,8 +362,9 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     WebURL currentURI = url;
 
                     LinkedHashMap<String, String> headers = new LinkedHashMap<>();
+                    headers.put("accept-encoding", preferRangeRequests ? "identity" : "gzip");
+
                     boolean resumeRequested = resumeContext != null && resumeContext.hasPartialContent();
-                    headers.put("accept-encoding", preferRangeRequests || resumeRequested ? "identity" : "gzip");
                     if (useETag && !resumeRequested)
                         headers.putAll(repository.injectConnection(url));
                     if (resumeRequested) {
@@ -455,7 +456,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             throw new FileNotFoundException(url.toString());
                         } else if (responseCode / 100 != 2) {
                             throw new ResponseCodeException(url, responseCode);
-                        } else if (responseCode == HttpURLConnection.HTTP_PARTIAL && !resumeRequested) {
+                        } else if (preferRangeRequests && responseCode == HttpURLConnection.HTTP_PARTIAL && !resumeRequested) {
                             throw new IOException("Received partial content without a range request");
                         }
 

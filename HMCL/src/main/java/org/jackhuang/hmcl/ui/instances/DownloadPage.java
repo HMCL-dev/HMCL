@@ -147,13 +147,7 @@ public class DownloadPage extends Control implements DecoratorPage {
         if (this.callback == null) {
             saveAs(file);
         } else if (this.callback == org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD) {
-            var target = instanceReference.refreshed();
-            List<RemoteAddon.Version> knownVersions = Optional.ofNullable(target.instance())
-                    .flatMap(instance -> Optional.ofNullable(versions)
-                            .map(loadedVersions -> loadedVersions.get(instance.getVersion().toString())))
-                    .map(List::copyOf)
-                    .orElseGet(List::of);
-            ModInstallDialog.open(page.getDownloadProvider(), target, addon, file, knownVersions, List.of(versionLinks(file)));
+            ModInstallDialog.open(page.getDownloadProvider(), instanceReference.refreshed(), addon, file, List.of(versionLinks(file)));
         } else {
             this.callback.download(page.getDownloadProvider(), instanceReference.repository(), instanceReference.instanceId(), addon, file);
         }

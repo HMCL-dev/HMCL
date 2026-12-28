@@ -44,23 +44,21 @@ public final class ModInstallDialog extends JFXDialogLayout {
 
     static void open(DownloadProvider provider, HMCLGameRepository repository, GameInstanceID instanceId,
                      RemoteAddon addon, RemoteAddon.Version version) {
-        open(provider, HMCLGameInstance.Optional.of(repository, instanceId), addon, version, List.of(), List.of());
+        open(provider, HMCLGameInstance.Optional.of(repository, instanceId), addon, version, List.of());
     }
 
     public static void open(DownloadProvider provider, HMCLGameInstance.Optional instanceReference,
-                            RemoteAddon addon, RemoteAddon.Version version, List<RemoteAddon.Version> knownVersions,
-                            List<Node> details) {
+                            RemoteAddon addon, RemoteAddon.Version version, List<Node> details) {
         var instance = instanceReference.instance();
         if (instance == null) {
             Controllers.dialog(i18n("mods.install.select_instance"));
             return;
         }
-        Controllers.dialog(new ModInstallDialog(provider, instance, addon, version, knownVersions, details));
+        Controllers.dialog(new ModInstallDialog(provider, instance, addon, version, details));
     }
 
     private ModInstallDialog(DownloadProvider provider, HMCLGameInstance instance,
-                             RemoteAddon addon, RemoteAddon.Version version, List<RemoteAddon.Version> knownVersions,
-                             List<Node> details) {
+                             RemoteAddon addon, RemoteAddon.Version version, List<Node> details) {
         Label heading = new Label(i18n("mods.install.title", addon.title()));
         heading.setWrapText(true);
         setHeading(heading);
@@ -114,7 +112,7 @@ public final class ModInstallDialog extends JFXDialogLayout {
         Runnable load = () -> {
             status.setText(i18n("mods.install.resolving"));
             spinner.setLoading(true);
-            var planning = RemoteModInstall.plan(provider, instance, addon, version, knownVersions)
+            var planning = RemoteModInstall.plan(provider, instance, addon, version)
                     .whenCompleteAsync(Schedulers.javafx(), (result, failure) -> {
                         spinner.setLoading(false);
                         if (isCancelled(failure))
