@@ -496,8 +496,13 @@ public final class FileUtils {
         }
     }
 
-    public static Optional<Path> tryGetPath(String first, String... more) {
-        if (first == null) return Optional.empty();
+    /// Converts a path string to a path.
+    ///
+    /// @param first the path string or its initial part, or `null`
+    /// @param more  additional parts joined to form the path
+    /// @return the path, or empty if `first` is `null` or blank, or the path is invalid
+    public static Optional<Path> tryGetPath(@Nullable String first, String... more) {
+        if (StringUtils.isBlank(first)) return Optional.empty();
         try {
             return Optional.of(Paths.get(first, more));
         } catch (InvalidPathException e) {
