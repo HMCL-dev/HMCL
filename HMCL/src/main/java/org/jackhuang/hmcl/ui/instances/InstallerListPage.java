@@ -16,10 +16,13 @@ import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.download.UpdateInstallerWizardProvider;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
-import java.util.*;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
@@ -44,14 +47,14 @@ public class InstallerListPage extends ListPaneBase<InstallerItem> {
             }
         }));
 
-        setToolbarButtons(Collections.singletonList(
+        setToolbarButtons(List.of(
                 createToolbarButton(i18n("install.installer.install_offline"), SVG.ADD, this::installOffline)
         ));
     }
 
     /// Styles the cell surface and forwards single clicks to the current installer item.
     @Override
-    protected ItemCell<InstallerItem> createItemCell(ListView<InstallerItem> listView) {
+    protected ItemCell<InstallerItem> createItemCell(@NotNull ListView<InstallerItem> listView) {
         var cell = ItemCell.forNode(listView);
         var feedback = cell.getFeedbackContainer();
         feedback.getStyleClass().add("installer-item-wrapper");
@@ -70,13 +73,13 @@ public class InstallerListPage extends ListPaneBase<InstallerItem> {
         @Nullable HMCLGameInstance gameInstance = instance.instance();
         this.gameInstance = gameInstance;
         if (gameInstance == null) {
-            getItems().clear();
+            getSourceItems().clear();
             return;
         }
 
         HMCLGameRepository repository = gameInstance.getRepository();
 
-        getItems().clear();
+        getSourceItems().clear();
         InstallerItem.InstallerItemGroup group = new InstallerItem.InstallerItemGroup(gameInstance.getVersion(), InstallerItem.Style.LIST_ITEM);
 
         // Conventional libraries: game, fabric, legacyfabric, forge, cleanroom, neoforge, liteloader, optifine
@@ -113,10 +116,10 @@ public class InstallerListPage extends ListPaneBase<InstallerItem> {
                     .whenCompleteAsync(Schedulers.javafx(), (ignored, failure) -> reloadCurrentInstance())
                     .start());
 
-            getItems().add(component);
+            getSourceItems().add(component);
         }
 
-        var currentItems = getItems().stream().map(InstallerItem::getComponentType).toList();
+        var currentItems = getSourceItems().stream().map(InstallerItem::getComponentType).toList();
         // other third-party libraries which are unable to manage.
         for (GameComponentAnalyzer.Mark mark : gameInstance.getAnalyzer()) {
             if (currentItems.contains(mark.componentType())) continue;
@@ -133,7 +136,7 @@ public class InstallerListPage extends ListPaneBase<InstallerItem> {
                     .whenCompleteAsync(Schedulers.javafx(), (ignored, failure) -> reloadCurrentInstance())
                     .start());
 
-            getItems().add(installerItem);
+            getSourceItems().add(installerItem);
         }
     }
 

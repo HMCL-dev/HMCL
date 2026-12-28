@@ -16,10 +16,14 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import org.jackhuang.hmcl.java.JavaManager;
 import org.jackhuang.hmcl.task.Schedulers;
-import org.jackhuang.hmcl.ui.*;
+import org.jackhuang.hmcl.ui.Controllers;
+import org.jackhuang.hmcl.ui.FXUtils;
+import org.jackhuang.hmcl.ui.ListPaneBase;
+import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.PageCloseEvent;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
+import org.jetbrains.annotations.NotNull;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -61,7 +65,7 @@ public final class JavaRestorePage extends ListPaneBase<JavaRestorePage.Disabled
                     return 1;
                 return a.path.compareTo(b.path);
             });
-            getItems().setAll(result);
+            getSourceItems().setAll(result);
 
             if (result.isEmpty()) {
                 fireEvent(new PageCloseEvent());
@@ -72,7 +76,7 @@ public final class JavaRestorePage extends ListPaneBase<JavaRestorePage.Disabled
     }
 
     @Override
-    protected ItemCell<DisabledJavaItem> createItemCell(ListView<DisabledJavaItem> listView) {
+    protected ItemCell<DisabledJavaItem> createItemCell(@NotNull ListView<DisabledJavaItem> listView) {
         ItemCell<DisabledJavaItem> cell = ItemCell.forNode(listView);
         cell.getFeedbackContainer().setPressFeedbackEnabled(false);
         return cell;

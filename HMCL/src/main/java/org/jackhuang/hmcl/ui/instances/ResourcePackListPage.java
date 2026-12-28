@@ -2,30 +2,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.instances;
 
-import com.jfoenix.controls.*;
-import javafx.animation.PauseTransition;
-import javafx.application.Platform;
+import com.jfoenix.controls.JFXButton;
+import com.jfoenix.controls.JFXDialogLayout;
+import com.jfoenix.controls.JFXSwitch;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.value.ObservableValue;
-import javafx.collections.FXCollections;
-import javafx.collections.ListChangeListener;
-import javafx.collections.ObservableList;
-import javafx.collections.transformation.FilteredList;
 import javafx.css.PseudoClass;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
-import javafx.scene.Node;
-import javafx.scene.control.*;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.image.Image;
-import javafx.scene.input.KeyCode;
-import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.stage.FileChooser;
-import javafx.util.Duration;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
@@ -41,12 +35,12 @@ import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
-import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
-import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
-import org.jackhuang.hmcl.util.*;
+import org.jackhuang.hmcl.util.Pair;
+import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -54,7 +48,6 @@ import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
@@ -63,27 +56,6 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPage.ResourcePackInfoObject> {
-    /// Switches between toolbar modes.
-    private final TransitionPane toolbarPane = new TransitionPane();
-    /// Actions available while browsing.
-    private final HBox toolbarNormal = new HBox();
-    /// Actions on the selected items.
-    private final HBox toolbarSelecting = new HBox();
-    /// Toolbar containing the search input.
-    private final HBox searchBar = new HBox();
-    /// Text used to filter the list.
-    private final JFXTextField searchField = new JFXTextField();
-    /// Whether the search mechanism is currently active.
-    private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
-    /// Timer for debouncing search input to avoid executing search on every keystroke.
-    private final PauseTransition searchPause = new PauseTransition(Duration.millis(100));
-
-    /// All loaded items before search filtering.
-    private final ObservableList<ResourcePackInfoObject> sourceItems = FXCollections.observableArrayList();
-
-    /// Source items matching the current search.
-    private final FilteredList<ResourcePackInfoObject> filteredItems = new FilteredList<>(sourceItems);
-
     private static final String TIP_KEY = "resourcePackWarning";
     private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
     private @Nullable HMCLGameInstance gameInstance;
@@ -110,7 +82,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
     }
 
     @Override
-    protected ItemCell<ResourcePackInfoObject> createItemCell(ListView<ResourcePackInfoObject> listView) {
+    protected ItemCell<ResourcePackInfoObject> createItemCell(@NotNull ListView<ResourcePackInfoObject> listView) {
         return new ResourcePackCell(listView, this);
     }
 
@@ -128,120 +100,39 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
     /// Configures the list and its page actions.
     private void initializeView() {
         getStyleClass().add("notice-pane");
-        var listView = getListView();
-        listView.setItems(filteredItems);
 
-        {
-            // Toolbar Selecting
-            // selectAll() clears the selection first, causing the toolbar to flicker.
-            var selectAllButton = createToolbarButton(i18n("button.select_all"), SVG.SELECT_ALL, () ->
-                    listView.getSelectionModel().selectRange(0, listView.getItems().size()));
-
-            ListChangeListener<Object> selectionListener = change -> selectAllButton.setDisable(!listView.getItems().isEmpty()
-                    && listView.getSelectionModel().getSelectedItems().size() == listView.getItems().size());
-            listView.getSelectionModel().getSelectedItems().addListener(selectionListener);
-            listView.getItems().addListener(selectionListener);
-
-            toolbarSelecting.getChildren().setAll(
-                    createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () ->
+        setToolbarButtons(List.of(
+                createRefreshButton(this::refresh),
+                createToolbarButton(i18n("resourcepack.add"), SVG.ADD, this::onAddFiles),
+                createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::onOpenFolder),
+                createToolbarButton(i18n("addon.check_update.button"), SVG.UPDATE, () ->
+                        checkUpdates(getItems().stream().map(ResourcePackInfoObject::getFile).toList())
+                ),
+                createToolbarButton(i18n("resourcepack.download"), SVG.DOWNLOAD, this::onDownload)
+        ));
+        enableSearch((item, predicate) -> {
+            ResourcePackFile resourcePack = item.getFile();
+            @Nullable LocalAddonFile.Description description = resourcePack.getDescription();
+            Stream<String> descriptionParts = description == null
+                    ? Stream.empty()
+                    : description.parts().stream().map(LocalAddonFile.Description.Part::text);
+            return predicate.test(resourcePack.getFileNameWithExtension())
+                    || predicate.test(resourcePack.getFileName())
+                    || descriptionParts.anyMatch(predicate);
+        });
+        enableSelectionToolbar(List.of(
+                createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () ->
                         Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () ->
-                            removeSelected(listView.getSelectionModel().getSelectedItems()), null)),
-                    createToolbarButton(i18n("button.enable"), SVG.CHECK, () ->
-                            setSelectedEnabled(listView.getSelectionModel().getSelectedItems(), true)),
-                    createToolbarButton(i18n("button.disable"), SVG.CLOSE, () ->
-                            setSelectedEnabled(listView.getSelectionModel().getSelectedItems(), false)),
-                    createToolbarButton(i18n("addon.check_update.button"), SVG.UPDATE, () ->
-                            checkUpdates(
-                                    listView.getSelectionModel().getSelectedItems().stream().map(ResourcePackInfoObject::getFile).toList()
-                            )
-                    ),
-                    selectAllButton,
-                    createToolbarButton(i18n("button.cancel"), SVG.CANCEL, () ->
-                            listView.getSelectionModel().clearSelection())
-            );
-
-            // Search Bar
-            searchBar.setAlignment(Pos.CENTER);
-            searchBar.setPadding(new Insets(0, 5, 0, 5));
-            searchField.setPromptText(i18n("search"));
-            HBox.setHgrow(searchField, Priority.ALWAYS);
-            searchPause.setOnFinished(e -> search());
-            FXUtils.onChange(searchField.textProperty(), newValue -> {
-                if (isSearching.get() || !StringUtils.isBlank(newValue)) {
-                    searchPause.setRate(1);
-                    searchPause.playFromStart();
-                }
-            });
-
-            JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE,
-                    () -> {
-                        changeToolbar(toolbarNormal);
-
-                        searchField.clear();
-                        searchPause.stop();
-
-                        isSearching.set(false);
-                        filteredItems.setPredicate(null);
-                    });
-
-            onEscPressed(searchField, closeSearchBar::fire);
-
-            searchBar.getChildren().setAll(searchField, closeSearchBar);
-
-            // Toolbar Normal
-            toolbarNormal.setAlignment(Pos.CENTER_LEFT);
-            toolbarNormal.setPickOnBounds(false);
-            toolbarNormal.getChildren().setAll(
-                    createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
-                    createToolbarButton(i18n("resourcepack.add"), SVG.ADD, this::onAddFiles),
-                    createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::onOpenFolder),
-                    createToolbarButton(i18n("addon.check_update.button"), SVG.UPDATE, () ->
-                            checkUpdates(listView.getItems().stream().map(ResourcePackInfoObject::getFile).toList())
-                    ),
-                    createToolbarButton(i18n("resourcepack.download"), SVG.DOWNLOAD, this::onDownload),
-                    createToolbarButton(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar))
-            );
-
-            FXUtils.onChangeAndOperate(listView.getSelectionModel().selectedItemProperty(),
-                    selectedItem -> {
-                        if (selectedItem == null)
-                            changeToolbar(isSearching.get() ? searchBar : toolbarNormal);
-                        else
-                            changeToolbar(toolbarSelecting);
-                    });
-            FXUtils.setOverflowHidden(toolbarPane, 8);
-            setToolbar(toolbarPane);
-
-            // Clear selection when pressing ESC
-            addEventHandler(KeyEvent.KEY_PRESSED, e -> {
-                if (e.getCode() == KeyCode.ESCAPE) {
-                    if (listView.getSelectionModel().getSelectedItem() != null) {
-                        listView.getSelectionModel().clearSelection();
-                        e.consume();
-                    }
-                }
-            });
-        }
-
-        {
-            listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
-
-            StackPane placeholderContainer = new StackPane();
-            placeholderContainer.getStyleClass().add("notice-pane");
-            Label placeholderLabel = new Label(i18n("resourcepack.empty"));
-            placeholderLabel.textProperty().bind(
-                Bindings.createStringBinding(() -> {
-                    if (isSearching.get()) {
-                        return i18n("search.no_results_found");
-                    } else {
-                        return i18n("resourcepack.empty");
-                    }
-                },
-                isSearching)
-            );
-            placeholderContainer.getChildren().add(placeholderLabel);
-            listView.setPlaceholder(placeholderContainer);
-        }
+                                removeSelected(getSelectedItems()), null)),
+                createToolbarButton(i18n("button.enable"), SVG.CHECK, () ->
+                        setSelectedEnabled(getSelectedItems(), true)),
+                createToolbarButton(i18n("button.disable"), SVG.CLOSE, () ->
+                        setSelectedEnabled(getSelectedItems(), false)),
+                createToolbarButton(i18n("addon.check_update.button"), SVG.UPDATE, () ->
+                        checkUpdates(getSelectedItems().stream().map(ResourcePackInfoObject::getFile).toList())
+                )
+        ));
+        setEmptyPlaceholder(i18n("resourcepack.empty"));
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
@@ -249,7 +140,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
         if (gameInstance == null) {
             this.resourcePackManager = null;
             this.resourcePackDirectory = null;
-            sourceItems.clear();
+            getSourceItems().clear();
             return;
         }
 
@@ -262,32 +153,29 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
     public void refresh() {
         if (resourcePackManager == null) return;
         setDisable(false);
-        setLoading(true);
-        Task.supplyAsync(Schedulers.io(), () -> {
+        ResourcePackManager manager = this.resourcePackManager;
+        refreshAsync(() -> {
             lock.lock();
             try {
-                if (!ResourcePackManager.isMcVersionSupported(resourcePackManager.getMinecraftVersion())) return null;
-                resourcePackManager.refresh();
-                return resourcePackManager.arePacksEnabled(resourcePackManager.getLocalFiles().stream())
+                if (!ResourcePackManager.isMcVersionSupported(manager.getMinecraftVersion())) return null;
+                manager.refresh();
+                return manager.arePacksEnabled(manager.getLocalFiles().stream())
                         .map(ResourcePackInfoObject::new)
                         .toList();
             } finally {
                 lock.unlock();
             }
-        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-            if (exception == null) {
-                if (result != null) {
-                    sourceItems.setAll(result);
-                } else { // Unsupported mc version
-                    sourceItems.clear();
-                    setDisable(true);
-                }
-            } else {
-                LOG.warning("Failed to load resource packs", exception);
-                sourceItems.clear();
+        }, result -> {
+            if (result != null) {
+                getSourceItems().setAll(result);
+            } else { // Unsupported mc version
+                getSourceItems().clear();
+                setDisable(true);
             }
-            setLoading(false);
-        }).start();
+        }, exception -> {
+            LOG.warning("Failed to load resource packs", exception);
+            getSourceItems().clear();
+        });
     }
 
     public void addFiles(List<Path> files) {
@@ -306,7 +194,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
         }).whenCompleteAsync(Schedulers.javafx(), (ignored, failureCause) -> {
             if (!failures.isEmpty()) {
                 StringBuilder failure = new StringBuilder(i18n("resourcepack.add.failed"));
-                for (Path file: failures) {
+                for (Path file : failures) {
                     failure.append("\n").append(file.toString());
                 }
                 Controllers.dialog(failure.toString(), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
@@ -424,47 +312,6 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                     action, null);
         } else {
             action.run();
-        }
-    }
-
-    /// Shows the requested toolbar and focuses the search input when appropriate.
-    private void changeToolbar(HBox newToolbar) {
-        Node oldToolbar = toolbarPane.getCurrentNode();
-        if (newToolbar != oldToolbar) {
-            toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
-            if (newToolbar == searchBar) {
-                Platform.runLater(searchField::requestFocus);
-            }
-        }
-    }
-
-    /// Applies the search text to the displayed items.
-    private void search() {
-        isSearching.set(true);
-
-        String queryString = searchField.getText();
-        if (StringUtils.isBlank(queryString)) {
-            filteredItems.setPredicate(null);
-        } else {
-            Predicate<@Nullable String> predicate;
-            try {
-                predicate = StringUtils.compileQuery(queryString);
-            } catch (Throwable e) {
-                LOG.warning("Illegal regular expression", e);
-                filteredItems.setPredicate(item -> false);
-                return;
-            }
-
-            filteredItems.setPredicate(item -> {
-                ResourcePackFile resourcePack = item.getFile();
-                @Nullable LocalAddonFile.Description description = resourcePack.getDescription();
-                Stream<String> descriptionParts = description == null
-                        ? Stream.empty()
-                        : description.parts().stream().map(LocalAddonFile.Description.Part::text);
-                return predicate.test(resourcePack.getFileNameWithExtension())
-                        || predicate.test(resourcePack.getFileName())
-                        || descriptionParts.anyMatch(predicate);
-            });
         }
     }
 
