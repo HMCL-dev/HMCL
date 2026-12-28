@@ -4,13 +4,11 @@ package org.jackhuang.hmcl.util;
 
 import com.google.gson.JsonSyntaxException;
 import com.google.gson.annotations.SerializedName;
-import org.apache.hc.core5.http.HeaderElement;
-import org.apache.hc.core5.http.message.BasicHeaderValueParser;
-import org.apache.hc.core5.http.message.ParserCursor;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -395,17 +393,16 @@ public class CacheRepository {
             boolean revalidate = false;
             // Parse the entire field list before applying freshness. A later no-store
             // overrides max-age, and extension values may contain quoted commas.
-            for (HeaderElement directive : BasicHeaderValueParser.INSTANCE.parseElements(cacheControl,
-                    new ParserCursor(0, cacheControl.length()))) {
-                String name = directive.getName();
+            for (var directive : NetworkUtils.parseHeaderParameters(cacheControl, ',')) {
+                String name = directive.key();
                 if ("no-store".equalsIgnoreCase(name))
                     return null;
                 if ("no-cache".equalsIgnoreCase(name))
                     revalidate = true;
                 if ("max-age".equalsIgnoreCase(name)) {
-                    if (maxAge != null || directive.getValue() == null)
+                    if (maxAge != null || directive.value() == null)
                         revalidate = true;
-                    maxAge = directive.getValue();
+                    maxAge = directive.value();
                 }
             }
             if (!revalidate) {

@@ -58,10 +58,6 @@ final class TaskExecution {
     /// Whether cancellation has been requested.
     private volatile boolean cancellationRequested;
 
-    /// Task bodies that can be removed from a platform pool before they start.
-    /// Guarded by the wait lock. Callbacks are excluded because they may perform cleanup.
-    private @Nullable Set<Work<?>> queuedBodies;
-
     /// Registers a listener for subsequent notifications. Register before starting to observe the entire execution.
     void addTaskListener(TaskListener taskListener) {
         while (true) {
@@ -199,20 +195,9 @@ final class TaskExecution {
         notifyListeners(listeners, listener -> listener.onExecutionFinished(root, success));
     }
 
-    /// Requests cancellation and releases queued task bodies without waiting for a
-    /// saturated pool. Listener callbacks run outside the lock and off the caller's thread.
+    /// Requests cancellation of this execution.
     void cancel() {
-        @Nullable Set<Work<?>> queued;
-        waitLock.lock();
-        try {
-            cancellationRequested = true;
-            queued = queuedBodies;
-            queuedBodies = null;
-        } finally {
-            waitLock.unlock();
-        }
-        if (queued != null && !queued.isEmpty())
-            Schedulers.io().execute(() -> queued.forEach(Work::cancelQueuedBody));
+        cancellationRequested = true;
     }
 
     /// Returns whether cancellation was requested for this execution.
@@ -466,7 +451,7 @@ final class TaskExecution {
             Work<?> work = newWork(window, allowHelping);
             try {
                 checkCancellation();
-                work.submit(true);
+                work.submit();
             } catch (Throwable failure) {
                 if (task.getState() == Task.State.READY) {
                     fail(failure);
@@ -902,14 +887,8 @@ final class TaskExecution {
             return null;
         }
 
-        /// Submits a callback that must run even if cancellation has been requested.
+        /// Submits the work, then registers it with its batch window and waiting workers as needed.
         void submit() {
-            submit(false);
-        }
-
-        /// Submits the work and registers it for helping and batch completion.
-        /// A task body has a cancellation check before any user code runs.
-        void submit(boolean taskBody) {
             executor.execute(this);
             if ((!canBeHelped && window == null) || isDone())
                 return;
@@ -922,27 +901,9 @@ final class TaskExecution {
                     return;
                 dispatchState = DispatchState.QUEUED;
                 updateAncestors(true);
-                if (!taskBody || !(executor instanceof ThreadPoolExecutor))
-                    return;
-                if (!cancellationRequested) {
-                    if (queuedBodies == null)
-                        queuedBodies = new LinkedHashSet<>();
-                    queuedBodies.add(this);
-                    return;
-                }
             } finally {
                 waitLock.unlock();
             }
-            // Cancellation raced with registration. A child dispatch clears its thread's
-            // interrupt status on exit, so it must not run on the submitting parent.
-            Schedulers.io().execute(this::cancelQueuedBody);
-        }
-
-        /// Claims an unstarted body for its initial cancellation check and normal
-        /// completion notifications. A worker that already claimed it remains responsible.
-        private void cancelQueuedBody() {
-            if (((ThreadPoolExecutor) executor).remove(this) && tryStart())
-                super.run();
         }
 
         /// Updates the pending work index of each ancestor in this tree.
@@ -1076,8 +1037,6 @@ final class TaskExecution {
                 dispatchState = DispatchState.STARTED;
                 if (previous == DispatchState.UNREGISTERED)
                     return true;
-                if (queuedBodies != null)
-                    queuedBodies.remove(this);
                 updateAncestors(false);
                 return true;
             } finally {

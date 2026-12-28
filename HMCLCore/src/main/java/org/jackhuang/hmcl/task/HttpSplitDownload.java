@@ -75,7 +75,7 @@ final class HttpSplitDownload {
     private final long total;
     /// Strong validator sent with each request, absent only with an expected checksum.
     private final @Nullable String tag;
-    /// Shared cancellation state and connection pool for this target.
+    /// Target and cancellation state shared by the original request and its ranges.
     private final SplitHttpClient client;
     /// Cancellation source for the file and all its writers.
     private final TaskExecutionContext execution;

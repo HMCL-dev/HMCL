@@ -8,9 +8,10 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.net.*;
 import java.net.http.HttpHeaders;
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /// Captures the status, URL, and headers of an HTTP response.
 ///
@@ -33,19 +34,19 @@ public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers)
         }
     }
 
-    /// Copies named header fields from a URL connection.
+    /// Combines differently capitalized occurrences of each named response field.
     private static HttpHeaders headers(URLConnection connection) {
         @Nullable Map<@Nullable String, @Nullable List<String>> headerFields = connection.getHeaderFields();
         if (headerFields == null || headerFields.isEmpty()) {
             return HttpHeaders.of(Map.of(), (k, v) -> true);
         }
 
-        LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>();
+        var headers = new TreeMap<String, List<String>>(String.CASE_INSENSITIVE_ORDER);
         for (Map.Entry<@Nullable String, @Nullable List<String>> entry : headerFields.entrySet()) {
             @Nullable String name = entry.getKey();
             @Nullable List<String> values = entry.getValue();
             if (name != null && values != null) {
-                headers.put(name, List.copyOf(values));
+                headers.computeIfAbsent(name, key -> new ArrayList<>()).addAll(values);
             }
         }
         return HttpHeaders.of(headers, (name, value) -> true);

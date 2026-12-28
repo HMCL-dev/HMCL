@@ -44,13 +44,10 @@ dependencies {
     api(libs.commonmark.strikethrough)
     api(libs.commonmark.table)
 
-    implementation(libs.httpclient5)
-
     compileOnlyApi(libs.jetbrains.annotations)
 
     testImplementation(libs.jna.platform)
     testImplementation(libs.jimfs)
-    testRuntimeOnly(libs.slf4j.nop)
 }
 
 tasks.processResources {

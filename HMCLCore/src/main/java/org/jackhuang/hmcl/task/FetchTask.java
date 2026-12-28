@@ -371,9 +371,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     beforeDownload(url);
                     execution.progress().update(0);
 
-                    @Nullable HttpURLConnection connection;
                     @Nullable InputStream inputStream;
-                    @Nullable SplitHttpClient client;
+                    SplitHttpClient client;
                     UrlResponseInfo responseInfo;
                     @Nullable String bmclapiHash;
                     int responseCode;
@@ -395,22 +394,12 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             headers.put("range", "bytes=" + resumeContext.countUncompressed + "-");
                             headers.put("if-range", resumeContext.ifRange());
                         }
-                        client = SplitHttpClient.create(currentURI, connectTimeout, readTimeout, execution);
-                        connection = null;
-                        inputStream = null;
+                        client = new SplitHttpClient(currentURI, connectTimeout, readTimeout, execution);
+                        var response = client.get(headers, () -> false);
+                        inputStream = response.body();
                         boolean keepConnection = false;
                         try {
-                            if (client != null) {
-                                var response = client.get(headers, () -> false);
-                                inputStream = response.body();
-                                responseInfo = response.info();
-                            } else {
-                                connection = NetworkUtils.createHttpConnection(currentURI);
-                                connection.setConnectTimeout((int) connectTimeout.toMillis());
-                                connection.setReadTimeout((int) readTimeout.toMillis());
-                                headers.forEach(connection::setRequestProperty);
-                                responseInfo = UrlResponseInfo.of(connection);
-                            }
+                            responseInfo = response.info();
                             responseCode = responseInfo.responseCode();
 
                             bmclapiHash = responseInfo.headers().firstValue("x-bmclapi-hash").orElse(null);
@@ -454,15 +443,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                 break;
                             }
                         } finally {
-                            if (!keepConnection) {
+                            if (!keepConnection)
                                 IOUtils.closeQuietly(inputStream);
-                                if (connection != null)
-                                    closeHttpConnection(connection);
-                            }
                         }
                     } while (true);
 
-                    boolean responseBodyConsumed = false;
                     try {
                         if (resumeRequested && responseCode == 416) {
                             resumeContext = null;
@@ -519,9 +504,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         }
 
                         try {
-                            if (inputStream == null)
-                                inputStream = Objects.requireNonNull(connection).getInputStream();
-                            @Nullable HttpSplitDownload split = client == null || resumeRequested ? null : HttpSplitDownload.create(
+                            @Nullable HttpSplitDownload split = resumeRequested ? null : HttpSplitDownload.create(
                                     policy, context, responseInfo, contentLength, contentEncoding, client, execution);
                             if (split == null) {
                                 download(execution, context, resumeContext, inputStream, contentLength, contentEncoding);
@@ -539,7 +522,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                 }
                             }
                             inputStream = null;
-                            responseBodyConsumed = true;
                         } catch (IOException | InterruptedException | RuntimeException | Error e) {
                             if (context.broken || resumeContext == null) {
                                 IOUtils.closeQuietly(context, e);
@@ -555,8 +537,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         }
                     } finally {
                         IOUtils.closeQuietly(inputStream);
-                        if (connection != null && !responseBodyConsumed)
-                            closeHttpConnection(connection);
                     }
                 } catch (InterruptedException | CancellationException e) {
                     throw e;
@@ -590,12 +570,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
 
         throw toDownloadException(url, null, exceptions);
-    }
-
-    /// Disconnects an HTTP URL connection whose response body will not be consumed.
-    private static void closeHttpConnection(HttpURLConnection connection) {
-        IOUtils.closeQuietly(connection.getErrorStream());
-        connection.disconnect();
     }
 
     /// Downloads a non-HTTP candidate through its installed URL handler, retrying I/O failures.

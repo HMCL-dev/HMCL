@@ -161,7 +161,7 @@ final class CacheRepositoryTest {
         var url = WebURL.parse("https://example.org/file");
         var noStore = HttpHeaders.of(Map.of("cache-control", List.of("max-age=3600", "No-Store")), (name, value) -> true);
         var extension = HttpHeaders.of(Map.of("cache-control", List.of("hint=\"max-age=3600\"")), (name, value) -> true);
-        var fresh = HttpHeaders.of(Map.of("cache-control", List.of("private, Max-Age=3600")), (name, value) -> true);
+        var fresh = HttpHeaders.of(Map.of("cache-control", List.of("private, hint=\"a, no-store, b\", Max-Age=\"3600\"")), (name, value) -> true);
         assertNull(repository.cacheText(new UrlResponseInfo(200, url, noStore), "private"));
         assertNull(repository.cacheText(new UrlResponseInfo(200, url, extension), "extension"));
         assertNotNull(repository.cacheText(new UrlResponseInfo(200, url, fresh), "new"));

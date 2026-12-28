@@ -43,8 +43,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @NotNullByDefault
 @Isolated
 final class HttpSplitCancellationTest {
-    /// Length advertised for the incomplete original response.
-    private static final int LENGTH = 128 * 1024;
+    /// Keeps incomplete responses above the JDK's small-body drain threshold.
+    private static final int LENGTH = 2 * 1024 * 1024;
 
     /// Determines how the two stalled requests should terminate.
     @NotNullByDefault
@@ -84,10 +84,10 @@ final class HttpSplitCancellationTest {
         return task;
     }
 
-    /// Visiting many origins in succession must not keep an unbounded number of
-    /// idle connections open after their download reservations have been released.
+    /// Idle connections must not retain download reservations. The URL handler
+    /// expires them independently for each origin.
     @Test
-    void boundsIdleConnectionsAcrossOrigins(@TempDir Path directory) throws Exception {
+    void expiresIdleConnectionsAcrossOrigins(@TempDir Path directory) throws Exception {
         int limit = FetchTask.getDownloadExecutorConcurrency();
         var sockets = new ArrayList<Socket>();
         try {
@@ -99,22 +99,20 @@ final class HttpSplitCancellationTest {
                     Socket socket = server.accept();
                     sockets.add(socket);
                     assertNull(readRequest(socket));
-                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx".getBytes(StandardCharsets.US_ASCII));
+                    String response = "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=1\r\nContent-Length: 1\r\n\r\nx";
+                    socket.getOutputStream().write(response.getBytes(StandardCharsets.US_ASCII));
                     result.get(5, TimeUnit.SECONDS);
                 }
             }
-            int idle = 0;
             for (Socket socket : sockets) {
-                socket.setSoTimeout(100);
+                // The JDK periodically scans its keep-alive cache.
+                socket.setSoTimeout(12000);
                 try {
                     assertEquals(-1, socket.getInputStream().read());
-                } catch (SocketTimeoutException open) {
-                    idle++;
                 } catch (SocketException reset) {
                     // An abortive close also frees the socket.
                 }
             }
-            assertTrue(idle <= 2, "Idle connections: " + idle);
         } finally {
             FetchTask.setDownloadExecutorConcurrency(limit);
             for (Socket socket : sockets)
@@ -209,7 +207,7 @@ final class HttpSplitCancellationTest {
                 var failure = assertThrows(ExecutionException.class, () -> result.get(4, TimeUnit.SECONDS));
                 assertInstanceOf(CancellationException.class, failure.getCause());
                 assertEquals("previous", Files.readString(destination));
-                assertDisconnected(second);
+                assertCancelled(second);
             }
         }
     }
@@ -292,8 +290,8 @@ final class HttpSplitCancellationTest {
                         assertInstanceOf(CancellationException.class, failure.getCause());
                     assertEquals("previous", Files.readString(destination));
                     if (scenario != Scenario.INTERRUPT_WAIT)
-                        assertDisconnected(primary);
-                    assertDisconnected(range);
+                        assertCancelled(primary);
+                    assertCancelled(range);
                 }
             }
         }
@@ -395,7 +393,8 @@ final class HttpSplitCancellationTest {
                         boolean aIsTail = aBounds.endsWith("-" + (LENGTH - 1));
                         int tail = respondToSuffix(aIsTail ? a : b, aIsTail ? aBounds : bBounds);
                         assertTrue(secondSplit.await(5, TimeUnit.SECONDS));
-                        primary.getOutputStream().write(new byte[38 * 1024]);
+                        int overtaken = LENGTH / 4 + 8192;
+                        primary.getOutputStream().write(new byte[overtaken - 2048]);
                         assertDisconnected(aIsTail ? b : a);
 
                         Thread.sleep(1100);
@@ -406,7 +405,7 @@ final class HttpSplitCancellationTest {
                             respond(next, "416 Range Not Satisfiable", "Content-Range: bytes */" + LENGTH, LENGTH);
                             assertDisconnected(next);
                         }
-                        primary.getOutputStream().write(new byte[middle - 40 * 1024]);
+                        primary.getOutputStream().write(new byte[middle - overtaken]);
                         first.getOutputStream().write(new byte[tail - middle - 12 * 1024]);
                         (aIsTail ? a : b).getOutputStream().write(new byte[LENGTH - tail - 1024]);
                         result.get(4, TimeUnit.SECONDS);
@@ -446,6 +445,19 @@ final class HttpSplitCancellationTest {
                 + "\r\nContent-Length: " + length + "\r\n\r\n";
         output.write(headers.getBytes(StandardCharsets.US_ASCII));
         output.write(new byte[1024]);
+    }
+
+    /// Platform socket reads may continue after the task exits. Wake any such
+    /// read and verify that it releases the connection without consuming the tail.
+    private static void assertCancelled(Socket socket) throws IOException {
+        if (Schedulers.io() instanceof UnboundedExecutorService executor && !executor.isVirtual() && !socket.isOutputShutdown()) {
+            try {
+                socket.getOutputStream().write(0);
+            } catch (SocketException closed) {
+                // The cancelled request has already closed its connection.
+            }
+        }
+        assertDisconnected(socket);
     }
 
     /// Accepts either an orderly close or an abortive socket reset, but never a timeout.

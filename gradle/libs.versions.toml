@@ -24,8 +24,6 @@ jwebp = "0.2.0"
 weburl = "0.3.0"
 uuid-tools = "0.2.0"
 commonmark = "0.33.0"
-httpclient5 = "5.7"
-slf4j = "1.7.36"
 eclipse-packager = "0.21.0"
 
 # testing
@@ -70,8 +68,6 @@ commonmark-autolink = { module = "org.commonmark:commonmark-ext-autolink", versi
 commonmark-underline = { module = "org.commonmark:commonmark-ext-ins", version.ref = "commonmark" }
 commonmark-strikethrough = { module = "org.commonmark:commonmark-ext-gfm-strikethrough", version.ref = "commonmark" }
 commonmark-table = { module = "org.commonmark:commonmark-ext-gfm-tables", version.ref = "commonmark" }
-httpclient5 = { module = "org.apache.httpcomponents.client5:httpclient5", version.ref = "httpclient5" }
-slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4j" }
 eclipse-packager-rpm = { module = "org.eclipse.packager:packager-rpm", version.ref = "eclipse-packager" }
 
 # testing

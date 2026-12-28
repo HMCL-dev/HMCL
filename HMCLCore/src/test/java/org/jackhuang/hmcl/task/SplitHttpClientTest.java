@@ -136,6 +136,21 @@ final class SplitHttpClientTest {
                 var failure = assertThrows(ExecutionException.class, () -> result.get(4, TimeUnit.SECONDS));
                 assertInstanceOf(CancellationException.class, failure.getCause());
                 assertFalse(Files.exists(file));
+                if (!finishHandshake) {
+                    // A platform thread may still be negotiating the proxy connection.
+                    // Let it finish and verify that it never sends the cancelled GET.
+                    try {
+                        output.write(new byte[]{5, 0});
+                        if (input.read() == 5) {
+                            input.skipNBytes(3);
+                            input.skipNBytes(input.readUnsignedByte() + 2L);
+                            output.write(new byte[]{5, 0, 0, 1, 127, 0, 0, 1, 0, 80});
+                            assertEquals(-1, input.read());
+                        }
+                    } catch (SocketException closed) {
+                        // The socket was already closed by cancellation.
+                    }
+                }
             } finally {
                 task.cancel();
             }

@@ -82,6 +82,7 @@ public class NetworkUtilsTest {
         assertEquals("https://www.example.com/%EF%BF%BDtest", encodeLocation("https://www.example.com/\uDE07test"));
     }
 
+    /// Only an actual charset parameter can select the decoder.
     @Test
     public void testGetEncodingFromUrl() {
         assertEquals(UTF_8, getCharsetFromContentType(null));
@@ -89,5 +90,7 @@ public class NetworkUtilsTest {
         assertEquals(UTF_8, getCharsetFromContentType("text/html"));
         assertEquals(UTF_8, getCharsetFromContentType("text/html; charset=utf-8"));
         assertEquals(US_ASCII, getCharsetFromContentType("text/html; charset=ascii"));
+        assertEquals(US_ASCII, getCharsetFromContentType("text/plain; hint=\"a\\\"; charset=UTF-8; b\"; Charset = \"ascii\""));
+        assertEquals(UTF_8, getCharsetFromContentType("text/plain; x-charset=ascii"));
     }
 }

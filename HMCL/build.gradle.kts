@@ -92,7 +92,6 @@ dependencies {
     implementation(libs.monet.fx)
     implementation(libs.nayuki.qrcodegen)
     implementation(libs.uuid.tools)
-    runtimeOnly(libs.slf4j.nop)
 
     testImplementation(libs.jimfs)
 
