@@ -10,7 +10,48 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+/// Tests command formatting and argument file parsing.
 public final class CommandBuilderTest {
+
+    /// Checks how arguments are written to Bash scripts.
+    @Nested
+    final class ShellStringLiteralTest {
+        /// Ampersands require quotes but are literal inside double quotes.
+        @Test
+        public void testAmpersands() {
+            assertAll(
+                    () -> assertEquals("\"A&B\"", CommandBuilder.toShellStringLiteral("A&B")),
+                    () -> assertEquals("\"/games/Create & Co\"", CommandBuilder.toShellStringLiteral("/games/Create & Co"))
+            );
+        }
+
+        /// Backslashes must survive even before another escape or the closing quote.
+        @Test
+        public void testBackslashes() {
+            assertAll(
+                    () -> assertEquals("\"a\\\\\\\\b\"", CommandBuilder.toShellStringLiteral("a\\\\b")),
+                    () -> assertEquals("\"C:\\\\dir\\\\\"", CommandBuilder.toShellStringLiteral("C:\\dir\\")),
+                    () -> assertEquals("\"\\\\\\$HOME\"", CommandBuilder.toShellStringLiteral("\\$HOME"))
+            );
+        }
+
+        /// Preserves existing quoting and escaping for other arguments.
+        @Test
+        public void testOtherArguments() {
+            assertEquals("plain", CommandBuilder.toShellStringLiteral("plain"));
+            assertEquals("\"a b\"", CommandBuilder.toShellStringLiteral("a b"));
+            assertEquals("\"\\$HOME\"", CommandBuilder.toShellStringLiteral("$HOME"));
+            assertEquals("\"\\`id\\`\"", CommandBuilder.toShellStringLiteral("`id`"));
+            assertEquals("\"a\\\"b\"", CommandBuilder.toShellStringLiteral("a\"b"));
+        }
+
+        /// Linux commands must preserve the game directory as a single argument.
+        @Test
+        public void testLinuxCommand() {
+            assertEquals("cd \"/games/Create & Co\"", new CommandBuilder(OperatingSystem.LINUX)
+                    .addAll("cd", "/games/Create & Co").toString());
+        }
+    }
 
     @Nested
     final class ParseArgumentFileTest {
