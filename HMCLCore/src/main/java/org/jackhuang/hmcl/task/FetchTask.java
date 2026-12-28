@@ -15,8 +15,13 @@ import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URLConnection;
+import java.net.http.HttpHeaders;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.DateTimeException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
@@ -35,9 +40,12 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 @NotNullByDefault
 public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
+    /// Number of additional attempts when a candidate does not specify a retry limit.
     protected static final int DEFAULT_RETRY = 5;
 
+    /// Sources tried in order until one succeeds.
     protected final DownloadCandidates candidates;
+    /// Cache consulted for this task's local and remote lookups.
     protected CacheRepository repository = CacheRepository.getInstance();
 
     /// Creates a download task that tries the supplied candidates in order.
@@ -89,6 +97,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Returns whether to consult HTTP cache metadata for this download.
     protected boolean shouldCheckETag() {
         return true;
+    }
+
+    /// Returns the cached representation consumed by [#useCachedResult(Path)].
+    protected CacheRepository.BodyType cachedBodyType() {
+        return CacheRepository.BodyType.BYTES;
     }
 
     /// Opens a sink for a new response. A resumed response continues writing to the same sink.
@@ -159,9 +172,12 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         throw last;
     }
 
+    /// Tracks the byte prefix and validators of a single incomplete HTTP response.
     private static final class HttpResumeContext {
+        /// Decimal byte positions and complete representation length of a single range.
         private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
 
+        /// Returns the state needed for a later range request, or null if the body cannot be resumed.
         static @Nullable FetchTask.HttpResumeContext of(UrlResponseInfo response) throws IOException {
             if (response.responseCode() != HttpURLConnection.HTTP_OK)
                 return null;
@@ -178,42 +194,64 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             if (contentLength < 0)
                 return null;
 
-            @Nullable String eTag = response.headers().firstValue("etag").orElse(null);
+            if (response.headers().allValues("etag").size() > 1)
+                return null;
+            @Nullable String eTag = response.singleValue("etag");
             @Nullable String strongETag = UrlResponseInfo.isStrongETag(eTag) ? eTag : null;
             @Nullable String entityTag = StringUtils.isNotBlank(eTag) ? eTag : null;
-            @Nullable String lastModified = response.headers().firstValue("last-modified").orElse(null);
-            if (strongETag == null && StringUtils.isBlank(lastModified))
+            @Nullable String lastModified = response.singleValue("last-modified");
+            if (strongETag == null && (UrlResponseInfo.isEntityTag(eTag) || !canUseDate(response, lastModified)))
                 return null;
 
-            return new HttpResumeContext(response.url(), contentLength, strongETag, entityTag, lastModified);
+            return new HttpResumeContext(response, contentLength, strongETag, entityTag, lastModified);
         }
 
-        /// Final response URL whose partial content is retained for resumption.
-        private final WebURL url;
+        /// A date used in If-Range must precede the response date by at least one second
+        /// and must identify the selected variant (RFC 9110 §§8.8.2.2, 13.1.5).
+        private static boolean canUseDate(UrlResponseInfo response, @Nullable String modified) {
+            @Nullable String date = response.singleValue("date");
+            if (modified == null || date == null || response.headers().allValues("vary").stream().anyMatch(StringUtils::isNotBlank))
+                return false;
+            try {
+                var format = DateTimeFormatter.RFC_1123_DATE_TIME;
+                return format.parse(date, Instant::from).isAfter(format.parse(modified, Instant::from));
+            } catch (DateTimeException e) {
+                return false;
+            }
+        }
+
+        /// Metadata for the complete representation, including updates from accepted ranges.
+        private UrlResponseInfo fullResponse;
+        /// Size of the complete unencoded body in bytes.
         private final long contentLength;
+        /// Strong entity tag for If-Range, or null when using a date.
         private final @Nullable String strongETag;
         /// Non-blank raw ETag header retained to verify continuity across resumed responses.
         private final @Nullable String entityTag;
+        /// Modification date from the initial response, if present.
         private final @Nullable String lastModified;
 
+        /// Number of bytes written successfully to the current sink.
         long countUncompressed;
 
         /// Records the response URL, total byte length, and available validators for resumption.
-        private HttpResumeContext(WebURL url, long contentLength, @Nullable String strongETag,
+        private HttpResumeContext(UrlResponseInfo response, long contentLength, @Nullable String strongETag,
                                   @Nullable String entityTag, @Nullable String lastModified) {
-            this.url = url;
+            this.fullResponse = response;
             this.contentLength = contentLength;
             this.strongETag = strongETag;
             this.entityTag = entityTag;
             this.lastModified = lastModified;
         }
 
+        /// Returns the validator sent alongside the requested byte range.
         String ifRange() {
             return strongETag != null ? strongETag : Objects.requireNonNull(lastModified);
         }
 
-        boolean canResume(int statusCode, UrlResponseInfo response) throws IOException {
-            if (statusCode != HttpURLConnection.HTTP_PARTIAL)
+        /// Checks that the response contains exactly the missing suffix of this representation.
+        boolean canResume(UrlResponseInfo response) throws IOException {
+            if (response.responseCode() != HttpURLConnection.HTTP_PARTIAL || !fullResponse.url().equals(response.url()))
                 return false;
 
             var contentEncoding = ContentEncoding.fromHeaders(response.headers());
@@ -224,22 +262,16 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             if (this.contentLength != contentLength + this.countUncompressed)
                 return false;
 
-            if (entityTag != null) {
-                @Nullable String eTag = response.headers().firstValue("etag").orElse(null);
-                if (!entityTag.equals(eTag))
-                    return false;
-            }
+            if (entityTag != null && !entityTag.equals(response.singleValue("etag")))
+                return false;
 
-            if (strongETag == null) {
-                if (!url.equals(response.url()))
-                    return false;
+            if (strongETag == null && (!Objects.equals(lastModified, response.singleValue("last-modified"))
+                    || response.headers().allValues("vary").stream().anyMatch(StringUtils::isNotBlank)))
+                return false;
 
-                String lastModified = response.headers().firstValue("last-modified").orElse("");
-                if (!Objects.requireNonNull(this.lastModified).equals(lastModified))
-                    return false;
-            }
-
-            String contentRange = response.headers().firstValue("content-range").orElse("");
+            @Nullable String contentRange = response.singleValue("content-range");
+            if (contentRange == null)
+                return false;
             Matcher matcher = CONTENT_RANGE_PATTERN.matcher(contentRange);
             if (!matcher.matches())
                 return false;
@@ -258,8 +290,28 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             }
         }
 
-        boolean hasPartialContent() {
-            return countUncompressed > 0 && countUncompressed < contentLength;
+        /// Even strong entity tags need not be unique across different resources.
+        boolean canRequestRange(WebURL target) {
+            return fullResponse.url().equals(target) && countUncompressed > 0 && countUncompressed < contentLength;
+        }
+
+        /// Updates cache metadata from a validated range. The sink still processes the full
+        /// body's original length, encoding, and content type (RFC 9111 §§3.2, 3.4).
+        void acceptRange(UrlResponseInfo range) {
+            Map<String, List<String>> fields = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            fields.putAll(fullResponse.headers().map());
+            // Never relax storage restrictions on bytes already received.
+            var controls = new ArrayList<>(fullResponse.headers().allValues("cache-control"));
+            controls.addAll(range.headers().allValues("cache-control"));
+            if (!controls.isEmpty())
+                fields.put("cache-control", controls);
+            for (String name : List.of("expires", "date", "age", "vary", "etag", "last-modified")) {
+                @Unmodifiable List<String> values = range.headers().allValues(name);
+                if (!values.isEmpty())
+                    fields.put(name, values);
+            }
+            fullResponse = new UrlResponseInfo(HttpURLConnection.HTTP_OK, fullResponse.url(),
+                    HttpHeaders.of(fields, (name, value) -> true), range.requestTimeMillis());
         }
     }
 
@@ -309,18 +361,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Downloads an HTTP candidate, following HTTP(S) redirects and retrying recoverable failures.
     private T downloadHttp(TaskExecutionContext execution, WebURL url, int retry, Duration connectTimeout,
                            Duration readTimeout, boolean checkETag) throws DownloadException, InterruptedException {
-        boolean useETag = checkETag;
-        if (checkETag) {
-            // Handle cache
-            try {
-                Path cache = repository.getCachedRemoteFile(url, true);
-                // Once a fresh entry is rejected, a 304 cannot make its contents usable.
-                useETag = false;
-                return useRemoteCachedResult(url, cache);
-            } catch (IOException ignored) {
-            }
-        }
-
+        CacheRepository.BodyType bodyType = cachedBodyType();
+        boolean allowCache = checkETag;
         @Nullable Context<T> context = null;
         @Nullable HttpResumeContext resumeContext = null;
 
@@ -334,41 +376,54 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                 @Nullable List<WebURL> redirects = null;
                 try {
-                    beforeDownload(url);
-                    execution.progress().update(0);
-
                     @Nullable HttpURLConnection connection;
                     UrlResponseInfo responseInfo;
                     int responseCode;
 
                     WebURL currentURI = url;
 
-                    LinkedHashMap<String, String> headers = new LinkedHashMap<>();
-                    headers.put("accept-encoding", "gzip");
-
-                    boolean resumeRequested = resumeContext != null && resumeContext.hasPartialContent();
-                    if (resumeRequested) {
-                        headers.put("range", "bytes=" + resumeContext.countUncompressed + "-");
-                        headers.put("if-range", resumeContext.ifRange());
-                    }
-
                     CacheRepository.@Nullable CacheRequest cacheRequest;
+                    boolean resumeRequested;
+                    boolean useETag;
                     do {
-                        // Validators belong to the target URL, including after a redirect.
-                        cacheRequest = checkETag ? repository.prepareRequest(currentURI) : null;
+                        execution.checkCancellation();
+                        // Check freshness and select validators from the same snapshot on each hop.
+                        cacheRequest = checkETag ? repository.prepareRequest(currentURI, bodyType) : null;
+                        resumeRequested = resumeContext != null && resumeContext.canRequestRange(currentURI);
+                        useETag = allowCache && !resumeRequested;
+                        if (cacheRequest != null && useETag) {
+                            try {
+                                @Nullable Path cached = cacheRequest.freshFile();
+                                if (cached != null)
+                                    return useRemoteCachedResult(url, cached);
+                            } catch (IOException e) {
+                                // A 304 cannot repair a rejected file. Fetch a body for this URL only.
+                                useETag = false;
+                            }
+                        }
+                        if (redirects == null) {
+                            beforeDownload(url);
+                            execution.progress().update(0);
+                        }
                         connection = NetworkUtils.createHttpConnection(currentURI);
                         connection.setConnectTimeout((int) connectTimeout.toMillis());
                         connection.setReadTimeout((int) readTimeout.toMillis());
                         boolean keepConnection = false;
                         try {
-                            headers.forEach(connection::setRequestProperty);
-                            if (cacheRequest != null && useETag && !resumeRequested)
+                            connection.setRequestProperty("accept-encoding", "gzip");
+                            if (resumeRequested) {
+                                connection.setRequestProperty("range", "bytes=" + resumeContext.countUncompressed + "-");
+                                connection.setRequestProperty("if-range", resumeContext.ifRange());
+                            } else if (cacheRequest != null && useETag) {
                                 cacheRequest.headers().forEach(connection::setRequestProperty);
+                            }
                             responseInfo = UrlResponseInfo.of(connection);
                             responseCode = responseInfo.responseCode();
 
+                            boolean redirect = NetworkUtils.isRedirect(responseCode);
                             @Nullable String bmclapiHash = responseInfo.bmclapiHash();
-                            if (responseCode != HttpURLConnection.HTTP_NOT_MODIFIED && bmclapiHash != null) {
+                            if ((responseCode == HttpURLConnection.HTTP_OK || redirect) && bmclapiHash != null
+                                    && (bodyType == CacheRepository.BodyType.BYTES || responseInfo.charset().equals(StandardCharsets.UTF_8))) {
                                 Optional<Path> cache = repository.checkExistentFile(null, CacheRepository.SHA1, bmclapiHash);
                                 if (cache.isPresent()) {
                                     try {
@@ -383,24 +438,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                 }
                             }
 
-                            if (responseCode >= 300 && responseCode <= 308 && responseCode != 306 && responseCode != 304) {
-                                if (redirects == null) {
+                            if (redirect) {
+                                if (redirects == null)
                                     redirects = new ArrayList<>();
-                                } else if (redirects.size() >= 20) {
-                                    throw new IOException("Too much redirects");
-                                }
-
-                                @Nullable String location = connection.getHeaderField("Location");
-                                if (StringUtils.isBlank(location))
-                                    throw new IOException("Redirected to an empty location");
-
-                                WebURL target = currentURI.resolve(location);
-                                redirects.add(target);
-
-                                if (!NetworkUtils.isHttpUri(target))
-                                    throw new IOException("Redirected to non-HTTP URL: " + target);
-
-                                currentURI = target;
+                                currentURI = NetworkUtils.resolveRedirect(currentURI, connection.getHeaderField("Location"), redirects.size());
+                                redirects.add(currentURI);
                             } else {
                                 keepConnection = true;
                                 break;
@@ -416,7 +458,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     @Nullable InputStream inputStream = null;
                     boolean responseBodyConsumed = false;
                     try {
-                        if (resumeRequested && responseCode == 416) {
+                        if (resumeRequested && (responseCode == 416 || responseCode == HttpURLConnection.HTTP_NOT_MODIFIED)) {
                             resumeContext = null;
                             IOUtils.closeQuietly(context);
                             context = null;
@@ -426,19 +468,19 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                         if (useETag && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
                             try {
-                                if (cacheRequest == null || resumeRequested)
+                                if (cacheRequest == null)
                                     throw new IOException("Unexpected 304 response to an unconditional request");
                                 return cacheRequest.use(responseInfo, cache -> useRemoteCachedResult(url, cache));
                             } catch (IOException e) {
                                 LOG.warning("Unable to use cached file, redownload " + NetworkUtils.dropQuery(url), e);
-                                useETag = false;
+                                allowCache = false;
                                 // A 304 has no body. Retry once without validators.
                                 attemptsLimit++;
                                 continue;
                             }
                         } else if (responseCode / 100 == 4) {
                             throw new FileNotFoundException(url.toString());
-                        } else if (responseCode / 100 != 2) {
+                        } else if (responseCode / 100 != 2 || (responseCode == HttpURLConnection.HTTP_PARTIAL && !resumeRequested)) {
                             throw new ResponseCodeException(url, responseCode);
                         }
 
@@ -446,9 +488,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         var contentEncoding = ContentEncoding.fromHeaders(responseInfo.headers());
 
                         if (context != null && resumeRequested && responseCode != HttpURLConnection.HTTP_OK) {
-                            if (resumeContext.canResume(responseCode, responseInfo)) {
-                                // Resume download
-                                LOG.info("Resuming " + resumeContext.url + " from " + resumeContext.countUncompressed);
+                            if (resumeContext.canResume(responseInfo)) {
+                                resumeContext.acceptRange(responseInfo);
+                                responseInfo = resumeContext.fullResponse;
+                                LOG.info("Resuming " + responseInfo.url() + " from " + resumeContext.countUncompressed);
                             } else {
                                 // Failed to resume download, so we will retry from the beginning
                                 resumeContext = null;
@@ -484,7 +527,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         try (Context<T> completed = context) {
                             context = null;
                             resumeContext = null;
-                            return completed.finish();
+                            return completed.finish(responseInfo);
                         }
                     } finally {
                         IOUtils.closeQuietly(inputStream);
@@ -550,7 +593,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             null, conn.getInputStream(),
                             conn.getContentLengthLong(),
                             ContentEncoding.fromConnection(conn));
-                    return context.finish();
+                    return context.finish(null);
                 }
             } catch (InterruptedException | CancellationException e) {
                 throw e;
@@ -587,12 +630,16 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
+    /// Daemon timer that samples the aggregate byte count once per second.
     private static final Timer timer = new Timer("DownloadSpeedRecorder", true);
+    /// Bytes reported by active downloads since the preceding sample.
     private static final AtomicLong downloadSpeed = new AtomicLong(0L);
+    /// Publishes aggregate download samples from the timer thread.
     public static final EventManager<SpeedEvent> SPEED_EVENT = new EventManager<>();
 
     static {
         timer.schedule(new TimerTask() {
+            /// Publishes the completed interval and starts a new byte count.
             @Override
             public void run() {
                 SPEED_EVENT.fireEvent(new SpeedEvent(SPEED_EVENT, downloadSpeed.getAndSet(0)));
@@ -600,17 +647,22 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }, 0, 1000);
     }
 
-    private static void updateDownloadSpeed(long speed) {
-        downloadSpeed.addAndGet(speed);
+    /// Adds bytes read before decompression to the current sample.
+    private static void updateDownloadSpeed(long bytes) {
+        downloadSpeed.addAndGet(bytes);
     }
 
+    /// Counts response body bytes returned by reads from the underlying stream.
     private static final class CounterInputStream extends FilterInputStream {
+        /// Bytes returned by successful reads.
         long downloaded;
 
+        /// Wraps a response stream and propagates closure to it.
         CounterInputStream(InputStream in) {
             super(in);
         }
 
+        /// {@inheritDoc}
         @Override
         public int read() throws IOException {
             int b = in.read();
@@ -619,6 +671,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             return b;
         }
 
+        /// {@inheritDoc}
         @Override
         public int read(byte[] b, int off, int len) throws IOException {
             int n = in.read(b, off, len);
@@ -628,24 +681,24 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
+    /// Reports the aggregate bytes read in a nominal one-second sampling interval.
     public static class SpeedEvent extends Event {
+        /// Bytes reported during the interval.
         private final long speed;
 
+        /// Creates a sample for the specified source and byte count.
         public SpeedEvent(Object source, long speed) {
             super(source);
 
             this.speed = speed;
         }
 
-        /**
-         * Download speed in byte/sec.
-         *
-         * @return download speed
-         */
+        /// Returns the byte count for the interval, used as an estimate of bytes per second.
         public long getSpeed() {
             return speed;
         }
 
+        /// {@inheritDoc}
         @Override
         public String toString() {
             return new ToStringBuilder(this).append("speed", speed).toString();
@@ -653,7 +706,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
     /// Receives the decoded bytes of a response, possibly across multiple requests.
-    /// The downloader calls [#finish()] at most once, only after reading the entire body.
+    /// The downloader calls [#finish(UrlResponseInfo)] at most once, only after reading the entire body.
     /// It closes the sink on success, failure, or abandonment, including when `finish` throws.
     ///
     /// @param <R> the result produced by a completed response
@@ -669,8 +722,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
         /// Commits the response and returns a result that remains usable after [#close()].
         ///
+        /// @param response full HTTP response metadata including cache fields from accepted
+        ///                 ranges, or null for other protocols
         /// @throws IOException if validation or publication fails
-        public abstract R finish() throws IOException;
+        public abstract R finish(@Nullable UrlResponseInfo response) throws IOException;
 
         /// Releases temporary resources without committing the response.
         ///
@@ -680,19 +735,19 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
+    /// Initial download limit, also used as the default in download settings.
     public static int DEFAULT_CONCURRENCY = Math.min(Runtime.getRuntime().availableProcessors() * 4, 64);
 
     /// The configured download limit shared by the settings thread and download batches.
     private static volatile int downloadExecutorConcurrency = DEFAULT_CONCURRENCY;
 
-    // For Java 21 or later, DOWNLOAD_EXECUTOR dispatches tasks to virtual threads, and concurrency is controlled by SEMAPHORE.
-    // For versions earlier than Java 21, DOWNLOAD_EXECUTOR is a ThreadPoolExecutor, SEMAPHORE is null, and concurrency is controlled by the thread pool size.
-
+    /// Dispatches downloads to virtual threads when available, otherwise to a bounded thread pool.
     private static final ExecutorService DOWNLOAD_EXECUTOR;
+    /// Limits concurrent downloads on virtual threads, or null when the executor enforces the limit.
     private static final @Nullable Semaphore SEMAPHORE;
 
     static {
-        ExecutorService executorService = Schedulers.newVirtualThreadPerTaskExecutor("Download");
+        @Nullable ExecutorService executorService = Schedulers.newVirtualThreadPerTaskExecutor("Download");
         if (executorService != null) {
             DOWNLOAD_EXECUTOR = executorService;
             SEMAPHORE = new Semaphore(DEFAULT_CONCURRENCY);
@@ -702,6 +757,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
+    /// Sets the shared download limit, clamping it to at least one. Reducing the limit
+    /// does not interrupt running transfers and may take effect after they complete.
     @FXThread
     public static void setDownloadExecutorConcurrency(int concurrency) {
         concurrency = Math.max(concurrency, 1);
@@ -747,8 +804,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         return downloadExecutorConcurrency;
     }
 
+    /// Whether initialization has been reported by the application.
     private static volatile boolean initialized = false;
 
+    /// Records the application's initialization notification.
     public static void notifyInitialized() {
         initialized = true;
     }

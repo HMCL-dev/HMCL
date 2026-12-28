@@ -165,7 +165,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
 
             /// {@inheritDoc}
             @Override
-            public @Nullable Path finish() throws IOException {
+            public @Nullable Path finish(@Nullable UrlResponseInfo response) throws IOException {
                 fileOutput.close();
                 if (expectedSha1 != null) {
                     ChecksumMismatchException.verifyChecksum(

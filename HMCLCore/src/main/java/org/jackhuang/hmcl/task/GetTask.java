@@ -7,9 +7,9 @@ import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -35,15 +35,22 @@ public final class GetTask extends FetchTask<String> {
         setName(url.get(0).toString());
     }
 
+    /// Creates a text download task using the supplied candidate order and retry settings.
     public GetTask(DownloadCandidates candidates) {
         super(candidates);
         setName(candidates.getPrimaryCandidate().displayUrl());
     }
 
-    /// {@inheritDoc}
+    /// Decodes the cached UTF-8 bytes with the same replacement behavior as a network response.
     @Override
     protected String useCachedResult(Path cachedFile) throws IOException {
-        return Files.readString(cachedFile);
+        return new String(Files.readAllBytes(cachedFile), StandardCharsets.UTF_8);
+    }
+
+    /// {@inheritDoc}
+    @Override
+    protected CacheRepository.BodyType cachedBodyType() {
+        return CacheRepository.BodyType.TEXT;
     }
 
     /// {@inheritDoc}
@@ -63,25 +70,28 @@ public final class GetTask extends FetchTask<String> {
 
             /// {@inheritDoc}
             @Override
-            public String finish() throws IOException {
-                Charset charset = StandardCharsets.UTF_8;
-                if (response != null)
-                    charset = NetworkUtils.getCharsetFromContentType(response.headers().firstValue("content-type").orElse(null));
-
-                String result = baos.toString(charset);
-
-                if (cacheRequest != null) {
-                    cacheRequest.cacheText(Objects.requireNonNull(response), result);
+            public String finish(@Nullable UrlResponseInfo response) throws IOException {
+                Charset charset = response == null ? StandardCharsets.UTF_8 : response.charset();
+                if (cacheRequest != null && charset.equals(StandardCharsets.UTF_8)) {
+                    // Preserve the original bytes even when decoding replaces malformed input.
+                    byte @Unmodifiable [] bytes = baos.toByteArray();
+                    cacheRequest.cacheBytes(Objects.requireNonNull(response), bytes);
+                    return new String(bytes, charset);
                 }
+                String result = baos.toString(charset);
+                if (cacheRequest != null)
+                    cacheRequest.cacheText(Objects.requireNonNull(response), result);
                 return result;
             }
         };
     }
 
+    /// Parses the downloaded text as a non-null JSON value of the given class.
     public <T> Task<T> thenGetJsonAsync(Class<T> type) {
         return thenGetJsonAsync(TypeToken.get(type));
     }
 
+    /// Parses the downloaded text as a non-null JSON value of the specified generic type.
     public <T> Task<T> thenGetJsonAsync(TypeToken<T> type) {
         return thenApplyAsync(jsonString -> JsonUtils.fromNonNullJson(jsonString, type));
     }

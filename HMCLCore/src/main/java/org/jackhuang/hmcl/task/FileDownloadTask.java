@@ -212,7 +212,7 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
             /// {@inheritDoc}
             @Override
-            public @Nullable Void finish() throws IOException {
+            public @Nullable Void finish(@Nullable UrlResponseInfo response) throws IOException {
                 fileOutput.close();
 
                 checkIntegrity(temp);

@@ -13,6 +13,7 @@ import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
+import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -43,24 +44,38 @@ import static org.junit.jupiter.api.Assertions.*;
 /// Verifies result publication and cleanup for streamed downloads and cache hits.
 @NotNullByDefault
 class FetchTaskResultTest {
-    @Test
-    void reuseFullResponseOnResume(@TempDir Path directory) throws Exception {
+    /// Uses a full fallback body and requests ranges only with a usable If-Range validator.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"old\" |                              | false | \"old\"",
+            "        | Thu, 27 Oct 2022 07:23:58 GMT | false | Thu, 27 Oct 2022 07:23:58 GMT",
+            "0x123   | Thu, 27 Oct 2022 07:23:58 GMT | false | Thu, 27 Oct 2022 07:23:58 GMT",
+            "W/\"v1\"| Thu, 27 Oct 2022 07:23:58 GMT | false |",
+            "        | Thu, 27 Oct 2022 07:23:58 GMT | true  |",
+            "        | Thu, 1 Jan 2099 00:00:00 GMT  | false |"
+    })
+    void reuseFullResponseOnResume(@Nullable String tag, @Nullable String modified, boolean vary,
+                                   @Nullable String expectedRange, @TempDir Path directory) throws Exception {
         var requests = new AtomicInteger();
-        var resumed = new AtomicInteger();
+        var ranges = new ArrayList<@Nullable String>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
                 if (requests.incrementAndGet() == 1) {
-                    exchange.getResponseHeaders().set("ETag", "\"old\"");
+                    if (tag != null)
+                        exchange.getResponseHeaders().set("ETag", tag);
+                    if (modified != null)
+                        exchange.getResponseHeaders().set("Last-Modified", modified);
+                    if (vary)
+                        exchange.getResponseHeaders().set("Vary", "Accept-Language");
                     exchange.getResponseHeaders().set("Connection", "close");
                     exchange.sendResponseHeaders(200, 10);
                     exchange.getResponseBody().write("old".getBytes(StandardCharsets.UTF_8));
                     exchange.getResponseBody().flush();
                     return;
                 }
-                if ("bytes=3-".equals(exchange.getRequestHeaders().getFirst("Range"))
-                        && "\"old\"".equals(exchange.getRequestHeaders().getFirst("If-Range")))
-                    resumed.incrementAndGet();
+                if ("bytes=3-".equals(exchange.getRequestHeaders().getFirst("Range")))
+                    ranges.add(exchange.getRequestHeaders().getFirst("If-Range"));
                 exchange.getResponseHeaders().set("ETag", "\"new\"");
                 exchange.sendResponseHeaders(200, 3);
                 exchange.getResponseBody().write("new".getBytes(StandardCharsets.UTF_8));
@@ -72,8 +87,141 @@ class FetchTaskResultTest {
             repository.changeDirectory(directory);
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             assertEquals("new", runWithCache(new GetTask(url), repository));
-            assertEquals(1, resumed.get());
+            assertEquals(expectedRange == null ? List.of() : List.of(expectedRange), ranges);
             assertEquals(2, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Only the original response URL can supply the remainder of an interrupted transfer.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void resumeFollowsRedirectsWithoutForwardingRange(boolean changed, @TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var source = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/source");
+        var redirects = new AtomicInteger();
+        var ranges = new AtomicInteger();
+        server.createContext("/source", exchange -> {
+            try (exchange) {
+                if (exchange.getRequestHeaders().containsKey("Range") || exchange.getRequestHeaders().containsKey("If-Range"))
+                    ranges.incrementAndGet();
+                String location = redirects.incrementAndGet() == 1 || !changed ? "/original" : "/other";
+                exchange.getResponseHeaders().set("Location", location);
+                exchange.sendResponseHeaders(302, -1);
+            }
+        });
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                var headers = exchange.getResponseHeaders();
+                // These distinct resources happen to use the same tag and content length.
+                headers.set("ETag", "\"revision\"");
+                headers.set("Cache-Control", "max-age=3600");
+                if (redirects.get() == 1) {
+                    headers.set("Connection", "close");
+                    exchange.sendResponseHeaders(200, 6);
+                    exchange.getResponseBody().write("old".getBytes(StandardCharsets.UTF_8));
+                    exchange.getResponseBody().flush();
+                } else if ("bytes=3-".equals(exchange.getRequestHeaders().getFirst("Range"))
+                        && "\"revision\"".equals(exchange.getRequestHeaders().getFirst("If-Range"))) {
+                    ranges.incrementAndGet();
+                    headers.set("Content-Range", "bytes 3-5/6");
+                    exchange.sendResponseHeaders(206, 3);
+                    exchange.getResponseBody().write("end".getBytes(StandardCharsets.UTF_8));
+                } else {
+                    exchange.sendResponseHeaders(200, 6);
+                    exchange.getResponseBody().write("newend".getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        });
+        server.start();
+        try {
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            var candidates = DownloadCandidates.of(new DownloadCandidate(source, null, 1, null, null));
+            String expected = changed ? "newend" : "oldend";
+            assertEquals(expected, runWithCache(new GetTask(candidates), repository));
+            assertEquals(2, redirects.get());
+            assertEquals(changed ? 0 : 1, ranges.get());
+            var target = source.resolve(changed ? "/other" : "/original");
+            assertEquals(expected, Files.readString(repository.getCachedRemoteFile(target, true)));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// The completed download honors storage restrictions on every range and the final cache policy.
+    @ParameterizedTest
+    @CsvSource({"max-age=3600, no-store, false", "max-age=3600, no-cache, true", "no-store, max-age=3600, false"})
+    void resumedDownloadUsesLatestPolicy(String initial, String policy, boolean retained, @TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var requests = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                var headers = exchange.getResponseHeaders();
+                headers.set("ETag", "\"v1\"");
+                if (requests.incrementAndGet() == 1) {
+                    headers.set("Connection", "close");
+                    headers.set("Cache-Control", initial);
+                    exchange.sendResponseHeaders(200, 6);
+                    exchange.getResponseBody().write("abc".getBytes(StandardCharsets.UTF_8));
+                    exchange.getResponseBody().flush();
+                } else if ("bytes=3-".equals(exchange.getRequestHeaders().getFirst("Range"))) {
+                    headers.set("Cache-Control", policy);
+                    headers.set("Content-Range", "bytes 3-5/6");
+                    exchange.sendResponseHeaders(206, 3);
+                    exchange.getResponseBody().write("def".getBytes(StandardCharsets.UTF_8));
+                } else {
+                    exchange.sendResponseHeaders(500, -1);
+                }
+            }
+        });
+        server.start();
+        try {
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 1, null, null));
+            assertEquals("abcdef", runWithCache(new GetTask(candidates), repository));
+            assertEquals(2, requests.get());
+            repository.changeDirectory(directory);
+            assertThrows(IOException.class, () -> repository.getCachedRemoteFile(url, true));
+            assertEquals(retained, !repository.injectConnection(url).isEmpty());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// An unsolicited partial response or an error with a cached hash cannot complete a full download.
+    @ParameterizedTest
+    @ValueSource(ints = {206, 404, 503})
+    void invalidResponseCannotPublishContent(int status, @TempDir Path directory) throws Exception {
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        Path body = Files.writeString(directory.resolve("cached"), "old");
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, body);
+        repository.cacheFile(body, CacheRepository.SHA1, hash);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                if (status == 206)
+                    exchange.getResponseHeaders().set("Content-Range", "bytes 3-5/6");
+                else
+                    exchange.getResponseHeaders().set("X-BMCLAPI-Hash", hash);
+                exchange.sendResponseHeaders(status, 3);
+                exchange.getResponseBody().write("end".getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            Path destination = Files.writeString(directory.resolve("destination"), "previous");
+            var task = new FileDownloadTask(candidates, destination);
+            assertThrows(DownloadException.class, () -> runWithCache(task, repository));
+            assertEquals("previous", Files.readString(destination));
+            assertThrows(IOException.class, () -> repository.getCachedRemoteFile(url, false));
         } finally {
             server.stop(0);
         }
@@ -176,10 +324,47 @@ class FetchTaskResultTest {
         }
     }
 
+    /// Both HTTP paths follow exactly twenty redirects and reject the next hop.
+    @ParameterizedTest
+    @ValueSource(ints = {20, 21})
+    void redirectLimit(int hops, @TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                int hop = Integer.parseInt(exchange.getRequestURI().getPath().substring(1));
+                if (hop < hops) {
+                    exchange.getResponseHeaders().set("Location", "/" + (hop + 1));
+                    exchange.sendResponseHeaders(302, -1);
+                } else {
+                    exchange.sendResponseHeaders(200, 1);
+                    exchange.getResponseBody().write('x');
+                }
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/0");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            var task = new GetTask(DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null)));
+            if (hops == 20) {
+                assertEquals("x", runWithCache(task, repository));
+                assertEquals("x", NetworkUtils.doGet(url));
+            } else {
+                assertThrows(DownloadException.class, () -> runWithCache(task, repository));
+                assertThrows(IOException.class, () -> NetworkUtils.doGet(url));
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /// A redirect selects the target's validator and refreshes only the target's cached response.
     @Test
     void redirectRevalidatesTarget(@TempDir Path directory) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var sourceRequests = new AtomicInteger();
+        var targetRequests = new AtomicInteger();
         var source = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/source");
         var target = source.resolve("/target");
         var repository = new CacheRepository();
@@ -190,12 +375,14 @@ class FetchTaskResultTest {
         repository.cacheText(new UrlResponseInfo(200, target, targetHeaders), "target");
         server.createContext("/source", exchange -> {
             try (exchange) {
+                sourceRequests.incrementAndGet();
                 exchange.getResponseHeaders().set("Location", "/target");
                 exchange.sendResponseHeaders(302, -1);
             }
         });
         server.createContext("/target", exchange -> {
             try (exchange) {
+                targetRequests.incrementAndGet();
                 if (!"\"target\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
                     exchange.sendResponseHeaders(503, -1);
                     return;
@@ -212,6 +399,56 @@ class FetchTaskResultTest {
             repository.changeDirectory(directory);
             assertEquals("target", Files.readString(repository.getCachedRemoteFile(target, true)));
             assertThrows(CacheRepository.CacheExpiredException.class, () -> repository.getCachedRemoteFile(source, true));
+            assertEquals("target", runWithCache(new GetTask(candidates), repository));
+            assertEquals(2, sourceRequests.get());
+            assertEquals(1, targetRequests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Equal modification times cannot distinguish variants when the original request fields are unknown.
+    @ParameterizedTest
+    @ValueSource(ints = {200, 304})
+    void redirectDoesNotReuseAnotherLanguage(int firstVary, @TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var source = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/source");
+        var target = source.resolve("/target");
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        String modified = "Thu, 27 Oct 2022 07:23:58 GMT";
+        var initial = HttpHeaders.of(Map.of("Last-Modified", List.of(modified), "Vary", List.of("Accept-Language")),
+                (name, value) -> firstVary == 200 || !name.equalsIgnoreCase("vary"));
+        repository.cacheText(new UrlResponseInfo(200, target, initial), "other language");
+        repository.changeDirectory(directory);
+        var requests = new AtomicInteger();
+        server.createContext("/source", exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().set("Location", "/target");
+                exchange.sendResponseHeaders(302, -1);
+            }
+        });
+        server.createContext("/target", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                exchange.getResponseHeaders().set("Vary", "Accept-Language");
+                exchange.getResponseHeaders().set("Last-Modified", modified);
+                if (modified.equals(exchange.getRequestHeaders().getFirst("If-Modified-Since"))) {
+                    exchange.sendResponseHeaders(304, -1);
+                } else {
+                    byte @Unmodifiable [] body = "current language".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            }
+        });
+        server.start();
+        try {
+            var candidates = DownloadCandidates.of(new DownloadCandidate(source, null, 0, null, null));
+            assertEquals("current language", runWithCache(new GetTask(candidates), repository));
+            assertEquals(firstVary == 200 ? 1 : 2, requests.get());
+            repository.changeDirectory(directory);
+            assertTrue(repository.injectConnection(target).isEmpty());
         } finally {
             server.stop(0);
         }
@@ -695,6 +932,75 @@ class FetchTaskResultTest {
             runWithCache(download, repository);
             assertArrayEquals(bytes, Files.readAllBytes(destination));
             assertEquals(2, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Raw files and UTF-8 copies of non-UTF-8 text must not satisfy each other's requests.
+    @ParameterizedTest
+    @CsvSource({"true, charset=ISO-8859-1", "false, charset=ISO-8859-1", "true, 'x-charset=UTF-8; Charset=\"ISO-8859-1\"'"})
+    void cachedTextPreservesOriginalFileBytes(boolean fresh, String parameters, @TempDir Path directory) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // The same bytes also form a valid UTF-8 sequence with a different meaning.
+        byte @Unmodifiable [] bytes = {(byte) 0xc3, (byte) 0xa9};
+        String text = new String(bytes, StandardCharsets.ISO_8859_1);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                var headers = exchange.getResponseHeaders();
+                headers.set("Content-Type", "text/plain; " + parameters);
+                headers.set("Cache-Control", fresh ? "max-age=3600" : "no-cache");
+                headers.set("ETag", "\"v1\"");
+                if ("\"v1\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                    exchange.sendResponseHeaders(304, -1);
+                } else {
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                }
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            assertEquals(text, runWithCache(new GetTask(url), repository));
+            repository.changeDirectory(directory);
+            Path file = Objects.requireNonNull(runWithCache(new CacheFileTask(url), repository));
+            assertArrayEquals(bytes, Files.readAllBytes(file));
+            repository.changeDirectory(directory);
+            assertEquals(text, runWithCache(new GetTask(url), repository));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// A text cache hit must use the same replacement decoding as the initial download
+    /// without rewriting the bytes available to file consumers.
+    @Test
+    void cachedMalformedUtf8(@TempDir Path directory) throws Exception {
+        byte @Unmodifiable [] bytes = {'a', (byte) 0xc3, 'b'};
+        var requests = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            assertEquals(text, runWithCache(new GetTask(url), repository));
+            repository.changeDirectory(directory);
+            assertEquals(text, runWithCache(new GetTask(url), repository));
+            assertArrayEquals(bytes, Files.readAllBytes(repository.getCachedRemoteFile(url, true)));
+            assertEquals(1, requests.get());
         } finally {
             server.stop(0);
         }

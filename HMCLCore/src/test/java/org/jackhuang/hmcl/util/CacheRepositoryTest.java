@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.http.HttpHeaders;
@@ -22,10 +23,112 @@ import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Checks HTTP freshness calculation and multi-instance eviction behavior of [CacheRepository].
 @NotNullByDefault
 class CacheRepositoryTest {
+    /// An outstanding request cannot populate a different cache when the common directory changes.
+    @Test
+    void requestKeepsItsCacheDirectory(@TempDir Path directory) throws Exception {
+        Path first = directory.resolve("first");
+        Path second = directory.resolve("second");
+        var repository = new CacheRepository();
+        repository.changeDirectory(first);
+        var url = WebURL.parse("https://example.org/file");
+        var headers = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=3600")), (k, v) -> true);
+        var response = new UrlResponseInfo(200, url, headers);
+        var request = repository.prepareRequest(url);
+        repository.changeDirectory(second);
+        Path result = Objects.requireNonNull(request.cacheText(response, "first"));
+        assertEquals("first", Files.readString(result));
+        assertTrue(result.startsWith(first));
+        assertThrows(IOException.class, () -> repository.getCachedRemoteFile(url, false));
+        repository.changeDirectory(second);
+        assertThrows(IOException.class, () -> repository.getCachedRemoteFile(url, false));
+    }
+
+    /// Malformed index data must not prevent a later download from installing a persistent mapping.
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"eTag\":[", "{}", "{\"eTag\":[null,{}]}", "{\"eTag\":[{\"url\":\"broken\"}]}"})
+    void recoverDamagedIndex(String content, @TempDir Path directory) throws Exception {
+        Path index = Files.createDirectories(directory.resolve("cache")).resolve("etag.json");
+        Files.writeString(index, content);
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var url = WebURL.parse("https://example.org/file");
+        var headers = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=3600")), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, headers), "new");
+        assertEquals("new", Files.readString(repository.getCachedRemoteFile(url, true)));
+        repository.changeDirectory(directory);
+        assertEquals("new", Files.readString(repository.getCachedRemoteFile(url, true)));
+    }
+
+    /// A damaged entry cannot displace a usable mapping in the same index.
+    @Test
+    void preserveHealthyIndexEntries(@TempDir Path directory) throws Exception {
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var url = WebURL.parse("https://example.org/file");
+        var headers = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=3600")), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, headers), "body");
+        Path file = directory.resolve("cache/etag.json");
+        String json = Files.readString(file);
+        int end = json.lastIndexOf(']');
+        Files.writeString(file, json.substring(0, end) + ",null,{}, {\"url\":\"" + url + "\",\"hash\":\"bad\"}" + json.substring(end));
+        repository.changeDirectory(directory);
+        assertEquals("body", Files.readString(repository.getCachedRemoteFile(url, true)));
+        repository.saveETagIndex();
+        repository.changeDirectory(directory);
+        assertEquals("body", Files.readString(repository.getCachedRemoteFile(url, true)));
+    }
+
+    /// Replacing one URL must leave the previous file available to other URLs that share its hash.
+    @Test
+    void replacingSharedContent(@TempDir Path directory) throws Exception {
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var url = WebURL.parse("https://example.org/file");
+        var mirror = url.resolve("/mirror");
+        var headers = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=3600")), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, headers), "shared");
+        repository.cacheText(new UrlResponseInfo(200, mirror, headers), "shared");
+        repository.cacheText(new UrlResponseInfo(200, url, headers), "new");
+        repository.changeDirectory(directory);
+        assertEquals("new", Files.readString(repository.getCachedRemoteFile(url, true)));
+        assertEquals("shared", Files.readString(repository.getCachedRemoteFile(mirror, true)));
+    }
+
+    /// If-None-Match must identify one stored representation, never a wildcard or a list of unrelated tags.
+    @ParameterizedTest
+    @ValueSource(strings = {"*", "\"a\", \"b\"", "w/\"v1\"", "not-quoted"})
+    void invalidEntityTagCannotValidate(String tag, @TempDir Path directory) throws Exception {
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var url = WebURL.parse("https://example.org/file");
+        String modified = "Thu, 27 Oct 2022 07:23:58 GMT";
+        var headers = HttpHeaders.of(Map.of("ETag", List.of(tag), "Last-Modified", List.of(modified)), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, headers), "body");
+        repository.changeDirectory(directory);
+        assertEquals(Map.of("if-modified-since", modified), repository.injectConnection(url));
+    }
+
+    /// Conflicting singleton fields in a 304 cannot establish a match with the stored response.
+    @Test
+    void ambiguousValidatorsDoNotRefresh(@TempDir Path directory) throws Exception {
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var url = WebURL.parse("https://example.org/file");
+        var headers = HttpHeaders.of(Map.of("ETag", List.of("\"a\"")), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, headers), "body");
+        var response = HttpHeaders.of(Map.of("ETag", List.of("\"a\"", "\"b\""),
+                "Cache-Control", List.of("max-age=3600")), (k, v) -> true);
+        var request = repository.prepareRequest(url);
+        assertThrows(IOException.class, () -> request.use(new UrlResponseInfo(304, url, response), Files::readString));
+        repository.changeDirectory(directory);
+        assertThrows(IOException.class, () -> repository.getCachedRemoteFile(url, false));
+    }
+
     /// Computes freshness deadlines using apparent age, Age, repeated max-age, and overflow clamping.
     @Test
     void freshnessDeadline() {
@@ -89,6 +192,30 @@ class CacheRepositoryTest {
             assertEquals("body", Files.readString(repository.getCachedRemoteFile(url, true)));
         else
             assertThrows(CacheRepository.CacheExpiredException.class, () -> repository.getCachedRemoteFile(url, true));
+    }
+
+    /// Invalid dates cannot become validators, and ambiguous dates cannot extend freshness.
+    @Test
+    void invalidCacheDates(@TempDir Path directory) throws Exception {
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var url = WebURL.parse("https://example.org/file");
+        var invalid = HttpHeaders.of(Map.of("Last-Modified", List.of("not-a-date")), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, invalid), "body");
+        assertTrue(repository.injectConnection(url).isEmpty());
+
+        String future = "Thu, 1 Jan 2099 00:00:00 GMT";
+        String past = "Thu, 1 Jan 2026 00:00:00 GMT";
+        var ambiguous = HttpHeaders.of(Map.of("Date", List.of(future, past)), (k, v) -> true);
+        var response = new UrlResponseInfo(304, url, ambiguous);
+        assertEquals(0L, CacheRepository.CachePolicy.parse(response, "max-age=3600", null).expires());
+
+        var initial = HttpHeaders.of(Map.of("ETag", List.of("\"v1\"")), (k, v) -> true);
+        repository.cacheText(new UrlResponseInfo(200, url, initial), "body");
+        var updated = HttpHeaders.of(Map.of("ETag", List.of("\"v1\""), "Expires", List.of(future, past)), (k, v) -> true);
+        repository.prepareRequest(url).use(new UrlResponseInfo(304, url, updated), Files::readString);
+        repository.changeDirectory(directory);
+        assertThrows(CacheRepository.CacheExpiredException.class, () -> repository.getCachedRemoteFile(url, true));
     }
 
     /// A Vary restriction introduced by either response survives revalidation and index reloads.

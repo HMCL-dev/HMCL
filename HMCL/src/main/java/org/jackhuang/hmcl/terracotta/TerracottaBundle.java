@@ -71,9 +71,9 @@ public final class TerracottaBundle {
 
                                 /// {@inheritDoc}
                                 @Override
-                                public @Nullable Void finish() throws IOException {
+                                public @Nullable Void finish(@Nullable UrlResponseInfo response) throws IOException {
                                     context.checkCancellation();
-                                    return delegate.finish();
+                                    return delegate.finish(response);
                                 }
 
                                 /// {@inheritDoc}
