@@ -328,6 +328,54 @@ final class TaskExecutionContextTest {
         }
     }
 
+    /// An event thread waiting for a queued root can service its cancellation listener.
+    @Test
+    void returnsToEventThreadDuringQueuedCancellation() throws Exception {
+        var queued = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1)) {
+            /// Signals when the root is waiting behind the occupied worker.
+            @Override
+            public void execute(Runnable command) {
+                super.execute(command);
+                if (!getQueue().isEmpty())
+                    queued.countDown();
+            }
+        };
+        var events = Executors.newSingleThreadExecutor();
+        var callbacks = new ArrayBlockingQueue<Runnable>(1);
+        try {
+            var occupied = pool.submit(() -> {
+                release.await();
+                return true;
+            });
+            Thread owner = events.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            var target = new EventExecutor(owner, callbacks::add);
+            var calledOnOwner = new AtomicBoolean();
+            var root = Task.supplyAsync(pool, () -> fail("Cancelled body ran"));
+            root.addTaskListener(new TaskListener() {
+                /// Waits for the event thread before completing the root dispatch.
+                @Override
+                public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                    TaskExecution.tryRunAndWait(target, () -> calledOnOwner.set(target.isCurrentThread()));
+                }
+            });
+            var result = events.submit(root::test);
+            assertTrue(queued.await(5, TimeUnit.SECONDS));
+            root.cancel();
+            assertFalse(result.get(5, TimeUnit.SECONDS));
+            assertTrue(root.isCancelled());
+            assertTrue(calledOnOwner.get());
+            assertFalse(occupied.isDone());
+        } finally {
+            // Unblock the listener even if the waiting event thread failed to help.
+            callbacks.forEach(Runnable::run);
+            release.countDown();
+            pool.shutdownNow();
+            events.shutdownNow();
+        }
+    }
+
     /// A cancellation request received before execute returns must not let a skipped
     /// child clear an interruption belonging to the submitting parent.
     @Test

@@ -223,7 +223,7 @@ final class TaskExecution {
     /// Returns the innermost task executor, or `null` for an external caller.
     private static @Nullable Executor currentExecutor() {
         @Nullable Work<?> current = CURRENT_WORK.get();
-        return current != null ? current.executor : null;
+        return current != null ? current.activeExecutor : null;
     }
 
     /// Runs a synchronous callback in the caller's task tree, preserving interruption.
@@ -248,7 +248,7 @@ final class TaskExecution {
     /// Tests whether this thread can run work inline, including through a nested direct executor.
     private static boolean isCurrentExecutor(Executor executor) {
         for (@Nullable Work<?> work = CURRENT_WORK.get(); work != null; work = work.previousOnThread) {
-            if (work.executor == executor)
+            if (work.activeExecutor == executor)
                 return true;
         }
         return executor instanceof SingleThreadExecutor single && single.isCurrentThread();
@@ -815,11 +815,15 @@ final class TaskExecution {
         }
     }
 
-    /// A submission that can be claimed once, either by its executor or by a waiting worker of that executor.
+    /// A submission claimed once by its executor, a waiting worker, or a cancellation worker.
     @NotNullByDefault
     private final class Work<T extends @Nullable Object> extends FutureTask<T> implements ForkJoinPool.ManagedBlocker {
-        /// Executor whose workers may run this submission.
+        /// Executor to which this work is submitted and indexed for helping.
         private final Executor executor;
+
+        /// Executor of the current thread while this work is on its stack.
+        /// Only the claiming thread accesses this field after construction.
+        private Executor activeExecutor;
 
         /// Whether a waiting worker may take this submission from its executor.
         private final boolean canBeHelped;
@@ -865,6 +869,7 @@ final class TaskExecution {
         Work(Executor executor, Callable<T> action, @Nullable BatchWindow window, boolean allowHelping) {
             super(action);
             this.executor = executor;
+            this.activeExecutor = executor;
             this.canBeHelped = allowHelping && !(executor instanceof UnboundedExecutorService);
             this.window = window;
             this.changed = window == null ? null : window.changed;
@@ -888,9 +893,9 @@ final class TaskExecution {
             if (pending == null || pending.isEmpty())
                 return null;
             for (@Nullable Work<?> work = current; work != null; work = work.previousOnThread) {
-                if (work.executor == deferred)
+                if (work.activeExecutor == deferred)
                     continue;
-                @Nullable Set<Work<?>> available = pending.get(work.executor);
+                @Nullable Set<Work<?>> available = pending.get(work.activeExecutor);
                 if (available != null)
                     return available.iterator().next();
             }
@@ -941,8 +946,11 @@ final class TaskExecution {
         /// Claims an unstarted body for its initial cancellation check and normal
         /// completion notifications. A worker that already claimed it remains responsible.
         private void cancelQueuedBody() {
-            if (((ThreadPoolExecutor) executor).remove(this) && tryStart())
-                super.run();
+            if (((ThreadPoolExecutor) executor).remove(this) && tryStart()) {
+                // Keep callbacks in this tree without granting them the original pool's thread affinity.
+                activeExecutor = Schedulers.io();
+                runClaimed(true);
+            }
         }
 
         /// Updates the pending work index of each ancestor in this tree.
@@ -1098,6 +1106,11 @@ final class TaskExecution {
                 return;
             if (helped && executor instanceof ThreadPoolExecutor pool)
                 pool.remove(this);
+            runClaimed(restoreInterrupt);
+        }
+
+        /// Runs claimed work on the current task stack and optionally restores the entry interrupt status.
+        private void runClaimed(boolean restoreInterrupt) {
             boolean interrupted = restoreInterrupt && Thread.currentThread().isInterrupted();
             previousOnThread = CURRENT_WORK.get();
             inlineDepth = previousOnThread == null ? 0 : previousOnThread.inlineDepth + 1;
