@@ -200,11 +200,11 @@ public final class SettingsPage extends ScrollPane {
                         openLogFolderButton.setDisable(true);
 
                     SpinnerPane exportLogPane = new SpinnerPane();
-                    exportLogPane.setMaxHeight(exportLogPane.getHeight());
 
                     JFXButton logButton = FXUtils.newBorderButton(i18n("settings.launcher.launcher_log.export"));
                     exportLogPane.setContent(logButton);
                     logButton.setOnAction(e -> {
+                        exportLogPane.setMaxHeight(logButton.getHeight());
                         exportLogPane.showSpinner();
                         onExportLogs().whenCompleteAsync((result, exception) -> {
                             exportLogPane.hideSpinner();
