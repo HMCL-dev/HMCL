@@ -15,12 +15,14 @@ import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.FileChooser;
-import org.jackhuang.hmcl.addon.*;
-import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.addon.AddonLoader;
+import org.jackhuang.hmcl.addon.AddonProjectInfo;
+import org.jackhuang.hmcl.addon.AddonProjectInfoRegistry;
 import org.jackhuang.hmcl.download.DownloadProvider;
-import org.jackhuang.hmcl.game.GameInstanceID;
-import org.jackhuang.hmcl.game.HMCLGameInstance;
-import org.jackhuang.hmcl.game.HMCLGameRepository;
+import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.addon.RemoteAddon;
+import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
@@ -28,10 +30,7 @@ import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
 import org.jackhuang.hmcl.ui.download.ModInstallDialog;
-import org.jackhuang.hmcl.util.Pair;
-import org.jackhuang.hmcl.util.SimpleMultimap;
-import org.jackhuang.hmcl.util.StringUtils;
-import org.jackhuang.hmcl.util.TaskCancellationAction;
+import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
@@ -148,20 +147,19 @@ public class DownloadPage extends Control implements DecoratorPage {
         if (this.callback == null) {
             saveAs(file);
         } else if (this.callback == org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD) {
-            List<RemoteAddon.Version> knownVersions = Optional.ofNullable(instanceReference.instance())
+            var target = instanceReference.refreshed();
+            List<RemoteAddon.Version> knownVersions = Optional.ofNullable(target.instance())
                     .flatMap(instance -> Optional.ofNullable(versions)
                             .map(loadedVersions -> loadedVersions.get(instance.getVersion().toString())))
                     .map(List::copyOf)
                     .orElseGet(List::of);
-            ModInstallDialog.open(page.getDownloadProvider(), instanceReference.repository(), instanceReference.instanceId(),
-                    addon, file, knownVersions, List.of(versionLinks(file)),
-                    Optional.of(() -> saveAs(file)));
+            ModInstallDialog.open(page.getDownloadProvider(), target, addon, file, knownVersions, List.of(versionLinks(file)));
         } else {
             this.callback.download(page.getDownloadProvider(), instanceReference.repository(), instanceReference.instanceId(), addon, file);
         }
     }
 
-    public void saveAs(RemoteAddon.Version file) {
+    public static void saveAs(RemoteAddon.Version file) {
         String extension = StringUtils.substringAfterLast(file.file().filename(), '.');
 
         FileChooser fileChooser = new FileChooser();
@@ -605,8 +603,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                 downloadButton = new JFXButton(type == RemoteAddon.Type.MODPACK ? i18n("install.modpack") : i18n("mods.install"));
                 downloadButton.getStyleClass().add("dialog-accept");
                 downloadButton.setOnAction(e -> {
-                    if (type == RemoteAddon.Type.MODPACK || type == RemoteAddon.Type.MOD
-                            || !spinnerPane.isLoading() && spinnerPane.getFailedReason() == null) {
+                    if (type == RemoteAddon.Type.MODPACK || !spinnerPane.isLoading() && spinnerPane.getFailedReason() == null) {
                         fireEvent(new DialogCloseEvent());
                     }
                     selfPage.download(mod, version);
@@ -619,7 +616,7 @@ public class DownloadPage extends Control implements DecoratorPage {
                 if (!spinnerPane.isLoading() && spinnerPane.getFailedReason() == null) {
                     fireEvent(new DialogCloseEvent());
                 }
-                selfPage.saveAs(version);
+                saveAs(version);
             });
 
             JFXButton cancelButton = new JFXButton(i18n("button.cancel"));

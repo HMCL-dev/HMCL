@@ -141,7 +141,8 @@ public final class RemoteModInstall {
             Optional<Path> installed = installedFile(version);
             if (installed.isEmpty()) {
                 String name = version.file().filename();
-                if (!FileUtils.isNameValid(name) || !ModManager.isModArchive(name)
+                if (!FileUtils.isNameValid(name)
+                        || !ModManager.MOD_EXTENSIONS.contains(FileUtils.getExtension(name).toLowerCase(Locale.ROOT))
                         || !names.add(name) || Files.exists(directory.resolve(name), LinkOption.NOFOLLOW_LINKS))
                     throw new PlanningException("mods.install.file_conflict", name);
             }

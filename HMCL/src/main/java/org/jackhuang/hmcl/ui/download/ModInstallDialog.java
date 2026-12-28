@@ -36,6 +36,7 @@ import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
+import static org.jackhuang.hmcl.ui.instances.DownloadPage.saveAs;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public final class ModInstallDialog extends JFXDialogLayout {
@@ -43,24 +44,23 @@ public final class ModInstallDialog extends JFXDialogLayout {
 
     static void open(DownloadProvider provider, HMCLGameRepository repository, GameInstanceID instanceId,
                      RemoteAddon addon, RemoteAddon.Version version) {
-        open(provider, repository, instanceId, addon, version, List.of(), List.of(), Optional.empty());
+        open(provider, HMCLGameInstance.Optional.of(repository, instanceId), addon, version, List.of(), List.of());
     }
 
-    public static void open(DownloadProvider provider, HMCLGameRepository repository, GameInstanceID instanceId,
+    public static void open(DownloadProvider provider, HMCLGameInstance.Optional instanceReference,
                             RemoteAddon addon, RemoteAddon.Version version, List<RemoteAddon.Version> knownVersions,
-                            List<Node> details, Optional<Runnable> saveAs) {
-        Optional<HMCLGameInstance> instance = Optional.ofNullable(instanceId)
-                .map(repository::findInstance);
-        if (instance.isEmpty()) {
+                            List<Node> details) {
+        var instance = instanceReference.instance();
+        if (instance == null) {
             Controllers.dialog(i18n("mods.install.select_instance"));
             return;
         }
-        Controllers.dialog(new ModInstallDialog(provider, instance.orElseThrow(), addon, version, knownVersions, details, saveAs));
+        Controllers.dialog(new ModInstallDialog(provider, instance, addon, version, knownVersions, details));
     }
 
     private ModInstallDialog(DownloadProvider provider, HMCLGameInstance instance,
                              RemoteAddon addon, RemoteAddon.Version version, List<RemoteAddon.Version> knownVersions,
-                             List<Node> details, Optional<Runnable> saveAs) {
+                             List<Node> details) {
         Label heading = new Label(i18n("mods.install.title", addon.title()));
         heading.setWrapText(true);
         setHeading(heading);
@@ -99,20 +99,15 @@ public final class ModInstallDialog extends JFXDialogLayout {
         FlowPane links = new FlowPane();
         links.setAlignment(Pos.CENTER_LEFT);
         links.getChildren().addAll(details);
-        saveAs.ifPresent(action -> {
-            Hyperlink save = new Hyperlink(i18n("button.save_as"));
-            save.setGraphic(SVG.DOWNLOAD.createIcon(16));
-            save.setOnAction(event -> {
-                close();
-                action.run();
-            });
-            links.getChildren().add(save);
+        Hyperlink save = new Hyperlink(i18n("button.save_as"));
+        save.setGraphic(SVG.DOWNLOAD.createIcon(16));
+        save.setOnAction(event -> {
+            close();
+            saveAs(version);
         });
+        links.getChildren().add(save);
 
-        VBox body = new VBox(6, target);
-        if (!links.getChildren().isEmpty())
-            body.getChildren().add(links);
-        body.getChildren().addAll(status, spinner);
+        VBox body = new VBox(6, target, links, status, spinner);
         body.setPadding(new Insets(4, 0, 4, 0));
         setBody(body);
 
