@@ -384,10 +384,6 @@ public class JFXDatePickerContent extends VBox {
     }
 
     protected HBox createActions() {
-        JFXButton cancelButton = new JFXButton(I18n.i18n("button.cancel"));
-        cancelButton.getStyleClass().add("dialog-cancel");
-        cancelButton.setOnAction(e -> fireEvent(new DialogCloseEvent()));
-
         JFXButton acceptButton = new JFXButton(I18n.i18n("button.ok"));
         acceptButton.getStyleClass().add("dialog-accept");
         acceptButton.setOnAction(e -> {
@@ -395,7 +391,11 @@ public class JFXDatePickerContent extends VBox {
             fireEvent(new DialogCloseEvent());
         });
 
-        HBox hBox = new HBox(cancelButton, acceptButton);
+        JFXButton cancelButton = new JFXButton(I18n.i18n("button.cancel"));
+        cancelButton.getStyleClass().add("dialog-cancel");
+        cancelButton.setOnAction(e -> fireEvent(new DialogCloseEvent()));
+
+        HBox hBox = new HBox(acceptButton, cancelButton);
         hBox.setPadding(new Insets(0, 5, 3, 0));
         hBox.setSpacing(5);
         hBox.setAlignment(Pos.CENTER_RIGHT);
