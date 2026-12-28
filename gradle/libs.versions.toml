@@ -1,5 +1,5 @@
 [versions]
-purefx = "5d96736a7a"
+purefx = "423c66fa6c"
 jetbrains-annotations = "26.1.0"
 kala-compress = "1.27.1-5"
 kala-encoding-detctor = "0.1.0"

@@ -295,17 +295,17 @@ public final class Controllers {
 
         LOG.info("April Fools: " + AprilFools.isEnabled());
 
-        if (System.getProperty("prism.lcdtext") == null) {
-            @Nullable String fontAntiAliasing = SettingsManager.userSettings().fontAntiAliasingProperty().get();
-            if ("lcd".equalsIgnoreCase(fontAntiAliasing)) {
-                LOG.info("Enable sub-pixel antialiasing");
-                System.getProperties().put("prism.lcdtext", "true");
-            } else if ("gray".equalsIgnoreCase(fontAntiAliasing)
-                    || SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS && Screen.getPrimary().getOutputScaleX() > 1) {
-                LOG.info("Disable sub-pixel antialiasing");
-                System.getProperties().put("prism.lcdtext", "false");
-            }
-        }
+//        if (System.getProperty("prism.lcdtext") == null) {
+//            @Nullable String fontAntiAliasing = SettingsManager.userSettings().fontAntiAliasingProperty().get();
+//            if ("lcd".equalsIgnoreCase(fontAntiAliasing)) {
+//                LOG.info("Enable sub-pixel antialiasing");
+//                System.getProperties().put("prism.lcdtext", "true");
+//            } else if ("gray".equalsIgnoreCase(fontAntiAliasing)
+//                    || SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS && Screen.getPrimary().getOutputScaleX() > 1) {
+//                LOG.info("Disable sub-pixel antialiasing");
+//                System.getProperties().put("prism.lcdtext", "false");
+//            }
+//        }
 
         configureMainStage(stage);
 
