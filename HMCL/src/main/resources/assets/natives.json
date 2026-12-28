@@ -959,6 +959,17 @@
         }
       }
     },
+    "org.lwjgl:lwjgl-freetype:3.4.1-mojang-2.15.0.3": {
+      "name": "org.lwjgl:lwjgl-freetype:3.4.1",
+      "downloads": {
+        "artifact": {
+          "path": "org/lwjgl/lwjgl-freetype/3.4.1/lwjgl-freetype-3.4.1.jar",
+          "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-freetype/3.4.1/lwjgl-freetype-3.4.1.jar",
+          "sha1": "caa75a37e857efc9b0686e434d708d6420c5b6ea",
+          "size": 464342
+        }
+      }
+    },
     "org.lwjgl:lwjgl-freetype:3.4.1-mojang-2.15.0.3:natives-linux": {
       "name": "org.lwjgl:lwjgl-freetype:3.4.1:natives-linux-arm64",
       "downloads": {
@@ -1231,6 +1242,17 @@
           "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-sdl/3.4.3/lwjgl-sdl-3.4.3-natives-linux-arm64.jar",
           "sha1": "577e41b6d0006f3d3f841c14abe19736e695a760",
           "size": 1460461
+        }
+      }
+    },
+    "org.lwjgl:lwjgl-freetype:3.4.3-mojang-2.15.0": {
+      "name": "org.lwjgl:lwjgl-freetype:3.4.3",
+      "downloads": {
+        "artifact": {
+          "path": "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3.jar",
+          "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3.jar",
+          "sha1": "d2b12961d44f92860fb1ab501f9c69b7a2975236",
+          "size": 468438
         }
       }
     },
@@ -2981,6 +3003,17 @@
     "org.lwjgl:lwjgl-spvc:3.4.1:natives-linux": null,
     "org.lwjgl:lwjgl-vma:3.4.1:natives-linux": null,
     "org.lwjgl:lwjgl-sdl:3.4.1:natives-linux": null,
+    "org.lwjgl:lwjgl-freetype:3.4.1-mojang-2.15.0.3": {
+      "name": "org.lwjgl:lwjgl-freetype:3.4.1",
+      "downloads": {
+        "artifact": {
+          "path": "org/lwjgl/lwjgl-freetype/3.4.1/lwjgl-freetype-3.4.1.jar",
+          "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-freetype/3.4.1/lwjgl-freetype-3.4.1.jar",
+          "sha1": "caa75a37e857efc9b0686e434d708d6420c5b6ea",
+          "size": 464342
+        }
+      }
+    },
     "org.lwjgl:lwjgl-freetype:3.4.1-mojang-2.15.0.3:natives-linux": null,
     "org.lwjgl:lwjgl:3.4.2": {
       "name": "org.lwjgl:lwjgl:3.4.1",
@@ -5113,6 +5146,17 @@
         }
       }
     },
+    "org.lwjgl:lwjgl-freetype:3.4.1-mojang-2.15.0.3": {
+      "name": "org.lwjgl:lwjgl-freetype:3.4.1",
+      "downloads": {
+        "artifact": {
+          "path": "org/lwjgl/lwjgl-freetype/3.4.1/lwjgl-freetype-3.4.1.jar",
+          "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-freetype/3.4.1/lwjgl-freetype-3.4.1.jar",
+          "sha1": "caa75a37e857efc9b0686e434d708d6420c5b6ea",
+          "size": 464342
+        }
+      }
+    },
     "org.lwjgl:lwjgl-freetype:3.4.1-mojang-2.15.0.3:natives-linux": {
       "name": "org.lwjgl:lwjgl-freetype:3.4.1:natives-linux-riscv64",
       "downloads": {
@@ -5385,6 +5429,17 @@
           "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-sdl/3.4.3/lwjgl-sdl-3.4.3-natives-linux-riscv64.jar",
           "sha1": "30cd5ef9665905be2c0c7325dc848296d4788b49",
           "size": 1496337
+        }
+      }
+    },
+    "org.lwjgl:lwjgl-freetype:3.4.3-mojang-2.15.0": {
+      "name": "org.lwjgl:lwjgl-freetype:3.4.3",
+      "downloads": {
+        "artifact": {
+          "path": "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3.jar",
+          "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3.jar",
+          "sha1": "d2b12961d44f92860fb1ab501f9c69b7a2975236",
+          "size": 468438
         }
       }
     },
@@ -7741,6 +7796,17 @@
         }
       }
     },
+    "org.lwjgl:lwjgl-freetype:3.4.1-mojang-2.15.0.3": {
+      "name": "org.lwjgl:lwjgl-freetype:3.4.1",
+      "downloads": {
+        "artifact": {
+          "path": "org/lwjgl/lwjgl-freetype/3.4.1/lwjgl-freetype-3.4.1.jar",
+          "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-freetype/3.4.1/lwjgl-freetype-3.4.1.jar",
+          "sha1": "caa75a37e857efc9b0686e434d708d6420c5b6ea",
+          "size": 464342
+        }
+      }
+    },
     "org.lwjgl:lwjgl-freetype:3.4.1-mojang-2.15.0.3:natives-linux": {
       "name": "org.lwjgl:lwjgl-freetype:3.4.1:natives-freebsd",
       "downloads": {
@@ -8013,6 +8079,17 @@
           "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-sdl/3.4.3/lwjgl-sdl-3.4.3-natives-freebsd.jar",
           "sha1": "aad4d48eb5b3b72d550589fa6d07bbc6113b442e",
           "size": 1242611
+        }
+      }
+    },
+    "org.lwjgl:lwjgl-freetype:3.4.3-mojang-2.15.0": {
+      "name": "org.lwjgl:lwjgl-freetype:3.4.3",
+      "downloads": {
+        "artifact": {
+          "path": "org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3.jar",
+          "url": "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-freetype/3.4.3/lwjgl-freetype-3.4.3.jar",
+          "sha1": "d2b12961d44f92860fb1ab501f9c69b7a2975236",
+          "size": 468438
         }
       }
     },
