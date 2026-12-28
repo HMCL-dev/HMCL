@@ -19,6 +19,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
 import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -145,6 +146,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             throw new IOException("Remote response metadata is unavailable");
         }
 
+        MessageDigest digest = DigestUtils.getDigest(CacheRepository.SHA1);
         return new Context<>() {
             /// Temporary file retained across range requests.
             private final Path temp = Files.createTempFile("hmcl-download-", null);
@@ -162,6 +164,9 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
                     //noinspection ResultOfMethodCallIgnored
                     fileOutput.write(byteBuffer);
                 }
+                if (expectedSha1 != null) {
+                    digest.update(buffer, offset, len);
+                }
             }
 
             /// {@inheritDoc}
@@ -169,8 +174,10 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             public @Nullable Path finish() throws IOException {
                 fileOutput.close();
                 if (expectedSha1 != null) {
-                    ChecksumMismatchException.verifyChecksum(
-                            temp, CacheRepository.SHA1, expectedSha1);
+                    String actualSha1 = HexFormat.of().formatHex(digest.digest());
+                    if (!expectedSha1.equals(actualSha1)) {
+                        throw new ChecksumMismatchException(CacheRepository.SHA1, expectedSha1, actualSha1);
+                    }
                     return repository.cacheFile(
                             temp, CacheRepository.SHA1, expectedSha1);
                 } else {

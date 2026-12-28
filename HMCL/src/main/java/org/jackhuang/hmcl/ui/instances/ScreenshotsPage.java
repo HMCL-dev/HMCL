@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.ui.instances;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
+import javafx.beans.binding.Bindings;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ObservableValue;
@@ -85,14 +86,19 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         {
 
             // Toolbar Normal
-            toolbarNormal.getChildren().setAll(
-                    createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
-                    createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::revealFolder),
-                    createToolbarButton(i18n("button.clear"), SVG.DELETE_FOREVER, () -> {
-                        Controllers.confirm(i18n("screenshots.clear.confirm"), i18n("button.clear"), this::clear, null);
-                    }),
-                    createToolbarButton(i18n("button.select_date"), SVG.DATE_RANGE, () -> selectDate(listView))
-            );
+            {
+                JFXButton clearButton = createToolbarButton(i18n("button.clear"), SVG.DELETE_FOREVER, () -> {
+                    Controllers.confirm(i18n("screenshots.clear.confirm"), i18n("button.clear"), this::clear, null);
+                });
+                clearButton.disableProperty().bind(Bindings.isEmpty(listView.getItems()));
+
+                toolbarNormal.getChildren().setAll(
+                        createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                        createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::revealFolder),
+                        clearButton,
+                        createToolbarButton(i18n("button.select_date"), SVG.DATE_RANGE, () -> selectDate(listView))
+                );
+            }
 
             // Toolbar Selecting
             toolbarSelecting.getChildren().setAll(
