@@ -15,6 +15,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -84,7 +85,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
     protected @Nullable Path findCachedFile() {
         if (expectedSha1 != null) {
             Optional<Path> cached = repository.checkExistentFile(
-                    null, CacheRepository.SHA1, expectedSha1);
+                    null, CacheRepository.SHA1, expectedSha1, this::checkCancellation);
             if (cached.isPresent()) {
                 LOG.info("Using cached file with SHA-1 " + expectedSha1);
                 return cached.get();
@@ -98,7 +99,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             if (url == null) continue;
 
             try {
-                Path cached = repository.getCachedRemoteFile(url, true);
+                Path cached = repository.getCachedRemoteFile(url, true, this::checkCancellation);
                 LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
                 return cached;
             } catch (CacheRepository.CacheExpiredException e) {
@@ -119,19 +120,13 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
     @Override
     protected void verifyRemoteCache(Path cachedFile) throws IOException {
         if (expectedSha1 != null)
-            ChecksumMismatchException.verifyChecksum(cachedFile, CacheRepository.SHA1, expectedSha1);
+            ChecksumMismatchException.verifyChecksum(cachedFile, CacheRepository.SHA1, expectedSha1, this::checkCancellation);
     }
 
     /// {@inheritDoc}
     @Override
     protected Path useCachedResult(Path cache) {
         return cache;
-    }
-
-    /// Allows parallel writes to the cache's staging file.
-    @Override
-    boolean supportsSplitting() {
-        return true;
     }
 
     /// Creates a temporary sink that publishes a successful download to the cache repository.
@@ -147,18 +142,25 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             throw new IOException("Remote response metadata is unavailable");
         }
 
-        return new FileDownloadContext<>(expectedSha1 != null) {
+        @Nullable MessageDigest digest = expectedSha1 == null ? null : DigestUtils.getDigest(CacheRepository.SHA1);
+        return new FileDownloadContext<>(null, expectedSha1 != null) {
+            /// Updates the SHA-1 digest after each successful sequential write.
+            @Override
+            public void write(byte[] buffer, int offset, int len) throws IOException {
+                super.write(buffer, offset, len);
+                if (digest != null)
+                    digest.update(buffer, offset, len);
+            }
+
             /// Caches the verified file by SHA-1 or applies the remote cache policy.
             @Override
-            @Nullable Path publish() throws IOException {
+            @Nullable Path publish(Runnable checkCancellation) throws IOException {
                 if (expectedSha1 != null) {
-                    ChecksumMismatchException.verifyChecksum(
-                            temp, CacheRepository.SHA1, expectedSha1);
+                    verifyChecksum(CacheRepository.SHA1, expectedSha1, digest, checkCancellation);
                     return repository.cacheFile(
                             temp, CacheRepository.SHA1, expectedSha1);
                 } else {
-                    return repository.cacheRemoteFile(
-                            Objects.requireNonNull(response), temp);
+                    return repository.cacheRemoteFile(Objects.requireNonNull(response), temp, checkCancellation);
                 }
             }
         };

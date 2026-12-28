@@ -14,6 +14,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -22,10 +23,12 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -56,21 +59,159 @@ final class HttpSplitCancellationTest {
         INTERRUPT_WAIT,
         /// The second response ends prematurely while the first one is stalled.
         TRUNCATED,
+        /// A truncated suffix forces a fresh sequential request that never returns headers.
+        CANCEL_RETRY,
         /// Only the second response supplies bytes past the split point.
         COMPLETE
     }
 
     /// Creates a task with an isolated cache and a read timeout longer than the test deadlines.
     private static FileDownloadTask download(ServerSocket server, Path destination, int limit) throws IOException {
+        return download(server, destination, limit, 0, Duration.ofSeconds(30));
+    }
+
+    /// Sets independent budgets for the initial transfer and any subsequent attempts.
+    private static FileDownloadTask download(ServerSocket server, Path destination, int limit,
+                                             int retries, Duration readTimeout) throws IOException {
         server.setSoTimeout(5000);
         var url = WebURL.parse("http://127.0.0.1:" + server.getLocalPort() + "/file");
-        var candidate = new DownloadCandidate(url, null, 0, null, Duration.ofSeconds(30),
+        var candidate = new DownloadCandidate(url, null, retries, null, readTimeout,
                 new DownloadSplitPolicy(limit, 4096));
         var task = new FileDownloadTask(DownloadCandidates.of(candidate), destination);
         var repository = new CacheRepository();
         repository.changeDirectory(Objects.requireNonNull(destination.getParent()));
         task.setCacheRepository(repository);
         return task;
+    }
+
+    /// Visiting many origins in succession must not keep an unbounded number of
+    /// idle connections open after their download reservations have been released.
+    @Test
+    void boundsIdleConnectionsAcrossOrigins(@TempDir Path directory) throws Exception {
+        int limit = FetchTask.getDownloadExecutorConcurrency();
+        var sockets = new ArrayList<Socket>();
+        try {
+            FetchTask.setDownloadExecutorConcurrency(2);
+            for (int i = 0; i < 6; i++) {
+                try (var server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+                    var task = download(server, directory.resolve("file" + i), 2);
+                    var result = Schedulers.io().submit(task::run);
+                    Socket socket = server.accept();
+                    sockets.add(socket);
+                    assertNull(readRequest(socket));
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx".getBytes(StandardCharsets.US_ASCII));
+                    result.get(5, TimeUnit.SECONDS);
+                }
+            }
+            int idle = 0;
+            for (Socket socket : sockets) {
+                socket.setSoTimeout(100);
+                try {
+                    assertEquals(-1, socket.getInputStream().read());
+                } catch (SocketTimeoutException open) {
+                    idle++;
+                } catch (SocketException reset) {
+                    // An abortive close also frees the socket.
+                }
+            }
+            assertTrue(idle <= 2, "Idle connections: " + idle);
+        } finally {
+            FetchTask.setDownloadExecutorConcurrency(limit);
+            for (Socket socket : sockets)
+                socket.close();
+        }
+    }
+
+    /// A read timeout applies to an idle socket even when reading the response headers.
+    /// A slow sequence of complete header lines makes progress throughout the wait.
+    @Test
+    void acceptsSlowHeaderProgress(@TempDir Path directory) throws Exception {
+        try (var server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            Path destination = directory.resolve("file");
+            var task = download(server, destination, 2, 0, Duration.ofSeconds(1));
+            var result = Schedulers.io().submit(task::run);
+            try (Socket socket = server.accept()) {
+                assertNull(readRequest(socket));
+                var output = socket.getOutputStream();
+                output.write("HTTP/1.1 200 OK\r\n".getBytes(StandardCharsets.US_ASCII));
+                for (int i = 0; i < 7; i++) {
+                    Thread.sleep(200);
+                    output.write("X-Progress: yes\r\n".getBytes(StandardCharsets.US_ASCII));
+                }
+                output.write("Content-Length: 3\r\n\r\nabc".getBytes(StandardCharsets.US_ASCII));
+                result.get(5, TimeUnit.SECONDS);
+                assertEquals("abc", Files.readString(destination));
+            }
+        }
+    }
+
+    /// A silent peer times out independently of whether it sent the response headers.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void timesOutIdlePeer(boolean sendHeaders, @TempDir Path directory) throws Exception {
+        try (var server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            Path destination = directory.resolve("file");
+            var task = download(server, destination, 2, 0, Duration.ofSeconds(1));
+            var result = Schedulers.io().submit(task::run);
+            try (Socket socket = server.accept()) {
+                assertNull(readRequest(socket));
+                if (sendHeaders)
+                    respond(socket, "200 OK", "Accept-Ranges: bytes", LENGTH);
+                var failure = assertThrows(ExecutionException.class, () -> result.get(4, TimeUnit.SECONDS));
+                var download = assertInstanceOf(DownloadException.class, failure.getCause());
+                assertInstanceOf(SocketTimeoutException.class, download.getCause());
+                assertFalse(Files.exists(destination));
+                assertDisconnected(socket);
+            }
+        }
+    }
+
+    /// Non-file tasks share the same admission limit. A stalled metadata request
+    /// must return its reservation on cancellation without waiting for a socket timeout.
+    @Test
+    void cancelsMetadataRequest(@TempDir Path directory) throws Exception {
+        try (var server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(5000);
+            var url = WebURL.parse("http://127.0.0.1:" + server.getLocalPort() + "/metadata");
+            var task = new GetTask(DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, Duration.ofSeconds(30))));
+            var repository = new CacheRepository();
+            repository.changeDirectory(directory);
+            task.setCacheRepository(repository);
+            var result = Schedulers.io().submit(task::run);
+            try (Socket socket = server.accept()) {
+                assertNull(readRequest(socket));
+                task.cancel();
+                var failure = assertThrows(ExecutionException.class, () -> result.get(4, TimeUnit.SECONDS));
+                assertInstanceOf(CancellationException.class, failure.getCause());
+                assertDisconnected(socket);
+            }
+        }
+    }
+
+    /// A resumed response remains cancellable during both header and body waits.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancelsResume(boolean sendHeaders, @TempDir Path directory) throws Exception {
+        try (var server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+            Path destination = Files.writeString(directory.resolve("file"), "previous");
+            var task = download(server, destination, 2, 1, Duration.ofSeconds(30));
+            var result = Schedulers.io().submit(task::run);
+            try (Socket first = server.accept()) {
+                assertNull(readRequest(first));
+                respond(first, "200 OK", "Accept-Ranges: bytes", LENGTH);
+            }
+            try (Socket second = server.accept()) {
+                assertEquals("1024-", readRequest(second));
+                if (sendHeaders)
+                    respond(second, "206 Partial Content", "Content-Range: bytes 1024-" + (LENGTH - 1) + "/" + LENGTH, LENGTH - 1024);
+                Thread.sleep(100);
+                task.cancel();
+                var failure = assertThrows(ExecutionException.class, () -> result.get(4, TimeUnit.SECONDS));
+                assertInstanceOf(CancellationException.class, failure.getCause());
+                assertEquals("previous", Files.readString(destination));
+                assertDisconnected(second);
+            }
+        }
     }
 
     /// Requires shortened or abandoned responses to release their connections well
@@ -80,7 +221,7 @@ final class HttpSplitCancellationTest {
     void releasesIncompleteResponses(Scenario scenario, @TempDir Path directory) throws Exception {
         try (var server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
             Path destination = Files.writeString(directory.resolve("file"), "previous");
-            var task = download(server, destination, 2);
+            var task = download(server, destination, 2, scenario == Scenario.CANCEL_RETRY ? 1 : 0, Duration.ofSeconds(30));
             var owner = new CompletableFuture<Thread>();
             var suffix = new CountDownLatch(1);
             task.addTaskListener(new TaskListener() {
@@ -126,7 +267,18 @@ final class HttpSplitCancellationTest {
 
                     // Allow the client to enter the next blocking read or wait.
                     Thread.sleep(100);
-                    if (scenario == Scenario.TRUNCATED)
+                    if (scenario == Scenario.CANCEL_RETRY) {
+                        range.shutdownOutput();
+                        try (Socket retry = server.accept()) {
+                            assertNull(readRequest(retry));
+                            task.cancel();
+                            var failure = assertThrows(ExecutionException.class, () -> result.get(4, TimeUnit.SECONDS));
+                            assertInstanceOf(CancellationException.class, failure.getCause());
+                            assertEquals("previous", Files.readString(destination));
+                            assertDisconnected(retry);
+                        }
+                        return;
+                    } else if (scenario == Scenario.TRUNCATED)
                         range.shutdownOutput();
                     else if (scenario == Scenario.INTERRUPT_READ || scenario == Scenario.INTERRUPT_WAIT)
                         primaryThread.interrupt();
@@ -144,6 +296,60 @@ final class HttpSplitCancellationTest {
                     assertDisconnected(range);
                 }
             }
+        }
+    }
+
+    /// A stalled progress listener on one download must not delay cancellation
+    /// of another download while an auxiliary request waits for its headers.
+    @Test
+    void isolatesCancellationFromOtherTransfers(@TempDir Path directory) throws Exception {
+        try (var server = new ServerSocket(0, 3, InetAddress.getByName("127.0.0.1"))) {
+            var first = download(server, directory.resolve("first"), 2);
+            var second = download(server, directory.resolve("second"), 2);
+            var started = new CountDownLatch(1);
+            var blocked = new CountDownLatch(1);
+            var release = new CompletableFuture<Void>();
+            first.addTaskListener(new TaskListener() {
+                /// Holds the original writer while the suffix is still pending.
+                @Override
+                public void onTaskProgress(Task<?> task, double fraction) {
+                    if (fraction > 0)
+                        started.countDown();
+                    if (fraction * LENGTH > 2048) {
+                        blocked.countDown();
+                        release.orTimeout(10, TimeUnit.SECONDS).join();
+                    }
+                }
+            });
+            var firstResult = Schedulers.io().submit(first::run);
+            try (Socket primary = server.accept()) {
+                assertNull(readRequest(primary));
+                respond(primary, "200 OK", "Accept-Ranges: bytes", LENGTH);
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                Thread.sleep(1100);
+                primary.getOutputStream().write(new byte[1024]);
+                try (Socket range = server.accept()) {
+                    assertNotNull(readRequest(range));
+                    primary.getOutputStream().write(new byte[1024]);
+                    assertTrue(blocked.await(5, TimeUnit.SECONDS));
+                    var secondResult = Schedulers.io().submit(second::run);
+                    try (Socket other = server.accept()) {
+                        assertNull(readRequest(other));
+                        // Allow the pending range to check whether its source has passed it.
+                        Thread.sleep(250);
+                        second.cancel();
+                        var failure = assertThrows(ExecutionException.class, () -> secondResult.get(3, TimeUnit.SECONDS));
+                        assertInstanceOf(CancellationException.class, failure.getCause());
+                        assertDisconnected(other);
+                    }
+                }
+            } finally {
+                first.cancel();
+                release.complete(null);
+                second.cancel();
+            }
+            var failure = assertThrows(ExecutionException.class, () -> firstResult.get(3, TimeUnit.SECONDS));
+            assertInstanceOf(CancellationException.class, failure.getCause());
         }
     }
 

@@ -118,7 +118,8 @@ class FetchTaskSplitTest {
 
     /// The original stream must remain usable when the proposed range cannot be trusted.
     @ParameterizedTest
-    @EnumSource(value = Reply.class, names = {"IGNORED", "WRONG_RANGE", "CHANGED_TAG"})
+    @EnumSource(value = Reply.class, names = {"IGNORED", "WRONG_RANGE", "CHANGED_TAG",
+            "CONFLICTING_TAGS", "CONFLICTING_RANGES", "CONFLICTING_ENCODINGS"})
     void rejectsInvalidRange(Reply reply, @TempDir Path directory) throws Exception {
         try (var source = new Source(directory, reply)) {
             Path file = directory.resolve("artifact");
@@ -176,6 +177,20 @@ class FetchTaskSplitTest {
         }
     }
 
+    /// Cancellation after assembling all ranges must prevent installation and retries.
+    @Test
+    void cancelsBeforeFinalChecksum(@TempDir Path directory) throws Exception {
+        try (var source = new Source(directory, Reply.VALID)) {
+            Path file = Files.writeString(directory.resolve("artifact"), "previous");
+            var download = source.download(file, 2);
+            download.addIntegrityCheckHandler((temp, destination) -> download.cancel());
+            assertThrows(CancellationException.class, () -> source.run(download));
+            assertEquals(1, source.requests.get());
+            assertEquals(1, source.ranges.get());
+            assertEquals("previous", Files.readString(file));
+        }
+    }
+
     /// A BMCLAPI response and a global limit of one independently prevent splitting.
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
@@ -213,6 +228,12 @@ class FetchTaskSplitTest {
         WRONG_RANGE,
         /// Reports a different representation for the same interval.
         CHANGED_TAG,
+        /// Adds an incompatible entity tag after a matching one.
+        CONFLICTING_TAGS,
+        /// Adds an incompatible content range after a matching one.
+        CONFLICTING_RANGES,
+        /// Declares another encoding after the identity coding.
+        CONFLICTING_ENCODINGS,
         /// Ends a valid range response before the last byte.
         TRUNCATED,
         /// Changes the last byte despite reporting a matching validator.
@@ -408,7 +429,24 @@ class FetchTaskSplitTest {
                 exchange.getResponseHeaders().set("Connection", "close");
             int declaredStart = reply == Reply.WRONG_RANGE ? start - 1 : start;
             exchange.getResponseHeaders().set("Content-Range", "bytes " + declaredStart + "-" + end + "/" + BODY.length);
+            if (reply == Reply.CONFLICTING_TAGS)
+                exchange.getResponseHeaders().add("ETag", "\"other\"");
+            if (reply == Reply.CONFLICTING_RANGES)
+                exchange.getResponseHeaders().add("Content-Range", "bytes 0-9/" + BODY.length);
+            if (reply == Reply.CONFLICTING_ENCODINGS) {
+                exchange.getResponseHeaders().add("Content-Encoding", "identity");
+                exchange.getResponseHeaders().add("Content-Encoding", "gzip");
+            }
             exchange.sendResponseHeaders(206, end - start + 1);
+            if (reply == Reply.CONFLICTING_TAGS || reply == Reply.CONFLICTING_RANGES || reply == Reply.CONFLICTING_ENCODINGS) {
+                try {
+                    exchange.getResponseBody().write(new byte[end - start + 1]);
+                    workerStarted.await(300, TimeUnit.MILLISECONDS);
+                } finally {
+                    release.countDown();
+                }
+                return;
+            }
             if (reply == Reply.WRONG_RANGE || reply == Reply.CHANGED_TAG)
                 release.countDown();
             var output = exchange.getResponseBody();

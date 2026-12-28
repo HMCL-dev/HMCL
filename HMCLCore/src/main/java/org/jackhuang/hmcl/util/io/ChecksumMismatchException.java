@@ -33,10 +33,24 @@ public final class ChecksumMismatchException extends ArtifactMalformedException 
         return actualChecksum;
     }
 
+    /// Verifies a file against a hexadecimal checksum without regard to case.
+    ///
+    /// @throws ChecksumMismatchException if the computed checksum differs from the expected one
+    /// @throws IOException if the file cannot be read
     public static void verifyChecksum(Path file, String algorithm, String expectedChecksum) throws IOException {
-        String checksum = DigestUtils.digestToString(algorithm, file);
-        if (!checksum.equalsIgnoreCase(expectedChecksum)) {
+        verifyChecksum(file, algorithm, expectedChecksum, () -> {});
+    }
+
+    /// Verifies a hexadecimal checksum without regard to case, checking for
+    /// cancellation between reads of the file.
+    ///
+    /// @throws java.util.concurrent.CancellationException if the check signals cancellation
+    /// @throws ChecksumMismatchException if the computed checksum differs from the expected one
+    /// @throws IOException if the file cannot be read
+    public static void verifyChecksum(Path file, String algorithm, String expectedChecksum,
+                                      Runnable checkCancellation) throws IOException {
+        String checksum = DigestUtils.digestToString(algorithm, file, checkCancellation);
+        if (!checksum.equalsIgnoreCase(expectedChecksum))
             throw new ChecksumMismatchException(algorithm, expectedChecksum, checksum);
-        }
     }
 }

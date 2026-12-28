@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.task;
 import com.google.gson.reflect.TypeToken;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidates;
+import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
@@ -45,13 +46,20 @@ public final class GetTask extends FetchTask<String> {
         return Files.readString(cachedFile);
     }
 
+    /// Decodes cached bytes with the charset of the stored response, defaulting to UTF-8.
+    @Override
+    String useCachedResponse(CacheRepository.CachedResponse response) throws IOException {
+        return new String(Files.readAllBytes(response.file()), NetworkUtils.getCharsetFromContentType(response.contentType()));
+    }
+
     /// {@inheritDoc}
     @Override
     protected Context<String> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) {
         long length = -1;
         if (response != null)
             length = response.headers().firstValueAsLong("content-length").orElse(-1L);
-        final var baos = new ByteArrayOutputStream(length <= 0 ? 8192 : (int) length);
+        // A declared length is a hint, even if the response stops after a few bytes.
+        final var baos = new ByteArrayOutputStream(length <= 0 ? 8192 : (int) Math.min(length, 65536));
 
         return new Context<>() {
             /// {@inheritDoc}
@@ -60,19 +68,19 @@ public final class GetTask extends FetchTask<String> {
                 baos.write(buffer, offset, len);
             }
 
-            /// {@inheritDoc}
+            /// Caches the bytes before character decoding so a subsequent file
+            /// download of the same URL can reuse the exact representation.
             @Override
             public String finish() throws IOException {
                 Charset charset = StandardCharsets.UTF_8;
                 if (response != null)
                     charset = NetworkUtils.getCharsetFromContentType(response.headers().firstValue("content-type").orElse(null));
 
-                String result = baos.toString(charset);
-
-                if (checkETag) {
-                    repository.cacheText(Objects.requireNonNull(response), result);
-                }
-                return result;
+                if (!checkETag)
+                    return baos.toString(charset);
+                byte[] bytes = baos.toByteArray();
+                repository.cacheBytes(Objects.requireNonNull(response), bytes);
+                return new String(bytes, charset);
             }
         };
     }

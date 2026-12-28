@@ -12,6 +12,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /// Bounds the combined number of file downloads and auxiliary HTTP requests.
 /// File downloads may wait for capacity. Range requests can only borrow unused slots.
@@ -25,6 +26,9 @@ final class DownloadScheduler {
     private volatile int limit;
     /// Shared by both executors so that waiting file tasks take precedence over ranges.
     private final Permits permits;
+    /// Files waiting for capacity, including those temporarily outside the semaphore
+    /// queue while checking cancellation after a timeout.
+    private final AtomicInteger waitingFiles = new AtomicInteger();
 
     /// Reduces the available count without blocking the settings thread or creating
     /// another task to wait for the surplus permits.
@@ -84,14 +88,26 @@ final class DownloadScheduler {
         this.limit = limit;
     }
 
-    /// Reserves a slot for an ordinary file, waiting interruptibly for capacity.
-    void acquire() throws InterruptedException {
-        permits.acquire();
+    /// Reserves a slot for an ordinary file, checking for cooperative cancellation
+    /// before waiting and after each timeout. If the check throws, no slot is held.
+    ///
+    /// @throws InterruptedException if interrupted while acquiring a slot
+    void acquire(Runnable checkCancellation) throws InterruptedException {
+        waitingFiles.incrementAndGet();
+        try {
+            do {
+                checkCancellation.run();
+            } while (!permits.tryAcquire(100, TimeUnit.MILLISECONDS));
+        } finally {
+            waitingFiles.decrementAndGet();
+        }
     }
 
     /// Immediately reserves one spare slot, unless files are waiting for the
     /// scheduler or the platform thread pool. A successful reservation must be released.
     boolean tryAcquireRange() {
+        if (waitingFiles.get() != 0)
+            return false;
         if (executor instanceof ThreadPoolExecutor pool && !pool.getQueue().isEmpty())
             return false;
 

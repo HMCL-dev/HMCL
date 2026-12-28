@@ -38,9 +38,13 @@ public enum ContentEncoding {
         }
     }
 
+    /// Reads the complete list of content codings, including repeated fields.
+    ///
+    /// @return [#IDENTITY] for an absent, empty or identity coding, or [#GZIP] for gzip
+    /// @throws IOException if the coding is unsupported or more than one coding is present
     public static @NotNull ContentEncoding fromHeaders(HttpHeaders headers) throws IOException {
-        String encoding = headers.firstValue("content-encoding").orElse("");
-        if (encoding.isEmpty() || "identity".equals(encoding)) {
+        String encoding = String.join(",", headers.allValues("content-encoding"));
+        if (encoding.isEmpty() || "identity".equalsIgnoreCase(encoding)) {
             return IDENTITY;
         } else if ("gzip".equalsIgnoreCase(encoding)) {
             return GZIP;

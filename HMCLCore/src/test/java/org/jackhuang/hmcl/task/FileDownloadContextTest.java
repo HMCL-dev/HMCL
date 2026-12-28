@@ -2,18 +2,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
+import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
+import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -80,6 +94,103 @@ class FileDownloadContextTest {
         }
         assertFalse(Files.exists(temp));
         assertEquals("abcdef", Files.readString(cached));
+    }
+
+    /// A different writer can replace the destination between computing the HTTP
+    /// cache digest and copying the response. The entry must still contain this response.
+    @Test
+    void cachesVerifiedResponseWhenDestinationChanges(@TempDir Path directory) throws IOException {
+        Path destination = directory.resolve("artifact");
+        var repository = new CacheRepository() {
+            /// Simulates the other writer committing just before the cache copy.
+            @Override
+            public Path cacheFile(Path file, String algorithm, String hash) throws IOException {
+                Files.writeString(destination, "other response");
+                return super.cacheFile(file, algorithm, hash);
+            }
+        };
+        repository.changeDirectory(directory);
+        var url = WebURL.parse("https://example.org/file");
+        var headers = HttpHeaders.of(Map.of("etag", List.of("\"revision\"")), (name, value) -> true);
+        var task = new FileDownloadTask(url.href(), destination);
+        task.setCacheRepository(repository);
+        try (var context = (FileDownloadContext<?>) task.getContext(new UrlResponseInfo(200, url, headers), true, null)) {
+            writeRanges(context);
+            context.finish();
+        }
+        assertEquals("abcdef", Files.readString(repository.getCachedRemoteFile(url, false)));
+    }
+
+    /// Concurrent downloads of the same object can all return the same complete
+    /// cache entry. A later writer must not truncate or unlink an earlier result.
+    @Test
+    void publishesSharedCacheFileConcurrently(@TempDir Path directory) throws Exception {
+        int writers = 12;
+        var ready = new CountDownLatch(writers);
+        var repository = new CacheRepository() {
+            /// Releases the writers together after each has verified its staged content.
+            @Override
+            public Path cacheFile(Path file, String algorithm, String hash) throws IOException {
+                ready.countDown();
+                try {
+                    if (!ready.await(10, TimeUnit.SECONDS))
+                        throw new IOException("Timed out waiting for cache writers");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+                return super.cacheFile(file, algorithm, hash);
+            }
+        };
+        repository.changeDirectory(directory);
+        byte @Unmodifiable [] bytes = "shared file".repeat(32768).getBytes(StandardCharsets.US_ASCII);
+        String expected = DigestUtils.digestToString(CacheRepository.SHA1, bytes);
+        var results = new ArrayList<Future<Path>>();
+        for (int i = 0; i < writers; i++) {
+            results.add(Schedulers.io().submit(() -> {
+                var task = new CacheFileTask(DownloadCandidates.of("https://example.org/file"), expected);
+                task.setCacheRepository(repository);
+                try (var context = (FileDownloadContext<?>) task.getContext(null, false, null)) {
+                    context.beginSplit();
+                    context.writeAt(0, bytes, 0, bytes.length);
+                    Path published = assertInstanceOf(Path.class, context.finish());
+                    assertArrayEquals(bytes, Files.readAllBytes(published));
+                    return published;
+                }
+            }));
+        }
+        Path cached = results.get(0).get(15, TimeUnit.SECONDS);
+        for (var result : results)
+            assertEquals(cached, result.get(15, TimeUnit.SECONDS));
+        assertArrayEquals(bytes, Files.readAllBytes(cached));
+    }
+
+    /// Cancelling the digest required by HTTP caching must leave both the
+    /// destination and the index untouched, even without an expected checksum.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancelsDuringRemoteCacheDigest(boolean cacheOnly, @TempDir Path directory) throws IOException {
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var url = WebURL.parse("https://example.org/file");
+        var headers = HttpHeaders.of(Map.of("etag", List.of("\"version\"")), (name, value) -> true);
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        var task = cacheOnly ? new CacheFileTask(url) : new FileDownloadTask(url.href(), destination);
+        task.setCacheRepository(repository);
+        Path temp;
+        try (var context = (FileDownloadContext<?>) task.getContext(new UrlResponseInfo(200, url, headers), true, null)) {
+            temp = context.temp;
+            writeRanges(context);
+            var checks = new AtomicInteger();
+            assertThrows(CancellationException.class, () -> context.finish(() -> {
+                if (checks.incrementAndGet() == 3)
+                    throw new CancellationException();
+            }));
+        }
+        assertFalse(Files.exists(temp));
+        assertEquals("previous", Files.readString(destination));
+        assertThrows(IOException.class, () -> repository.getCachedRemoteFile(url, false));
+        assertTrue(repository.injectConnection(url).isEmpty());
     }
 
     /// A hash from the response cannot authorize splitting without an independent validator.

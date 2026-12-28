@@ -12,7 +12,6 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -33,10 +32,10 @@ final class HttpSplitDownload {
                 || !(sink instanceof FileDownloadContext<?> file)
                 || response.responseCode() != HttpURLConnection.HTTP_OK
                 || encoding != ContentEncoding.IDENTITY
-                || !response.headers().firstValue("accept-ranges").orElse("").equalsIgnoreCase("bytes"))
+                || !"bytes".equalsIgnoreCase(FetchTask.singleHeader(response, "accept-ranges")))
             return null;
 
-        @Nullable String tag = response.headers().firstValue("etag").orElse(null);
+        @Nullable String tag = FetchTask.singleHeader(response, "etag");
         if (!FetchTask.isStrongETag(tag)) {
             if (!file.hasExpectedChecksum())
                 return null;
@@ -48,8 +47,9 @@ final class HttpSplitDownload {
     /// Remaining half-open interval owned by one request.
     @NotNullByDefault
     private static final class Segment {
-        /// First byte not yet claimed for writing.
-        private long position;
+        /// First byte not yet claimed for writing. The cancellation check reads this
+        /// without taking the monitor, which may be held by a progress listener.
+        private volatile long position;
         /// Exclusive upper bound, reduced only after a valid range response.
         private long end;
         /// Whether another request is negotiating a split of this segment.
@@ -228,11 +228,6 @@ final class HttpSplitDownload {
         client.abort();
     }
 
-    /// Returns whether the old owner reached the proposed boundary before the handshake.
-    private synchronized boolean overtaken(Segment source, Segment suffix) {
-        return source.position >= suffix.position;
-    }
-
     /// Resolves exactly one handshake, including stale proposals. A mixed round
     /// starts its measurement when the last proposal resolves, in any order.
     private void resolved(Segment source, boolean accepted) {
@@ -252,15 +247,17 @@ final class HttpSplitDownload {
                     return;
             }
 
+            long start = suffix.position;
             var headers = new HashMap<String, String>();
             headers.put("Accept-Encoding", "identity");
-            headers.put("Range", "bytes=" + suffix.position + "-" + (suffix.end - 1));
+            headers.put("Range", "bytes=" + start + "-" + (suffix.end - 1));
             if (tag != null)
                 headers.put("If-Range", tag);
 
-            var response = client.get(headers, () -> overtaken(source, suffix));
+            var response = client.get(headers, () -> source.position >= start);
             try (InputStream input = response.body()) {
-                boolean matches = matches(response, suffix);
+                boolean matches = response.info().headers().firstValue("x-bmclapi-hash").isEmpty()
+                        && FetchTask.matchesRange(response.info(), start, suffix.end, total, tag);
                 synchronized (this) {
                     if (failure != null || execution.isCancelled() || source.position >= suffix.position)
                         return;
@@ -278,7 +275,7 @@ final class HttpSplitDownload {
                 copy(suffix, input);
             }
         } catch (Throwable e) {
-            if (!accepted && (e instanceof IOException || e instanceof NumberFormatException)) {
+            if (!accepted && e instanceof IOException) {
                 synchronized (this) {
                     if (failure == null && source.position < suffix.position)
                         controller.stop();
@@ -295,18 +292,6 @@ final class HttpSplitDownload {
                 releaseRequest();
             }
         }
-    }
-
-    /// Accepts only the exact byte range of the original representation.
-    private boolean matches(HttpResponse<?> response, Segment suffix) throws IOException {
-        var headers = response.headers();
-        return response.statusCode() == HttpURLConnection.HTTP_PARTIAL
-                && headers.firstValue("x-bmclapi-hash").isEmpty()
-                && ContentEncoding.fromHeaders(headers) == ContentEncoding.IDENTITY
-                && headers.firstValueAsLong("content-length").orElse(-1) == suffix.remaining()
-                && headers.firstValue("content-range").orElse("").equals(
-                        "bytes " + suffix.position + "-" + (suffix.end - 1) + "/" + total)
-                && (tag == null || tag.equals(headers.firstValue("etag").orElse(null)));
     }
 
     /// Reads until the current boundary, which may move while a read is in progress.

@@ -269,6 +269,108 @@ final class TaskExecutionContextTest {
         assertEquals(List.of(root.exceptionNow()), observed);
     }
 
+    /// Cancelling a queued root or bounded batch item does not require freeing a
+    /// worker in the occupied pool. The task and its decorator each finish once.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancelsQueuedTaskBeforeWorkerBecomesAvailable(boolean batch) throws Exception {
+        var queued = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(2)) {
+            /// Signals once the task has actually been submitted to the occupied pool.
+            @Override
+            public void execute(Runnable command) {
+                super.execute(command);
+                if (!getQueue().isEmpty())
+                    queued.countDown();
+            }
+        };
+        var occupied = pool.submit(() -> {
+            release.await();
+            return true;
+        });
+        var task = Task.supplyAsync(pool, () -> fail("Cancelled body was invoked"));
+        var decorated = task.withCounter();
+        var next = Task.supplyAsync(pool, () -> fail("Unexpected admission after cancellation"));
+        Task<?> root = batch ? Task.allOf(List.of(decorated, next), 1) : decorated;
+        var finished = new CopyOnWriteArrayList<Task<?>>();
+        var done = new CountDownLatch(1);
+        root.addTaskListener(new TaskListener() {
+            /// Records the terminal events in the order in which they are delivered.
+            @Override
+            public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                finished.add(task);
+            }
+
+            /// Releases the test only after all completion notifications.
+            @Override
+            public void onExecutionFinished(Task<?> task, boolean success) {
+                done.countDown();
+            }
+        });
+        try {
+            root.start();
+            assertTrue(queued.await(5, TimeUnit.SECONDS));
+            root.cancel();
+            assertTrue(done.await(3, TimeUnit.SECONDS));
+            assertTrue(root.isCancelled());
+            assertTrue(task.isCancelled());
+            assertTrue(decorated.isCancelled());
+            assertEquals(Task.State.NEW, next.getState());
+            assertTrue(pool.getQueue().isEmpty());
+            assertFalse(occupied.isDone());
+            release.countDown();
+            assertTrue(occupied.get(5, TimeUnit.SECONDS));
+            assertEquals(batch ? List.of(task, decorated, root) : List.of(task, decorated), finished);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    /// A cancellation request received before execute returns must not let a skipped
+    /// child clear an interruption belonging to the submitting parent.
+    @Test
+    void preservesInterruptionWhenCancellationRacesWithSubmission() throws Exception {
+        var cancel = new CompletableFuture<Runnable>();
+        var release = new CountDownLatch(1);
+        var pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1)) {
+            /// Cancels the tree after enqueueing the child but before registration.
+            @Override
+            public void execute(Runnable command) {
+                super.execute(command);
+                if (!getQueue().isEmpty()) {
+                    cancel.join().run();
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        var occupied = pool.submit(() -> {
+            release.await();
+            return true;
+        });
+        try {
+            Task<Integer> child = Task.supplyAsync(pool, () -> fail("Cancelled child ran"));
+            var interrupted = new AtomicBoolean();
+            Task<Integer> root = task(context -> {
+                try {
+                    return context.run(child);
+                } finally {
+                    interrupted.set(Thread.interrupted());
+                }
+            });
+            cancel.complete(root::cancel);
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertThrows(CancellationException.class, root::run));
+            assertTrue(interrupted.get());
+            assertTrue(child.isCancelled());
+            assertTrue(pool.getQueue().isEmpty());
+            assertFalse(occupied.isDone());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
     /// Cancelling after dispatch keeps queued success callbacks from running.
     @ParameterizedTest
     @ValueSource(strings = {"thenApply", "thenCompose"})

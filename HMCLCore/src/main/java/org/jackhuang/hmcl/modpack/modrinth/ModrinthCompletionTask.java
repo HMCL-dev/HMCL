@@ -150,8 +150,9 @@ public class ModrinthCompletionTask extends Task<@Nullable Void> {
             DownloadProvider downloadProvider = dependency.getDownloadProvider();
             var task = new FileDownloadTask(
                     downloadProvider.getDownloadCandidates(file.downloads()),
-                    filePath, new FileDownloadTask.IntegrityCheck("SHA-512", file.hashes().get("sha512")));
+                    filePath);
             task.setCacheRepository(dependency.getCacheRepository());
+            task.setCaching(true);
             dependencies.add(task.withCounter());
         }
 

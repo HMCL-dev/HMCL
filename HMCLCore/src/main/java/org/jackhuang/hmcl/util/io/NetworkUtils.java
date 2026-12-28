@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.io;
 
+import org.apache.hc.core5.http.NameValuePair;
+import org.apache.hc.core5.http.message.BasicHeaderValueParser;
+import org.apache.hc.core5.http.message.ParserCursor;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.util.Pair;
@@ -17,7 +20,7 @@ import java.nio.charset.Charset;
 import java.time.Duration;
 import java.util.*;
 import java.util.Map.Entry;
-import java.util.regex.Matcher;
+import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -217,12 +220,12 @@ public final class NetworkUtils {
 
     /// Applies the same service and client headers as [#createHttpConnection(WebURL)]
     /// to a new request for the given URL.
-    public static void configureRequest(WebURL url, java.net.http.HttpRequest.Builder request) {
-        request.header("Accept-Language", Locale.getDefault().toLanguageTag());
-        request.header("User-Agent", USER_AGENT);
+    public static void configureRequest(WebURL url, BiConsumer<String, String> header) {
+        header.accept("Accept-Language", Locale.getDefault().toLanguageTag());
+        header.accept("User-Agent", USER_AGENT);
         @Nullable String key = apiKey(url);
         if (key != null)
-            request.header("x-api-key", key);
+            header.accept("x-api-key", key);
     }
 
     /// Returns the key for the target host, or null if no configured suffix matches.
@@ -446,23 +449,23 @@ public final class NetworkUtils {
         return readFullyAsString(con);
     }
 
-    static final Pattern CHARSET_REGEX = Pattern.compile("\\s*(charset)\\s*=\\s*['|\"]?(?<charset>[^\"^';,]+)['|\"]?");
-
-    public static Charset getCharsetFromContentType(String contentType) {
+    /// Returns the charset named by the media type's `charset` parameter, or
+    /// UTF-8 if the header is absent or has no supported charset.
+    public static Charset getCharsetFromContentType(@Nullable String contentType) {
         if (contentType == null || contentType.isBlank())
             return UTF_8;
 
-        Matcher matcher = CHARSET_REGEX.matcher(contentType);
-        if (matcher.find()) {
-            String charsetName = matcher.group("charset");
-            try {
-                return Charset.forName(charsetName);
-            } catch (Throwable e) {
-                // Ignore invalid charset
-                LOG.warning("Bad charset name: " + charsetName + ", using UTF-8 instead", e);
-            }
+        var mediaType = BasicHeaderValueParser.INSTANCE.parseHeaderElement(contentType, new ParserCursor(0, contentType.length()));
+        @Nullable NameValuePair parameter = mediaType.getParameterByName("charset");
+        if (parameter == null || parameter.getValue() == null)
+            return UTF_8;
+        String charsetName = removeSurrounding(parameter.getValue().trim(), "'");
+        try {
+            return Charset.forName(charsetName);
+        } catch (IllegalArgumentException e) {
+            LOG.warning("Bad charset name: " + charsetName + ", using UTF-8 instead", e);
+            return UTF_8;
         }
-        return UTF_8;
     }
 
     public static String readFullyAsString(URLConnection con) throws IOException {

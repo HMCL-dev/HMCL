@@ -23,8 +23,9 @@ import static java.util.Objects.requireNonNull;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Downloads a file to the destination after applying the configured integrity checks.
-/// Once the file has been installed, I/O failures while caching it are logged
-/// and do not cause the download to be retried or reported as failed.
+/// Caches verified bytes before replacing the destination. Cache I/O failures
+/// are logged and do not prevent installation. A cache entry may remain if
+/// installation fails or the task is cancelled before the move.
 ///
 /// @author huangyuhui
 public class FileDownloadTask extends FetchTask<@Nullable Void> {
@@ -126,7 +127,8 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
     protected @Nullable Path findCachedFile() {
         if (integrityCheck == null || !caching)
             return null;
-        return repository.checkExistentFile(candidate, integrityCheck.algorithm(), integrityCheck.checksum()).orElse(null);
+        return repository.checkExistentFile(candidate, integrityCheck.algorithm(), integrityCheck.checksum(),
+                this::checkCancellation).orElse(null);
     }
 
     /// {@inheritDoc}
@@ -144,14 +146,21 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
     @Override
     protected void verifyRemoteCache(Path cachedFile) throws IOException {
         if (integrityCheck != null && !integrityCheck.checksum().isEmpty())
-            ChecksumMismatchException.verifyChecksum(cachedFile, integrityCheck.algorithm(), integrityCheck.checksum());
+            ChecksumMismatchException.verifyChecksum(cachedFile, integrityCheck.algorithm(), integrityCheck.checksum(),
+                    this::checkCancellation);
     }
 
-    /// {@inheritDoc}
+    /// Copies a verified cache hit to a sibling temporary file before replacing
+    /// the destination. Cancellation during the copy leaves the destination intact.
     @Override
     protected @Nullable Void useCachedResult(Path cache) throws IOException {
         checkIntegrity(cache);
-        FileUtils.copyFile(cache, file);
+        if (Files.exists(file) && Files.isSameFile(cache, file))
+            return null;
+        FileUtils.replaceFile(file, copy -> {
+            FileUtils.copyFile(cache, copy);
+            checkCancellation();
+        });
         LOG.trace("Copied cached file " + cache + " to " + file);
         return null;
     }
@@ -159,14 +168,10 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
     /// Runs the registered checks before the source file can replace the destination.
     private void checkIntegrity(Path source) throws IOException {
         for (IntegrityCheckHandler handler : integrityCheckHandlers) {
+            checkCancellation();
             handler.checkIntegrity(source, file);
         }
-    }
-
-    /// Allows parallel writes to the destination's staging file.
-    @Override
-    boolean supportsSplitting() {
-        return true;
+        checkCancellation();
     }
 
     /// {@inheritDoc}
@@ -182,7 +187,7 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         }
 
         @Nullable MessageDigest digest = check == null ? null : DigestUtils.getDigest(check.algorithm());
-        return new FileDownloadContext<>(integrityCheck != null && !integrityCheck.checksum().isEmpty()) {
+        return new FileDownloadContext<>(file, integrityCheck != null && !integrityCheck.checksum().isEmpty()) {
             /// {@inheritDoc}
             @Override
             public void write(byte[] buffer, int offset, int len) throws IOException {
@@ -191,32 +196,19 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                 super.write(buffer, offset, len);
             }
 
-            /// Checks the staged file and installs it before updating the caches.
+            /// Caches the checked staging file while it is still private to this
+            /// transfer. Another task could replace the destination immediately after a move.
             @Override
-            @Nullable Void publish() throws IOException {
+            @Nullable Void publish(Runnable checkCancellation) throws IOException {
                 checkIntegrity(temp);
 
-                if (check != null && !check.checksum().isEmpty()) {
-                    // Positional writes may have reached the file out of order.
-                    String actualChecksum = isSplit()
-                            ? DigestUtils.digestToString(check.algorithm(), temp)
-                            : HexFormat.of().formatHex(requireNonNull(digest).digest());
-                    if (!check.checksum().equalsIgnoreCase(actualChecksum)) {
-                        throw new ChecksumMismatchException(check.algorithm(), check.checksum(), actualChecksum);
-                    }
-                }
+                if (check != null && !check.checksum().isEmpty())
+                    verifyChecksum(check.algorithm(), check.checksum(), digest, checkCancellation);
 
-                Files.createDirectories(file.toAbsolutePath().getParent());
-
-                try {
-                    moveTo(file);
-                } catch (Exception e) {
-                    throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
-                }
-
+                checkCancellation.run();
                 if (caching && check != null) {
                     try {
-                        repository.cacheFile(file, check.algorithm(), check.checksum());
+                        repository.cacheFile(temp, check.algorithm(), check.checksum());
                     } catch (IOException e) {
                         LOG.warning("Failed to cache file", e);
                     }
@@ -224,10 +216,16 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
                 if (checkETag) {
                     try {
-                        repository.cacheRemoteFile(requireNonNull(response), file);
+                        repository.cacheRemoteFile(requireNonNull(response), temp, checkCancellation);
                     } catch (IOException e) {
                         LOG.warning("Failed to cache remote file", e);
                     }
+                }
+                checkCancellation.run();
+                try {
+                    moveTo(file);
+                } catch (IOException e) {
+                    throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
                 }
                 return null;
             }

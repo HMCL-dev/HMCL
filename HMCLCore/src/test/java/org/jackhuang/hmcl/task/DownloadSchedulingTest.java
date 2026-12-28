@@ -5,8 +5,11 @@ package org.jackhuang.hmcl.task;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -89,13 +92,59 @@ final class DownloadSchedulingTest {
         assertEquals(1, controller.target(4 * SECOND, 340, 10_000, 1, 3));
     }
 
+    /// A cancelled file can leave the queue while a range still holds the only slot.
+    @Test
+    void cancelsWhileWaitingForCapacity() throws Exception {
+        var scheduler = new DownloadScheduler();
+        scheduler.setLimit(1);
+        assertTrue(scheduler.tryAcquireRange());
+        var waiting = new CountDownLatch(1);
+        var cancelled = new AtomicBoolean();
+        try {
+            var acquired = scheduler.executor.submit(() -> {
+                scheduler.acquire(() -> {
+                    if (cancelled.get())
+                        throw new CancellationException();
+                    waiting.countDown();
+                });
+                return true;
+            });
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            cancelled.set(true);
+            var failure = assertThrows(ExecutionException.class, () -> acquired.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(CancellationException.class, failure.getCause());
+            assertFalse(scheduler.tryAcquireRange());
+            scheduler.release();
+            assertTrue(scheduler.tryAcquireRange());
+            scheduler.release();
+        } finally {
+            scheduler.executor.shutdownNow();
+        }
+    }
+
+    /// A range cannot take the available slot while an ordinary file checks cancellation.
+    @Test
+    void retainsFilePriorityDuringCancellationCheck() throws Exception {
+        var scheduler = new DownloadScheduler();
+        scheduler.setLimit(1);
+        try {
+            scheduler.acquire(() -> assertFalse(scheduler.tryAcquireRange()));
+            assertFalse(scheduler.tryAcquireRange());
+            scheduler.release();
+            assertTrue(scheduler.tryAcquireRange());
+            scheduler.release();
+        } finally {
+            scheduler.executor.shutdownNow();
+        }
+    }
+
     /// A live limit decrease retains outstanding loans. A waiting file gets the
     /// first slot released after the scheduler has returned below the new limit.
     @Test
     void sharesCapacityWithWaitingFiles() throws Exception {
         var scheduler = new DownloadScheduler();
         scheduler.setLimit(2);
-        scheduler.acquire();
+        scheduler.acquire(() -> {});
         assertTrue(scheduler.tryAcquireRange());
         assertFalse(scheduler.tryAcquireRange());
         scheduler.setLimit(1);
@@ -105,7 +154,7 @@ final class DownloadSchedulingTest {
         var started = new CountDownLatch(1);
         var acquired = scheduler.executor.submit(() -> {
             started.countDown();
-            scheduler.acquire();
+            scheduler.acquire(() -> {});
             return true;
         });
         try {
