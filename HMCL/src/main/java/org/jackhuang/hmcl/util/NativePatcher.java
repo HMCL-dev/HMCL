@@ -41,7 +41,24 @@ public final class NativePatcher {
             //noinspection ConstantConditions
             try (Reader reader = new InputStreamReader(NativePatcher.class.getResourceAsStream("/assets/natives.json"), StandardCharsets.UTF_8)) {
                 Map<String, Map<String, Library>> natives = JsonUtils.GSON.fromJson(reader, mapTypeOf(String.class, mapTypeOf(String.class, Library.class)));
-                return natives.getOrDefault(p.toString(), Collections.emptyMap());
+                Map<String, Library> replacements = new HashMap<>(natives.getOrDefault(p.toString(), Collections.emptyMap()));
+                // Mojang ships some LWJGL artifacts with a "-mojang" version suffix
+                // (e.g. 3.4.3-mojang) whose natives are x86_64-only. Derive the
+                // replacement for those from the plain-version entry instead of
+                // duplicating every entry in the generated natives.json.
+                for (Map.Entry<String, Library> entry : new ArrayList<>(replacements.entrySet())) {
+                    String key = entry.getKey();
+                    int nativesIndex = key.indexOf(":natives");
+                    if (nativesIndex < 0 || !key.startsWith("org.lwjgl:")) {
+                        continue;
+                    }
+                    String version = key.substring(key.lastIndexOf(':', nativesIndex - 1) + 1, nativesIndex);
+                    if (version.matches("\\d+\\.\\d+\\.\\d+")) {
+                        String mojangKey = key.substring(0, nativesIndex) + "-mojang" + key.substring(nativesIndex);
+                        replacements.putIfAbsent(mojangKey, entry.getValue());
+                    }
+                }
+                return replacements;
             } catch (IOException e) {
                 LOG.warning("Failed to load native library list", e);
                 return Collections.emptyMap();
