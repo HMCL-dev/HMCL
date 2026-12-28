@@ -17,7 +17,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
-import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,32 +27,36 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Caches verified library files and resolves cached or legacy library locations.
 public class DefaultCacheRepository extends CacheRepository {
+    /// Legacy library root for the selected directory.
     private Path librariesDir;
+    /// Destination of the selected library index, guarded by the repository lock.
     private Path indexFile;
-    private Index index = null;
+    /// Library mappings for the selected directory, guarded by the repository lock.
+    private Index index;
 
+    /// Opens the default Minecraft common directory.
     public DefaultCacheRepository() {
         this(SystemUtils.getWorkingDirectory("minecraft"));
     }
 
+    /// Opens the library and HTTP caches under the given directory.
     public DefaultCacheRepository(Path commonDirectory) {
         changeDirectory(commonDirectory);
     }
 
+    /// Switches the library and HTTP indexes together under the repository write lock.
     @Override
     public void changeDirectory(Path commonDir) {
-        super.changeDirectory(commonDir);
-
-        librariesDir = commonDir.resolve("libraries");
-        indexFile = getCacheDirectory().resolve("index.json");
-
         lock.writeLock().lock();
         try {
+            super.changeDirectory(commonDir);
+            librariesDir = commonDir.resolve("libraries");
+            indexFile = Objects.requireNonNull(getCacheDirectory()).resolve("index.json");
             if (Files.isRegularFile(indexFile)) {
-                index = JsonUtils.fromJsonFile(indexFile, Index.class);
-                if (index == null) {
+                @Nullable Index loaded = JsonUtils.fromJsonFile(indexFile, Index.class);
+                if (loaded == null)
                     throw new JsonParseException("Index file is empty or invalid");
-                }
+                index = loaded;
             } else {
                 index = new Index();
             }
@@ -104,32 +107,29 @@ public class DefaultCacheRepository extends CacheRepository {
         LibraryDownloadInfo info = library.getDownload();
         @Nullable String hash = info.getSha1();
 
-        if (fileExists(SHA1, hash))
-            return Optional.of(getFile(SHA1, hash));
+        @Nullable Path cached = findVerifiedFile(SHA1, hash);
+        if (cached != null)
+            return Optional.of(cached);
 
+        Path jar;
         Lock readLock = lock.readLock();
         readLock.lock();
 
         try {
             // check if this library is from Forge
-            List<LibraryIndex> libraries = index.libraries().stream()
-                    .filter(it -> it.name().equals(library.name()))
-                    .toList();
-            for (LibraryIndex libIndex : libraries) {
-                if (fileExists(SHA1, libIndex.hash())) {
-                    Path file = getFile(SHA1, libIndex.hash());
-                    if (libIndex.type().equalsIgnoreCase(LibraryIndex.TYPE_FORGE)) {
-                        if (library.validateChecksums(file))
-                            return Optional.of(file);
-                    }
-                }
+            for (LibraryIndex entry : index.libraries()) {
+                if (!entry.name().equals(library.name()) || !entry.type().equalsIgnoreCase(LibraryIndex.TYPE_FORGE))
+                    continue;
+                @Nullable Path file = findVerifiedFile(SHA1, entry.hash());
+                if (file != null && library.validateChecksums(file))
+                    return Optional.of(file);
             }
+            jar = librariesDir.resolve(info.getPath());
         } finally {
             readLock.unlock();
         }
 
         // check old common directory
-        Path jar = librariesDir.resolve(info.getPath());
         if (Files.exists(jar)) {
             try {
                 if (hash != null) {
@@ -152,26 +152,27 @@ public class DefaultCacheRepository extends CacheRepository {
         return Optional.empty();
     }
 
-    /**
-     * Caches the library file to repository.
-     *
-     * @param library the library to cache
-     * @param path    the file being cached, must be verified
-     * @param forge   true if this library is provided by Forge
-     * @return cached file location
-     * @throws IOException if failed to calculate hash code of {@code path} or copy the file to cache
-     */
+    /// Stores a verified library and records its checksum in the library index
+    /// if the selected cache still contains the published copy.
+    ///
+    /// @param library the library to cache
+    /// @param path the verified file
+    /// @param forge whether this is a Forge library
+    /// @return the path of the cached copy
+    /// @throws IOException if hashing or copying fails
     public Path cacheLibrary(Library library, Path path, boolean forge) throws IOException {
-        String hash = library.getDownload().getSha1();
+        Path directory = Objects.requireNonNull(getCacheDirectory());
+        @Nullable String hash = library.getDownload().getSha1();
         if (!DigestUtils.isSha1Digest(hash))
             hash = DigestUtils.digestToString(SHA1, path);
 
-        Path cache = getFile(SHA1, hash);
-        FileUtils.copyFile(path, cache);
+        Path cache = cacheFile(path, SHA1, hash);
 
         Lock writeLock = lock.writeLock();
         writeLock.lock();
         try {
+            if (!directory.equals(getCacheDirectory()) || !cache.equals(getFile(SHA1, hash)))
+                return cache;
             LibraryIndex libIndex = new LibraryIndex(library.name(), hash, forge ? LibraryIndex.TYPE_FORGE : LibraryIndex.TYPE_JAR);
             index.libraries().add(libIndex);
             saveIndex();
@@ -182,12 +183,11 @@ public class DefaultCacheRepository extends CacheRepository {
         return cache;
     }
 
+    /// Publishes the library index while holding the write lock. Logs write failures.
     private void saveIndex() {
-        if (indexFile == null || index == null) return;
         try {
-            Files.createDirectories(indexFile.getParent());
-            FileUtils.saveSafely(indexFile, outputStream -> {
-                try (var writer = new BufferedWriter(new OutputStreamWriter(outputStream, StandardCharsets.UTF_8))) {
+            FileUtils.replaceFile(indexFile, temp -> {
+                try (BufferedWriter writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
                     JsonUtils.GSON.toJson(index, writer);
                 }
             });
@@ -209,11 +209,15 @@ public class DefaultCacheRepository extends CacheRepository {
     /// }
     /// ```
     /// assets and versions will not be included in index.
+    ///
+    /// @param libraries mutable set of known library checksums
     private record Index(@NotNull Set<LibraryIndex> libraries) implements Validation {
+        /// Creates an empty library index.
         public Index() {
             this(new HashSet<>());
         }
 
+        /// Retains the supplied set for subsequent updates.
         private Index(Set<LibraryIndex> libraries) {
             this.libraries = Objects.requireNonNull(libraries);
         }
@@ -225,7 +229,13 @@ public class DefaultCacheRepository extends CacheRepository {
         }
     }
 
+    /// Identifies a cached library variant.
+    ///
+    /// @param name library coordinates
+    /// @param hash SHA-1 of the library file
+    /// @param type library source
     private record LibraryIndex(@NotNull String name, @NotNull String hash, @NotNull String type) implements Validation {
+        /// Creates a placeholder for deserialization.
         public LibraryIndex() {
             this("", "", "");
         }
@@ -236,7 +246,9 @@ public class DefaultCacheRepository extends CacheRepository {
                 throw new JsonParseException("Index.LibraryIndex.* cannot be null");
         }
 
+        /// Library validated with Forge checksums.
         public static final String TYPE_FORGE = "forge";
+        /// Ordinary library archive.
         public static final String TYPE_JAR = "jar";
     }
 }

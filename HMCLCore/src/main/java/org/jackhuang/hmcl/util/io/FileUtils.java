@@ -486,6 +486,52 @@ public final class FileUtils {
         Files.copy(srcFile, destFile, StandardCopyOption.COPY_ATTRIBUTES, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /// Creates an empty temporary file in the destination directory, creating
+    /// missing directories. The caller must move or delete the returned file.
+    ///
+    /// @throws IOException if the directory or file cannot be created
+    public static Path createTempSibling(Path destination) throws IOException {
+        @Nullable Path parent = destination.toAbsolutePath().getParent();
+        if (parent == null)
+            throw new IOException("Missing parent directory for " + destination);
+        return Files.createTempFile(Files.createDirectories(parent), "hmcl-download-", ".tmp");
+    }
+
+    /// Moves a finished file over the destination, requesting an atomic rename.
+    /// Falls back to a regular replacing move if the provider does not support
+    /// atomic moves or cannot atomically replace an existing file.
+    ///
+    /// @throws IOException if the file cannot be moved
+    public static void moveReplacing(Path source, Path destination) throws IOException {
+        try {
+            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException | FileAlreadyExistsException e) {
+            Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /// Writes a replacement to a unique temporary sibling. The writer must close
+    /// its output before returning. If it fails, the destination is left unchanged.
+    /// Attempts to remove the temporary file on failure.
+    ///
+    /// @throws IOException if staging, writing or installing the replacement fails
+    public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        if (Files.exists(destination) && !Files.isWritable(destination))
+            throw new IOException("Destination '" + destination + "' exists but is read-only");
+        Path temp = createTempSibling(destination);
+        try {
+            writer.accept(temp);
+            moveReplacing(temp, destination);
+        } catch (Throwable failure) {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
+
     public static List<Path> listFilesByExtension(Path file, String extension) {
         try (Stream<Path> list = Files.list(file)) {
             return list.filter(it -> Files.isRegularFile(it) && extension.equals(getExtension(it)))
