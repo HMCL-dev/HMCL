@@ -36,7 +36,9 @@ public enum JavaVersionConstraint {
                                                @Nullable JavaRuntime java, @Nullable GameComponentAnalyzer analyzer) {
             if (version == null) return false;
             // We only checks for 1.7.10 and above, since 1.7.2 with Forge can only run on Java 7, but it is recorded Java 8 in game json, which is not correct.
-            return gameVersionNumber.compareTo("1.7.10") >= 0 && version.javaVersion() != null;
+            // Unknown versions compare lower than every release, but the recorded requirement is the only information available for them.
+            return version.javaVersion() != null
+                    && (gameVersionNumber.equals(GameVersionNumber.unknown()) || gameVersionNumber.compareTo("1.7.10") >= 0);
         }
 
         @Override
