@@ -38,6 +38,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
@@ -145,6 +146,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         refresh();
     }
 
+    /// Reloads screenshots asynchronously, treating a missing directory as empty.
     public void refresh() {
         if (screenshotsDir == null) return;
         setLoading(true);
@@ -152,6 +154,8 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
             if (screenshotsDir == null) return List.<Screenshot>of();
             try (Stream<Path> stream = Files.list(screenshotsDir)) {
                 return stream.map(Screenshot::fromFile).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();
+            } catch (NoSuchFileException ignored) {
+                return List.<Screenshot>of();
             }
         }).whenCompleteAsync(Schedulers.javafx(), (list, exception) -> {
             if (exception != null) {
