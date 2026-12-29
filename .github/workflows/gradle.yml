@@ -48,7 +48,7 @@ jobs:
         java-version: ${{ matrix.java }}
         java-package: 'jdk+fx'
     - name: Setup Gradle
-      uses: gradle/actions/setup-gradle@v5
+      uses: gradle/actions/setup-gradle@v6
       with:
         cache-cleanup: never
         cache-read-only: ${{ !matrix.cache-write || github.ref_name != github.event.repository.default_branch }}
