@@ -222,6 +222,8 @@ public final class LocaleUtils {
     private static List<Locale> createCandidateLocaleList(Locale locale) {
         String language = getPreferredLanguage(locale.getLanguage());
         String script = getScript(locale);
+
+        // On Haiku OS, Java may unexpectedly set the region to "HANS" or "HANT", causing setRegion to throw an exception
         String region = isRegion(locale.getCountry()) ? locale.getCountry() : "";
 
         List<String> variants = locale.getVariant().isEmpty()
