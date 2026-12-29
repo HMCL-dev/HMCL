@@ -34,7 +34,6 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.lang.ref.WeakReference;
@@ -147,13 +146,17 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         refresh();
     }
 
+    /// Reloads screenshots asynchronously, treating a missing directory as empty.
     public void refresh() {
         if (screenshotsDir == null) return;
         setLoading(true);
         Task.supplyAsync(Schedulers.io(), () -> {
-            @Nullable Path directory = screenshotsDir;
-            if (directory == null) return List.<Screenshot>of();
-            return loadScreenshots(directory);
+            if (screenshotsDir == null) return List.<Screenshot>of();
+            try (Stream<Path> stream = Files.list(screenshotsDir)) {
+                return stream.map(Screenshot::fromFile).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();
+            } catch (NoSuchFileException ignored) {
+                return List.<Screenshot>of();
+            }
         }).whenCompleteAsync(Schedulers.javafx(), (list, exception) -> {
             if (exception != null) {
                 LOG.warning("Failed to load screenshots in: " + screenshotsDir, exception);
@@ -163,16 +166,6 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
             }
             setLoading(false);
         }).start();
-    }
-
-    /// Lists screenshots in reverse path order. A missing directory has no screenshots;
-    /// other I/O failures are reported by the caller.
-    static @Unmodifiable List<Screenshot> loadScreenshots(Path directory) throws IOException {
-        try (Stream<Path> stream = Files.list(directory)) {
-            return stream.map(Screenshot::fromFile).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();
-        } catch (NoSuchFileException ignored) {
-            return List.of();
-        }
     }
 
     private void revealFolder() {
