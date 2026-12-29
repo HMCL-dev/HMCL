@@ -593,9 +593,8 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
             content.setTitle(file.getFileName());
             {
-                @Nullable LocalAddonFile.Description description = file.getDescription();
-                String subtitle = description != null ? description.toStringSingleLine() : "";
-                content.setSubtitle(subtitle.isBlank() ? i18n("addon.description.empty") : subtitle);
+                var description = file.getDescription();
+                content.setSubtitle(description != null ? description.toStringSingleLine() : "");
             }
 
             btnReveal.setOnAction(event -> FXUtils.showFileInExplorer(file.getFile()));
@@ -642,8 +641,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             titleContainer.getChildren().setAll(imageContainer, title);
             setHeading(titleContainer);
 
-            String descriptionText = Objects.toString(pack.getDescription(), "");
-            Label description = new Label(descriptionText.isBlank() ? i18n("addon.description.empty") : descriptionText);
+            Label description = new Label(Objects.requireNonNullElse(pack.getDescription(), "").toString());
             description.setWrapText(true);
             FXUtils.copyOnDoubleClick(description);
 
