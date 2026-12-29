@@ -3,27 +3,18 @@
 package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.*;
-import javafx.animation.PauseTransition;
-import javafx.application.Platform;
-import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.value.ObservableValue;
-import javafx.collections.FXCollections;
-import javafx.collections.ListChangeListener;
-import javafx.collections.ObservableList;
-import javafx.collections.transformation.FilteredList;
 import javafx.geometry.HPos;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
-import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.effect.BoxBlur;
 import javafx.scene.image.Image;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
-import javafx.util.Duration;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.image.ImageLoaders;
@@ -33,7 +24,6 @@ import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
-import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.util.Base64Utils;
@@ -57,28 +47,8 @@ import static org.jackhuang.hmcl.util.StringUtils.parseColorEscapes;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
-    /// Switches between toolbar modes.
-    private final TransitionPane toolbarPane = new TransitionPane();
-    /// Actions available while browsing.
-    private final HBox toolbarNormal = new HBox();
-    /// Actions on the selected items.
-    private final HBox toolbarSelecting = new HBox();
-    /// Toolbar containing the search input.
-    private final HBox searchBar = new HBox();
-    /// Text used to filter the list.
-    private final JFXTextField searchField = new JFXTextField();
-    /// Whether search mode is active.
-    private final BooleanProperty isSearching = new SimpleBooleanProperty(false);
-    /// Delays filtering while the query is being edited.
-    private final PauseTransition searchPause = new PauseTransition(Duration.millis(100));
-
-    /// All loaded items before search filtering.
-    private final ObservableList<ServerListItem> sourceItems = FXCollections.observableArrayList();
-
-    /// Source items matching the current search.
-    private final FilteredList<ServerListItem> filteredItems = new FilteredList<>(sourceItems);
-
+/// Manages saved servers for the current instance or all instances.
+public class ServersPage extends SearchableListPane<ServersPage.ServerListItem> {
     private final BooleanProperty showAll = new SimpleBooleanProperty(this, "showAll", false);
     private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
     private final Lock handleLock = new ReentrantLock();
@@ -89,7 +59,9 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
 
     private int refreshCount = 0;
 
+    /// Creates a server list that follows the current instance.
     public ServersPage(ObservableValue<? extends HMCLGameInstance.Optional> instanceContext) {
+        super(SelectionMode.MULTIPLE, i18n("server.empty"));
         Objects.requireNonNull(instanceContext, "instanceContext");
 
         showAll.addListener(e -> updateServerList());
@@ -110,98 +82,33 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
 
     /// Configures the list and its page actions.
     private void initializeView() {
-        getStyleClass().add("notice-pane");
         var listView = getListView();
-        listView.setItems(filteredItems);
 
-        listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
+        toolbarNormal.setAlignment(Pos.CENTER_LEFT);
+        toolbarNormal.setPadding(searchBar.getPadding());
+        toolbarNormal.getChildren().setAll(
+                createCheckBox(box -> {
+                    box.setText(i18n("server.manage.show_all"));
+                    box.selectedProperty().bindBidirectional(showAll);
+                }),
+                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                createToolbarButton(i18n("server.manage.add"), SVG.ADD, this::addServer),
+                createToolbarButton(i18n("search"), SVG.SEARCH, this::openSearch)
+        );
 
-        {
-            setToolbar(toolbarPane);
-            FXUtils.setOverflowHidden(toolbarPane, 8);
-            toolbarPane.setContent(toolbarNormal, ContainerAnimations.NONE);
+        searchBar.getChildren().addAll(0, List.of(
+                createCheckBox(box -> {
+                    box.setText(i18n("server.manage.show_all"));
+                    box.selectedProperty().bindBidirectional(showAll);
+                }),
+                createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh)
+        ));
 
-            Insets toolbarPadding = new Insets(0, 5, 0, 5);
-
-            toolbarNormal.setAlignment(Pos.CENTER_LEFT);
-            toolbarNormal.setPadding(toolbarPadding);
-            toolbarNormal.getChildren().setAll(
-                    createCheckBox(box -> {
-                        box.setText(i18n("server.manage.show_all"));
-                        box.selectedProperty().bindBidirectional(showAll);
-                    }),
-                    createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
-                    createToolbarButton(i18n("server.manage.add"), SVG.ADD, this::addServer),
-                    createToolbarButton(i18n("search"), SVG.SEARCH, () -> changeToolbar(searchBar))
-            );
-
-            searchBar.setAlignment(Pos.CENTER);
-            searchBar.setPadding(toolbarPadding);
-            searchField.setPromptText(i18n("search"));
-            HBox.setHgrow(searchField, Priority.ALWAYS);
-            searchPause.setOnFinished(e -> search());
-            searchField.textProperty().addListener((observable, oldValue, newValue) -> {
-                if (isSearching.get() || !StringUtils.isBlank(newValue)) {
-                    searchPause.setRate(1);
-                    searchPause.playFromStart();
-                }
-            });
-
-            JFXButton closeSearchBar = createToolbarButton(null, SVG.CLOSE, () -> {
-                changeToolbar(toolbarNormal);
-                searchField.clear();
-                searchPause.stop();
-                isSearching.set(false);
-                filteredItems.setPredicate(null);
-            });
-            onEscPressed(searchField, closeSearchBar::fire);
-            searchBar.getChildren().setAll(
-                    createCheckBox(box -> {
-                        box.setText(i18n("server.manage.show_all"));
-                        box.selectedProperty().bindBidirectional(showAll);
-                    }),
-                    createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
-                    searchField,
-                    closeSearchBar
-            );
-
-            var selectAll = createToolbarButton(i18n("button.select_all"), SVG.SELECT_ALL, () -> listView.getSelectionModel().selectRange(0, listView.getItems().size()));
-            ListChangeListener<Object> listener = change -> {
-                selectAll.setDisable(!listView.getItems().isEmpty()
-                        && listView.getSelectionModel().getSelectedItems().size() == listView.getItems().size());
-            };
-            listView.getSelectionModel().getSelectedItems().addListener(listener);
-            listView.getItems().addListener(listener);
-            toolbarSelecting.getChildren().setAll(
-                    createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
-                        delete(listView.getSelectionModel().getSelectedItems().toArray(ServerListItem[]::new));
-                    }),
-                    selectAll,
-                    createToolbarButton(i18n("button.cancel"), SVG.CANCEL, () ->
-                            listView.getSelectionModel().clearSelection())
-            );
-            FXUtils.onChangeAndOperate(listView.getSelectionModel().selectedItemProperty(), selectedItem -> {
-                if (selectedItem == null) {
-                    changeToolbar(isSearching.get() ? searchBar : toolbarNormal);
-                } else {
-                    changeToolbar(toolbarSelecting);
-                }
-            });
-        }
-
-        StackPane placeholderContainer = new StackPane();
-        placeholderContainer.getStyleClass().add("notice-pane");
-        Label placeholderLabel = new Label(i18n("server.empty"));
-        placeholderLabel.textProperty().bind(Bindings.createStringBinding(() -> {
-            if (isSearching.get()) {
-                return i18n("search.no_results_found");
-            } else {
-                return i18n("server.empty");
-            }
-        }, isSearching));
-        placeholderContainer.getChildren().add(placeholderLabel);
-        listView.setPlaceholder(placeholderContainer);
-
+        setSelectionActions(
+                createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
+                    delete(listView.getSelectionModel().getSelectedItems().toArray(ServerListItem[]::new));
+                })
+        );
     }
 
     public static @NotNull Image parseServerFaviconImageOrDefault(@Nullable String imageBase64String) {
@@ -934,40 +841,10 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
         return box;
     }
 
-    /// Shows the requested toolbar and focuses the search input when appropriate.
-    private void changeToolbar(HBox newToolbar) {
-        Node oldToolbar = toolbarPane.getCurrentNode();
-        if (newToolbar != oldToolbar) {
-            toolbarPane.setContent(newToolbar, ContainerAnimations.FADE);
-            if (newToolbar == searchBar) {
-                Platform.runLater(searchField::requestFocus);
-            }
-        }
-    }
-
-    /// Applies the search text to the displayed items.
-    private void search() {
-        isSearching.set(true);
-
-        String queryString = searchField.getText();
-        if (StringUtils.isBlank(queryString)) {
-            filteredItems.setPredicate(null);
-        } else {
-            Predicate<@Nullable String> predicate;
-            try {
-                predicate = StringUtils.compileQuery(queryString);
-            } catch (Throwable e) {
-                LOG.warning("Illegal regular expression", e);
-                filteredItems.setPredicate(item -> false);
-                return;
-            }
-
-            filteredItems.setPredicate(item -> {
-                String serverIp = item.getServer().getIp();
-                String serverName = item.getServer().getName();
-
-                return predicate.test(serverIp) || predicate.test(serverName);
-            });
-        }
+    /// Matches server addresses and names.
+    @Override
+    protected Predicate<ServerListItem> createPredicate(String query) {
+        Predicate<@Nullable String> predicate = StringUtils.compileQuery(query);
+        return item -> predicate.test(item.getServer().getIp()) || predicate.test(item.getServer().getName());
     }
 }

@@ -76,6 +76,8 @@ public final class WorldManagePage extends DecoratorAnimatedPage implements Deco
         this.addEventHandler(Navigator.NavigationEvent.EXITED, this::onExited);
         this.addEventHandler(Navigator.NavigationEvent.NAVIGATED, this::onNavigated);
 
+        SearchableListPane.installShortcuts(this, transitionPane::getCurrentNode);
+
         setContent(transitionPane);
         initializeSidebar();
         setSidebarBottom(createToolBar());
