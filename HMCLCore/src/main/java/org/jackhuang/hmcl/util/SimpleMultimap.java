@@ -18,8 +18,13 @@ public final class SimpleMultimap<K, V, M extends Collection<V>> {
     private final Map<K, M> map;
     private final Supplier<M> valuer;
 
+    public SimpleMultimap(Map<K, M> map, Supplier<M> valuer) {
+        this(() -> map, valuer);
+    }
+
     public SimpleMultimap(Supplier<Map<K, M>> mapper, Supplier<M> valuer) {
         this.map = mapper.get();
+        if (!this.map.isEmpty()) throw new IllegalArgumentException();
         this.valuer = valuer;
     }
 

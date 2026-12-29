@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon.update;
 
+import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.RemoteAddon;
-import org.jackhuang.hmcl.addon.mod.LocalModFile;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FileListQuery;
 import org.jackhuang.hmcl.download.DownloadProvider;
@@ -43,22 +43,22 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
 
     /// Creates checks for the supplied addons against the specified game version.
     public AddonCheckUpdatesTask(DownloadProvider downloadProvider, String gameVersion, Collection<? extends LocalAddonFile<?>> addons) {
-        @Unmodifiable List<Path> modFiles = addons.stream().filter(LocalModFile.class::isInstance)
+        @Unmodifiable List<Path> addonFiles = addons.stream().filter(addon -> addon.getTargetVersionRestrictions() != null)
                 .map(LocalAddonFile::getFile).distinct().toList();
-        Map<Path, FingerprintBatch> batches = new HashMap<>();
-        if (modFiles.size() > 1) {
-            for (int start = 0; start < modFiles.size(); start += FINGERPRINT_BATCH_SIZE) {
-                @UnmodifiableView List<Path> files = modFiles.subList(start, Math.min(start + FINGERPRINT_BATCH_SIZE, modFiles.size()));
-                var batch = new FingerprintBatch(files);
+        Map<Path, VersionBatch> batches = new HashMap<>();
+        if (addonFiles.size() > 1) {
+            for (int start = 0; start < addonFiles.size(); start += FINGERPRINT_BATCH_SIZE) {
+                @UnmodifiableView List<Path> files = addonFiles.subList(start, Math.min(start + FINGERPRINT_BATCH_SIZE, addonFiles.size()));
+                var batch = new VersionBatch(files);
                 files.forEach(file -> batches.put(file, batch));
             }
         }
 
         dependents = addons.stream().map(addon -> {
-            @Nullable FingerprintBatch batch = addon instanceof LocalModFile ? batches.get(addon.getFile()) : null;
+            @Nullable VersionBatch batch = batches.get(addon.getFile());
             var curseForge = checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.CURSEFORGE, batch)
                     .setName(addon.getFileName()).setSignificance(Task.Significance.MAJOR);
-            var modrinth = checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.MODRINTH, null)
+            var modrinth = checkUpdates(downloadProvider, gameVersion, addon, RemoteAddon.Source.MODRINTH, batch)
                     .setSignificance(Task.Significance.MINOR);
             return Task.combine(curseForge, modrinth)
                     .thenApplyAsync(results -> mergeCandidates(results.key(), results.value()))
@@ -86,25 +86,46 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
         return new AddonUpdates(commonUpdates, releaseUpdates);
     }
 
-    /// Shares one fingerprint lookup among the CurseForge checks for a group of mod files.
-    private static final class FingerprintBatch {
+    /// Shares a separate lookup per repository among checks for the same group of files.
+    private static final class VersionBatch {
         /// Distinct paths assigned to this request.
         private final @UnmodifiableView List<Path> files;
 
-        /// Selects the first checking worker to perform the request on its own I/O thread.
+        /// Selects the first CurseForge worker to perform the fingerprint lookup.
         private final AtomicBoolean started = new AtomicBoolean();
 
-        /// The lookup outcome observed by every check in this batch.
+        /// The fingerprint matches observed by every CurseForge check in this batch.
         private final CompletableFuture<@Unmodifiable Map<Path, Optional<RemoteAddon.Version>>> result = new CompletableFuture<>();
 
+        /// The Modrinth request, run by the first Modrinth worker to reach this batch.
+        private final FutureTask<@Unmodifiable Map<Path, Optional<RemoteAddon.Version>>> modrinth;
+
         /// Creates a batch without reading any files.
-        private FingerprintBatch(@UnmodifiableView List<Path> files) {
+        private VersionBatch(@UnmodifiableView List<Path> files) {
             this.files = files;
+            modrinth = new FutureTask<>(() -> {
+                @Unmodifiable Map<Path, RemoteAddon.Version> matches;
+                try {
+                    matches = RemoteAddon.Source.MODRINTH.getRepository().getRemoteVersionsByLocalFiles(files);
+                } catch (IOException | JsonParseException e) {
+                    LOG.warning("Failed to match a batch of Modrinth files", e);
+                    matches = Map.of();
+                }
+                Map<Path, Optional<RemoteAddon.Version>> versions = new HashMap<>();
+                for (Path file : files) {
+                    versions.put(file, Optional.ofNullable(matches.get(file)));
+                }
+                return Map.copyOf(versions);
+            });
         }
 
         /// Runs the lookup once or waits for the worker already performing it.
-        private @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> lookup(BooleanSupplier cancelled)
+        private @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> lookup(RemoteAddon.Source source, BooleanSupplier cancelled)
                 throws InterruptedException, ExecutionException {
+            if (source == RemoteAddon.Source.MODRINTH) {
+                modrinth.run();
+                return modrinth.get();
+            }
             if (started.compareAndSet(false, true)) {
                 try {
                     result.complete(CurseForgeRemoteAddonRepository.getRemoteVersionsByLocalFiles(files, cancelled));
@@ -119,7 +140,7 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
     /// Creates a check for one source. An I/O failure leaves the other source's candidates available.
     private Task<@Nullable Pair<AddonUpdate, @Nullable AddonUpdate>> checkUpdates(
             DownloadProvider downloadProvider, String gameVersion, LocalAddonFile<?> addon,
-            RemoteAddon.Source source, @Nullable FingerprintBatch batch) {
+            RemoteAddon.Source source, @Nullable VersionBatch batch) {
         return new Task<>() {
             /// Runs local hashing and remote queries on the I/O scheduler.
             @Override
@@ -131,15 +152,13 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
             @Override
             public @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> execute(TaskExecutionContext context) throws Exception {
                 context.checkCancellation();
+                if (!source.getRepository().isAvailable()) return null;
                 try {
-                    if (source == RemoteAddon.Source.CURSEFORGE) {
-                        @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> versions = batch == null
-                                ? Map.of() : batch.lookup(context::isCancelled);
-                        context.checkCancellation();
-                        return addon.checkUpdates(downloadProvider, gameVersion, source, versions, AddonCheckUpdatesTask.this::getCurseForgeFileList);
-                    }
-                    return addon.checkUpdates(downloadProvider, gameVersion, source);
-                } catch (IOException e) {
+                    @Unmodifiable Map<Path, Optional<RemoteAddon.Version>> versions = batch == null
+                            ? Map.of() : batch.lookup(source, context::isCancelled);
+                    context.checkCancellation();
+                    return addon.checkUpdates(downloadProvider, gameVersion, source, versions, AddonCheckUpdatesTask.this::getCurseForgeFileList);
+                } catch (IOException | JsonParseException e) {
                     LOG.warning(String.format("Cannot check update for addon %s.", addon.getFileName()), e);
                     return null;
                 }

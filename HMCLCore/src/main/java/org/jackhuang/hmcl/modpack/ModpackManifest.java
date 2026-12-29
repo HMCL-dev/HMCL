@@ -24,6 +24,6 @@ public interface ModpackManifest {
         ///
         /// @return the modpack files
         @Unmodifiable
-        List<? extends ModpackFile> getFiles();
+        List<? extends ModpackFile> files();
     }
 }

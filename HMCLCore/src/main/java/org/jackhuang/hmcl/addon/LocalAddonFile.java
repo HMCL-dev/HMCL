@@ -52,7 +52,7 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
 
     /// @return the update target version restrictions for this addon file, or null if not upgradable.
     @Nullable
-    protected AddonUpdateConditions getTargetVersionRestrictions() {
+    public AddonUpdateConditions getTargetVersionRestrictions() {
         return null;
     }
 
@@ -62,11 +62,17 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
         return checkUpdates(downloadProvider, gameVersion, source, Map.of(), FileListQuery::fetch);
     }
 
-    public Pair<AddonUpdate, AddonUpdate> checkUpdates(DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source,
-                                                       Map<Path, Optional<RemoteAddon.Version>> currentVersions,
-                                                       ExceptionalFunction<FileListQuery, Stream<RemoteAddon.Version>, IOException> curseForgeFiles) throws IOException {
-        var restrictions = getTargetVersionRestrictions();
-        if (restrictions == null) return null;
+    /// Checks for updates using previously matched versions and a CurseForge file list provider.
+    /// An empty optional denotes a known miss. A missing path triggers an individual lookup.
+    ///
+    /// @return the newest matching update and an optional release update, or null if no update is available
+    /// @throws IOException if a repository query fails
+    public @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> checkUpdates(
+            DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source,
+            Map<Path, Optional<RemoteAddon.Version>> currentVersions,
+            ExceptionalFunction<FileListQuery, Stream<RemoteAddon.Version>, IOException> curseForgeFiles) throws IOException {
+        @Nullable AddonUpdateConditions restrictions = getTargetVersionRestrictions();
+        if (restrictions == null || !source.getRepository().isAvailable()) return null;
 
         RemoteAddonRepository repo = source.getRepository();
         Path file = getFile();
@@ -84,9 +90,9 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
         for (var p : restrictions.restrictions())
             stream = stream.filter(p);
 
-        List<RemoteAddon.Version> remoteVersions = stream.sorted(Comparator.comparing(RemoteAddon.Version::datePublished).reversed()).toList();
+        @Unmodifiable List<RemoteAddon.Version> remoteVersions = stream.sorted(Comparator.comparing(RemoteAddon.Version::datePublished).reversed()).toList();
         if (remoteVersions.isEmpty()) return null;
-        var release = remoteVersions.stream()
+        @Nullable RemoteAddon.Version release = remoteVersions.stream()
                 .filter(v -> v.versionType() == RemoteAddon.VersionType.Release)
                 .findFirst().orElse(null);
 

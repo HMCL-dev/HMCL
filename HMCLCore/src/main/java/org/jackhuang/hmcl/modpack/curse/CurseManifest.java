@@ -3,10 +3,10 @@
 package org.jackhuang.hmcl.modpack.curse;
 
 import com.google.gson.annotations.SerializedName;
-import org.jackhuang.hmcl.modpack.ModpackFile;
 import org.jackhuang.hmcl.modpack.ModpackManifest;
 import org.jackhuang.hmcl.modpack.ModpackProvider;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.List;
@@ -28,12 +28,7 @@ public record CurseManifest(@SerializedName("manifestType") String manifestType,
     }
 
     @Override
-    public List<? extends ModpackFile> getFiles() {
-        return files;
-    }
-
-    @Override
-    public ModpackProvider getProvider() {
+    public @NotNull ModpackProvider getProvider() {
         return CurseModpackProvider.INSTANCE;
     }
 
