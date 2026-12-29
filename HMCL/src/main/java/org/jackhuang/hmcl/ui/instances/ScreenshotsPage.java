@@ -34,10 +34,12 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
@@ -149,10 +151,9 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         if (screenshotsDir == null) return;
         setLoading(true);
         Task.supplyAsync(Schedulers.io(), () -> {
-            if (screenshotsDir == null) return List.<Screenshot>of();
-            try (Stream<Path> stream = Files.list(screenshotsDir)) {
-                return stream.map(Screenshot::fromFile).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();
-            }
+            @Nullable Path directory = screenshotsDir;
+            if (directory == null) return List.<Screenshot>of();
+            return loadScreenshots(directory);
         }).whenCompleteAsync(Schedulers.javafx(), (list, exception) -> {
             if (exception != null) {
                 LOG.warning("Failed to load screenshots in: " + screenshotsDir, exception);
@@ -162,6 +163,16 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
             }
             setLoading(false);
         }).start();
+    }
+
+    /// Lists screenshots in reverse path order. A missing directory has no screenshots;
+    /// other I/O failures are reported by the caller.
+    static @Unmodifiable List<Screenshot> loadScreenshots(Path directory) throws IOException {
+        try (Stream<Path> stream = Files.list(directory)) {
+            return stream.map(Screenshot::fromFile).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();
+        } catch (NoSuchFileException ignored) {
+            return List.of();
+        }
     }
 
     private void revealFolder() {
