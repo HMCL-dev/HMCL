@@ -21,6 +21,8 @@ public class FileUtilsTest {
         assertTrue(FileUtils.isNameValid(os, "example"));
         assertTrue(FileUtils.isNameValid(os, "example.zip"));
         assertTrue(FileUtils.isNameValid(os, "example.tar.gz"));
+        assertTrue(FileUtils.isNameValid(os, "foo.NUL.txt"));
+        assertTrue(FileUtils.isNameValid(os, ".NUL.txt"));
         assertTrue(FileUtils.isNameValid(os, "\uD83D\uDE00"));
         assertTrue(FileUtils.isNameValid(os, "a\uD83D\uDE00b"));
 
@@ -48,6 +50,9 @@ public class FileUtilsTest {
         boolean isNotWindows = !isWindows;
         assertEquals(isNotWindows, FileUtils.isNameValid(os, "com1"));
         assertEquals(isNotWindows, FileUtils.isNameValid(os, "com1.txt"));
+        assertEquals(isNotWindows, FileUtils.isNameValid(os, "COM1.tar.gz"));
+        assertEquals(isNotWindows, FileUtils.isNameValid(os, "NUL..txt"));
+        assertEquals(isNotWindows, FileUtils.isNameValid(os, "Con.foo.bar"));
         assertEquals(isNotWindows, FileUtils.isNameValid(os, "foo."));
         assertEquals(isNotWindows, FileUtils.isNameValid(os, "foo "));
         assertEquals(isNotWindows, FileUtils.isNameValid(os, "f<oo"));
