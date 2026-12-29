@@ -2,6 +2,10 @@ name: Java CI
 
 on:
   push:
+    branches-ignore:
+      - 'dependabot/**'
+    tags:
+      - '**'
   pull_request:
     paths-ignore:
       - '**.md'
