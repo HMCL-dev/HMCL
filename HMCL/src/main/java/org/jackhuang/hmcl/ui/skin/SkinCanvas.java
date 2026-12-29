@@ -1,6 +1,5 @@
 package org.jackhuang.hmcl.ui.skin;
 
-import javafx.geometry.Point3D;
 import javafx.scene.*;
 import javafx.scene.image.Image;
 import javafx.scene.input.MouseEvent;
@@ -15,6 +14,7 @@ import javafx.scene.transform.Translate;
 
 import org.jetbrains.annotations.Nullable;
 
+/// An interactive 3D preview of a player skin and optional cape.
 public class SkinCanvas extends Group {
 
     public static final SkinCube ALEX_LARM = new SkinCube(3, 12, 4, 14F / 64F, 16F / 64F, 32F / 64F, 48F / 64F, 0F, true);
@@ -208,34 +208,16 @@ public class SkinCanvas extends Group {
         return root;
     }
 
+    /// Creates the preview with a light that follows the camera's horizontal rotation.
     protected SubScene createSubScene() {
-        // Avatar Model Group Binded with Z
-        Group avatarGroup = new Group();
-        avatarGroup.getChildren().add(createPlayerModel());
+        Group avatarGroup = new Group(createPlayerModel());
         avatarGroup.getTransforms().add(zRotate);
 
-        // Light Source Group Binded with Y
-        Group lightGroup = new Group();
-        AmbientLight light = new AmbientLight(Color.color(0.4, 0.4, 0.4));
-        SpotLight sun = new SpotLight(Color.color(0.6, 0.6, 0.6));
-        // Extra Spotlight Settings compare with DirectionLight
-        sun.setDirection(new Point3D(0, -0.3, 1)); // Set direction
-        sun.setTranslateZ(-80); // Set same position of camera to spotlight
-        // Attenuation Settings To Simulate DirectionLight (Infinity Distance, Constant Intensity)
-        sun.setConstantAttenuation(1.0);
-        sun.setLinearAttenuation(0.0);
-        sun.setQuadraticAttenuation(0.0);
-        // Make Spot Light's Cone Big Enough to Contain whole player avatar
-        sun.setInnerAngle(179);
-        sun.setOuterAngle(180);
-        lightGroup.getChildren().addAll(light, sun);
-        lightGroup.getTransforms().add(yRotate);
+        // A distant point light approximates parallel rays on JavaFX 17, which lacks DirectionalLight.
+        PointLight sun = new PointLight(Color.gray(0.6));
+        sun.getTransforms().addAll(yRotate, new Translate(-300, -400, -1000));
+        Group sceneRoot = new Group(avatarGroup, new AmbientLight(Color.gray(0.4)), sun);
 
-        // Assemble
-        Group sceneRoot = new Group();
-        sceneRoot.getChildren().addAll(avatarGroup, lightGroup);
-
-        // Camera Transform
         camera.getTransforms().addAll(yRotate, translate, scale);
 
         subScene = new SubScene(sceneRoot, preW, preH, true,
