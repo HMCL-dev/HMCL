@@ -77,6 +77,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
     private final DownloadProvider downloadProvider;
 
     private Runnable retrySearch;
+    private String initialSearchFilter = "";
 
     public DownloadListPage(@NotNull RemoteAddon.Type type, RemoteAddonRepository repository) {
         this(type, repository, null, false);
@@ -98,6 +99,10 @@ public class DownloadListPage extends Control implements DecoratorPage {
         return actions;
     }
 
+    public void setInitialSearchFilter(@Nullable String initialSearchFilter) {
+        this.initialSearchFilter = initialSearchFilter != null ? initialSearchFilter : "";
+    }
+
     public void loadInstance(HMCLGameInstance.Optional instance) {
         this.instanceReference.set(instance);
 
@@ -106,7 +111,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
         if (!searchInitialized) {
             searchInitialized = true;
-            search("", null, 0, "", RemoteAddonRepository.SortType.RELEVANCY);
+            search("", null, 0, initialSearchFilter, RemoteAddonRepository.SortType.RELEVANCY);
         }
 
         if (instanceSelection) {
@@ -300,6 +305,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 }
 
                 JFXTextField nameField = new JFXTextField();
+                nameField.setText(getSkinnable().initialSearchFilter);
                 nameField.setPromptText(getSkinnable().supportChinese.get() ? i18n("search.hint.chinese") : i18n("search.hint.english"));
                 if (getSkinnable().supportChinese.get()) {
                     FXUtils.installFastTooltip(nameField, i18n("search.hint.chinese"));
