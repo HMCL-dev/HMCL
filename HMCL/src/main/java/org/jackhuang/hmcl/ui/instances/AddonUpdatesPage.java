@@ -282,7 +282,9 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         /// Returns the mod loader icon for mods and the generic pack icon for other addons.
         private Image getDefaultIcon() {
             if (data.localAddonFile() instanceof LocalModFile modFile) {
-                return GameInstanceIconType.getIconType(modFile.getModLoaderType()).getIcon();
+                return GameInstanceIconType
+                        .getIconType(modFile.getModLoaderType())
+                        .getIcon();
             }
 
             return FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");
