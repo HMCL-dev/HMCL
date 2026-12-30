@@ -14,9 +14,14 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.control.Label;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.download.DownloadProvider;
@@ -125,7 +130,16 @@ public final class JavaDownloadDialog extends StackPane {
             };
 
             for (GameJavaVersion version : supportedGameJavaVersions) {
-                JFXCheckBox button = new JFXCheckBox("Java " + version.majorVersion());
+                JFXCheckBox button = new JFXCheckBox();
+
+                Label title = new Label("Java " + version.majorVersion());
+                Label subtitle = new Label("(Minecraft " + version.introducedIn() + "+)");
+                subtitle.getStyleClass().setAll("subtitle-label");
+
+                HBox content = new HBox(4, title, subtitle);
+                content.setAlignment(Pos.CENTER);
+
+                button.setGraphic(content);
                 button.setUserData(version);
 
                 if (JavaManager.REPOSITORY.isInstalled(platform, version)) {
