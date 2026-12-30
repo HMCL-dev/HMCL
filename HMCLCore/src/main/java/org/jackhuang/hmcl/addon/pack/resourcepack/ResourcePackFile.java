@@ -4,7 +4,6 @@ package org.jackhuang.hmcl.addon.pack.resourcepack;
 
 import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.pack.PackMcMeta;
-import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.Contract;
@@ -105,9 +104,6 @@ public sealed abstract class ResourcePackFile extends LocalAddonFile<ResourcePac
         if (getPackInfo() == null) return null;
         return getPackInfo().description();
     }
-
-    // 64*64
-    public abstract <I> @Nullable I loadIcon(ImageLoader<I> loader);
 
     public enum Compatibility {
         COMPATIBLE,
