@@ -57,6 +57,7 @@ import org.jackhuang.hmcl.ui.animation.AnimationUtils;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
+import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.util.Lazy;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
@@ -684,10 +685,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
                                 button.setOnAction(e -> {
                                     fireEvent(new DialogCloseEvent());
-                                    Controllers.navigate(new DownloadPage(
-                                            new DownloadListPage(RemoteAddon.Type.MOD, repository),
-                                            remoteAddon, HMCLGameInstance.Optional.of(gameInstance),
-                                            org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD));
+                                    var downloads = new DownloadListPage(RemoteAddon.Type.MOD, repository, DownloadPage.DEFAULT_CALLBACK, false);
+                                    Controllers.navigate(new AddonDownloadPage(downloads, remoteAddon,
+                                            HMCLGameInstance.Optional.of(gameInstance), downloads.getCallback()));
                                 });
                                 button.setDisable(false);
                             });
