@@ -33,7 +33,7 @@ import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
-import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
@@ -45,24 +45,41 @@ import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Lists a project's versions and lets the user inspect dependencies, install, or save a file.
+@NotNullByDefault
 public class AddonDownloadPage extends Control implements DecoratorPage {
 
+    /// Page state titled with the remote project name.
     private final ReadOnlyObjectWrapper<State> state = new ReadOnlyObjectWrapper<>();
+    /// Set on the first successful version lookup.
     private final BooleanProperty loaded = new SimpleBooleanProperty(false);
+    /// Controls the progress indicator for version lookup.
     private final BooleanProperty loading = new SimpleBooleanProperty(false);
+    /// Controls the retry prompt for a failed version lookup.
     private final BooleanProperty failed = new SimpleBooleanProperty(false);
+    /// Repository used for version and changelog queries.
     private final RemoteAddonRepository repository;
+    /// Project whose versions are displayed.
     private final RemoteAddon addon;
     /// Localized project metadata, or null when no registry or matching project is available.
     private final @Nullable AddonProjectInfo mod;
+    /// Instance selection captured when this page was opened.
     private final HMCLGameInstance.Optional instanceReference;
-    private final @NotNull DownloadPage.DownloadCallback callback;
+    /// Installation handler, or null when only saving to a local file is available.
+    private final DownloadPage.@Nullable DownloadCallback callback;
+    /// Catalog supplying the repository, download provider, and localized categories.
     private final DownloadListPage page;
+    /// Project type used for display, falling back to the catalog type if unknown.
     private final RemoteAddon.Type type;
 
-    private SimpleMultimap<String, RemoteAddon.Version, List<RemoteAddon.Version>> versions;
+    /// Versions grouped by game version, or null until the first successful lookup.
+    private @Nullable SimpleMultimap<String, RemoteAddon.Version, List<RemoteAddon.Version>> versions;
 
-    public AddonDownloadPage(DownloadListPage page, RemoteAddon addon, HMCLGameInstance.Optional instanceReference, DownloadPage.DownloadCallback callback) {
+    /// Starts loading the project's versions for the captured instance selection.
+    ///
+    /// @param callback installation handler, or `null` to offer only saving to a local file
+    public AddonDownloadPage(DownloadListPage page, RemoteAddon addon, HMCLGameInstance.Optional instanceReference,
+                             DownloadPage.@Nullable DownloadCallback callback) {
         this.page = page;
         this.repository = page.repository;
         this.addon = addon;
@@ -70,12 +87,13 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(this.type);
         this.mod = registry != null ? registry.getInfoByCurseForgeId(addon.slug()) : null;
         this.instanceReference = instanceReference;
-        this.callback = Objects.requireNonNullElse(callback, DownloadPage.DEFAULT_CALLBACK);
+        this.callback = DownloadPage.canDownload(addon) ? callback : null;
         loadAddonVersions();
 
         this.state.set(State.fromTitle(addon.title()));
     }
 
+    /// Fetches versions asynchronously and publishes the result or retry state on the JavaFX thread.
     private void loadAddonVersions() {
         setLoading(true);
         setFailed(false);
@@ -96,6 +114,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         }).start();
     }
 
+    /// Groups versions under every supported game version, newest publication first in each group.
     private SimpleMultimap<String, RemoteAddon.Version, List<RemoteAddon.Version>> sortVersions(Stream<RemoteAddon.Version> versions) {
         SimpleMultimap<String, RemoteAddon.Version, List<RemoteAddon.Version>> classifiedVersions
                 = new SimpleMultimap<>(HashMap::new, ArrayList::new);
@@ -112,46 +131,56 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         return classifiedVersions;
     }
 
+    /// Returns the project whose versions are displayed.
     public RemoteAddon getAddon() {
         return addon;
     }
 
+    /// Returns the instance selection shared with dependency pages.
     public HMCLGameInstance.Optional getInstanceOptional() {
         return instanceReference;
     }
 
+    /// Returns whether the loading indicator is active.
     public boolean isLoading() {
         return loading.get();
     }
 
+    /// Returns the writable property controlling the loading indicator.
     public BooleanProperty loadingProperty() {
         return loading;
     }
 
+    /// Shows or hides the loading indicator without starting or cancelling a lookup.
     public void setLoading(boolean loading) {
         this.loading.set(loading);
     }
 
+    /// Returns whether the version list is in the failure state.
     public boolean isFailed() {
         return failed.get();
     }
 
+    /// Returns the writable property controlling the retry prompt.
     public BooleanProperty failedProperty() {
         return failed;
     }
 
+    /// Changes the retry state without starting another lookup.
     public void setFailed(boolean failed) {
         this.failed.set(failed);
     }
 
-    public void download(RemoteAddon addon, RemoteAddon.Version file) {
-        if (!DownloadPage.canDownload(addon)) {
+    /// Requests installation for this project, or opens the save dialog if installation is unavailable.
+    public void download(RemoteAddon.Version file) {
+        if (callback == null) {
             saveAs(file);
         } else {
             callback.download(page.getDownloadProvider(), instanceReference.repository(), instanceReference.instanceId(), addon, file);
         }
     }
 
+    /// Prompts for a destination and starts a download only if the user selects one.
     public void saveAs(RemoteAddon.Version file) {
         String extension = StringUtils.substringAfterLast(file.file().filename(), '.');
 
@@ -159,7 +188,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         fileChooser.setTitle(i18n("button.save_as"));
         fileChooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(i18n("file"), "*." + extension));
         fileChooser.setInitialFileName(file.file().filename());
-        Path dest = Controllers.showSaveDialog(fileChooser);
+        @Nullable Path dest = Controllers.showSaveDialog(fileChooser);
         if (dest == null) {
             return;
         }
@@ -184,8 +213,11 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         return new DownloadPageSkin(this);
     }
 
+    /// Presents project metadata, a recommended version when available, and grouped version lists.
+    @NotNullByDefault
     private static class DownloadPageSkin extends SkinBase<AddonDownloadPage> {
 
+        /// Binds the loading state and populates the lists when versions become available.
         protected DownloadPageSkin(AddonDownloadPage control) {
             super(control);
 
@@ -306,9 +338,13 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                                 );
                     }
 
+                    /// Groups release and snapshot game versions under a common release heading.
+                    @NotNullByDefault
                     final class Versions {
+                        /// Maximum number of addon versions appended at a time.
                         static final int PAGE_SIZE = 50;
 
+                        /// Creates a lazily populated sublist for the specified game versions.
                         static ComponentSublist createSublist(AddonDownloadPage control, String title, List<String> target) {
                             ArrayList<RemoteAddon.Version> versions = new ArrayList<>();
                             for (String gv : target) {
@@ -318,7 +354,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                                 }
                             }
 
-                            var sublistRef = new ComponentSublist[1];
+                            var sublistRef = new @Nullable ComponentSublist[1];
                             var sublist = new ComponentSublist(() -> createPage(control, sublistRef[0], versions, 0));
                             sublistRef[0] = sublist;
                             sublist.setTitle(title);
@@ -347,14 +383,16 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                             return items;
                         }
 
+                        /// Game versions displayed in the release sublist.
                         final List<String> releases = new ArrayList<>();
+                        /// Game versions displayed in the snapshot sublist.
                         final List<String> snapshots = new ArrayList<>();
                     }
 
                     TreeMap<GameVersionNumber, Versions> map = new TreeMap<>(Collections.reverseOrder());
                     for (String version : control.versions.keys()) {
                         GameVersionNumber gameVersion = GameVersionNumber.asGameVersion(version);
-                        GameVersionNumber releaseOfSnapshot = GameVersionNumber.getReleaseOfSnapshot(gameVersion);
+                        @Nullable GameVersionNumber releaseOfSnapshot = GameVersionNumber.getReleaseOfSnapshot(gameVersion);
                         GameVersionNumber releaseVersion = Objects.requireNonNullElse(releaseOfSnapshot, gameVersion);
 
                         Versions lists = map.computeIfAbsent(releaseVersion, v -> new Versions());
@@ -384,6 +422,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
     }
 
     /// Displays an addon dependency and opens its download page when activated.
+    @NotNullByDefault
     private static final class DependencyAddonItem extends LineButton {
         /// Returns the localized dependency type, or its lowercase enum name for other types.
         public static String translateDependencyType(RemoteAddon.DependencyType dependencyType) {
@@ -411,9 +450,11 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
             setLeading(imageView);
             FXUtils.setLimitHeight(this, 60);
 
-            setOnAction((e) -> {
+            setOnAction(e -> {
                 fireEvent(new DialogCloseEvent());
-                Controllers.navigate(new AddonDownloadPage(page, addon, instanceReference, page.getCallback()));
+                // A dependency must not start or replace a modpack installation.
+                Controllers.navigate(new AddonDownloadPage(page, addon, instanceReference,
+                        addon.type() == RemoteAddon.Type.MODPACK ? null : page.getCallback()));
             });
             @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(addon.type());
             @Nullable AddonProjectInfo mod = registry != null ? registry.getInfoByCurseForgeId(addon.slug()) : null;
@@ -430,6 +471,8 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         }
     }
 
+    /// Displays the publication date, channel, and loaders of an addon version.
+    @NotNullByDefault
     private static final class AddonItem extends StackPane {
 
         /// Creates a version summary that opens its details when clicked.
@@ -515,6 +558,8 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         }
     }
 
+    /// Shows a version's dependencies and available download actions.
+    @NotNullByDefault
     private static final class AddonVersion extends JFXDialogLayout {
         /// Creates version details with dependency downloads and a non-navigating summary.
         public AddonVersion(RemoteAddon addon, RemoteAddon.Version version, AddonDownloadPage selfPage) {
@@ -565,15 +610,15 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
 
             this.setBody(box);
 
-            JFXButton downloadButton = null;
-            if (DownloadPage.canDownload(addon)) {
+            @Nullable JFXButton downloadButton = null;
+            if (selfPage.callback != null) {
                 downloadButton = new JFXButton(type == RemoteAddon.Type.MODPACK ? i18n("install.modpack") : i18n("addon.install"));
                 downloadButton.getStyleClass().add("dialog-accept");
                 downloadButton.setOnAction(e -> {
                     if (type == RemoteAddon.Type.MODPACK || !spinnerPane.isLoading() && spinnerPane.getFailedReason() == null) {
                         fireEvent(new DialogCloseEvent());
                     }
-                    selfPage.download(addon, version);
+                    selfPage.download(version);
                 });
             }
 
@@ -599,6 +644,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
             onEscPressed(this, cancelButton::fire);
         }
 
+        /// Resolves dependencies asynchronously and groups the available projects by dependency type.
         private void loadDependencies(RemoteAddon.Version version, AddonDownloadPage selfPage, SpinnerPane spinnerPane, ComponentList dependenciesList) {
             spinnerPane.setLoading(true);
             Task.composeAsync(() -> {
@@ -666,6 +712,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
             }).start();
         }
 
+        /// Enables the external link if the repository supplies a nonblank version URL.
         private void loadVersionPageUrl(RemoteAddon.Version version, RemoteAddonRepository repo, JFXHyperlink button) {
             Task.supplyAsync(() -> repo.getVersionPageUrl(version))
                     .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
@@ -681,6 +728,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
     }
 
     /// Displays an add-on version's changelog in a scrollable dialog.
+    @NotNullByDefault
     private static final class AddonChangelog extends JFXDialogLayout {
 
         /// Creates a changelog dialog with a preferred height that follows the window height.
@@ -716,10 +764,11 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
             onEscPressed(this, closeButton::fire);
         }
 
+        /// Loads and renders the changelog asynchronously, offering a retry on failure.
         private void loadChangelog(RemoteAddon.Version version, RemoteAddonRepository repo, DownloadProvider provider, SpinnerPane spinnerPane, ScrollPane scrollPane) {
             spinnerPane.setLoading(true);
             Task.supplyAsync(() -> {
-                String raw = repo.getAddonChangelog(provider, version.projectId(), version.versionId());
+                @Nullable String raw = repo.getAddonChangelog(provider, version.projectId(), version.versionId());
                 if ("238222".equals(version.projectId())) // https://github.com/HMCL-dev/HMCL/pull/4828#issuecomment-3791068569 FUCK YOU JEI, FUCK YOU CURSEFORGE
                     return raw;
                 return StringUtils.convertToHtml(raw);

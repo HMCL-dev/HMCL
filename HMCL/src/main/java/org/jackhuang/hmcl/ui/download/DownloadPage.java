@@ -44,6 +44,7 @@ import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
@@ -51,7 +52,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -60,15 +60,10 @@ import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Provides game installation and addon downloads for the selected game directory.
 public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage {
 
-    public static final Set<RemoteAddon.Type> SUPPORTED_TYPES = Set.of(
-            RemoteAddon.Type.MOD,
-            RemoteAddon.Type.RESOURCE_PACK,
-            RemoteAddon.Type.SHADER_PACK,
-            RemoteAddon.Type.MODPACK
-    );
-
+    /// Installs addons by project type and starts a new installation for modpacks.
     public static final DownloadCallback DEFAULT_CALLBACK = (downloadProvider, repository, instanceId, addon, file) ->
             download(null, downloadProvider, repository, instanceId, addon, file);
 
@@ -97,7 +92,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         this(DEFAULT_CALLBACK);
     }
 
-    /// Creates download navigation with specific download callback
+    /// Creates download tabs that share the given installation callback, including for dependencies.
     public DownloadPage(DownloadCallback callback) {
         this.newGameTab = new TabItem<>(() -> new VersionsPage(
                 versionPageNavigator,
@@ -153,11 +148,28 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         });
     }
 
-    public static boolean canDownload(RemoteAddon addon) {
-        return addon.type() != null && SUPPORTED_TYPES.contains(addon.type());
+    /// Returns the subdirectory of the run directory for this project, or `null` if it
+    /// requires the modpack installer or can only be saved to a user-selected location.
+    static @Nullable String getDownloadDirectory(RemoteAddon addon) {
+        RemoteAddon.@Nullable Type type = addon.type();
+        if (type == null) return null;
+        return switch (type) {
+            case MOD -> "mods";
+            case RESOURCE_PACK -> "resourcepacks";
+            case SHADER_PACK -> "shaderpacks";
+            case MODPACK, WORLD, CUSTOMIZATION -> null;
+        };
     }
 
-    public static void download(DownloadProvider downloadProvider, HMCLGameRepository repository, @Nullable GameInstanceID instanceId, RemoteAddon.Version file, String subdirectoryName) {
+    /// Returns whether the project can be installed directly from its download page.
+    public static boolean canDownload(RemoteAddon addon) {
+        return addon.type() == RemoteAddon.Type.MODPACK || getDownloadDirectory(addon) != null;
+    }
+
+    /// Prompts for a file name and downloads the file into the chosen instance's subdirectory.
+    /// A null instance ID selects the repository's current instance. If the instance cannot be
+    /// resolved, the subdirectory is relative to the repository's base directory.
+    private static void download(DownloadProvider downloadProvider, HMCLGameRepository repository, @Nullable GameInstanceID instanceId, RemoteAddon.Version file, String subdirectoryName) {
         @Nullable HMCLGameInstance instance = instanceId != null
                 ? repository.findInstance(instanceId)
                 : repository.getSelectedInstance();
@@ -195,14 +207,20 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
     }
 
-    /// @param updateInstance id of instance to upgrade, only for modpacks
-    public static void download(@Nullable GameInstanceID updateInstance, DownloadProvider downloadProvider, HMCLGameRepository repository, @Nullable GameInstanceID instanceId, RemoteAddon addon, RemoteAddon.Version file) {
-        if (addon.type() == null || !canDownload(addon)) return;
-        switch (addon.type()) {
-            case MODPACK -> Instances.downloadModpackImpl(downloadProvider, repository, updateInstance, addon, file);
-            case MOD -> download(downloadProvider, repository, instanceId, file, "mods");
-            case RESOURCE_PACK -> download(downloadProvider, repository, instanceId, file, "resourcepacks");
-            case SHADER_PACK -> download(downloadProvider, repository, instanceId, file, "shaderpacks");
+    /// Starts installation according to the project's own type, independent of the search tab.
+    /// Does nothing for projects that can only be saved to a user-selected location.
+    ///
+    /// @param updateInstance the instance to update for a modpack, or `null` for a new installation
+    /// @param instanceId the target for other addons, or `null` to use the repository's selection
+    static void download(@Nullable GameInstanceID updateInstance, DownloadProvider downloadProvider,
+                         HMCLGameRepository repository, @Nullable GameInstanceID instanceId,
+                         RemoteAddon addon, RemoteAddon.Version file) {
+        if (addon.type() == RemoteAddon.Type.MODPACK) {
+            Instances.downloadModpackImpl(downloadProvider, repository, updateInstance, addon, file);
+        } else {
+            @Nullable String directory = getDownloadDirectory(addon);
+            if (directory != null)
+                download(downloadProvider, repository, instanceId, file, directory);
         }
     }
 
@@ -405,8 +423,15 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         }
     }
 
+    /// Handles installation requests for projects and their dependencies.
+    @NotNullByDefault
     @FunctionalInterface
     public interface DownloadCallback {
+        /// Requests installation of the selected version in the supplied repository.
+        ///
+        /// @param instanceId the selected instance ID, or `null` if none was specified
+        /// @param addon the project owning the version, which may differ in type from the search tab
+        /// @param file the selected version of the project
         void download(DownloadProvider downloadProvider, HMCLGameRepository repository, @Nullable GameInstanceID instanceId, RemoteAddon addon, RemoteAddon.Version file);
     }
 }

@@ -65,6 +65,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
     private final ListProperty<RemoteAddon> items = new SimpleListProperty<>(this, "items", FXCollections.observableArrayList());
     private final ObservableList<GameInstanceID> instances = FXCollections.observableArrayList();
     private final ObjectProperty<GameInstanceID> selectedInstance = new SimpleObjectProperty<>();
+    /// Handles installations opened from this list, including dependencies of a different type.
     private final DownloadPage.DownloadCallback callback;
     private boolean searchInitialized = false;
     protected final BooleanProperty supportChinese = new SimpleBooleanProperty();
@@ -79,10 +80,12 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
     private Runnable retrySearch;
 
+    /// Creates a catalog for the given search type, optionally showing an instance selector.
+    /// The callback receives the project selected for installation, including its actual type.
     public DownloadListPage(@NotNull RemoteAddon.Type type, RemoteAddonRepository repository, DownloadPage.DownloadCallback callback, boolean instanceSelection) {
         this.type = Objects.requireNonNull(type);
         this.repository = repository;
-        this.callback = callback;
+        this.callback = Objects.requireNonNull(callback);
         this.instanceSelection = instanceSelection;
         this.downloadProvider = DownloadProviders.getDownloadProvider();
     }
@@ -144,6 +147,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
         FXUtils.runInFX(() -> selectedInstance.set(instanceId));
     }
 
+    /// Returns the installation callback shared by this catalog and its project pages.
     public DownloadPage.DownloadCallback getCallback() {
         return callback;
     }

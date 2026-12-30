@@ -222,6 +222,7 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
         if (d.parent != null) navigateTo(d.parent);
     }
 
+    /// Opens the Modrinth project for Litematica when both the project and instance are available.
     public void downloadLitematica() {
         if (downloadTarget.get() != null && gameInstance != null) {
             var modDownloads = HMCLLocalizedDownloadListPage.ofModrinthMod(DownloadPage.DEFAULT_CALLBACK, false);
