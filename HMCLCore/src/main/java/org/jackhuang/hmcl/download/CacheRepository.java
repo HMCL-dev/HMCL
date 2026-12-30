@@ -20,7 +20,10 @@ import java.io.IOException;
 import java.net.http.HttpRequest;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -144,9 +147,9 @@ public class CacheRepository {
         return matchesFile(file, algorithm, hash) ? file : null;
     }
 
-    /// Verifies a fixed path without holding the index lock while reading file data.
-    private static boolean matchesFile(Path file, String algorithm, String hash) {
-        if (!Files.isRegularFile(file))
+    /// Checks the digest of a regular file, treating read failures as cache misses.
+    private static boolean matchesFile(Path file, String algorithm, String hash, LinkOption... options) {
+        if (!Files.isRegularFile(file, options))
             return false;
         try {
             return DigestUtils.digestToString(algorithm, file).equalsIgnoreCase(hash);
@@ -155,33 +158,49 @@ public class CacheRepository {
         }
     }
 
-    /// Checks the content key before using it as a path component.
-    private static void checkHash(String hash) throws IOException {
+    /// Resolves the destination of a caller-supplied content key.
+    private Path cachePath(String algorithm, String hash) throws IOException {
+        State current = requireState();
         if (!DigestUtils.isSha1Digest(hash))
             throw new IOException("Not SHA-1 checksum: " + hash);
+        return resolveFile(current.cacheDirectory, algorithm, hash);
     }
 
-    /// Copies a file to the cache only if its content-addressed path is missing.
+    /// Reuses a verified file or publishes the writer's complete output at the target.
+    /// The writer must supply content matching the hash and close its output before returning.
+    ///
+    /// @throws IOException if publication fails and no matching copy can be reused
+    static void store(Path target, String algorithm, String hash, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        if (matchesFile(target, algorithm, hash, LinkOption.NOFOLLOW_LINKS))
+            return;
+
+        try {
+            FileUtils.replaceFile(target, writer);
+        } catch (AccessDeniedException | FileAlreadyExistsException e) {
+            // Windows can deny replacement while a reader has the winning copy open.
+            if (!matchesFile(target, algorithm, hash, LinkOption.NOFOLLOW_LINKS))
+                throw e;
+        }
+    }
+
+    /// Copies a file only if its content-addressed path is missing. Existing
+    /// files are not verified during bulk asset scans.
     ///
     /// @throws IOException if no directory is selected, the hash is invalid, or the copy fails
     public void tryCacheFile(Path path, String algorithm, String hash) throws IOException {
-        State current = requireState();
-        checkHash(hash);
-        Path cache = resolveFile(current.cacheDirectory, algorithm, hash);
+        Path cache = cachePath(algorithm, hash);
         if (!Files.isRegularFile(cache))
-            FileUtils.replaceFile(cache, staged -> FileUtils.copyFile(path, staged));
+            store(cache, algorithm, hash, staged -> FileUtils.copyFile(path, staged));
     }
 
-    /// Stages a complete copy before publishing it under the supplied hash.
-    /// The caller is responsible for verifying the file's contents.
+    /// Reuses a verified cache file, copying the source only on a miss.
+    /// The caller must verify the source against the supplied hash.
     ///
     /// @return the path of the cached copy
     /// @throws IOException if no directory is selected, the hash is invalid, or publication fails
     public Path cacheFile(Path path, String algorithm, String hash) throws IOException {
-        State current = requireState();
-        checkHash(hash);
-        Path cache = resolveFile(current.cacheDirectory, algorithm, hash);
-        FileUtils.replaceFile(cache, staged -> FileUtils.copyFile(path, staged));
+        Path cache = cachePath(algorithm, hash);
+        store(cache, algorithm, hash, staged -> FileUtils.copyFile(path, staged));
         return cache;
     }
 
@@ -202,7 +221,7 @@ public class CacheRepository {
         if (original != null && matchesFile(original, algorithm, hash)) {
             Path cache = resolveFile(current.cacheDirectory, algorithm, hash);
             try {
-                FileUtils.replaceFile(cache, staged -> FileUtils.copyFile(original, staged));
+                store(cache, algorithm, hash, staged -> FileUtils.copyFile(original, staged));
                 return Optional.of(restore(original, cache));
             } catch (IOException ignored) {
                 // The verified candidate could not be copied into the cache.
@@ -234,7 +253,7 @@ public class CacheRepository {
         return cache;
     }
 
-    /// Serializes file installation, index updates and reclamation across repositories.
+    /// Serializes index updates and reclamation across repositories.
     /// The lock file survives replacement of either JSON index.
     void withIndexLock(Path directory, ExceptionalRunnable<IOException> action) throws IOException {
         Path lockFile = Files.createDirectories(directory).resolve("etag.json.lock");
@@ -246,15 +265,19 @@ public class CacheRepository {
         }
     }
 
-    /// Writes the content outside the lock. A competing cleanup cannot remove the
-    /// installed file between the rename and the corresponding index update.
+    /// Verifies or installs content before locking, then publishes its index entry
+    /// under the same lock used to reclaim superseded responses. The writer
+    /// must be repeatable if the content is reclaimed before the lock is acquired.
     private Path publish(State current, String hash, ExceptionalConsumer<Path, IOException> writer,
                          ExceptionalConsumer<Path, IOException> update) throws IOException {
         Path target = resolveFile(current.cacheDirectory, SHA1, hash);
-        FileUtils.stageReplacement(target, writer, staged -> withIndexLock(current.cacheDirectory, () -> {
-            FileUtils.moveReplacing(staged, target);
+        store(target, SHA1, hash, writer);
+        withIndexLock(current.cacheDirectory, () -> {
+            // Another repository may have reclaimed this file while we waited.
+            if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS))
+                store(target, SHA1, hash, writer);
             update.accept(target);
-        }));
+        });
         return target;
     }
 

@@ -18,8 +18,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.http.HttpHeaders;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -29,11 +31,17 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 /// Verifies publication and reuse of cached download results.
 @NotNullByDefault
 final class CacheRepositoryTest {
+    /// Creates a reusable response for a test URL.
+    private static UrlResponseInfo response(String name) {
+        return response(name, "Mon, 01 Jan 2024 12:00:00 GMT");
+    }
+
     /// Creates a fresh response with a comparable server modification time.
     private static UrlResponseInfo response(String name, String modified) {
         var headers = HttpHeaders.of(Map.of("cache-control", List.of("max-age=3600"),
@@ -46,7 +54,7 @@ final class CacheRepositoryTest {
     void remainsUnconfiguredUntilSelected(@TempDir Path directory) throws IOException {
         var cache = new CacheRepository();
         var library = new Library("example", "library", "1");
-        var info = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        var info = response("file");
         assertNull(cache.getCommonDirectory());
         assertNull(cache.getCacheDirectory());
         assertNull(cache.cacheText(info, "response"));
@@ -60,7 +68,7 @@ final class CacheRepositoryTest {
     void preservesNewerResponse(@TempDir Path directory) throws IOException {
         var first = new CacheRepository(directory);
         var second = new CacheRepository(directory);
-        var older = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        var older = response("file");
         var newer = response("file", "Tue, 02 Jan 2024 12:00:00 GMT");
         second.cacheText(newer, "new");
         first.cacheText(older, "old");
@@ -72,7 +80,7 @@ final class CacheRepositoryTest {
     @Test
     void preservesRefreshAfterRemoval(@TempDir Path directory) throws IOException {
         var first = new CacheRepository(directory);
-        var older = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        var older = response("file");
         var newer = response("file", "Tue, 02 Jan 2024 12:00:00 GMT");
         first.cacheText(older, "old");
         var second = new CacheRepository(directory);
@@ -90,7 +98,7 @@ final class CacheRepositoryTest {
     void preservesSharedLibrary(@TempDir Path directory) throws IOException {
         var first = new CacheRepository(directory);
         var second = new CacheRepository(directory);
-        var info = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        var info = response("file");
         var library = new Library("example", "library", "1");
         Path shared = Objects.requireNonNull(first.cacheText(info, "shared"));
         assertEquals(shared, second.cacheLibrary(library, Files.writeString(directory.resolve("library"), "shared"), true));
@@ -103,7 +111,7 @@ final class CacheRepositoryTest {
     @Test
     void rebuildsInvalidLibraryIndex(@TempDir Path directory) throws IOException {
         var cache = new CacheRepository(directory);
-        var info = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        var info = response("file");
         Path original = Objects.requireNonNull(cache.cacheText(info, "original"));
         Files.writeString(directory.resolve("cache/index.json"), "{");
         cache.cacheText(info, "updated");
@@ -119,8 +127,7 @@ final class CacheRepositoryTest {
     /// to the cache because it resides on a different file system.
     @Test
     void preservesCandidateOnAnotherFileSystem(@TempDir Path directory) throws Exception {
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         try (var fileSystem = Jimfs.newFileSystem(Configuration.unix())) {
             Path source = Files.writeString(fileSystem.getPath("/asset"), "contents");
             String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
@@ -152,19 +159,23 @@ final class CacheRepositoryTest {
         assertEquals(other, repository.getCommonDirectory());
     }
 
+    /// Switches to a different directory immediately before the index update.
+    private static CacheRepository switchBeforeUpdate(Path directory, Path other) {
+        return new CacheRepository(directory) {
+            /// Changes the selection while retaining the directory passed by the writer.
+            @Override
+            void withIndexLock(Path root, ExceptionalRunnable<IOException> action) throws IOException {
+                changeDirectory(other);
+                super.withIndexLock(root, action);
+            }
+        };
+    }
+
     /// A library copied into an old directory must not create an entry in the new index.
     @Test
     void isolatesLibraryIndexByDirectory(@TempDir Path directory) throws IOException {
         Path other = directory.resolve("other");
-        var repository = new CacheRepository(directory) {
-            /// Changes directories before the library index update.
-            @Override
-            void withIndexLock(Path root, ExceptionalRunnable<IOException> action) throws IOException {
-                if (root.equals(directory.resolve("cache")))
-                    changeDirectory(other);
-                super.withIndexLock(root, action);
-            }
-        };
+        var repository = switchBeforeUpdate(directory, other);
         Path source = Files.writeString(directory.resolve("source"), "contents");
         Path cached = repository.cacheLibrary(new Library("example", "library", "1"), source, false);
         assertTrue(cached.startsWith(directory.resolve("cache")));
@@ -178,20 +189,9 @@ final class CacheRepositoryTest {
     @Test
     void isolatesPendingPublicationsByDirectory(@TempDir Path directory) throws IOException {
         Path other = directory.resolve("other");
-        var repository = new CacheRepository() {
-            /// Switches to another initialized cache between the copy and the index update.
-            @Override
-            void withIndexLock(Path root, ExceptionalRunnable<IOException> action) throws IOException {
-                if (root.equals(directory.resolve("cache")))
-                    changeDirectory(other);
-                super.withIndexLock(root, action);
-            }
-        };
-        var headers = HttpHeaders.of(Map.of("etag", List.of("\"revision\"")), (name, value) -> true);
-        var info = new UrlResponseInfo(200, WebURL.parse("https://example.org/file"), headers);
-        repository.changeDirectory(other);
-        Path active = Objects.requireNonNull(repository.cacheText(info, "active"));
-        repository.changeDirectory(directory);
+        var info = response("file");
+        Path active = Objects.requireNonNull(new CacheRepository(other).cacheText(info, "active"));
+        var repository = switchBeforeUpdate(directory, other);
         Path input = Files.writeString(directory.resolve("download"), "other");
         Path cached = Objects.requireNonNull(repository.cacheRemoteFile(info, input));
         assertEquals("other", Files.readString(cached));
@@ -203,17 +203,14 @@ final class CacheRepositoryTest {
     /// Updating one URL must not remove the file shared by another fresh entry.
     @Test
     void preservesContentSharedByOtherUrls(@TempDir Path directory) throws IOException {
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
-        var headers = HttpHeaders.of(Map.of("cache-control", List.of("max-age=3600")), (name, value) -> true);
-        var first = new UrlResponseInfo(200, WebURL.parse("https://example.org/first"), headers);
-        var second = new UrlResponseInfo(200, WebURL.parse("https://example.org/second"), headers);
+        var repository = new CacheRepository(directory);
+        var first = response("first");
+        var second = response("second");
         Path shared = Objects.requireNonNull(repository.cacheText(first, "original"));
         assertEquals(shared, repository.cacheText(second, "original"));
         repository.cacheText(first, "replacement");
 
-        var reloaded = new CacheRepository();
-        reloaded.changeDirectory(directory);
+        var reloaded = new CacheRepository(directory);
         assertEquals("replacement", Files.readString(reloaded.getCachedRemoteFile(first.url(), true)));
         assertEquals("original", Files.readString(reloaded.getCachedRemoteFile(second.url(), true)));
         reloaded.cacheText(second, "other");
@@ -224,18 +221,15 @@ final class CacheRepositoryTest {
     /// repository's reference to a shared file.
     @Test
     void mergesReplacedIndexWithSameTimestamp(@TempDir Path directory) throws IOException {
-        var first = new CacheRepository();
-        first.changeDirectory(directory);
-        var headers = HttpHeaders.of(Map.of("cache-control", List.of("max-age=3600")), (name, value) -> true);
-        var a = new UrlResponseInfo(200, WebURL.parse("https://example.org/a"), headers);
-        var b = new UrlResponseInfo(200, WebURL.parse("https://example.org/b"), headers);
+        var first = new CacheRepository(directory);
+        var a = response("a");
+        var b = response("b");
         Path shared = Objects.requireNonNull(first.cacheText(a, "original"));
         first.cacheText(b, "previous");
         Path index = directory.resolve("cache/etag.json");
         var timestamp = Files.getLastModifiedTime(index);
 
-        var second = new CacheRepository();
-        second.changeDirectory(directory);
+        var second = new CacheRepository(directory);
         assertEquals(shared, second.cacheText(b, "original"));
         Files.setLastModifiedTime(index, timestamp);
         first.cacheText(a, "replacement");
@@ -248,10 +242,8 @@ final class CacheRepositoryTest {
     /// Abandoned writes must not keep later replacements from reclaiming the old file.
     @Test
     void releasesFailedPublication(@TempDir Path directory) throws IOException {
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
-        var headers = HttpHeaders.of(Map.of("etag", List.of("\"revision\"")), (name, value) -> true);
-        var info = new UrlResponseInfo(200, WebURL.parse("https://example.org/file"), headers);
+        var repository = new CacheRepository(directory);
+        var info = response("file");
         Path original = Objects.requireNonNull(repository.cacheText(info, "original"));
         assertThrows(IOException.class, () -> repository.cacheRemoteFile(info, directory.resolve("missing")));
         assertEquals(original, repository.getCachedRemoteFile(info.url(), false));
@@ -266,53 +258,31 @@ final class CacheRepositoryTest {
         Files.writeString(index, """
                 {"eTag":[{"url":"https://example.org/other","eTag":"old"}]}
                 """);
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
-        var headers = HttpHeaders.of(Map.of("etag", List.of("\"revision\"")), (name, value) -> true);
-        var info = new UrlResponseInfo(200, WebURL.parse("https://example.org/file"), headers);
+        var repository = new CacheRepository(directory);
+        var info = response("file");
         Path cached = Objects.requireNonNull(repository.cacheText(info, "original"));
         repository.cacheText(info, "new");
         assertFalse(Files.exists(cached));
         assertEquals("new", Files.readString(repository.getCachedRemoteFile(info.url(), false)));
     }
 
-    /// A writer must publish a readable entry even when another repository
-    /// has reclaimed the same content while the copy was staged.
+    /// Reclaims a verified hit just before the second repository publishes its URL.
     @Test
-    void preservesContentAwaitingIndexUpdate(@TempDir Path directory) throws Exception {
-        var written = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        Path download = Files.writeString(directory.resolve("download"), "original");
-        var repository = new CacheRepository() {
-            /// Pauses after staging and before publication.
+    void preservesContentAwaitingIndexUpdate(@TempDir Path directory) throws IOException {
+        var other = new CacheRepository(directory);
+        var first = response("first");
+        var second = response("second");
+        Path shared = Objects.requireNonNull(other.cacheText(first, "original"));
+        var repository = new CacheRepository(directory) {
+            /// Simulates another writer replacing the last reference before lock acquisition.
             @Override
             void withIndexLock(Path root, ExceptionalRunnable<IOException> action) throws IOException {
-                written.countDown();
-                try {
-                    if (!release.await(10, TimeUnit.SECONDS))
-                        throw new IOException("Timed out waiting for cache refresh");
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException(e);
-                }
+                other.cacheText(first, "replacement");
+                assertFalse(Files.exists(shared));
                 super.withIndexLock(root, action);
             }
         };
-        repository.changeDirectory(directory);
-        var headers = HttpHeaders.of(Map.of("cache-control", List.of("max-age=3600")), (name, value) -> true);
-        var first = new UrlResponseInfo(200, WebURL.parse("https://example.org/first"), headers);
-        var second = new UrlResponseInfo(200, WebURL.parse("https://example.org/second"), headers);
-        var other = new CacheRepository(directory);
-        Path shared = Objects.requireNonNull(other.cacheText(first, "original"));
-        var result = Schedulers.io().submit(() -> repository.cacheRemoteFile(second, download));
-        try {
-            assertTrue(written.await(5, TimeUnit.SECONDS));
-            other.cacheText(first, "replacement");
-            assertFalse(Files.exists(shared));
-        } finally {
-            release.countDown();
-        }
-        assertEquals(shared, result.get(5, TimeUnit.SECONDS));
+        assertEquals(shared, repository.cacheText(second, "original"));
         assertEquals("original", Files.readString(repository.getCachedRemoteFile(second.url(), true)));
     }
 
@@ -331,15 +301,60 @@ final class CacheRepositoryTest {
         }
     }
 
+    /// Reusing content must preserve the file while still publishing new index entries.
+    @Test
+    void reusesVerifiedContentAndRepairsCorruption(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var library = new Library("example", "library", "1");
+        var info = response("file");
+        Path source = Files.writeString(directory.resolve("source"), "original");
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
+        Path cached = cache.cacheFile(source, CacheRepository.SHA1, hash);
+        FileTime timestamp = FileTime.fromMillis(1_600_000_000_000L);
+        Files.setLastModifiedTime(cached, timestamp);
+
+        assertEquals(cached, cache.cacheFile(source, CacheRepository.SHA1, hash));
+        assertEquals(cached, cache.cacheLibrary(library, source, true));
+        assertEquals(cached, cache.cacheText(info, "original"));
+        assertEquals(timestamp, Files.getLastModifiedTime(cached));
+        var reloaded = new CacheRepository(directory);
+        assertEquals(cached, reloaded.getLibrary(library).orElseThrow());
+        assertEquals(cached, reloaded.getCachedRemoteFile(info.url(), true));
+
+        Files.writeString(cached, "modified");
+        assertEquals(cached, cache.cacheFile(source, CacheRepository.SHA1, hash));
+        assertEquals(-1L, Files.mismatch(source, cached));
+    }
+
+    /// Simulates Windows denying replacement after another writer installed a copy.
+    @Test
+    void verifiesConcurrentWinner(@TempDir Path directory) throws IOException {
+        Path target = directory.resolve("target");
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, "original".getBytes(UTF_8));
+        CacheRepository.store(target, CacheRepository.SHA1, hash, staged -> {
+            Files.writeString(target, "original");
+            throw new AccessDeniedException(target.toString());
+        });
+        assertEquals("original", Files.readString(target));
+
+        Files.writeString(target, "modified");
+        var denied = new AccessDeniedException(target.toString());
+        assertSame(denied, assertThrows(AccessDeniedException.class,
+                () -> CacheRepository.store(target, CacheRepository.SHA1, hash, staged -> {
+                    throw denied;
+                })));
+        try (var files = Files.list(directory)) {
+            assertEquals(List.of(target), files.toList());
+        }
+    }
+
     /// Multiple writers can install the same content without truncating the
     /// visible file or sharing a staging path.
     @Test
     void publishesConcurrentCopies(@TempDir Path directory) throws Exception {
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         Path source = Files.writeString(directory.resolve("source"), "contents".repeat(8192));
         String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
-        Path cached = repository.cacheFile(source, CacheRepository.SHA1, hash);
         var start = new CountDownLatch(1);
         var writes = new ArrayList<Future<Path>>();
         for (int i = 0; i < 8; i++) {
@@ -351,6 +366,7 @@ final class CacheRepositoryTest {
             }));
         }
         start.countDown();
+        Path cached = writes.get(0).get(10, TimeUnit.SECONDS);
         for (var write : writes)
             assertEquals(cached, write.get(10, TimeUnit.SECONDS));
         try (var files = Files.list(Objects.requireNonNull(cached.getParent()))) {
