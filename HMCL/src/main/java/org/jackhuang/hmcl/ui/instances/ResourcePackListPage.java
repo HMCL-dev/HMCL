@@ -31,8 +31,8 @@ import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
-import org.jackhuang.hmcl.addon.resourcepack.ResourcePackFile;
-import org.jackhuang.hmcl.addon.resourcepack.ResourcePackManager;
+import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
+import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackManager;
 import org.jackhuang.hmcl.addon.update.AddonCheckUpdatesTask;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.image.ImageLoaders;
@@ -44,6 +44,7 @@ import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
+import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -670,10 +671,9 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                         FXUtils.runInFX(() -> {
                             button.setOnAction(e -> {
                                 fireEvent(new DialogCloseEvent());
-                                Controllers.navigate(new DownloadPage(
-                                        new DownloadListPage(RemoteAddon.Type.RESOURCE_PACK, repository),
-                                        remoteAddon, HMCLGameInstance.Optional.of(gameInstance),
-                                        org.jackhuang.hmcl.ui.download.DownloadPage.FOR_RESOURCE_PACK));
+                                var downloads = new DownloadListPage(RemoteAddon.Type.RESOURCE_PACK, repository, DownloadPage.DEFAULT_CALLBACK, false);
+                                Controllers.navigate(new AddonDownloadPage(downloads, remoteAddon,
+                                        HMCLGameInstance.Optional.of(gameInstance), downloads.getCallback()));
                             });
                             button.setDisable(false);
                         });

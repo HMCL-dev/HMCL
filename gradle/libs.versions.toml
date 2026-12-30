@@ -6,7 +6,7 @@ kala-encoding-detctor = "0.1.0"
 simple-png-javafx = "0.3.0"
 gson = "2.15.0"
 tomlj = "2.2.0"
-xz = "1.12"
+xz = "1.13"
 lz4 = "1.10.4.1"
 fx-gson = "5.0.0"
 asm = "9.11.1"
@@ -35,7 +35,7 @@ jimfs = "1.3.2"
 shadow = "9.6.1"
 
 # build scripts
-icu4j = "78.3"
+icu4j = "79.1"
 
 [libraries]
 purefx-controls = { module = "com.github.Glavo.PureFX:javafx-controls", version.ref = "purefx" }
