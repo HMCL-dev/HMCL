@@ -38,17 +38,6 @@ public record GameJavaVersion(String component, int majorVersion) {
         return null;
     }
 
-    public String introducedIn() {
-        return switch (majorVersion) {
-            case 8 -> "1.13";
-            case 16 -> "1.17";
-            case 17 -> "1.18";
-            case 21 -> "1.20.5";
-            case 25 -> "26.1";
-            default -> null;
-        };
-    }
-
     public static GameJavaVersion getCleanroomJavaVersion(String cleanroomVersion) {
         VersionNumber versionNumber = VersionNumber.asVersion(StringUtils.removeSuffix(cleanroomVersion, "-alpha"));
         if (versionNumber.compareTo("0.5.0") >= 0)

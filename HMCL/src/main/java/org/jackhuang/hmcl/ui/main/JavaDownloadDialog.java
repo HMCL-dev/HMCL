@@ -130,8 +130,17 @@ public final class JavaDownloadDialog extends StackPane {
                 JFXCheckBox button = new JFXCheckBox();
 
                 Label title = new Label("Java " + version.majorVersion());
-                Label subtitle = new Label("(Minecraft " + version.introducedIn() + "+)");
-                subtitle.getStyleClass().setAll("subtitle-label");
+
+                String gameVersionRange;
+                switch (version.majorVersion()) {
+                    case 8 -> gameVersionRange = "1.0 - 1.16.5";
+                    case 16 -> gameVersionRange = "1.17 - 1.17.1";
+                    case 17 -> gameVersionRange = "1.18 - 1.20.4";
+                    case 21 -> gameVersionRange = "1.20.5 - 1.21.11";
+                    case 25 -> gameVersionRange = "26.1+";
+                    default -> gameVersionRange = "";
+                }
+                Label subtitle = new Label("(Minecraft " + gameVersionRange + ")");
 
                 HBox content = new HBox(4, title, subtitle);
                 content.setAlignment(Pos.CENTER);
