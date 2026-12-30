@@ -15,12 +15,12 @@ import java.util.Collections;
 import java.util.List;
 
 @JsonSerializable
-public record GameJavaVersion(String component, int majorVersion, String introducedIn) {
-    public static final GameJavaVersion JAVA_25 = new GameJavaVersion("java-runtime-epsilon", 25, "26.1");
-    public static final GameJavaVersion JAVA_21 = new GameJavaVersion("java-runtime-delta", 21, "1.20.5");
-    public static final GameJavaVersion JAVA_17 = new GameJavaVersion("java-runtime-beta", 17, "1.18");
-    public static final GameJavaVersion JAVA_16 = new GameJavaVersion("java-runtime-alpha", 16, "1.17");
-    public static final GameJavaVersion JAVA_8 = new GameJavaVersion("jre-legacy", 8, "1.13");
+public record GameJavaVersion(String component, int majorVersion) {
+    public static final GameJavaVersion JAVA_25 = new GameJavaVersion("java-runtime-epsilon", 25);
+    public static final GameJavaVersion JAVA_21 = new GameJavaVersion("java-runtime-delta", 21);
+    public static final GameJavaVersion JAVA_17 = new GameJavaVersion("java-runtime-beta", 17);
+    public static final GameJavaVersion JAVA_16 = new GameJavaVersion("java-runtime-alpha", 16);
+    public static final GameJavaVersion JAVA_8 = new GameJavaVersion("jre-legacy", 8);
 
     public static final GameJavaVersion LATEST = JAVA_25;
 
@@ -36,6 +36,17 @@ public record GameJavaVersion(String component, int majorVersion, String introdu
         if (gameVersion.compareTo("1.13") >= 0)
             return JAVA_8;
         return null;
+    }
+
+    public String introducedIn() {
+        return switch (majorVersion) {
+            case 25 -> "26.1";
+            case 21 -> "1.20.5";
+            case 17 -> "1.18";
+            case 16 -> "1.17";
+            case 8 -> "1.13";
+            default -> throw new IllegalStateException("Unknown Java version: " + majorVersion);
+        };
     }
 
     public static GameJavaVersion getCleanroomJavaVersion(String cleanroomVersion) {
