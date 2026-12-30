@@ -40,12 +40,12 @@ public record GameJavaVersion(String component, int majorVersion) {
 
     public String introducedIn() {
         return switch (majorVersion) {
-            case 25 -> "26.1";
-            case 21 -> "1.20.5";
-            case 17 -> "1.18";
-            case 16 -> "1.17";
             case 8 -> "1.13";
-            default -> throw new IllegalStateException("Unknown Java version: " + majorVersion);
+            case 16 -> "1.17";
+            case 17 -> "1.18";
+            case 21 -> "1.20.5";
+            case 25 -> "26.1";
+            default -> null;
         };
     }
 
