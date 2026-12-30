@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
-package org.jackhuang.hmcl.util;
+package org.jackhuang.hmcl.download;
 
 import com.google.common.jimfs.Configuration;
 import com.google.common.jimfs.Jimfs;
 import org.glavo.url.WebURL;
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
 import org.jackhuang.hmcl.game.Library;
 import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -33,6 +34,87 @@ import static org.junit.jupiter.api.Assertions.*;
 /// Verifies publication and reuse of cached download results.
 @NotNullByDefault
 final class CacheRepositoryTest {
+    /// Creates a fresh response with a comparable server modification time.
+    private static UrlResponseInfo response(String name, String modified) {
+        var headers = HttpHeaders.of(Map.of("cache-control", List.of("max-age=3600"),
+                "last-modified", List.of(modified)), (key, value) -> true);
+        return new UrlResponseInfo(200, WebURL.parse("https://example.org/" + name), headers);
+    }
+
+    /// Optional reads and writes do not select a directory implicitly.
+    @Test
+    void remainsUnconfiguredUntilSelected(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository();
+        var library = new Library("example", "library", "1");
+        var info = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        assertNull(cache.getCommonDirectory());
+        assertNull(cache.getCacheDirectory());
+        assertNull(cache.cacheText(info, "response"));
+        assertTrue(cache.getLibrary(library).isEmpty());
+        assertThrows(IOException.class, () -> cache.cacheLibrary(library, directory.resolve("file"), false));
+        assertThrows(IOException.class, cache::saveETagIndex);
+    }
+
+    /// A late response must not replace a newer version already committed by another writer.
+    @Test
+    void preservesNewerResponse(@TempDir Path directory) throws IOException {
+        var first = new CacheRepository(directory);
+        var second = new CacheRepository(directory);
+        var older = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        var newer = response("file", "Tue, 02 Jan 2024 12:00:00 GMT");
+        second.cacheText(newer, "new");
+        first.cacheText(older, "old");
+        assertEquals("new", Files.readString(first.getCachedRemoteFile(newer.url(), true)));
+        assertEquals("new", Files.readString(new CacheRepository(directory).getCachedRemoteFile(newer.url(), true)));
+    }
+
+    /// A queued removal applies only to the version that was observed locally.
+    @Test
+    void preservesRefreshAfterRemoval(@TempDir Path directory) throws IOException {
+        var first = new CacheRepository(directory);
+        var older = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        var newer = response("file", "Tue, 02 Jan 2024 12:00:00 GMT");
+        first.cacheText(older, "old");
+        var second = new CacheRepository(directory);
+        first.removeRemoteEntry(older.url());
+        second.cacheText(newer, "new");
+        first.saveETagIndex();
+        assertEquals("new", Files.readString(new CacheRepository(directory).getCachedRemoteFile(newer.url(), true)));
+        first.removeRemoteEntry(newer.url());
+        first.saveETagIndex();
+        assertTrue(new CacheRepository(directory).injectConnection(newer.url()).isEmpty());
+    }
+
+    /// An HTTP replacement must preserve a matching library added by another repository.
+    @Test
+    void preservesSharedLibrary(@TempDir Path directory) throws IOException {
+        var first = new CacheRepository(directory);
+        var second = new CacheRepository(directory);
+        var info = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        var library = new Library("example", "library", "1");
+        Path shared = Objects.requireNonNull(first.cacheText(info, "shared"));
+        assertEquals(shared, second.cacheLibrary(library, Files.writeString(directory.resolve("library"), "shared"), true));
+        first.cacheText(info, "updated");
+        assertEquals(shared, new CacheRepository(directory).getLibrary(library).orElseThrow());
+        assertEquals("shared", Files.readString(shared));
+    }
+
+    /// A broken library index can be rebuilt without disturbing HTTP metadata.
+    @Test
+    void rebuildsInvalidLibraryIndex(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var info = response("file", "Mon, 01 Jan 2024 12:00:00 GMT");
+        Path original = Objects.requireNonNull(cache.cacheText(info, "original"));
+        Files.writeString(directory.resolve("cache/index.json"), "{");
+        cache.cacheText(info, "updated");
+        assertTrue(Files.exists(original));
+        var library = new Library("example", "library", "1");
+        Path cached = cache.cacheLibrary(library, Files.writeString(directory.resolve("library"), "contents"), true);
+        var reloaded = new CacheRepository(directory);
+        assertEquals(cached, reloaded.getLibrary(library).orElseThrow());
+        assertEquals("updated", Files.readString(reloaded.getCachedRemoteFile(info.url(), true)));
+    }
+
     /// A verified local candidate remains available if it cannot be linked
     /// to the cache because it resides on a different file system.
     @Test
@@ -56,8 +138,8 @@ final class CacheRepositoryTest {
         var repository = new CacheRepository() {
             /// Switches directories immediately after checking the original file.
             @Override
-            protected @Nullable Path findVerifiedFile(String algorithm, @Nullable String hash) {
-                @Nullable Path verified = super.findVerifiedFile(algorithm, hash);
+            @Nullable Path findVerifiedFile(Path root, String algorithm, @Nullable String hash) {
+                @Nullable Path verified = super.findVerifiedFile(root, algorithm, hash);
                 changeDirectory(other);
                 return verified;
             }
@@ -74,13 +156,13 @@ final class CacheRepositoryTest {
     @Test
     void isolatesLibraryIndexByDirectory(@TempDir Path directory) throws IOException {
         Path other = directory.resolve("other");
-        var repository = new DefaultCacheRepository(directory) {
+        var repository = new CacheRepository(directory) {
             /// Changes directories before the library index update.
             @Override
-            public Path cacheFile(Path file, String algorithm, String hash) throws IOException {
-                Path cached = super.cacheFile(file, algorithm, hash);
-                changeDirectory(other);
-                return cached;
+            void withIndexLock(Path root, ExceptionalRunnable<IOException> action) throws IOException {
+                if (root.equals(directory.resolve("cache")))
+                    changeDirectory(other);
+                super.withIndexLock(root, action);
             }
         };
         Path source = Files.writeString(directory.resolve("source"), "contents");
@@ -88,6 +170,7 @@ final class CacheRepositoryTest {
         assertTrue(cached.startsWith(directory.resolve("cache")));
         assertEquals("contents", Files.readString(cached));
         assertFalse(Files.exists(other.resolve("cache/index.json")));
+        assertTrue(Files.exists(directory.resolve("cache/index.json")));
     }
 
     /// A file installed under a previous directory must not replace the active
@@ -98,10 +181,10 @@ final class CacheRepositoryTest {
         var repository = new CacheRepository() {
             /// Switches to another initialized cache between the copy and the index update.
             @Override
-            public Path cacheFile(Path file, String algorithm, String hash) throws IOException {
-                Path cached = super.cacheFile(file, algorithm, hash);
-                changeDirectory(other);
-                return cached;
+            void withIndexLock(Path root, ExceptionalRunnable<IOException> action) throws IOException {
+                if (root.equals(directory.resolve("cache")))
+                    changeDirectory(other);
+                super.withIndexLock(root, action);
             }
         };
         var headers = HttpHeaders.of(Map.of("etag", List.of("\"revision\"")), (name, value) -> true);
@@ -114,6 +197,7 @@ final class CacheRepositoryTest {
         assertEquals("other", Files.readString(cached));
         assertEquals(active, repository.getCachedRemoteFile(info.url(), false));
         assertEquals("active", Files.readString(active));
+        assertEquals(cached, new CacheRepository(directory).getCachedRemoteFile(info.url(), false));
     }
 
     /// Updating one URL must not remove the file shared by another fresh entry.
@@ -192,18 +276,17 @@ final class CacheRepositoryTest {
         assertEquals("new", Files.readString(repository.getCachedRemoteFile(info.url(), false)));
     }
 
-    /// A concurrent writer can have installed shared bytes before adding their
-    /// URL to the index. Updating an older entry must not unlink those bytes.
+    /// A writer must publish a readable entry even when another repository
+    /// has reclaimed the same content while the copy was staged.
     @Test
     void preservesContentAwaitingIndexUpdate(@TempDir Path directory) throws Exception {
         var written = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         Path download = Files.writeString(directory.resolve("download"), "original");
         var repository = new CacheRepository() {
-            /// Pauses after publication but before the remote entry becomes visible.
+            /// Pauses after staging and before publication.
             @Override
-            public Path cacheFile(Path file, String algorithm, String hash) throws IOException {
-                Path result = super.cacheFile(file, algorithm, hash);
+            void withIndexLock(Path root, ExceptionalRunnable<IOException> action) throws IOException {
                 written.countDown();
                 try {
                     if (!release.await(10, TimeUnit.SECONDS))
@@ -212,18 +295,20 @@ final class CacheRepositoryTest {
                     Thread.currentThread().interrupt();
                     throw new IOException(e);
                 }
-                return result;
+                super.withIndexLock(root, action);
             }
         };
         repository.changeDirectory(directory);
         var headers = HttpHeaders.of(Map.of("cache-control", List.of("max-age=3600")), (name, value) -> true);
         var first = new UrlResponseInfo(200, WebURL.parse("https://example.org/first"), headers);
         var second = new UrlResponseInfo(200, WebURL.parse("https://example.org/second"), headers);
-        Path shared = Objects.requireNonNull(repository.cacheText(first, "original"));
+        var other = new CacheRepository(directory);
+        Path shared = Objects.requireNonNull(other.cacheText(first, "original"));
         var result = Schedulers.io().submit(() -> repository.cacheRemoteFile(second, download));
         try {
             assertTrue(written.await(5, TimeUnit.SECONDS));
-            repository.cacheText(first, "replacement");
+            other.cacheText(first, "replacement");
+            assertFalse(Files.exists(shared));
         } finally {
             release.countDown();
         }

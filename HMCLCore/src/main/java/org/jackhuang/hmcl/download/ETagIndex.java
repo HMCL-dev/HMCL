@@ -1,0 +1,176 @@
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
+package org.jackhuang.hmcl.download;
+
+import com.google.gson.JsonSyntaxException;
+import com.google.gson.annotations.SerializedName;
+import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.Lang;
+import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
+
+/// Tracks HTTP validators for one directory. Callers must hold the directory's
+/// index file lock when publishing entries or saving pending removals.
+@NotNullByDefault
+final class ETagIndex {
+    /// Persistent HTTP metadata for this directory.
+    private final Path file;
+    /// File identity and timestamp corresponding to the last loaded or saved index.
+    private @Nullable BasicFileAttributes attributes;
+    /// Valid entries keyed by fragment-free URLs.
+    private Map<WebURL, Entry> entries = new HashMap<>();
+    /// Versions removed locally but not yet removed from disk.
+    private final Map<WebURL, Entry> removed = new HashMap<>();
+
+    /// Loads the existing validators, falling back to an empty index on failure.
+    ETagIndex(Path file) {
+        this.file = file;
+        try {
+            reload();
+        } catch (Exception e) {
+            LOG.warning("Unable to read " + file, e);
+        }
+    }
+
+    /// Returns the current local entry, or `null` if absent.
+    synchronized @Nullable Entry get(WebURL url) {
+        return entries.get(url);
+    }
+
+    /// Queues removal of only the observed version of this URL.
+    synchronized void remove(WebURL url) {
+        @Nullable Entry old = entries.remove(url);
+        if (old != null)
+            removed.put(url, old);
+    }
+
+    /// Merges a response and returns the displaced hash only if no saved URL uses it.
+    /// Retains a concurrently saved response with a later known modification time.
+    synchronized @Nullable String put(WebURL url, Entry entry) throws IOException {
+        @Nullable Entry previous = entries.get(url);
+        reload();
+        @Nullable Entry old = entries.get(url);
+        if (old != null && !old.equals(previous) && old.isNewerThan(entry)) {
+            if (!removed.isEmpty())
+                write();
+            return null;
+        }
+
+        entries.put(url, entry);
+        try {
+            write();
+        } catch (IOException | RuntimeException e) {
+            if (old == null)
+                entries.remove(url);
+            else
+                entries.put(url, old);
+            throw e;
+        }
+        if (old == null || old.hash.equalsIgnoreCase(entry.hash))
+            return null;
+        return entries.values().stream().anyMatch(item -> old.hash.equalsIgnoreCase(item.hash)) ? null : old.hash;
+    }
+
+    /// Persists pending removals without overwriting other writers' updates.
+    synchronized void save() throws IOException {
+        reload();
+        write();
+    }
+
+    /// Reads a changed index and applies removals only to matching versions.
+    private void reload() throws IOException {
+        @Nullable BasicFileAttributes current = CacheRepository.indexAttributes(file);
+        if (!CacheRepository.indexChanged(attributes, current))
+            return;
+        if (current == null) {
+            entries.clear();
+            attributes = null;
+            return;
+        }
+
+        @Nullable Snapshot snapshot;
+        try {
+            snapshot = JsonUtils.fromJsonFile(file, Snapshot.class);
+        } catch (JsonSyntaxException e) {
+            LOG.warning("Unable to parse " + file, e);
+            return;
+        }
+        var loaded = new HashMap<WebURL, Entry>();
+        if (snapshot != null && snapshot.eTag != null) {
+            for (@Nullable Entry item : snapshot.eTag) {
+                if (item == null || item.url == null || !DigestUtils.isSha1Digest(item.hash))
+                    continue;
+                @Nullable WebURL url = WebURL.tryParse(item.url);
+                if (url != null)
+                    loaded.merge(CacheRepository.remoteCacheKey(url), item, (old, next) -> next.isNewerThan(old) ? next : old);
+            }
+        }
+        removed.forEach(loaded::remove);
+        entries = loaded;
+        attributes = current;
+    }
+
+    /// Replaces the on-disk index only after its JSON has been flushed to storage.
+    private void write() throws IOException {
+        FileUtils.replaceFile(file, temp -> {
+            try (FileChannel output = FileChannel.open(temp, StandardOpenOption.WRITE);
+                 var writer = new BufferedWriter(Channels.newWriter(output, UTF_8))) {
+                JsonUtils.GSON.toJson(new Snapshot(entries.values()), writer);
+                writer.flush();
+                output.force(true);
+            }
+        });
+        attributes = Files.readAttributes(file, BasicFileAttributes.class);
+        removed.clear();
+    }
+
+    /// Serialized HTTP index.
+    ///
+    /// @param eTag validators, possibly incomplete when read from disk
+    @NotNullByDefault
+    private record Snapshot(@Nullable Collection<@Nullable Entry> eTag) {
+    }
+
+    /// HTTP metadata associated with a content-addressed file.
+    ///
+    /// @param url cache key without a fragment
+    /// @param eTag server validator, if available
+    /// @param hash SHA-1 of the stored bytes
+    /// @param localLastModified modification time of the cached copy in epoch milliseconds
+    /// @param remoteLastModified server modification date, if available
+    /// @param expires expiration time in epoch milliseconds, or zero for immediate revalidation
+    @NotNullByDefault
+    record Entry(String url, @Nullable String eTag, String hash, @SerializedName("local") long localLastModified,
+                 @SerializedName("remote") @Nullable String remoteLastModified, long expires) {
+        /// Compares server dates, treating an absent or unparseable date as newer.
+        boolean isNewerThan(Entry other) {
+            @Nullable ZonedDateTime time = modificationTime();
+            @Nullable ZonedDateTime otherTime = other.modificationTime();
+            return otherTime != null && (time == null || time.isAfter(otherTime));
+        }
+
+        /// Returns the parsed server timestamp, or `null` when unavailable.
+        private @Nullable ZonedDateTime modificationTime() {
+            return remoteLastModified == null ? null : Lang.ignoringException(
+                    () -> ZonedDateTime.parse(remoteLastModified, DateTimeFormatter.RFC_1123_DATE_TIME), null);
+        }
+    }
+}

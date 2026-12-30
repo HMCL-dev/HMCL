@@ -3,7 +3,7 @@
 package org.jackhuang.hmcl.download.game;
 
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.Library;
@@ -29,7 +29,7 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
     /// Destination for the cached or downloaded file.
     protected final Path jar;
     /// Cache used for lookup and storage.
-    protected final DefaultCacheRepository cacheRepository;
+    protected final CacheRepository cacheRepository;
     /// Supplies the cache and download provider.
     protected final AbstractDependencyManager dependencyManager;
     /// Artifact to download, with the universal classifier applied for Forge.

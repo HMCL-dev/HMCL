@@ -516,12 +516,22 @@ public final class FileUtils {
     ///
     /// @throws IOException if staging, writing or installing the replacement fails
     public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        stageReplacement(destination, writer, temp -> moveReplacing(temp, destination));
+    }
+
+    /// Writes a temporary sibling, then passes the closed file to the installer.
+    /// The installer must move the file to its destination before returning.
+    /// On failure, attempts to remove the temporary file without undoing a completed move.
+    ///
+    /// @throws IOException if the destination is read-only or staging or installation fails
+    public static void stageReplacement(Path destination, ExceptionalConsumer<Path, IOException> writer,
+                                        ExceptionalConsumer<Path, IOException> installer) throws IOException {
         if (Files.exists(destination) && !Files.isWritable(destination))
             throw new IOException("Destination '" + destination + "' exists but is read-only");
         Path temp = createTempSibling(destination);
         try {
             writer.accept(temp);
-            moveReplacing(temp, destination);
+            installer.accept(temp);
         } catch (Throwable failure) {
             try {
                 Files.deleteIfExists(temp);
