@@ -9,6 +9,7 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.function.ExceptionalConsumer;
 import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
+import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -109,7 +110,7 @@ public class CacheRepository {
     /// Loads both indexes and switches subsequent operations to the given directory.
     /// An unreadable index is logged and initialized as empty. Operations already
     /// in progress may still update the previous directory.
-    public void changeDirectory(Path commonDirectory) {
+    public synchronized void changeDirectory(Path commonDirectory) {
         state = new State(commonDirectory);
     }
 
@@ -253,29 +254,41 @@ public class CacheRepository {
         return cache;
     }
 
-    /// Serializes index updates and reclamation across repositories.
-    /// The lock file survives replacement of either JSON index.
+    /// Serializes index updates and reclamation across repositories. Directory
+    /// changes can proceed while waiting for the file lock, but not during the update.
     void withIndexLock(Path directory, ExceptionalRunnable<IOException> action) throws IOException {
         Path lockFile = Files.createDirectories(directory).resolve("etag.json.lock");
         synchronized (INDEX_WRITE_LOCK) {
             try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                  @SuppressWarnings("unused") FileLock lock = channel.lock()) {
-                action.run();
+                synchronized (this) {
+                    action.run();
+                }
             }
         }
     }
 
-    /// Verifies or installs content before locking, then publishes its index entry
-    /// under the same lock used to reclaim superseded responses. The writer
-    /// must be repeatable if the content is reclaimed before the lock is acquired.
+    /// Uses the live indexes if the original directory was selected again.
+    /// Called under the repository monitor during an index update.
+    private State stateForUpdate(State original) {
+        @Nullable State active = state;
+        return active != null && active.cacheDirectory.equals(original.cacheDirectory) ? active : original;
+    }
+
+    /// Stores content before locking and publishes the index entry under the
+    /// reclamation lock. If the file was reclaimed, verifies the writer's second
+    /// output against the original hash before installing it.
     private Path publish(State current, String hash, ExceptionalConsumer<Path, IOException> writer,
                          ExceptionalConsumer<Path, IOException> update) throws IOException {
         Path target = resolveFile(current.cacheDirectory, SHA1, hash);
         store(target, SHA1, hash, writer);
         withIndexLock(current.cacheDirectory, () -> {
-            // Another repository may have reclaimed this file while we waited.
-            if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS))
-                store(target, SHA1, hash, writer);
+            if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                store(target, SHA1, hash, staged -> {
+                    writer.accept(staged);
+                    ChecksumMismatchException.verifyChecksum(staged, SHA1, hash);
+                });
+            }
             update.accept(target);
         });
         return target;
@@ -367,7 +380,7 @@ public class CacheRepository {
         @Nullable String expected = library.getDownload().getSha1();
         String hash = expected != null && DigestUtils.isSha1Digest(expected) ? expected : DigestUtils.digestToString(SHA1, path);
         return publish(current, hash, staged -> FileUtils.copyFile(path, staged),
-                cached -> current.libraries.add(library.name(), hash, forge));
+                cached -> stateForUpdate(current).libraries.add(library.name(), hash, forge));
     }
 
     /// Returns an existing cache file for the URL, ignoring its fragment.
@@ -498,11 +511,13 @@ public class CacheRepository {
         String hash = digest.get();
         long expiration = expires;
         return publish(current, hash, writer, cached -> {
+            State selected = stateForUpdate(current);
             long modified = Files.getLastModifiedTime(cached).toMillis();
             var item = new ETagIndex.Entry(url.toString(), eTag, hash, modified, lastModified, expiration);
-            @Nullable String replaced = current.remote.put(url, item);
+            @Nullable String replaced = selected.remote.put(url, item,
+                    oldHash -> findVerifiedFile(selected.cacheDirectory, SHA1, oldHash) != null);
             if (replaced != null)
-                current.discard(replaced);
+                selected.discard(replaced);
         });
     }
 
@@ -511,7 +526,13 @@ public class CacheRepository {
     /// @throws IOException if no directory is selected or the index cannot be updated
     public void saveETagIndex() throws IOException {
         State current = requireState();
-        withIndexLock(current.cacheDirectory, current.remote::save);
+        withIndexLock(current.cacheDirectory, () -> {
+            // Pending removals belong to the selection that queued them.
+            current.remote.save();
+            State selected = stateForUpdate(current);
+            if (selected != current)
+                selected.remote.reload();
+        });
     }
 
     /// Indicates that the requested entry requires revalidation.

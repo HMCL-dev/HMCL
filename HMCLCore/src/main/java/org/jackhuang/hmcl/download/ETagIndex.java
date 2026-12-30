@@ -23,6 +23,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.Predicate;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -63,12 +64,11 @@ final class ETagIndex {
     }
 
     /// Merges a response and returns the displaced hash only if no saved URL uses it.
-    /// Retains a concurrently saved response with a later known modification time.
-    synchronized @Nullable String put(WebURL url, Entry entry) throws IOException {
-        @Nullable Entry previous = entries.get(url);
+    /// Retains a newer response only if its content is still usable.
+    synchronized @Nullable String put(WebURL url, Entry entry, Predicate<String> isCached) throws IOException {
         reload();
         @Nullable Entry old = entries.get(url);
-        if (old != null && !old.equals(previous) && old.isNewerThan(entry)) {
+        if (old != null && old.isNewerThan(entry) && isCached.test(old.hash)) {
             if (!removed.isEmpty())
                 write();
             return null;
@@ -96,7 +96,7 @@ final class ETagIndex {
     }
 
     /// Reads a changed index and applies removals only to matching versions.
-    private void reload() throws IOException {
+    synchronized void reload() throws IOException {
         @Nullable BasicFileAttributes current = CacheRepository.indexAttributes(file);
         if (!CacheRepository.indexChanged(attributes, current))
             return;
@@ -160,11 +160,11 @@ final class ETagIndex {
     @NotNullByDefault
     record Entry(String url, @Nullable String eTag, String hash, @SerializedName("local") long localLastModified,
                  @SerializedName("remote") @Nullable String remoteLastModified, long expires) {
-        /// Compares server dates, treating an absent or unparseable date as newer.
+        /// Returns whether both server dates are known and this response is newer.
         boolean isNewerThan(Entry other) {
             @Nullable ZonedDateTime time = modificationTime();
             @Nullable ZonedDateTime otherTime = other.modificationTime();
-            return otherTime != null && (time == null || time.isAfter(otherTime));
+            return time != null && otherTime != null && time.isAfter(otherTime);
         }
 
         /// Returns the parsed server timestamp, or `null` when unavailable.
