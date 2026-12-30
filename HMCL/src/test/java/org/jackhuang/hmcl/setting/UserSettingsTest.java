@@ -83,4 +83,18 @@ public final class UserSettingsTest {
             assertFalse(serializedState.has("futureLauncherField"));
         }
     }
+
+    /// Tests that `logRetention` defaults to `0` and is omitted when unchanged.
+    @Test
+    public void defaultLogRetentionIsZeroAndNotSerializedWhenUnchanged() {
+        UserSettings settings = new UserSettings();
+        assertEquals(0, settings.logRetentionProperty().get());
+
+        JsonObject serialized = JsonParser.parseString(settings.toJson()).getAsJsonObject();
+        assertFalse(serialized.has("logRetention"));
+
+        settings.logRetentionProperty().set(0);
+        serialized = JsonParser.parseString(settings.toJson()).getAsJsonObject();
+        assertFalse(serialized.has("logRetention"));
+    }
 }

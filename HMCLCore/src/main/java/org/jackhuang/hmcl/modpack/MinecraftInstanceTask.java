@@ -4,12 +4,16 @@ package org.jackhuang.hmcl.modpack;
 
 import kala.compress.archivers.zip.ZipArchiveEntry;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.tree.ArchiveFileTree;
 import org.jackhuang.hmcl.util.tree.ZipFileTree;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -18,17 +22,27 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+/// Writes the installed modpack configuration with hashes of the archived overrides.
+@NotNullByDefault
 public final class MinecraftInstanceTask<T> extends Task<ModpackConfiguration<T>> {
 
+    /// Source modpack archive.
     private final Path zipFile;
-    private final List<String> subDirectories;
+    /// Normalized archive directories to scan for overrides.
+    private final @Unmodifiable List<String> subDirectories;
+    /// Destination for the JSON configuration.
     private final Path jsonFile;
+    /// Provider-specific manifest to include in the configuration.
     private final T manifest;
+    /// Name of the modpack provider.
     private final String type;
+    /// Modpack name recorded in the configuration.
     private final String name;
-    private final String version;
+    /// Modpack version, or `null` if unspecified.
+    private final @Nullable String version;
 
-    public MinecraftInstanceTask(Path zipFile, List<String> subDirectories, T manifest, ModpackProvider modpackProvider, String name, String version, Path jsonFile) {
+    /// Creates a task that snapshots the normalized directory names and retains the manifest.
+    public MinecraftInstanceTask(Path zipFile, List<String> subDirectories, T manifest, ModpackProvider modpackProvider, String name, @Nullable String version, Path jsonFile) {
         this.zipFile = zipFile;
         this.subDirectories = subDirectories.stream().map(FileUtils::normalizePath).toList();
         this.manifest = manifest;
@@ -38,6 +52,7 @@ public final class MinecraftInstanceTask<T> extends Task<ModpackConfiguration<T>
         this.version = version;
     }
 
+    /// Appends relative paths and SHA-1 hashes for files below the selected archive directory.
     private static void getOverrides(List<ModpackConfiguration.FileInformation> overrides,
                                      ZipFileTree tree,
                                      ArchiveFileTree.Dir<ZipArchiveEntry> dir,
@@ -61,13 +76,14 @@ public final class MinecraftInstanceTask<T> extends Task<ModpackConfiguration<T>
         }
     }
 
+    /// Scans the directories that exist in the archive, writes the configuration, and returns it.
     @Override
-    public void execute() throws Exception {
+    public ModpackConfiguration<T> execute(TaskExecutionContext context) throws Exception {
         List<ModpackConfiguration.FileInformation> overrides = new ArrayList<>();
 
         try (var tree = new ZipFileTree(CompressingUtils.openZipFile(zipFile))) {
             for (String subDirectory : subDirectories) {
-                ArchiveFileTree.Dir<ZipArchiveEntry> root = tree.getDirectory(subDirectory);
+                @Nullable ArchiveFileTree.Dir<ZipArchiveEntry> root = tree.getDirectory(subDirectory);
                 if (root == null)
                     continue;
                 var names = new ArrayList<String>();
@@ -77,6 +93,6 @@ public final class MinecraftInstanceTask<T> extends Task<ModpackConfiguration<T>
         ModpackConfiguration<T> configuration = new ModpackConfiguration<>(manifest, type, name, version, overrides);
         Files.createDirectories(jsonFile.getParent());
         JsonUtils.writeToJsonFile(jsonFile, configuration);
-        setResult(configuration);
+        return configuration;
     }
 }

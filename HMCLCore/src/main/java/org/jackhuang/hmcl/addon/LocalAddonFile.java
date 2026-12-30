@@ -3,12 +3,16 @@
 package org.jackhuang.hmcl.addon;
 
 import javafx.scene.image.Image;
+import org.jackhuang.hmcl.addon.mod.LocalModFile;
+import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FileListQuery;
 import org.jackhuang.hmcl.addon.update.AddonUpdate;
 import org.jackhuang.hmcl.addon.update.AddonUpdateConditions;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -19,9 +23,11 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /// @param <T> this type of addon
 public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Comparable<T> {
@@ -64,27 +70,51 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
         return null;
     }
 
-    /// @return A pair of addon update info, the first for all versions and the second for release versions only (might be null).
+    /// Checks the source for updates compatible with the target game version.
+    ///
+    /// @return the newest matching update and the newest matching release (or `null` if none),
+    ///         or `null` if no update is available
+    /// @throws IOException if a local file or remote lookup fails with an I/O error
     @Nullable
     public Pair<AddonUpdate, @Nullable AddonUpdate> checkUpdates(DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source) throws IOException {
-        var restrictions = getTargetVersionRestrictions();
+        return checkUpdates(downloadProvider, gameVersion, source, Map.of(), FileListQuery::fetch);
+    }
+
+    /// Checks for updates using previously identified files and a supplied CurseForge file lookup.
+    /// If the installed version supports the target game version, only later publications qualify.
+    ///
+    /// @param currentVersions installed versions for this source, with an empty optional for a known
+    ///        non-match. A missing path triggers a lookup when the addon supports updates.
+    /// @param curseForgeFiles supplies candidate versions for CurseForge queries only
+    /// @return the newest matching update and the newest matching release (or `null` if none),
+    ///         or `null` if the addon cannot be updated, is unidentified, or has no matching update
+    /// @throws IOException if a local file or remote lookup fails with an I/O error
+    public @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> checkUpdates(
+            DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source,
+            Map<Path, Optional<RemoteAddon.Version>> currentVersions,
+            ExceptionalFunction<FileListQuery, Stream<RemoteAddon.Version>, IOException> curseForgeFiles) throws IOException {
+        @Nullable AddonUpdateConditions restrictions = getTargetVersionRestrictions();
         if (restrictions == null) return null;
 
         RemoteAddonRepository repo = source.getRepository();
-        Optional<RemoteAddon.Version> currentVersion = repo.getRemoteVersionByLocalFile(getFile());
+        Path file = getFile();
+        Optional<RemoteAddon.Version> currentVersion = currentVersions.containsKey(file)
+                ? currentVersions.get(file) : repo.getRemoteVersionByLocalFile(file);
         if (currentVersion.isEmpty()) return null;
         var current = currentVersion.orElseThrow();
 
-        var stream = repo.getRemoteVersionsById(downloadProvider, currentVersion.get().projectId())
-                .filter(version -> version.gameVersions().contains(gameVersion));
+        var stream = source == RemoteAddon.Source.CURSEFORGE
+                ? curseForgeFiles.apply(new FileListQuery(current.projectId(), gameVersion,
+                        this instanceof LocalModFile mod ? mod.getModLoaderType() : ModLoaderType.UNKNOWN))
+                : repo.getRemoteVersionsById(downloadProvider, current.projectId(), gameVersion);
         if (current.gameVersions().contains(gameVersion)) // Otherwise it means we are upgrading from another game version
             stream = stream.filter(version -> version.datePublished().isAfter(current.datePublished()));
         for (var p : restrictions.restrictions())
             stream = stream.filter(p);
 
-        List<RemoteAddon.Version> remoteVersions = stream.sorted(Comparator.comparing(RemoteAddon.Version::datePublished).reversed()).toList();
+        @Unmodifiable List<RemoteAddon.Version> remoteVersions = stream.sorted(Comparator.comparing(RemoteAddon.Version::datePublished).reversed()).toList();
         if (remoteVersions.isEmpty()) return null;
-        var release = remoteVersions.stream()
+        RemoteAddon.@Nullable Version release = remoteVersions.stream()
                 .filter(v -> v.versionType() == RemoteAddon.VersionType.Release)
                 .findFirst().orElse(null);
 

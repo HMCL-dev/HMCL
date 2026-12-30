@@ -480,11 +480,11 @@ public final class ThemePackManagementPage extends ListPaneBase<ThemePackManager
             body.setPadding(new Insets(10, 0, 0, 0));
             setBody(body);
 
-            JFXButton okButton = new JFXButton(i18n("button.ok"));
-            okButton.getStyleClass().add("dialog-accept");
-            okButton.setOnAction(event -> fireEvent(new DialogCloseEvent()));
-            setActions(okButton);
-            onEscPressed(this, okButton::fire);
+            JFXButton cancelButton = new JFXButton(i18n("button.cancel"));
+            cancelButton.getStyleClass().add("dialog-cancel");
+            cancelButton.setOnAction(event -> fireEvent(new DialogCloseEvent()));
+            setActions(cancelButton);
+            onEscPressed(this, cancelButton::fire);
         }
 
     }

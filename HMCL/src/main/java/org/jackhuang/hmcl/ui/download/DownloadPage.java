@@ -177,10 +177,11 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
             Path dest = targetPath.resolve(result);
 
             Controllers.taskDialog(Task.composeAsync(() -> {
-                var task = new FileDownloadTask(downloadProvider.getDownloadCandidates(file.file().url()), dest);
+                var task = new FileDownloadTask(downloadProvider.getDownloadCandidates(file.file().url()),
+                        dest, file.file().getIntegrityCheck());
                 task.setName(file.name());
                 return task;
-            }).whenComplete(Schedulers.javafx(), exception -> {
+            }).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                 if (exception != null) {
                     if (!(exception instanceof CancellationException)) {
                         Controllers.dialog(I18n.localizeErrorMessage(exception), i18n("install.failed.downloading"), MessageDialogPane.MessageType.ERROR);
@@ -373,13 +374,8 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                         builder.enableIsolation();
                     }
 
-                    Task<?> buildTask = builder.buildAsync();
-                    buildTask.onDone().register(event -> {
-                        if (!event.isFailed()) {
-                            runInFX(() -> repository.setSelectedInstance(repository.getInstance(instanceId)));
-                        }
-                    });
-                    return buildTask;
+                    return builder.buildAsync().thenRunAsync(Schedulers.javafx(),
+                            () -> repository.setSelectedInstance(repository.getInstance(instanceId)));
                 }
             });
         }

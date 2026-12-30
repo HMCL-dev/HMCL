@@ -207,7 +207,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
             ProjectVersion projectVersion = HttpRequest.GET(PREFIX + "/v2/version_file/" + sha1,
                             pair("algorithm", "sha1"))
                     .getJson(ProjectVersion.class);
-            return projectVersion.toVersion();
+            return projectVersion.toVersion(sha1);
         } catch (ResponseCodeException e) {
             if (e.getResponseCode() == 404) {
                 return Optional.empty();
@@ -279,11 +279,27 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
 
     @Override
     public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id) throws IOException {
+        return getRemoteVersions(downloadProvider, id, List.of());
+    }
+
+    @Override
+    public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id, String gameVersion) throws IOException {
+        return getRemoteVersions(downloadProvider, id, List.of(gameVersion))
+                .filter(version -> version.gameVersions().contains(gameVersion));
+    }
+
+    private static Stream<RemoteAddon.Version> getRemoteVersions(DownloadProvider downloadProvider, String id, List<String> gameVersions) throws IOException {
         SEMAPHORE.acquireUninterruptibly();
         try {
             id = StringUtils.removePrefix(id, "local-");
 
-            DownloadCandidates candidates = downloadProvider.getVersionListCandidates(PREFIX + "/v2/project/" + id + "/version?include_changelog=false");
+            Map<String, String> query = new LinkedHashMap<>();
+            query.put("include_changelog", "false");
+            if (!gameVersions.isEmpty()) {
+                query.put("game_versions", JsonUtils.UGLY_GSON.toJson(gameVersions));
+            }
+            String url = NetworkUtils.withQuery(PREFIX + "/v2/project/" + id + "/version", query);
+            DownloadCandidates candidates = downloadProvider.getVersionListCandidates(url);
             IOException exception = null;
 
             for (DownloadCandidate candidate : candidates.getCandidates()) {
@@ -436,7 +452,21 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
                 pair("incompatible", RemoteAddon.DependencyType.INCOMPATIBLE)
         );
 
+        /// Converts this version using the file matching the requested SHA-1.
+        public Optional<RemoteAddon.Version> toVersion(String sha1) {
+            return files.stream()
+                    .filter(file -> sha1.equalsIgnoreCase(file.hashes().get("sha1")))
+                    .findFirst()
+                    .map(this::toVersion);
+        }
+
+        /// Uses the first file for version listings.
         public Optional<RemoteAddon.Version> toVersion() {
+            return files.stream().findFirst().map(this::toVersion);
+        }
+
+        /// Builds a remote version with the selected file's download metadata.
+        private RemoteAddon.Version toVersion(ProjectVersionFile file) {
             RemoteAddon.VersionType type = switch (versionType) {
                 case "release" -> RemoteAddon.VersionType.Release;
                 case "beta" -> RemoteAddon.VersionType.Beta;
@@ -444,11 +474,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
                 default -> RemoteAddon.VersionType.Release;
             };
 
-            if (files.isEmpty()) {
-                return Optional.empty();
-            }
-
-            return Optional.of(new RemoteAddon.Version(
+            return new RemoteAddon.Version(
                     RemoteAddon.Source.MODRINTH,
                     id,
                     projectId,
@@ -456,7 +482,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
                     versionNumber,
                     datePublished,
                     type,
-                    files.get(0).toFile(),
+                    file.toFile(),
                     dependencies.stream().map(dependency -> {
                         if (dependency.projectId == null) {
                             return RemoteAddon.Dependency.ofBroken();
@@ -470,7 +496,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
                     }).filter(Objects::nonNull).collect(Collectors.toList()),
                     gameVersions,
                     loaders.stream().map(AddonLoader::of).toList()
-            ));
+            );
         }
     }
 

@@ -2,24 +2,46 @@ name: Bug 反馈 | Bug Report
 description: 
   反馈一个 HMCL 错误。| File a bug report for HMCL.
 title: "[Bug] "
-labels: bug
+labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        提交前请确认：
+        开始前请确认：
 
+        * Issues 列表无重复的项目。
         * 该问题确实是 **HMCL 的错误**，而**不是 Minecraft 非正常退出**。如果你的 Minecraft 非正常退出，请前往 [QQ 群](https://docs.hmcl.net/groups.html)/[Discord 服务器](https://discord.gg/jVvC7HfM6U) 获取帮助。
         * 你的启动器版本是**最新的预览版本**。你可以从 [GitHub Actions](https://github.com/HMCL-dev/HMCL/actions/workflows/gradle.yml?query=branch%3Amain+event%3Apush) 或 [nightly.link](https://nightly.link/HMCL-dev/HMCL/workflows/gradle/main) 下载最新预览版本。
 
-        如果你的问题并不属于上述两类，你可以选取另一种 Issue 类型，或者直接前往 [QQ 群](https://docs.hmcl.net/groups.html)/[Discord 服务器](https://discord.gg/jVvC7HfM6U) 获取帮助。
+        如果你的问题并不满足上述条件，你可以选取另一种 Issue 类型，或者直接前往 [QQ 群](https://docs.hmcl.net/groups.html)/[Discord 服务器](https://discord.gg/jVvC7HfM6U) 获取帮助。
 
-        Before submitting, please confirm:
+        Before starting, please confirm:
 
+        * No duplicate issues have already been submitted.
         * The issue is indeed **a bug of HMCL**, not **Minecraft abnormal exit**. If your Minecraft exits abnormally, please go to the [QQ group](https://docs.hmcl.net/groups.html) or [Discord server](https://discord.gg/jVvC7HfM6U) for help.
         * Your launcher is the **latest nightly build**. You can download the latest nightly build from [GitHub Actions](https://github.com/HMCL-dev/HMCL/actions/workflows/gradle.yml?query=branch%3Amain+event%3Apush) or [nightly.link](https://nightly.link/HMCL-dev/HMCL/workflows/gradle/main).
 
-        If your issue does not fall into the above two categories, you can choose another type of issue or directly go to the [QQ group](https://docs.hmcl.net/groups.html) or [Discord server](https://discord.gg/jVvC7HfM6U) for help.
+        If your issue does not satisfy the fore-mentioned conditions, you can choose another type of issue or directly go to the [QQ group](https://docs.hmcl.net/groups.html) or [Discord server](https://discord.gg/jVvC7HfM6U) for help.
+  - type: checkboxes
+    id: check-list
+    attributes:
+      label: 请确认 | Please Confirm
+      description: |
+        请认真检查并逐项确认以下内容。与实际情况不符的 Issue 可能会被关闭。
+        Please carefully review and confirm each of the following items. Issues that do not match the actual situation may be closed.
+      options:
+        - label: |
+            我已经在 Issues 列表中搜索并确认此问题没有与已有项目重复。
+            I have searched the existing issues and confirmed that this is not a duplicate.
+          required: true
+        - label: |
+            我确认该问题是 HMCL 本身的错误而非 Minecraft 非正常退出
+            I have verified that the issue is of HMCL rather than Minecraft exiting abnormally.
+          required: true
+        - label: |
+            我确认该问题在最新预览版本的 HMCL 中仍然存在。
+            I have verified that the issue persists in the latest nightly build of the HMCL.
+          required: true
   - type: textarea
     id: bug-report
     attributes:
@@ -31,6 +53,15 @@ body:
         1. 点击 HMCL 上的某个按钮 | Click a button named ...
         2. 向下翻页 | Scroll down
         3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: 期望行为 | Expected Behavior
+      description: |
+        请描述你期望发生的事情。
+        Please describe what you expected to happen.
     validations:
       required: true
   - type: textarea

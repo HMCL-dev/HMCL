@@ -3,6 +3,10 @@ name: Mirror Repository
 on:
   workflow_dispatch:
   push:
+    branches-ignore:
+      - 'dependabot/**'
+    tags:
+      - '**'
 
 concurrency:
   group: mirror-repository

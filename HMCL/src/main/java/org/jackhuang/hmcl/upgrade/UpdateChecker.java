@@ -94,8 +94,15 @@ public final class UpdateChecker {
 
     public static void requestCheckUpdate(UpdateChannel channel, boolean preview) {
         Platform.runLater(() -> {
-            if (isCheckingUpdate())
+            if (isCheckingUpdate() || error.get() instanceof SelfVerificationException)
                 return;
+
+            if (!IntegrityChecker.DISABLE_SELF_INTEGRITY_CHECK && Boolean.FALSE.equals(IntegrityChecker.getSelfVerified())) {
+                latestVersion.set(null);
+                error.set(new SelfVerificationException());
+                return;
+            }
+
             checkingUpdate.set(true);
 
             thread(() -> {

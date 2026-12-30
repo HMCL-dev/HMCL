@@ -253,6 +253,7 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
         refresh();
     }
 
+    /// Reloads the selected instance's shader packs asynchronously, clearing the list on failure.
     public void refresh() {
         if (shaderPackManager == null) return;
         setLoading(true);
@@ -264,7 +265,7 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
             } finally {
                 lock.unlock();
             }
-        }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (exception == null) {
                 sourceItems.setAll(result);
             } else {
@@ -275,6 +276,7 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
         }).start();
     }
 
+    /// Imports shader packs asynchronously and reports individual failures before refreshing the list.
     public void addFiles(List<Path> files) {
         if (shaderPackManager == null) return;
 
@@ -288,7 +290,7 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
                     failures.add(file);
                 }
             }
-        }).withRunAsync(Schedulers.javafx(), () -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (ignored, failureCause) -> {
             if (!failures.isEmpty()) {
                 StringBuilder failure = new StringBuilder(i18n("shaderpack.add.failed"));
                 for (Path file: failures) {

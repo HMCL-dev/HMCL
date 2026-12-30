@@ -25,7 +25,8 @@ import org.jackhuang.hmcl.util.platform.NativePlatform;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.UnsupportedPlatformException;
-import org.jackhuang.hmcl.util.platform.windows.WinReg;
+import org.jackhuang.hmcl.util.platform.windows.BasicWinReg;
+import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
 
@@ -189,7 +190,7 @@ public final class JavaManager {
     }
 
     public static void refresh(Runnable onFinished) {
-        Task.supplyAsync(() -> searchPotentialJavaExecutables(false)).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        Task.supplyAsync(() -> searchPotentialJavaExecutables(false)).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             try {
                 if (result != null) {
                     LATCH.await();
@@ -202,8 +203,11 @@ public final class JavaManager {
         }).start();
     }
 
+    /// Creates a task that checks the runtime and registers it if user settings are writable.
     public static Task<JavaRuntime> getAddJavaTask(Path binary) {
-        return Task.supplyAsync("Get Java", () -> JavaManager.getJava(binary))
+        return Task.supplyAsync(() -> JavaManager.getJava(binary))
+                .setName("Get Java")
+                .setSignificance(Task.Significance.MAJOR)
                 .thenApplyAsync(Schedulers.javafx(), javaRuntime -> {
                     if (!JavaManager.isCompatible(javaRuntime.getPlatform())) {
                         throw new UnsupportedPlatformException("Incompatible platform: " + javaRuntime.getPlatform());
@@ -388,10 +392,10 @@ public final class JavaManager {
 
         switch (SystemInfo.CURRENT_OS) {
             case WINDOWS:
-                searcher.queryJavaInRegistryKey(WinReg.HKEY.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\Java Runtime Environment");
-                searcher.queryJavaInRegistryKey(WinReg.HKEY.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\Java Development Kit");
-                searcher.queryJavaInRegistryKey(WinReg.HKEY.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\JRE");
-                searcher.queryJavaInRegistryKey(WinReg.HKEY.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\JDK");
+                searcher.queryJavaInRegistryKey(WinRegRoot.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\Java Runtime Environment");
+                searcher.queryJavaInRegistryKey(WinRegRoot.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\Java Development Kit");
+                searcher.queryJavaInRegistryKey(WinRegRoot.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\JRE");
+                searcher.queryJavaInRegistryKey(WinRegRoot.HKEY_LOCAL_MACHINE, "SOFTWARE\\JavaSoft\\JDK");
 
                 searcher.searchJavaInProgramFiles("ProgramFiles", "C:\\Program Files");
                 searcher.searchJavaInProgramFiles("ProgramFiles(x86)", "C:\\Program Files (x86)");
@@ -861,15 +865,16 @@ public final class JavaManager {
         }
 
         // ==== Windows Registry Support ====
-        void queryJavaInRegistryKey(WinReg.HKEY hkey, String location) {
-            WinReg reg = WinReg.INSTANCE;
+        void queryJavaInRegistryKey(WinRegRoot hkey, String location) {
+            @Nullable BasicWinReg reg = BasicWinReg.getInstance();
             if (reg == null)
                 return;
 
             for (String java : reg.querySubKeys(hkey, location)) {
                 if (!reg.querySubKeys(hkey, java).contains(java + "\\MSI"))
                     continue;
-                if (reg.queryValue(hkey, java, "JavaHome") instanceof String home) {
+                @Nullable String home = reg.queryString(hkey, java, "JavaHome");
+                if (home != null) {
                     try {
                         tryAddJavaHome(Path.of(home));
                     } catch (InvalidPathException e) {

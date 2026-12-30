@@ -44,6 +44,7 @@ import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
+import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jetbrains.annotations.Nullable;
@@ -110,7 +111,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
     @Override
     protected ItemCell<ResourcePackInfoObject> createItemCell(ListView<ResourcePackInfoObject> listView) {
-        return new ResourcePackCell(listView);
+        return new ResourcePackCell(listView, this);
     }
 
     private static @Nullable String getWarning(ResourcePackFile.Compatibility compatibility) {
@@ -240,14 +241,6 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             );
             placeholderContainer.getChildren().add(placeholderLabel);
             listView.setPlaceholder(placeholderContainer);
-
-            listView.setOnContextMenuRequested(event -> {
-                ResourcePackInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    Controllers.dialog(new ResourcePackInfoDialog(selectedItem));
-                }
-            });
         }
     }
 
@@ -281,7 +274,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             } finally {
                 lock.unlock();
             }
-        }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (exception == null) {
                 if (result != null) {
                     sourceItems.setAll(result);
@@ -310,7 +303,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                     failures.add(file);
                 }
             }
-        }).withRunAsync(Schedulers.javafx(), () -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (ignored, failureCause) -> {
             if (!failures.isEmpty()) {
                 StringBuilder failure = new StringBuilder(i18n("resourcepack.add.failed"));
                 for (Path file: failures) {
@@ -339,6 +332,13 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
         }
         Controllers.getDownloadPage().showResourcePackDownloads().selectInstance(gameInstance.getId());
         Controllers.navigate(Controllers.getDownloadPage());
+    }
+
+    /// Shows the pack details with download links targeting the current instance.
+    private void showResourcePackInfo(ResourcePackInfoObject item) {
+        if (gameInstance != null) {
+            Controllers.dialog(new ResourcePackInfoDialog(item, gameInstance));
+        }
     }
 
     private void onOpenFolder() {
@@ -394,6 +394,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             return;
         }
 
+        Path resourcePackDirectory = gameInstance.getResourcePackManager().getDirectory();
         Runnable action = () -> AddonCheckUpdatesTask.openAddonsCheckUpdateDialog(gameInstance, resourcePacks, resourcePackDirectory);
 
         if (gameInstance.isModpack()) {
@@ -482,6 +483,11 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
     private static final class ResourcePackCell extends ItemCell<ResourcePackInfoObject> {
         private static final PseudoClass WARNING = PseudoClass.getPseudoClass("warning");
+        /// Marks disabled resource pack rows so CSS can style their inactive appearance.
+        private static final PseudoClass INACTIVE = PseudoClass.getPseudoClass("inactive");
+
+        /// Opens pack details for the instance currently displayed by the list.
+        private final ResourcePackListPage page;
 
         private final ImageContainer imageContainer = new ImageContainer(32);
         private final TwoLineListItem content = new TwoLineListItem();
@@ -493,8 +499,9 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
         private @Nullable BooleanProperty boundEnabled;
 
         /// Creates a selectable pack row with compatibility confirmation and file actions.
-        public ResourcePackCell(ListView<ResourcePackInfoObject> listView) {
+        public ResourcePackCell(ListView<ResourcePackInfoObject> listView, ResourcePackListPage page) {
             super(listView);
+            this.page = page;
 
             getStyleClass().add("resource-pack-list-cell");
 
@@ -520,6 +527,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                     }
                 }
             };
+            activeSwitch.selectedProperty().addListener((obs, oldVal, newVal) -> pseudoClassStateChanged(INACTIVE, getItem() != null && !newVal));
             activeSwitch.setOnAction(e -> {
                 if (getItem() != null) getItem().getFile().setEnabled(activeSwitch.isSelected());
             });
@@ -531,6 +539,8 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
             HBox.setHgrow(content, Priority.ALWAYS);
 
+            FXUtils.installFastTooltip(btnReveal, i18n("reveal.in_file_manager"));
+
             HBox actions = new HBox();
             actions.setAlignment(Pos.CENTER);
             actions.getChildren().setAll(btnReveal, btnInfo, activeSwitch);
@@ -538,6 +548,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
             root.getChildren().setAll(imageContainer, content, actions);
 
             setSelectable();
+            onRightClick(btnInfo::fire);
 
             StackPane.setMargin(root, new Insets(8));
             setContent(root);
@@ -552,7 +563,11 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                 activeSwitch.selectedProperty().unbindBidirectional(boundEnabled);
                 boundEnabled = null;
             }
-            if (item == null) return;
+
+            if (item == null) {
+                pseudoClassStateChanged(INACTIVE, false);
+                return;
+            }
 
             ResourcePackFile file = item.getFile();
 
@@ -564,12 +579,12 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                 content.setSubtitle(description != null ? description.toStringSingleLine() : "");
             }
 
-            FXUtils.installFastTooltip(btnReveal, i18n("reveal.in_file_manager"));
             btnReveal.setOnAction(event -> FXUtils.showFileInExplorer(file.getFile()));
 
-            btnInfo.setOnAction(e -> Controllers.dialog(new ResourcePackInfoDialog(item)));
+            btnInfo.setOnAction(e -> page.showResourcePackInfo(item));
 
             activeSwitch.selectedProperty().bindBidirectional(boundEnabled = item.enabledProperty());
+            pseudoClassStateChanged(INACTIVE, !boundEnabled.get());
 
             {
                 var compatibility = file.getCompatibility();
@@ -587,7 +602,8 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
     private static final class ResourcePackInfoDialog extends JFXDialogLayout {
 
         /// Creates a dialog whose description viewport follows its content and the window height.
-        ResourcePackInfoDialog(ResourcePackInfoObject packInfoObject) {
+        /// Recognized projects open their version lists for the supplied instance.
+        ResourcePackInfoDialog(ResourcePackInfoObject packInfoObject, HMCLGameInstance gameInstance) {
             ResourcePackFile pack = packInfoObject.getFile();
 
             HBox titleContainer = new HBox();
@@ -635,7 +651,12 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                     if (versionOptional.isPresent()) {
                         RemoteAddon remoteAddon = repository.getAddonById(DownloadProviders.getDownloadProvider(), versionOptional.get().projectId());
                         FXUtils.runInFX(() -> {
-                            button.setExternalLink(remoteAddon.pageUrl());
+                            button.setOnAction(e -> {
+                                fireEvent(new DialogCloseEvent());
+                                var downloads = new DownloadListPage(RemoteAddon.Type.RESOURCE_PACK, repository, DownloadPage.DEFAULT_CALLBACK, false);
+                                Controllers.navigate(new AddonDownloadPage(downloads, remoteAddon,
+                                        HMCLGameInstance.Optional.of(gameInstance), downloads.getCallback()));
+                            });
                             button.setDisable(false);
                         });
                     }
