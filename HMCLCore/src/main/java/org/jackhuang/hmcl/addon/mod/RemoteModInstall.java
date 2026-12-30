@@ -118,7 +118,7 @@ public final class RemoteModInstall {
 
     public static Task<Plan> plan(DownloadProvider provider, DefaultGameInstance instance, Plan base,
                                   @Unmodifiable List<RemoteAddon.Dependency> optional) {
-        Entry root = base.entries().getFirst();
+        Entry root = base.entries().get(0);
         return ioTask(context -> new RemoteModInstall(provider, instance, base.directory(), context)
                 .resolvePlan(root.title(), root.version(), optional));
     }
