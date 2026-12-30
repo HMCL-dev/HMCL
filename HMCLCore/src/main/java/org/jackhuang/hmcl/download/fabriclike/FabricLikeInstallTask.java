@@ -61,8 +61,14 @@ public abstract class FabricLikeInstallTask extends Task<GameInstancePatch> {
         GetTask launchMetaTask = new GetTask(dependencyManager.getDownloadProvider().getDownloadCandidates(remote));
         launchMetaTask.setCacheRepository(dependencyManager.getCacheRepository());
         @Nullable FabricInfo fabricInfo = JsonUtils.GSON.fromJson(context.run(launchMetaTask), FabricInfo.class);
-        if (fabricInfo == null)
-            throw new IOException("Fabric metadata is invalid");
+        // Gson can populate null fields despite @NotNullByDefault when the remote JSON is incomplete.
+        //noinspection ConstantValue
+        if (fabricInfo == null
+                || fabricInfo.loader() == null
+                || fabricInfo.loader().maven() == null
+                || (fabricInfo.intermediary() != null && fabricInfo.intermediary().maven() == null)
+                || fabricInfo.launcherMeta() == null)
+            throw new IOException(getComponentType() + " metadata is invalid");
 
         GameInstancePatch patch = getPatch(fabricInfo, remote.getSelfVersion());
         context.tryRun(new GameLibrariesTask(dependencyManager, manifest, true, patch.getLibraries()));
@@ -104,9 +110,11 @@ public abstract class FabricLikeInstallTask extends Task<GameInstancePatch> {
 
         @Nullable IntermediaryInfo intermediary = fabricInfo.intermediary();
         if (intermediary != null) {
-            libraries.add(new Library(Artifact.fromDescriptor(intermediary.maven()), getMavenRepositoryByGroup(intermediary.maven()), null));
+            Artifact intermediaryArtifact = Artifact.fromDescriptor(intermediary.maven());
+            libraries.add(new Library(intermediaryArtifact, getMavenRepositoryByGroup(intermediaryArtifact.getGroup()), null));
         }
-        libraries.add(new Library(Artifact.fromDescriptor(fabricInfo.loader().maven()), getMavenRepositoryByGroup(fabricInfo.loader().maven()), null));
+        Artifact loaderArtifact = Artifact.fromDescriptor(fabricInfo.loader().maven());
+        libraries.add(new Library(loaderArtifact, getMavenRepositoryByGroup(loaderArtifact.getGroup()), null));
 
         return new GameInstancePatch(getComponentType().getPatchId(), loaderVersion, GameInstancePatch.PRIORITY_LOADER, arguments, mainClass, libraries);
     }
@@ -114,8 +122,8 @@ public abstract class FabricLikeInstallTask extends Task<GameInstancePatch> {
     /// Returns the game component type represented by this loader.
     protected abstract GameComponentType getComponentType();
 
-    /// Returns the Maven repository URL used for artifacts of the given Maven descriptor.
-    protected String getMavenRepositoryByGroup(String maven) {
+    /// Returns the Maven repository URL used for artifacts in the given Maven group.
+    protected String getMavenRepositoryByGroup(String group) {
         return "https://maven.fabricmc.net/";
     }
 

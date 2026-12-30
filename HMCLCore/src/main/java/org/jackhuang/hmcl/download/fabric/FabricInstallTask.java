@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.fabric;
 
-import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.fabriclike.FabricLikeInstallTask;
 import org.jackhuang.hmcl.game.GameComponentType;
@@ -18,7 +17,7 @@ public final class FabricInstallTask extends FabricLikeInstallTask {
     /// @param dependencyManager the dependency manager
     /// @param manifest          the manifest being installed into
     /// @param remoteVersion     the selected Fabric loader remote version
-    public FabricInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, ComponentRemoteVersion remoteVersion) {
+    public FabricInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, FabricRemoteVersion remoteVersion) {
         super(dependencyManager, manifest, remoteVersion);
     }
 

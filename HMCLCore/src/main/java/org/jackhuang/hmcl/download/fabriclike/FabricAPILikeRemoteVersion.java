@@ -19,7 +19,7 @@ import java.util.List;
 
 /// Remote API version shared by Fabric API, Legacy Fabric API and Quilt API.
 @NotNullByDefault
-public class FabricAPILikeRemoteVersion extends ComponentRemoteVersion {
+public final class FabricAPILikeRemoteVersion extends ComponentRemoteVersion {
 
     /// Modrinth project id for Fabric API.
     public static final String FABRIC_API_MODRINTH_ID = "fabric-api";
@@ -33,16 +33,23 @@ public class FabricAPILikeRemoteVersion extends ComponentRemoteVersion {
     /// Modrinth version metadata including the downloadable file.
     private final RemoteAddon.Version version;
 
-    /// Constructor.
+    /// Creates a remote API version entry from Modrinth metadata.
     ///
-    /// @param type         the game component type represented by this API version
-    /// @param gameVersion  the Minecraft version that this remote version suits
-    /// @param selfVersion  the version string of the remote version
-    /// @param fullVersion  the full version name reported by Modrinth
-    /// @param datePublished the publication time of this version
-    /// @param version      the Modrinth version metadata
-    /// @param urls         the download URLs of this version
-    public FabricAPILikeRemoteVersion(GameComponentType type, GameVersionNumber gameVersion, String selfVersion, String fullVersion, Instant datePublished, RemoteAddon.Version version, List<String> urls) {
+    /// @param type          the game component type represented by this API version
+    /// @param gameVersion   the Minecraft version that this remote version suits
+    /// @param selfVersion   the version string of the remote version
+    /// @param fullVersion   the full version name reported by Modrinth
+    /// @param datePublished the publication time of this version, or `null` if unknown
+    /// @param version       the Modrinth version metadata
+    /// @param urls          the download URLs of this version
+    public FabricAPILikeRemoteVersion(
+            GameComponentType type,
+            GameVersionNumber gameVersion,
+            String selfVersion,
+            String fullVersion,
+            @Nullable Instant datePublished,
+            RemoteAddon.Version version,
+            List<String> urls) {
         super(type, gameVersion, selfVersion, datePublished, Type.UNCATEGORIZED, urls);
 
         this.fullVersion = fullVersion;
@@ -69,17 +76,31 @@ public class FabricAPILikeRemoteVersion extends ComponentRemoteVersion {
         return new FabricAPILikeInstallTask(this, modsDirectory);
     }
 
-    /// Compares API versions by release date, newest first, ignoring versions of other or unknown types.
+    /// Compares API versions by component type, then by release date (newest first, with unknown
+    /// dates ordered last), falling back to version comparison when dates are equal or absent.
     @Override
     public int compareTo(ComponentRemoteVersion o) {
-        if (!(o instanceof FabricAPILikeRemoteVersion)) return 0;
+        if (this.getComponentType() != o.getComponentType()) {
+            return this.getComponentType().compareTo(o.getComponentType());
+        }
+
+        if (!(o instanceof FabricAPILikeRemoteVersion)) {
+            return super.compareTo(o);
+        }
 
         @Nullable Instant thisDate = getReleaseDate();
         @Nullable Instant otherDate = o.getReleaseDate();
         if (thisDate != null && otherDate != null) {
-            return -thisDate.compareTo(otherDate);
+            int dateCompare = otherDate.compareTo(thisDate);
+            if (dateCompare != 0) {
+                return dateCompare;
+            }
+        } else if (thisDate != null) {
+            return -1;
+        } else if (otherDate != null) {
+            return 1;
         }
 
-        return 0;
+        return super.compareTo(o);
     }
 }

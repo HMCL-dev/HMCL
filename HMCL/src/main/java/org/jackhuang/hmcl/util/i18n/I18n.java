@@ -196,8 +196,6 @@ public final class I18n {
             return i18n("install.installer.install", i18n("install.installer.cleanroom"));
         } else if (task instanceof LegacyFabricInstallTask) {
             return i18n("install.installer.install", i18n("install.installer.legacyfabric"));
-        } else if (task instanceof FabricAPILikeInstallTask fabricAPILikeInstallTask && fabricAPILikeInstallTask.getRemoteVersion().getComponentType() == GameComponentType.LEGACY_FABRIC_API) {
-            return i18n("install.installer.install", i18n("install.installer.legacyfabric-api"));
         } else if (task instanceof ForgeNewInstallTask || task instanceof ForgeOldInstallTask) {
             return i18n("install.installer.install", i18n("install.installer.forge"));
         } else if (task instanceof NeoForgeInstallTask || task instanceof NeoForgeOldInstallTask) {
@@ -210,8 +208,13 @@ public final class I18n {
             return i18n("install.installer.install", i18n("install.installer.fabric"));
         } else if (task instanceof QuiltInstallTask) {
             return i18n("install.installer.install", i18n("install.installer.quilt"));
-        } else if (task instanceof FabricAPILikeInstallTask fabricAPILikeInstallTask && fabricAPILikeInstallTask.getRemoteVersion().getComponentType() == GameComponentType.FABRIC_API) {
-            return i18n("install.installer.install", i18n("install.installer.fabric-api"));
+        } else if (task instanceof FabricAPILikeInstallTask fabricAPILikeInstallTask) {
+            return switch (fabricAPILikeInstallTask.getRemoteVersion().getComponentType()) {
+                case FABRIC_API -> i18n("install.installer.install", i18n("install.installer.fabric-api"));
+                case LEGACY_FABRIC_API -> i18n("install.installer.install", i18n("install.installer.legacyfabric-api"));
+                case QUILT_API -> i18n("install.installer.install", i18n("install.installer.quilt-api"));
+                default -> task.toString();
+            };
         } else if (task instanceof CurseCompletionTask || task instanceof ModrinthCompletionTask || task instanceof ServerModpackCompletionTask || task instanceof McbbsModpackCompletionTask) {
             return i18n("modpack.completion");
         } else if (task instanceof ModpackInstallTask) {

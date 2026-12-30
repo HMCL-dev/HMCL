@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.quilt;
 
-import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.fabriclike.FabricLikeInstallTask;
-import org.jackhuang.hmcl.game.Artifact;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.game.GameInstanceManifest;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -19,15 +17,14 @@ public final class QuiltInstallTask extends FabricLikeInstallTask {
     /// @param dependencyManager the dependency manager
     /// @param manifest          the manifest being installed into
     /// @param remoteVersion     the selected Quilt loader remote version
-    public QuiltInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, ComponentRemoteVersion remoteVersion) {
+    public QuiltInstallTask(DefaultDependencyManager dependencyManager, GameInstanceManifest manifest, QuiltRemoteVersion remoteVersion) {
         super(dependencyManager, manifest, remoteVersion);
     }
 
     /// Returns the repository URL for the artifact group, defaulting to the Fabric repository.
     @Override
-    protected String getMavenRepositoryByGroup(String maven) {
-        Artifact artifact = Artifact.fromDescriptor(maven);
-        return switch (artifact.getGroup()) {
+    protected String getMavenRepositoryByGroup(String group) {
+        return switch (group) {
             case "net.fabricmc" -> "https://maven.fabricmc.net/";
             case "org.quiltmc" -> "https://maven.quiltmc.org/repository/release/";
             default -> "https://maven.fabricmc.net/";
