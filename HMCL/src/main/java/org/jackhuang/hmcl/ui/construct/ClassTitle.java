@@ -3,43 +3,28 @@
 package org.jackhuang.hmcl.ui.construct;
 
 import javafx.scene.Node;
-import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
-import javafx.scene.shape.Rectangle;
 import javafx.scene.text.Text;
-import org.jackhuang.hmcl.util.Lang;
+import org.jetbrains.annotations.NotNullByDefault;
 
-/**
- * @author huangyuhui
- */
+/// Displays a section header with a full-width horizontal underline.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public class ClassTitle extends StackPane {
+    /// The header content displayed above the underline.
     private final Node content;
 
+    /// Creates a section header displaying the given text above a full-width underline.
     public ClassTitle(String text) {
-        this(new Text(text));
-    }
+        this.content = new Text(text);
 
-    public ClassTitle(Node content) {
-        this.content = content;
-
-        VBox vbox = new VBox();
-        vbox.getChildren().addAll(content);
-        Rectangle rectangle = new Rectangle();
-        rectangle.widthProperty().bind(vbox.widthProperty());
-        rectangle.setHeight(1.0);
-        vbox.getChildren().add(rectangle);
-        getChildren().setAll(vbox);
+        getChildren().setAll(new VBox(content));
         getStyleClass().add("class-title");
     }
 
-    public ClassTitle(String text, Node rightNode) {
-        this(Lang.apply(new BorderPane(), borderPane -> {
-            borderPane.setLeft(Lang.apply(new VBox(), vBox -> vBox.getChildren().setAll(new Text(text))));
-            borderPane.setRight(rightNode);
-        }));
-    }
-
+    /// Returns the header content node displayed above the underline.
     public Node getContent() {
         return content;
     }

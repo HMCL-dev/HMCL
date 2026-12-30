@@ -4,16 +4,25 @@ import javafx.scene.shape.Mesh;
 import javafx.scene.shape.MeshView;
 import javafx.scene.shape.TriangleMesh;
 
+import org.jetbrains.annotations.Unmodifiable;
+
+/// A textured cuboid representing a player model part.
 public class SkinCube extends MeshView {
 
+    /// A double-sided mesh with sharp edges between adjacent faces.
     public static class Model extends TriangleMesh {
 
+        /// Maps the cuboid to the specified region of a skin or cape texture.
         public Model(float width, float height, float depth, float scaleX, float scaleY, float startX, float startY, boolean isSlim) {
             getPoints().addAll(createPoints(width, height, depth));
             getTexCoords().addAll(createTexCoords(width, height, depth, scaleX, scaleY, startX, startY, isSlim));
             getFaces().addAll(createFaces());
+
+            // Group zero keeps normals separate even where triangles share vertices.
+            getFaceSmoothingGroups().setAll(new int[getFaces().size() / getFaceElementSize()]);
         }
 
+        /// Returns the eight corners of a cuboid centered at the origin.
         public static float[] createPoints(float width, float height, float depth) {
             width /= 2F;
             height /= 2F;
@@ -52,28 +61,30 @@ public class SkinCube extends MeshView {
             };
         }
 
+        /// Returns point and texture index pairs for both windings of each triangle.
         public static int[] createFaces() {
-            int[] faces = {
+            int @Unmodifiable [] faces = {
                     // TOP
-                    5, 0, 4, 1, 0, 5,    //P5,T0, P4,T1, P0,T5
-                    5, 0, 0, 5, 1, 4,    //P5,T0, P0,T5, P1,T4
+                    5, 0, 4, 1, 0, 5,
+                    5, 0, 0, 5, 1, 4,
                     // RIGHT
-                    5, 3, 1, 4, 3, 9,    //P5,T3, P1,T4, P3,T9
-                    5, 3, 3, 9, 7, 8,    //P5,T3, P3,T9, P7,T8
+                    5, 3, 1, 4, 3, 9,
+                    5, 3, 3, 9, 7, 8,
                     // FRONT
-                    1, 4, 0, 5, 2, 10,   //P1,T5, P0,T4, P2,T9
-                    1, 4, 2, 10, 3, 9,   //P1,T5, P2,T9, P3,T10
+                    1, 4, 0, 5, 2, 10,
+                    1, 4, 2, 10, 3, 9,
                     // LEFT
-                    0, 5, 4, 6, 6, 11,   //P0,T4 ,P4,T3, P6,T8
-                    0, 5, 6, 11, 2, 10,  //P0,T4 ,P6,T8, P2,T9
+                    0, 5, 4, 6, 6, 11,
+                    0, 5, 6, 11, 2, 10,
                     // BACK
-                    4, 6, 5, 7, 7, 12,   //P4,T6, P5,T7, P7,T12
-                    4, 6, 7, 12, 6, 11,  //P4,T6, P7,T12,P6,T11
+                    4, 6, 5, 7, 7, 12,
+                    4, 6, 7, 12, 6, 11,
                     // BOTTOM
-                    3, 5, 2, 6, 6, 2,    //P3,T2, P2,T1, P6,T5
-                    3, 5, 6, 2, 7, 1     //P3,T2, P6,T5, P7,T6
+                    3, 5, 2, 6, 6, 2,
+                    3, 5, 6, 2, 7, 1
             };
 
+            // Reverse the winding while preserving each point's texture index.
             int[] copy = faces.clone();
 
             for (int i = 0, mid = copy.length >> 1, j = copy.length - 1; i < mid; i++, j--) {

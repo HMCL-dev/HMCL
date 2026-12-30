@@ -31,6 +31,9 @@ public class AdvancedListBox extends ScrollPane {
         setHbarPolicy(ScrollBarPolicy.NEVER);
         setVbarPolicy(ScrollBarPolicy.NEVER);
 
+        // Keep vertical-only list content within the viewport width so wide children cannot
+        // create hidden horizontal overflow or trigger ScrollPane focus-traversal scrolling.
+        container.setMinWidth(0);
         container.getStyleClass().add("advanced-list-box-content");
 
         this.addEventFilter(MouseEvent.MOUSE_ENTERED, event -> {

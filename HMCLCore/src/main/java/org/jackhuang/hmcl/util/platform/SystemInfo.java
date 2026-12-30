@@ -13,6 +13,7 @@ import org.jackhuang.hmcl.util.platform.linux.LinuxHardwareDetector;
 import org.jackhuang.hmcl.util.platform.macos.MacOSHardwareDetector;
 import org.jackhuang.hmcl.util.platform.windows.Kernel32;
 import org.jackhuang.hmcl.util.platform.windows.WinReg;
+import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
 import org.jackhuang.hmcl.util.platform.windows.WindowsHardwareDetector;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -267,18 +268,22 @@ public final class SystemInfo {
             int buildNumber = baseVersion.build();
             int revision = baseVersion.revision();
 
-            @Nullable Object currentBuild = reg.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
-                    "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "CurrentBuild");
-            if (currentBuild instanceof String currentBuildStr) {
+            // Compatibility mode can override CurrentBuildNumber. XP stores obsolete text in CurrentBuild.
+            for (String name : List.of("CurrentBuild", "CurrentBuildNumber")) {
+                @Nullable String value = reg.queryString(WinRegRoot.HKEY_LOCAL_MACHINE,
+                        "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", name);
+                if (value == null)
+                    continue;
                 try {
-                    buildNumber = Integer.parseInt(currentBuildStr);
-                } catch (NumberFormatException e) {
-                    System.err.println("Invalid Windows build number: " + currentBuildStr);
+                    buildNumber = Integer.parseInt(value);
+                    break;
+                } catch (NumberFormatException ignored) {
+                    // Keep the JVM build number until a numeric registry value is found.
                 }
             }
 
             if (majorVersion >= 10) {
-                @Nullable Object ubr = reg.queryValue(WinReg.HKEY.HKEY_LOCAL_MACHINE,
+                @Nullable Object ubr = reg.queryValue(WinRegRoot.HKEY_LOCAL_MACHINE,
                         "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "UBR");
 
                 if (ubr instanceof Integer ubrValue)
@@ -293,7 +298,7 @@ public final class SystemInfo {
                 Process process = Runtime.getRuntime().exec(new String[]{"cmd", "ver"});
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), NATIVE_CHARSET))) {
                     @Nullable String line = reader.readLine();
-                    Matcher matcher = Pattern.compile("(?<version>\\d+\\.\\d+\\.\\d+\\.\\d+?)]$")
+                    Matcher matcher = Pattern.compile("(?<version>\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?)]$")
                             .matcher(line == null ? "" : line.trim());
                     if (matcher.find())
                         windowsVersion = OSVersion.Windows.parse(matcher.group("version"));

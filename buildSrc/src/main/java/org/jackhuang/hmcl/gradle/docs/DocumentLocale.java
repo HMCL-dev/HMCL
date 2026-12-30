@@ -7,6 +7,7 @@ import java.util.Locale;
 
 /// @author Glavo
 public enum DocumentLocale {
+    // English
     ENGLISH(Locale.ENGLISH, "") {
         @Override
         public String getSubLanguageDisplayName() {
@@ -24,6 +25,8 @@ public enum DocumentLocale {
             return "uʍoᗡ ǝpᴉsd∩";
         }
     },
+
+    // CJK
     SIMPLIFIED_CHINESE("zh-Hans"),
     TRADITIONAL_CHINESE("zh-Hant") {
         @Override
@@ -48,7 +51,13 @@ public enum DocumentLocale {
         }
     },
     JAPANESE("ja"),
+
+    // Latin
+    GERMAN("de"),
     SPANISH("es"),
+    PORTUGUESE("pt"),
+
+    // Cyrillic
     RUSSIAN("ru"),
     UKRAINIAN("uk"),
     ;

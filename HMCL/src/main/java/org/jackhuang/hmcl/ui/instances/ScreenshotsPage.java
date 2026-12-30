@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.ui.instances;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
+import javafx.beans.binding.Bindings;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ObservableValue;
@@ -37,6 +38,7 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
@@ -85,14 +87,19 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         {
 
             // Toolbar Normal
-            toolbarNormal.getChildren().setAll(
-                    createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
-                    createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::revealFolder),
-                    createToolbarButton(i18n("button.clear"), SVG.DELETE_FOREVER, () -> {
-                        Controllers.confirm(i18n("screenshots.clear.confirm"), i18n("button.clear"), this::clear, null);
-                    }),
-                    createToolbarButton(i18n("button.select_date"), SVG.DATE_RANGE, () -> selectDate(listView))
-            );
+            {
+                JFXButton clearButton = createToolbarButton(i18n("button.clear"), SVG.DELETE_FOREVER, () -> {
+                    Controllers.confirm(i18n("screenshots.clear.confirm"), i18n("button.clear"), this::clear, null);
+                });
+                clearButton.disableProperty().bind(Bindings.isEmpty(listView.getItems()));
+
+                toolbarNormal.getChildren().setAll(
+                        createToolbarButton(i18n("button.refresh"), SVG.REFRESH, this::refresh),
+                        createToolbarButton(i18n("button.reveal_dir"), SVG.FOLDER_OPEN, this::revealFolder),
+                        clearButton,
+                        createToolbarButton(i18n("button.select_date"), SVG.DATE_RANGE, () -> selectDate(listView))
+                );
+            }
 
             // Toolbar Selecting
             toolbarSelecting.getChildren().setAll(
@@ -129,17 +136,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
             });
         }
 
-        {
-            listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
-
-            listView.setOnContextMenuRequested(event -> {
-                Screenshot selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    Controllers.dialog(new ScreenshotDialog(selectedItem));
-                }
-            });
-        }
+        listView.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
@@ -149,6 +146,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         refresh();
     }
 
+    /// Reloads screenshots asynchronously, treating a missing directory as empty.
     public void refresh() {
         if (screenshotsDir == null) return;
         setLoading(true);
@@ -156,8 +154,10 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
             if (screenshotsDir == null) return List.<Screenshot>of();
             try (Stream<Path> stream = Files.list(screenshotsDir)) {
                 return stream.map(Screenshot::fromFile).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();
+            } catch (NoSuchFileException ignored) {
+                return List.<Screenshot>of();
             }
-        }).whenComplete(Schedulers.javafx(), (list, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (list, exception) -> {
             if (exception != null) {
                 LOG.warning("Failed to load screenshots in: " + screenshotsDir, exception);
                 getItems().clear();
@@ -372,6 +372,7 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
                 }
             });
             FXUtils.onDoubleClicked(this, infoButton::fire);
+            onRightClick(infoButton::fire);
 
             JFXButton deleteButton = FXUtils.newToggleButton4(SVG.DELETE_FOREVER);
             deleteButton.setOnAction(e -> {

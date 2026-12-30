@@ -3,22 +3,30 @@
 package org.jackhuang.hmcl.upgrade;
 
 import org.jackhuang.hmcl.task.FileDownloadTask;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+/// Downloads a launcher update to the requested file.
+@NotNullByDefault
 final class HMCLDownloadTask extends FileDownloadTask {
 
+    /// Archive format declared by the update metadata.
     private final RemoteVersion.Type archiveFormat;
 
+    /// Creates a task that checks the file against the version's integrity metadata.
     public HMCLDownloadTask(RemoteVersion version, Path target) {
         super(version.url(), target, version.integrityCheck());
         archiveFormat = version.type();
     }
 
+    /// Downloads the update and validates its archive format.
     @Override
-    public void execute() throws Exception {
-        super.execute();
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        super.execute(context);
 
         try {
             Path target = getPath();
@@ -36,6 +44,7 @@ final class HMCLDownloadTask extends FileDownloadTask {
             }
             throw e;
         }
+        return null;
     }
 
 }

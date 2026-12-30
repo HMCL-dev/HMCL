@@ -197,8 +197,8 @@ public final class FileUtils {
             if (Character.isWhitespace(lastChar))
                 return false;
 
-            // on windows, filename suffixes are not relevant to name validity
-            String basename = StringUtils.substringBeforeLast(name, '.');
+            // Windows recognizes device names before the first dot, even in names like NUL.tar.gz.
+            String basename = StringUtils.substringBefore(name, '.');
             if (INVALID_WINDOWS_RESOURCE_BASE_NAMES.contains(basename.toLowerCase(Locale.ROOT)))
                 return false;
         }
