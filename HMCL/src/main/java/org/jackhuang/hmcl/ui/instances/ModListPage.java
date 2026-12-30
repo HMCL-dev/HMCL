@@ -639,7 +639,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             titleContainer.getChildren().setAll(imageContainer, details);
             setHeading(titleContainer);
 
-            Label description = new Label(modInfo.getModInfo().getDescription().toString());
+            String descriptionText = Objects.toString(modInfo.getModInfo().getDescription(), "");
+            Label description = new Label(descriptionText.isBlank() ? i18n("addon.description.empty") : descriptionText);
             description.setWrapText(true);
             FXUtils.copyOnDoubleClick(description);
 
