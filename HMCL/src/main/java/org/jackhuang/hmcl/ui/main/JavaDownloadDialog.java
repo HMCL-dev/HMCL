@@ -141,6 +141,7 @@ public final class JavaDownloadDialog extends StackPane {
                     default -> gameVersionRange = "";
                 }
                 Label subtitle = new Label("(Minecraft " + gameVersionRange + ")");
+                subtitle.getStyleClass().add("subtitle-label");
 
                 HBox content = new HBox(4, title, subtitle);
                 content.setAlignment(Pos.CENTER);
