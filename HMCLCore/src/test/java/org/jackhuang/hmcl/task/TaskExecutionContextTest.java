@@ -330,12 +330,21 @@ final class TaskExecutionContextTest {
         }
     }
 
-    /// A scheduled pool wraps the submission, so removing the original runnable cannot succeed.
-    @Test
-    void cancelsWrappedSubmissionBeforeWorkerBecomesAvailable() throws Exception {
+    /// Cancellation completes whether removing the unwrapped submission returns false or throws.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cancelsWrappedSubmissionBeforeWorkerBecomesAvailable(boolean rejectRemoval) throws Exception {
         var queued = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var pool = new ScheduledThreadPoolExecutor(1);
+        var pool = new ScheduledThreadPoolExecutor(1) {
+            /// Models a queue that rejects removal keys of the wrong type.
+            @Override
+            public boolean remove(Runnable task) {
+                if (rejectRemoval)
+                    throw new ClassCastException("Expected a scheduled future");
+                return super.remove(task);
+            }
+        };
         try {
             var occupied = pool.submit(() -> release.await(30, TimeUnit.SECONDS));
             var calls = new AtomicInteger();

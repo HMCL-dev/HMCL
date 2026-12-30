@@ -1109,8 +1109,8 @@ final class TaskExecution {
                     // A pool may wrap submissions. tryStart() prevents a second execution.
                     try {
                         pool.remove(this);
-                    } catch (UnsupportedOperationException ignored) {
-                        // Queue removal is optional.
+                    } catch (RuntimeException ignored) {
+                        // Removal is optional. Only this worker can complete the claimed work.
                     }
                 }
             }
