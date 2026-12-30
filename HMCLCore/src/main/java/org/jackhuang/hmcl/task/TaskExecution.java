@@ -58,7 +58,7 @@ final class TaskExecution {
     /// Whether cancellation has been requested.
     private volatile boolean cancellationRequested;
 
-    /// Task bodies that can be removed from a platform pool before they start.
+    /// Queued task bodies eligible for cancellation before their pool starts them.
     /// Guarded by the wait lock. Callbacks are excluded because they may perform cleanup.
     private @Nullable Set<Work<?>> queuedBodies;
 
@@ -199,8 +199,8 @@ final class TaskExecution {
         notifyListeners(listeners, listener -> listener.onExecutionFinished(root, success));
     }
 
-    /// Requests cancellation and releases queued task bodies without waiting for a
-    /// saturated pool. Listener callbacks run outside the lock and off the caller's thread.
+    /// Requests cancellation of this execution. Queued pool tasks are dispatched
+    /// independently because a finish listener may wait for another branch.
     void cancel() {
         @Nullable Set<Work<?>> queued;
         waitLock.lock();
@@ -211,8 +211,8 @@ final class TaskExecution {
         } finally {
             waitLock.unlock();
         }
-        if (queued != null && !queued.isEmpty())
-            Schedulers.io().execute(() -> queued.forEach(Work::cancelQueuedBody));
+        if (queued != null)
+            queued.forEach(Work::scheduleCancellation);
     }
 
     /// Returns whether cancellation was requested for this execution.
@@ -438,7 +438,7 @@ final class TaskExecution {
             if (current == null || current.owner() != TaskExecution.this) {
                 // A root entered directly on its executor starts its own work stack.
                 Work<?> inline = newWork(null, true);
-                inline.runInContext(false, false);
+                inline.runInContext(false, null);
                 inline.completedOutcome();
             } else if (current.inlineDepth >= MAX_INLINE_DEPTH
                     && (executor instanceof UnboundedExecutorService || executor == Schedulers.defaultScheduler())) {
@@ -456,6 +456,8 @@ final class TaskExecution {
         /// Creates a submission that publishes its outcome on the task.
         private Work<@Nullable Void> newWork(@Nullable BatchWindow window, boolean allowHelping) {
             return new Work<>(executor, () -> {
+                // A cancellation worker may publish the outcome before the requested pool starts the task.
+                resultExecutor = Objects.requireNonNull(currentExecutor());
                 execute();
                 return null;
             }, window, allowHelping);
@@ -856,7 +858,7 @@ final class TaskExecution {
             UNREGISTERED,
             /// A waiting worker may take the work from its executor.
             QUEUED,
-            /// Either its executor or a waiting worker has claimed the work.
+            /// A worker has claimed the work.
             STARTED
         }
 
@@ -938,19 +940,15 @@ final class TaskExecution {
             } finally {
                 waitLock.unlock();
             }
-            // Cancellation raced with registration. A child dispatch clears its thread's
-            // interrupt status on exit, so it must not run on the submitting parent.
-            Schedulers.io().execute(this::cancelQueuedBody);
+            // Cancellation raced with registration.
+            scheduleCancellation();
         }
 
-        /// Claims an unstarted body for its initial cancellation check and normal
-        /// completion notifications. A worker that already claimed it remains responsible.
-        private void cancelQueuedBody() {
-            if (((ThreadPoolExecutor) executor).remove(this) && tryStart()) {
-                // Keep callbacks in this tree without granting them the original pool's thread affinity.
-                activeExecutor = Schedulers.io();
-                runClaimed(true);
-            }
+        /// Dispatches the body's initial cancellation check to the task scheduler.
+        /// Running it inline could clear the submitting parent's interrupt status.
+        private void scheduleCancellation() {
+            Executor scheduler = Schedulers.defaultScheduler();
+            scheduler.execute(() -> runInContext(true, scheduler));
         }
 
         /// Updates the pending work index of each ancestor in this tree.
@@ -1067,7 +1065,7 @@ final class TaskExecution {
         private void runWhileWaiting() {
             boolean interrupted = Thread.interrupted();
             try {
-                runInContext(true, true);
+                runInContext(true, executor);
             } finally {
                 if (interrupted)
                     Thread.currentThread().interrupt();
@@ -1096,21 +1094,26 @@ final class TaskExecution {
         /// Runs this submission once in its assigned executor context.
         @Override
         public void run() {
-            runInContext(true, false);
+            runInContext(true, null);
         }
 
-        /// Executor dispatches restore the thread for its next event. Inline calls retain wait interruptions.
-        private void runInContext(boolean restoreInterrupt, boolean helped) {
+        /// Claims and runs this work on its executor or a helper, optionally restoring
+        /// the thread's interrupt status on exit.
+        private void runInContext(boolean restoreInterrupt, @Nullable Executor helper) {
             // A fork-join stack handoff can also be claimed by the waiting worker on saturation.
             if (!(executor instanceof UnboundedExecutorService) && !tryStart())
                 return;
-            if (helped && executor instanceof ThreadPoolExecutor pool)
-                pool.remove(this);
-            runClaimed(restoreInterrupt);
-        }
-
-        /// Runs claimed work on the current task stack and optionally restores the entry interrupt status.
-        private void runClaimed(boolean restoreInterrupt) {
+            if (helper != null) {
+                activeExecutor = helper;
+                if (executor instanceof ThreadPoolExecutor pool) {
+                    // A pool may wrap submissions. tryStart() prevents a second execution.
+                    try {
+                        pool.remove(this);
+                    } catch (UnsupportedOperationException ignored) {
+                        // Queue removal is optional.
+                    }
+                }
+            }
             boolean interrupted = restoreInterrupt && Thread.currentThread().isInterrupted();
             previousOnThread = CURRENT_WORK.get();
             inlineDepth = previousOnThread == null ? 0 : previousOnThread.inlineDepth + 1;

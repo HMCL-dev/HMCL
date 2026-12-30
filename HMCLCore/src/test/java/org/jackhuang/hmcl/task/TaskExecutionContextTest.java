@@ -25,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -269,6 +270,29 @@ final class TaskExecutionContextTest {
         assertEquals(List.of(root.exceptionNow()), observed);
     }
 
+    /// Creates a single-worker pool that reports queued submissions before execute returns.
+    private static ThreadPoolExecutor singleWorkerPool(Runnable onQueued) {
+        return new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(2)) {
+            /// Runs the hook on the submitting thread while the worker is occupied.
+            @Override
+            public void execute(Runnable command) {
+                super.execute(command);
+                if (!getQueue().isEmpty())
+                    onQueued.run();
+            }
+        };
+    }
+
+    /// Cancels the tree once its submissions are queued and awaits the root's terminal event.
+    private static void cancelWhenQueued(Task<?> root, CountDownLatch queued) throws Exception {
+        var done = completionOf(root);
+        root.start();
+        assertTrue(queued.await(5, TimeUnit.SECONDS));
+        root.cancel();
+        assertFalse(done.get(5, TimeUnit.SECONDS));
+        assertTrue(root.isCancelled());
+    }
+
     /// Cancelling a queued root or bounded batch item does not require freeing a
     /// worker in the occupied pool. The task and its decorator each finish once.
     @ParameterizedTest
@@ -276,44 +300,22 @@ final class TaskExecutionContextTest {
     void cancelsQueuedTaskBeforeWorkerBecomesAvailable(boolean batch) throws Exception {
         var queued = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(2)) {
-            /// Signals once the task has actually been submitted to the occupied pool.
-            @Override
-            public void execute(Runnable command) {
-                super.execute(command);
-                if (!getQueue().isEmpty())
-                    queued.countDown();
-            }
-        };
-        var occupied = pool.submit(() -> {
-            release.await();
-            return true;
-        });
+        var pool = singleWorkerPool(queued::countDown);
+        var occupied = pool.submit(() -> release.await(30, TimeUnit.SECONDS));
         var task = Task.supplyAsync(pool, () -> fail("Cancelled body was invoked"));
         var decorated = task.withCounter();
         var next = Task.supplyAsync(pool, () -> fail("Unexpected admission after cancellation"));
         Task<?> root = batch ? Task.allOf(List.of(decorated, next), 1) : decorated;
         var finished = new CopyOnWriteArrayList<Task<?>>();
-        var done = new CountDownLatch(1);
         root.addTaskListener(new TaskListener() {
             /// Records the terminal events in the order in which they are delivered.
             @Override
             public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
                 finished.add(task);
             }
-
-            /// Releases the test only after all completion notifications.
-            @Override
-            public void onExecutionFinished(Task<?> task, boolean success) {
-                done.countDown();
-            }
         });
         try {
-            root.start();
-            assertTrue(queued.await(5, TimeUnit.SECONDS));
-            root.cancel();
-            assertTrue(done.await(3, TimeUnit.SECONDS));
-            assertTrue(root.isCancelled());
+            cancelWhenQueued(root, queued);
             assertTrue(task.isCancelled());
             assertTrue(decorated.isCancelled());
             assertEquals(Task.State.NEW, next.getState());
@@ -328,27 +330,64 @@ final class TaskExecutionContextTest {
         }
     }
 
+    /// A scheduled pool wraps the submission, so removing the original runnable cannot succeed.
+    @Test
+    void cancelsWrappedSubmissionBeforeWorkerBecomesAvailable() throws Exception {
+        var queued = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = new ScheduledThreadPoolExecutor(1);
+        try {
+            var occupied = pool.submit(() -> release.await(30, TimeUnit.SECONDS));
+            var calls = new AtomicInteger();
+            var source = Task.supplyAsync(pool, calls::incrementAndGet);
+            cancelWhenQueued(Task.allOf(source, Task.runAsync(Runnable::run, queued::countDown)), queued);
+            assertTrue(source.isCancelled());
+            assertFalse(occupied.isDone());
+            release.countDown();
+            // Drain the wrapper and verify that it cannot start the cancelled body.
+            assertEquals(0, pool.submit(calls::get).get(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    /// Default failure observers must not be queued back onto the occupied pool.
+    @ParameterizedTest
+    @ValueSource(strings = {"whenComplete", "handle"})
+    void observesQueuedCancellationBeforeWorkerBecomesAvailable(String method) throws Exception {
+        var queued = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = singleWorkerPool(queued::countDown);
+        try {
+            var occupied = pool.submit(() -> release.await(30, TimeUnit.SECONDS));
+            var source = Task.supplyAsync(pool, () -> fail("Cancelled body ran")).withCounter();
+            List<@Nullable Throwable> observed = new ArrayList<>();
+            Task<?> root = switch (method) {
+                case "whenComplete" -> source.whenComplete((value, failure) -> observed.add(failure));
+                case "handle" -> source.handle((value, failure) -> observed.add(failure));
+                default -> throw new AssertionError(method);
+            };
+            cancelWhenQueued(root, queued);
+            assertTrue(source.isCancelled());
+            assertFalse(occupied.isDone());
+            assertEquals(List.of(source.exceptionNow()), observed);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
     /// An event thread waiting for a queued root can service its cancellation listener.
     @Test
     void returnsToEventThreadDuringQueuedCancellation() throws Exception {
         var queued = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1)) {
-            /// Signals when the root is waiting behind the occupied worker.
-            @Override
-            public void execute(Runnable command) {
-                super.execute(command);
-                if (!getQueue().isEmpty())
-                    queued.countDown();
-            }
-        };
+        var pool = singleWorkerPool(queued::countDown);
         var events = Executors.newSingleThreadExecutor();
         var callbacks = new ArrayBlockingQueue<Runnable>(1);
         try {
-            var occupied = pool.submit(() -> {
-                release.await();
-                return true;
-            });
+            var occupied = pool.submit(() -> release.await(30, TimeUnit.SECONDS));
             Thread owner = events.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
             var target = new EventExecutor(owner, callbacks::add);
             var calledOnOwner = new AtomicBoolean();
@@ -376,27 +415,56 @@ final class TaskExecutionContextTest {
         }
     }
 
+    /// A listener awaiting the event thread must not prevent cancellation of the
+    /// other branch that the event thread is waiting for.
+    @Test
+    void cancelsQueuedSiblingsWhileListenerWaitsForEventThread() throws Exception {
+        var events = Executors.newSingleThreadExecutor();
+        var pool = Executors.newFixedThreadPool(1);
+        var release = new CountDownLatch(1);
+        try {
+            var occupied = pool.submit(() -> release.await(30, TimeUnit.SECONDS));
+            Thread owner = events.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            var target = new EventExecutor(owner, events);
+            var first = Task.runAsync(pool, () -> fail("First body ran"));
+            var second = Task.runAsync(pool, () -> fail("Second body ran"));
+            // This inline marker runs only after both submissions have been registered.
+            var queued = new CountDownLatch(1);
+            var marker = Task.runAsync(Runnable::run, queued::countDown);
+            var branch = task(target, context -> context.runAll(List.of(second, marker)));
+            var root = Task.allOf(first, branch);
+            var calledOnOwner = new AtomicBoolean();
+            root.addTaskListener(new TaskListener() {
+                /// Waits for the event thread to return from the other branch.
+                @Override
+                public void onTaskFinished(Task<?> task, TaskStage.@Nullable Scope scope, @Nullable Throwable failure) {
+                    if (task == first)
+                        TaskExecution.tryRunAndWait(target, () -> calledOnOwner.set(target.isCurrentThread()));
+                }
+            });
+            cancelWhenQueued(root, queued);
+            assertTrue(first.isCancelled());
+            assertTrue(second.isCancelled());
+            assertTrue(calledOnOwner.get());
+            assertFalse(occupied.isDone());
+        } finally {
+            release.countDown();
+            pool.shutdown();
+            events.shutdown();
+        }
+    }
+
     /// A cancellation request received before execute returns must not let a skipped
     /// child clear an interruption belonging to the submitting parent.
     @Test
     void preservesInterruptionWhenCancellationRacesWithSubmission() throws Exception {
         var cancel = new CompletableFuture<Runnable>();
         var release = new CountDownLatch(1);
-        var pool = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1)) {
-            /// Cancels the tree after enqueueing the child but before registration.
-            @Override
-            public void execute(Runnable command) {
-                super.execute(command);
-                if (!getQueue().isEmpty()) {
-                    cancel.join().run();
-                    Thread.currentThread().interrupt();
-                }
-            }
-        };
-        var occupied = pool.submit(() -> {
-            release.await();
-            return true;
+        var pool = singleWorkerPool(() -> {
+            cancel.join().run();
+            Thread.currentThread().interrupt();
         });
+        var occupied = pool.submit(() -> release.await(30, TimeUnit.SECONDS));
         try {
             Task<Integer> child = Task.supplyAsync(pool, () -> fail("Cancelled child ran"));
             var interrupted = new AtomicBoolean();
