@@ -163,7 +163,17 @@ public record RemoteAddon(String slug, String author, String title, String descr
 
     public record Version(RemoteAddon.Source source, String versionId, String projectId, String name, String version,
                           Instant datePublished, VersionType versionType, File file, List<Dependency> dependencies,
-                          List<String> gameVersions, List<AddonLoader> loaders) {
+                          List<String> gameVersions, List<AddonLoader> loaders, List<File> files) {
+        public Version {
+            files = List.copyOf(files);
+        }
+
+        public Version(RemoteAddon.Source source, String versionId, String projectId, String name, String version,
+                       Instant datePublished, VersionType versionType, File file, List<Dependency> dependencies,
+                       List<String> gameVersions, List<AddonLoader> loaders) {
+            this(source, versionId, projectId, name, version, datePublished, versionType, file, dependencies,
+                    gameVersions, loaders, List.of(file));
+        }
     }
 
     public record File(Map<String, String> hashes, String url, String filename) {

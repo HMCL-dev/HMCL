@@ -500,7 +500,8 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
                                 Optional.ofNullable(dependency.projectId), Optional.ofNullable(dependency.versionId));
                     }).toList(),
                     gameVersions,
-                    loaders.stream().map(AddonLoader::of).toList()
+                    loaders.stream().map(AddonLoader::of).toList(),
+                    files.stream().map(ProjectVersionFile::toFile).toList()
             );
         }
     }
