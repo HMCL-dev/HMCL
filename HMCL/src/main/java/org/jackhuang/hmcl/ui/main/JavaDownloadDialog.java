@@ -14,6 +14,7 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Label;
 import javafx.scene.layout.ColumnConstraints;
@@ -142,6 +143,7 @@ public final class JavaDownloadDialog extends StackPane {
                 }
                 Label subtitle = new Label("(Minecraft " + gameVersionRange + ")");
                 subtitle.getStyleClass().add("subtitle-label");
+                subtitle.setPadding(new Insets(0, 0, 0, 8));
 
                 HBox content = new HBox(4, title, subtitle);
                 content.setAlignment(Pos.CENTER);
