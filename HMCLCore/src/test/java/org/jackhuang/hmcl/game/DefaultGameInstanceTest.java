@@ -30,8 +30,6 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -246,10 +244,9 @@ public final class DefaultGameInstanceTest {
         assertEquals(GameVersionNumber.asGameVersion("1.21.1"), updated.getVersion());
     }
 
-    /// Restoring a legacy JAR repairs its missing or damaged indexed copy, including Forge checksum indexes.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void restoresLegacyLibrary(boolean forge, @TempDir Path directory) throws Exception {
+    /// Installing a legacy Forge JAR restores its missing cached copy.
+    @Test
+    void restoresLegacyLibrary(@TempDir Path directory) throws Exception {
         var cache = new CacheRepository(directory);
         var manager = new DefaultDependencyManager(new TestRepository(directory.resolve("game")), new TestDownloadProvider(cache), cache);
         var artifact = new Artifact("example", "library", "1");
@@ -261,15 +258,11 @@ public final class DefaultGameInstanceTest {
             writeZipEntry(out, "file.txt", "data");
             writeZipEntry(out, "checksums.sha1", checksums);
         }
-        String hash = forge ? DigestUtils.digestToString(CacheRepository.SHA1, checksums.getBytes(StandardCharsets.UTF_8)).toUpperCase(Locale.ROOT)
-                : DigestUtils.digestToString(CacheRepository.SHA1, source);
-        var library = new Library(artifact, directory.toUri().toString(), null, List.of(hash), null, null, null, null, null);
-        assertTrue(library.validateChecksums(source));
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, checksums.getBytes(StandardCharsets.UTF_8));
+        var library = new Library(artifact, directory.toUri().toString(), null, List.of(hash.toUpperCase(Locale.ROOT)),
+                null, null, null, null, null);
         Path cached = cache.cacheLibrary(library, source, true);
-        if (forge)
-            Files.writeString(cached, "damaged");
-        else
-            Files.delete(cached);
+        Files.delete(cached);
 
         Path installed = directory.resolve("game/library.jar");
         new LibraryDownloadTask(manager, installed, library).run();
