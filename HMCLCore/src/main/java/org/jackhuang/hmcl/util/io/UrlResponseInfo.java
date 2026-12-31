@@ -3,8 +3,6 @@
 package org.jackhuang.hmcl.util.io;
 
 import org.glavo.url.WebURL;
-import org.jackhuang.hmcl.util.DigestUtils;
-import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -16,7 +14,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.regex.Pattern;
 
 /// Captures request timing and the status, URL, and headers of an HTTP response.
 ///
@@ -24,7 +21,7 @@ import java.util.regex.Pattern;
 /// @param url the response URL
 /// @param headers the response headers
 /// @param requestTimeMillis the estimated request start time in milliseconds since the Unix epoch
-/// @param cacheSnapshot the URL mapping observed before the request, or `null` if unknown
+/// @param cacheSnapshot the entry observed before the request, or `null` if unknown
 /// @author Glavo
 @NotNullByDefault
 public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers, long requestTimeMillis,
@@ -44,45 +41,12 @@ public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
         }
     }
 
-    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
-    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
-
-    /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
-    @Contract(value = "null -> false", pure = true)
-    public static boolean isStrongETag(@Nullable String eTag) {
-        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
-    }
-
-    /// Returns whether the field contains one strong or weak entity tag, excluding lists and wildcards.
-    @Contract(value = "null -> false", pure = true)
-    public static boolean isEntityTag(@Nullable String value) {
-        return value != null && isStrongETag(value.startsWith("W/") ? value.substring(2) : value);
-    }
-
-    /// Returns a singleton field's value, or null if the field is absent or repeated.
-    public @Nullable String singleValue(String name) {
-        @Unmodifiable List<String> values = headers.allValues(name);
-        return values.size() == 1 ? values.get(0) : null;
-    }
-
-    /// Returns the declared Content-Type, or an empty string for an absent or repeated field.
-    public String contentType() {
-        @Nullable String type = singleValue("content-type");
-        return type == null ? "" : type;
-    }
-
-    /// Returns the SHA-1 supplied by BMCLAPI, or null if the field is absent or malformed.
-    public @Nullable String bmclapiHash() {
-        @Nullable String hash = singleValue("x-bmclapi-hash");
-        return hash != null && DigestUtils.isSha1Digest(hash) ? hash : null;
-    }
-
-    /// Uses the current time as the request start when timing information is unavailable.
+    /// Creates response metadata without a request snapshot.
     public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers) {
         this(responseCode, url, headers, System.currentTimeMillis(), null);
     }
 
-    /// Creates metadata for a request with a known start time and no cache snapshot.
+    /// Creates response metadata for a request with a known start time and no cache snapshot.
     public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers, long requestTimeMillis) {
         this(responseCode, url, headers, requestTimeMillis, null);
     }
@@ -92,20 +56,20 @@ public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
         this(responseCode, url, headers, System.currentTimeMillis(), cacheSnapshot);
     }
 
-    /// Records the time before requesting the response code and reads the response metadata.
-    ///
-    /// @throws IOException if the response code or URL cannot be read
+    /// Returns the declared Content-Type or an empty string when absent.
+    public String contentType() {
+        return headers.firstValue("content-type").orElse("");
+    }
+
+    /// Creates response metadata from a URL connection.
     public static UrlResponseInfo of(HttpURLConnection connection) throws IOException {
         return of(connection, null);
     }
 
     /// Captures the start time before requesting the response code and retains the request's cache snapshot.
-    ///
-    /// @throws IOException if the response code or URL cannot be read
     public static UrlResponseInfo of(HttpURLConnection connection, @Nullable CacheSnapshot cacheSnapshot) throws IOException {
         long requestTime = System.currentTimeMillis();
-        int status = connection.getResponseCode();
-        return new UrlResponseInfo(status, toWebURL(connection.getURL()), headers(connection), requestTime, cacheSnapshot);
+        return new UrlResponseInfo(connection.getResponseCode(), toWebURL(connection.getURL()), headers(connection), requestTime, cacheSnapshot);
     }
 
     /// Parses a response URL, reporting invalid response addresses as I/O failures.

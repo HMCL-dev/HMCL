@@ -17,7 +17,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -51,7 +50,6 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         this(DownloadCandidates.ofUrls(urls));
     }
 
-    /// Creates a task that uses the cache policy of each candidate's HTTP response.
     public CacheFileTask(DownloadCandidates candidates) {
         super(candidates);
         this.expectedSha1 = null;
@@ -59,9 +57,6 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         setName(candidates.getPrimaryCandidate().displayUrl());
     }
 
-    /// Creates a task that verifies and caches files under the supplied SHA-1.
-    ///
-    /// @throws IllegalArgumentException if the checksum is invalid or any URL is not HTTP or HTTPS
     public CacheFileTask(DownloadCandidates candidates, String expectedSha1) {
         super(candidates);
         if (!DigestUtils.isSha1Digest(expectedSha1)) {
@@ -133,8 +128,8 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             throw new IOException("Remote response metadata is unavailable");
 
         @Nullable var check = FileDownloadTask.IntegrityCheck.of(CacheRepository.SHA1, expectedSha1);
-        return FileDownloadTask.fileContext(Files.createTempFile("hmcl-download-", null), check, (temp, completed) ->
+        return FileDownloadTask.fileContext(Files.createTempFile("hmcl-download-", null), check, temp ->
                 expectedSha1 != null ? repository.cacheFile(temp, CacheRepository.SHA1, expectedSha1)
-                        : repository.cacheRemoteFile(Objects.requireNonNull(completed), temp));
+                        : repository.cacheRemoteFile(response, temp));
     }
 }

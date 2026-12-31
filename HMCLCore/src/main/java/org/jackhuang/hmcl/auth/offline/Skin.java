@@ -214,7 +214,7 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
 
                 /// {@inheritDoc}
                 @Override
-                public InputStream finish(@Nullable UrlResponseInfo response) {
+                public InputStream finish() {
                     byte @Unmodifiable [] bytes = baos.toByteArray();
                     if (response != null)
                         tryCache(() -> repository.cacheBytes(response, bytes));

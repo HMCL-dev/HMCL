@@ -7,7 +7,6 @@ import org.jackhuang.hmcl.game.Library;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.function.ExceptionalConsumer;
-import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -23,7 +22,7 @@ import java.io.ByteArrayInputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
+import java.net.http.HttpHeaders;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AccessDeniedException;
@@ -507,236 +506,179 @@ public class CacheRepository {
                 cached -> stateForUpdate(current).libraries.add(library.name(), hash, forge));
     }
 
-    /// A verified response body and its HTTP metadata.
-    ///
-    /// @param file path of the cached bytes
-    /// @param contentType response Content-Type, empty when absent
-    /// @param snapshot the URL mapping selected for reuse, or a miss for a hash-only lookup
+    /// A verified body, its Content-Type and the URL entry after any 304 update.
     @NotNullByDefault
     public record CachedResponse(Path file, String contentType, CacheSnapshot snapshot) {
     }
 
-    /// Captures the directory and URL entry used to select validators and publish a response.
-    public CacheRequest snapshot(WebURL url) {
-        @Nullable State current = state;
-        WebURL key = remoteCacheKey(url);
-        if (current == null)
-            return new CacheRequest(null, key, null);
-        refresh(current.remote);
-        return new CacheRequest(current, key, current.remote.get(key));
-    }
-
     /// Returns a verified fresh response, or `null` when the request must go to the server.
     public @Nullable CachedResponse getCachedResponse(WebURL url) {
-        try {
-            return snapshot(url).freshResponse();
-        } catch (IOException e) {
-            LOG.trace("Unable to access cached response", e);
-            return null;
-        }
+        return getCachedResponse(url, null);
     }
 
-    /// Returns the verified response to a conditional request, or `null` if its snapshot
-    /// is no longer current, the validators conflict, or the cached body is unavailable.
+    /// Merges 304 metadata only into the entry observed before the conditional request.
     public @Nullable CachedResponse getRevalidatedResponse(UrlResponseInfo response) {
-        if (!(response.cacheSnapshot() instanceof CacheRequest request))
+        @Nullable CacheSnapshot snapshot = response.cacheSnapshot();
+        if (snapshot == null || snapshot.validators().isEmpty())
             return null;
-        try {
-            return request.use(response, cached -> cached, true);
-        } catch (IOException e) {
-            LOG.trace("Unable to revalidate cached response", e);
-            return null;
-        }
+        return getCachedResponse(response.url(), response);
     }
 
-    /// A single request's immutable view of the URL index. Reads and updates remain
-    /// bound to the captured directory even if the repository changes directories.
-    @NotNullByDefault
-    public final class CacheRequest implements CacheSnapshot {
-        /// Directory and indexes selected before connecting, if configured.
-        private final @Nullable State directory;
-        /// URL without its fragment.
-        private final WebURL key;
-        /// Entry observed before the request, or `null` for a miss.
-        private final ETagIndex.@Nullable Entry item;
+    /// Accepts either a fresh entry or the exact entry revalidated by the server.
+    private @Nullable CachedResponse getCachedResponse(WebURL url, @Nullable UrlResponseInfo revalidated) {
+        @Nullable State current = state;
+        if (current == null)
+            return null;
+        WebURL key = remoteCacheKey(url);
+        refresh(current.remote);
+        @Nullable ETagIndex.Entry item = current.remote.get(key);
+        if (item == null)
+            return null;
+        if (revalidated == null ? item.expires() <= System.currentTimeMillis() : !item.equals(revalidated.cacheSnapshot()))
+            return null;
 
-        /// Binds a request to the selected directory and its observed mapping.
-        private CacheRequest(@Nullable State directory, WebURL key, ETagIndex.@Nullable Entry item) {
-            this.directory = directory;
-            this.key = key;
-            this.item = item;
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public @Nullable String hash() {
-            return item == null ? null : item.hash();
-        }
-
-        /// {@inheritDoc}
-        @Override
-        public @Unmodifiable Map<String, String> validators() {
-            return item == null ? Map.of() : item.validators();
-        }
-
-        /// Returns the snapshot for an unconditional retry after a cache rejection.
-        /// Accounts for an eviction without adopting a concurrent writer's replacement.
-        public CacheRequest forRetry() {
-            if (directory != null && item != null && directory.remote.get(key) == null)
-                return new CacheRequest(directory, key, null);
-            return this;
-        }
-
-        /// Looks up a verified SHA-1 in the captured directory, or returns `null` on a miss.
-        public @Nullable Path findCachedFile(String sha1) {
-            return directory == null ? null : findVerifiedFile(directory.cacheDirectory, SHA1, sha1);
-        }
-
-        /// Returns this request's verified response, or `null` if absent or stale.
-        ///
-        /// @throws IOException if the fresh entry's body is missing, corrupt, or inaccessible
-        public @Nullable CachedResponse freshResponse() throws IOException {
-            if (item == null || item.expires() <= System.currentTimeMillis())
+        boolean conflict = revalidated != null && hasValidatorConflict(item, revalidated);
+        @Nullable Path file = null;
+        if (!conflict) {
+            try {
+                file = current.verify(item);
+            } catch (IOException e) {
+                LOG.trace("Unable to access cached response", e);
                 return null;
-            return new CachedResponse(verifiedFile(), Objects.requireNonNull(item.contentType()), this);
-        }
-
-        /// Verifies the captured body. A missing or corrupt body is rechecked under
-        /// the index lock so a concurrent repair is not discarded.
-        private Path verifiedFile() throws IOException {
-            if (directory == null || item == null)
-                throw new IOException("No cached response");
-            @Nullable Path file = directory.verify(item);
-            if (file == null) {
-                update(null, true);
-                throw new IOException("Missing or corrupt cached response");
             }
-            return file;
         }
 
-        /// Consumes a verified body for a 304 response without holding the index lock.
-        /// A newer fresh entry can satisfy the request independently. Otherwise only
-        /// the observed mapping may be refreshed, and only after the consumer succeeds.
-        /// A conflicting validator or a consumer I/O failure evicts that mapping.
-        ///
-        /// @param info the response to this request
-        /// @param consumer validates and consumes the cached response
-        /// @return the consumer's result
-        /// @throws IOException if validation fails, the file is unavailable, or the consumer rejects it
-        public <T extends @Nullable Object> T use(UrlResponseInfo info,
-                                                 ExceptionalFunction<CachedResponse, T, IOException> consumer) throws IOException {
-            return use(info, consumer, false);
+        String contentType = Objects.requireNonNull(item.contentType());
+        @Nullable ETagIndex.Entry updated;
+        if (file == null) {
+            updated = null;
+        } else if (revalidated != null) {
+            @Nullable String responseType = singleHeader(revalidated.headers(), "content-type");
+            if (responseType != null)
+                contentType = responseType;
+            updated = mergeHeaders(item, revalidated, contentType);
+        } else {
+            updated = item;
         }
 
-        /// Distinguishes an exact snapshot lookup from a download that can use a newer fresh entry.
-        private <T extends @Nullable Object> T use(UrlResponseInfo info, ExceptionalFunction<CachedResponse, T, IOException> consumer,
-                                                  boolean requireCurrent) throws IOException {
-            if (directory == null || item == null || validators().isEmpty() || info.cacheSnapshot() != this
-                    || info.responseCode() != HttpURLConnection.HTTP_NOT_MODIFIED || !key.equals(remoteCacheKey(info.url())))
-                throw new IOException("Expected a 304 response for the conditional request");
-
-            refresh(directory.remote);
-            ETagIndex.@Nullable Entry current = directory.remote.get(key);
-            if (!item.equals(current)) {
-                if (requireCurrent)
-                    throw new IOException("Cached response changed during revalidation");
-                @Nullable CachedResponse fresh = new CacheRequest(directory, key, current).freshResponse();
-                if (fresh != null)
-                    return consumer.apply(fresh);
-            }
-
-            ETagIndex.@Nullable Entry updated;
+        CacheSnapshot snapshot = item;
+        if (!item.equals(updated)) {
             try {
-                @Nullable String hash = info.bmclapiHash();
-                if (hash != null && !hash.equalsIgnoreCase(item.hash()))
-                    throw new IOException("Content hash changed in a 304 response");
-                updated = item.revalidated(info);
-            } catch (IOException e) {
-                evict();
-                throw e;
-            }
-            Path file = verifiedFile();
-            String type = Objects.requireNonNull(updated == null ? item.contentType() : updated.contentType());
-            T result;
-            try {
-                result = consumer.apply(new CachedResponse(file, type, new CacheRequest(directory, key, updated)));
-            } catch (IOException e) {
-                evict();
-                throw e;
-            }
-            update(updated, false);
-            return result;
-        }
-
-        /// Removes only the observed mapping, leaving the content-addressed file intact.
-        /// Failures to persist the removal are logged.
-        public void evict() {
-            update(null, false);
-        }
-
-        /// Rechecks the observed entry under the index lock. A metadata write failure
-        /// cannot invalidate a body already accepted by the consumer.
-        private void update(ETagIndex.@Nullable Entry replacement, boolean checkRepair) {
-            if (directory == null || item == null || item.equals(replacement))
-                return;
-            try {
-                withIndexLock(directory.cacheDirectory, () -> {
-                    if (checkRepair && directory.verify(item) != null)
+                boolean checkRepair = !conflict && file == null;
+                boolean applied = withIndexLock(current.cacheDirectory, () -> {
+                    // A checksum download can repair the body without changing the URL entry.
+                    if (checkRepair && current.verify(item) != null)
                         return false;
-                    return stateForUpdate(directory).remote.replace(key, item, replacement);
+                    return stateForUpdate(current).remote.replace(key, item, updated);
                 });
+                if (!applied)
+                    return null;
+                snapshot = updated == null ? CacheSnapshot.MISS : updated;
             } catch (IOException e) {
                 LOG.warning("Unable to update cached response metadata", e);
             }
         }
+        return file == null ? null : new CachedResponse(file, contentType, snapshot);
+    }
+
+    /// Returns whether a 304 response contradicts or invalidates the cached entry's validators.
+    private static boolean hasValidatorConflict(ETagIndex.Entry item, UrlResponseInfo response) {
+        HttpHeaders headers = response.headers();
+        @Nullable String bmclapiHash = singleHeader(headers, "x-bmclapi-hash");
+        if (bmclapiHash != null && DigestUtils.isSha1Digest(bmclapiHash) && !bmclapiHash.equalsIgnoreCase(item.hash()))
+            return true;
+
+        @Unmodifiable List<String> tags = headers.allValues("etag");
+        if (tags.size() > 1 || (tags.size() == 1 && !ETagIndex.isEntityTag(tags.get(0))))
+            return true;
+        @Unmodifiable List<String> modifieds = headers.allValues("last-modified");
+        if (modifieds.size() > 1)
+            return true;
+
+        @Nullable String tag = tags.size() == 1 ? tags.get(0) : null;
+        if (tag != null && item.eTag() != null && !weakETag(tag).equals(weakETag(item.eTag())))
+            return true;
+
+        boolean strongMatch = ETagIndex.isStrongETag(tag) && tag.equals(item.eTag());
+        @Nullable String modified = modifieds.size() == 1 ? modifieds.get(0) : null;
+        return !strongMatch && modified != null && StringUtils.isNotBlank(item.remoteLastModified())
+                && !modified.equals(item.remoteLastModified());
+    }
+
+    /// Normalizes a validated entity-tag for weak comparison by dropping any leading `W/` (RFC 9110 §8.8.3.2).
+    private static String weakETag(String eTag) {
+        return eTag.startsWith("W/") ? eTag.substring(2) : eTag;
+    }
+
+    /// A 304 replaces only the fields it supplies. An earlier Cache-Control can still override a new Expires.
+    private static @Nullable ETagIndex.Entry mergeHeaders(ETagIndex.Entry item, UrlResponseInfo response, String contentType) {
+        HttpHeaders headers = response.headers();
+        @Unmodifiable List<String> controls = headers.allValues("cache-control");
+        @Nullable String control = controls.isEmpty() ? item.cacheControl() : String.join(",", controls);
+        // Legacy entries lack the original Cache-Control, which may have required revalidation.
+        @Nullable String expiresHeader = control == null || headers.allValues("expires").isEmpty()
+                ? item.expiresHeader() : singleHeader(headers, "expires");
+        long expires = item.expires();
+        if (control != null) {
+            CachePolicy policy = parseCachePolicy(response, control, expiresHeader);
+            if (policy.noStore())
+                return null;
+            // Avoid rewriting the index solely to zero an already expired timestamp.
+            if (policy.expires() != 0L || item.expires() > response.requestTimeMillis())
+                expires = policy.expires();
+        }
+
+        @Nullable String tag = singleHeader(headers, "etag");
+        boolean strongMatch = ETagIndex.isStrongETag(tag) && tag.equals(item.eTag());
+        // Do not upgrade a weak validator or modification date to a strong ETag on a 304.
+        @Nullable String eTag = tag != null && (strongMatch || !ETagIndex.isStrongETag(tag)) ? tag : item.eTag();
+        @Nullable String rawModified = singleHeader(headers, "last-modified");
+        @Nullable String modified = parseHttpDate(rawModified) != null ? rawModified : item.remoteLastModified();
+        return new ETagIndex.Entry(item.url(), eTag, item.hash(), item.localLastModified(),
+                modified, expires, contentType, control, expiresHeader);
+    }
+
+    /// Captures the complete current entry for one request.
+    public CacheSnapshot snapshot(WebURL url) {
+        @Nullable State current = state;
+        if (current == null)
+            return CacheSnapshot.MISS;
+        refresh(current.remote);
+        @Nullable var entry = current.remote.get(remoteCacheKey(url));
+        return entry == null ? CacheSnapshot.MISS : entry;
     }
 
     /// Caches the downloaded file and its HTTP metadata if the response is reusable.
-    /// Otherwise evicts the observed URL mapping without deleting its body.
     ///
     /// @return the cached path, or `null` if the response does not qualify for caching
-    /// @throws IllegalArgumentException if the snapshot belongs to another URL
     /// @throws IOException if reading the file or storing the cache entry fails
     public @Nullable Path cacheRemoteFile(UrlResponseInfo info, Path downloaded) throws IOException {
-        return cacheData(info, null, () -> Files.newInputStream(downloaded));
+        return cacheData(info, () -> Files.newInputStream(downloaded));
     }
 
-    /// Applies the HTTP cache policy of a 200 response satisfied by a local BMCLAPI hash hit.
-    /// Verifies the file against the advertised digest before publishing its URL mapping.
-    /// Ignores other responses and responses without a valid hash.
-    ///
-    /// @throws IllegalArgumentException if the snapshot belongs to another URL
-    /// @throws IOException if verification or publication fails
-    public void recordHashHit(UrlResponseInfo info, Path cached) throws IOException {
-        @Nullable String hash = info.bmclapiHash();
-        if (info.responseCode() == HttpURLConnection.HTTP_OK && hash != null)
-            cacheData(info, hash.toLowerCase(Locale.ROOT), () -> Files.newInputStream(cached));
-    }
-
-    /// Encodes supplied text in the response charset, defaulting to UTF-8, and
-    /// caches the result as in [#cacheBytes(UrlResponseInfo, byte[])].
+    /// Encodes supplied text in the response charset, defaulting to UTF-8.
     ///
     /// @return the cached path, or `null` if the response does not qualify for caching
-    /// @throws IllegalArgumentException if the snapshot belongs to another URL
     /// @throws IOException if writing the data or cache metadata fails
     public @Nullable Path cacheText(UrlResponseInfo info, String text) throws IOException {
         return cacheBytes(info, text.getBytes(NetworkUtils.getCharsetFromContentType(info.contentType())));
     }
 
     /// Stores a reusable response under its SHA-1, publishing only a completed copy.
-    /// If storage is disallowed, evicts only the observed URL mapping.
     ///
     /// @return the cached path, or `null` if the response does not qualify for caching
-    /// @throws IllegalArgumentException if the snapshot belongs to another URL
     /// @throws IOException if writing the data or cache metadata fails
     public @Nullable Path cacheBytes(UrlResponseInfo info, byte[] bytes) throws IOException {
-        return cacheData(info, null, () -> new ByteArrayInputStream(bytes));
+        return cacheData(info, () -> new ByteArrayInputStream(bytes));
     }
 
     /// Removes the fragment while retaining the query as part of the resource identity.
     public static WebURL remoteCacheKey(WebURL url) {
         return url.getRawFragment() == null ? url : WebURL.newBuilder(url).setRawFragment(null).build();
     }
+
+    /// Recommended upper bound for delta-seconds overflow (RFC 9111 §1.2.2).
+    static final long MAX_DELTA_SECONDS = 1L << 31;
 
     /// Parsed HTTP storage and freshness rules for a private cache.
     ///
@@ -745,146 +687,193 @@ public class CacheRepository {
     /// @param expires the exclusive expiration time in epoch milliseconds, or zero to require validation
     @NotNullByDefault
     record CachePolicy(boolean noStore, boolean hasPositiveMaxAge, long expires) {
-        /// Recommended upper bound for delta-seconds overflow (RFC 9111 §1.2.2).
-        static final long MAX_DELTA_SECONDS = 1L << 31;
-
         /// Determines storage eligibility independently of time spent downloading the body.
-        boolean allowsStorage(@Nullable String tag, @Nullable String modified) {
-            return !noStore && (hasPositiveMaxAge || StringUtils.isNotBlank(tag) || StringUtils.isNotBlank(modified));
+        boolean allowsStorage(boolean hasValidator) {
+            return !noStore && (hasPositiveMaxAge || hasValidator);
         }
+    }
 
-        /// Parses the effective Cache-Control and Expires headers using the response timing and Age.
-        static CachePolicy parse(UrlResponseInfo info, String cacheControl, @Nullable String expiresHeader) {
-            boolean noCache = false;
-            @Nullable String maxAge = null;
-            for (int start = 0, end; start < cacheControl.length(); start = end + 1) {
-                end = NetworkUtils.headerElementEnd(cacheControl, start, ',');
-                String directive = cacheControl.substring(start, end).trim();
-                int separator = directive.indexOf('=');
-                String name = separator < 0 ? directive : directive.substring(0, separator).trim();
-                switch (name.toLowerCase(Locale.ROOT)) {
-                    case "no-store" -> {
-                        return new CachePolicy(true, false, 0L);
-                    }
-                    case "no-cache" -> noCache = true;
-                    case "max-age" -> {
-                        if (separator < 0) {
+    /// Parses the effective Cache-Control and Expires headers using response timing, Age, and Vary.
+    static CachePolicy parseCachePolicy(UrlResponseInfo info, String cacheControl, @Nullable String expiresHeader) {
+        boolean noCache = false;
+        @Nullable String maxAge = null;
+        for (int start = 0, end; start < cacheControl.length(); start = end + 1) {
+            end = nextDirectiveEnd(cacheControl, start);
+            String directive = cacheControl.substring(start, end).trim();
+            int separator = directive.indexOf('=');
+            String name = separator < 0 ? directive : directive.substring(0, separator).trim();
+            switch (name.toLowerCase(Locale.ROOT)) {
+                case "no-store" -> {
+                    return new CachePolicy(true, false, 0L);
+                }
+                case "no-cache" -> noCache = true;
+                case "max-age" -> {
+                    if (separator < 0) {
+                        noCache = true;
+                    } else {
+                        String value = directive.substring(separator + 1).trim();
+                        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\""))
+                            value = value.substring(1, value.length() - 1);
+                        if (maxAge == null)
+                            maxAge = value;
+                        else if (!maxAge.equals(value))
                             noCache = true;
-                        } else {
-                            String value = directive.substring(separator + 1).trim();
-                            if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\""))
-                                value = value.substring(1, value.length() - 1);
-                            if (maxAge == null)
-                                maxAge = value;
-                            else if (!maxAge.equals(value))
-                                noCache = true;
-                        }
                     }
                 }
             }
-            if (noCache)
-                return new CachePolicy(false, false, 0L);
-            long seconds = maxAge == null ? 0L : parseDeltaSeconds(maxAge);
-            if (maxAge != null && seconds <= 0)
-                return new CachePolicy(false, false, 0L);
-            return new CachePolicy(false, seconds > 0, expirationTime(info, seconds, expiresHeader));
         }
+        if (noCache || hasVaryStar(info.headers()))
+            return new CachePolicy(false, false, 0L);
+        long seconds = maxAge == null ? 0L : parseDeltaSeconds(maxAge);
+        if (maxAge != null && seconds <= 0L)
+            return new CachePolicy(false, false, 0L);
+        return new CachePolicy(false, seconds > 0L, expirationTime(info, seconds, expiresHeader));
+    }
 
-        /// Computes the freshness deadline accounting for apparent age and request latency (RFC 9111 §4.2.3).
-        private static long expirationTime(UrlResponseInfo info, long maxAgeSeconds, @Nullable String expiresHeader) {
-            if (info.headers().allValues("date").size() > 1)
-                return 0L;
-            try {
-                long requestTime = info.requestTimeMillis();
-                long date = info.headers().firstValue("date").map(CachePolicy::parseDate).orElse(requestTime);
-                long ageSeconds = info.headers().firstValue("age").map(CachePolicy::parseDeltaSeconds).orElse(0L);
-                if (ageSeconds < 0L || ageSeconds >= MAX_DELTA_SECONDS)
-                    return 0L;
+    /// Returns the index of the next unquoted comma in a Cache-Control field, or the field length.
+    private static int nextDirectiveEnd(String field, int start) {
+        boolean quoted = false;
+        for (int i = start; i < field.length(); i++) {
+            char c = field.charAt(i);
+            if (c == '"')
+                quoted = !quoted;
+            else if (quoted && c == '\\')
+                i++;
+            else if (!quoted && c == ',')
+                return i;
+        }
+        return field.length();
+    }
 
-                long lifetimeMillis;
-                if (maxAgeSeconds > 0) {
-                    lifetimeMillis = maxAgeSeconds * 1000L;
-                } else if (expiresHeader != null) {
-                    lifetimeMillis = parseDate(expiresHeader) - date;
-                    if (lifetimeMillis <= 0L)
-                        return 0L;
-                } else {
-                    return 0L;
-                }
-
-                // Subtracting Age from request time also accounts for the time spent awaiting the response.
-                long origin = Math.min(date, requestTime - ageSeconds * 1000L);
-                return Math.max(0L, origin + lifetimeMillis);
-            } catch (DateTimeException e) {
-                return 0L;
+    /// Returns whether any Vary field contains `*`, which forbids direct reuse without validation (RFC 9111 §4.1).
+    private static boolean hasVaryStar(HttpHeaders headers) {
+        for (String field : headers.allValues("vary")) {
+            for (String token : field.split(",")) {
+                if (token.trim().equals("*"))
+                    return true;
             }
         }
+        return false;
+    }
 
-        /// Parses a nonnegative ASCII delta-seconds value clamped to [#MAX_DELTA_SECONDS], or `-1` if invalid.
-        private static long parseDeltaSeconds(String value) {
-            String trimmed = value.trim();
-            if (trimmed.isEmpty())
+    /// Computes the freshness deadline accounting for apparent age and request latency (RFC 9111 §4.2.3).
+    private static long expirationTime(UrlResponseInfo info, long maxAgeSeconds, @Nullable String expiresHeader) {
+        HttpHeaders headers = info.headers();
+        @Unmodifiable List<String> dates = headers.allValues("date");
+        @Unmodifiable List<String> ages = headers.allValues("age");
+        if (dates.size() > 1 || ages.size() > 1)
+            return 0L;
+
+        long requestTime = info.requestTimeMillis();
+        @Nullable Long parsedDate = dates.isEmpty() ? requestTime : parseHttpDate(dates.get(0));
+        if (parsedDate == null)
+            return 0L;
+        long ageSeconds = ages.isEmpty() ? 0L : parseDeltaSeconds(ages.get(0));
+        if (ageSeconds < 0L || ageSeconds >= MAX_DELTA_SECONDS)
+            return 0L;
+
+        long lifetimeMillis;
+        if (maxAgeSeconds > 0L) {
+            lifetimeMillis = maxAgeSeconds * 1000L;
+        } else if (expiresHeader != null) {
+            @Nullable Long expiresAt = parseHttpDate(expiresHeader);
+            if (expiresAt == null)
+                return 0L;
+            lifetimeMillis = expiresAt - parsedDate;
+            if (lifetimeMillis <= 0L)
+                return 0L;
+        } else {
+            return 0L;
+        }
+
+        // Subtracting Age from request time also accounts for the time spent awaiting the response.
+        long origin = Math.min(parsedDate, requestTime - ageSeconds * 1000L);
+        return Math.max(0L, origin + lifetimeMillis);
+    }
+
+    /// Parses a nonnegative ASCII delta-seconds value clamped to [#MAX_DELTA_SECONDS], or `-1` if invalid.
+    private static long parseDeltaSeconds(String value) {
+        String trimmed = value.trim();
+        if (trimmed.isEmpty())
+            return -1L;
+        long seconds = 0L;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < '0' || c > '9')
                 return -1L;
-            long seconds = 0L;
-            for (int i = 0; i < trimmed.length(); i++) {
-                char c = trimmed.charAt(i);
-                if (c < '0' || c > '9')
-                    return -1L;
-                seconds = Math.min(MAX_DELTA_SECONDS, seconds * 10L + (c - '0'));
-            }
-            return seconds;
+            seconds = Math.min(MAX_DELTA_SECONDS, seconds * 10L + (c - '0'));
         }
+        return seconds;
+    }
 
-        /// Converts an RFC 1123 date to epoch milliseconds.
-        private static long parseDate(String value) {
+    /// Parses an RFC 1123 HTTP date to epoch milliseconds, or returns `null` if absent or invalid.
+    private static @Nullable Long parseHttpDate(@Nullable String value) {
+        if (value == null || value.isBlank())
+            return null;
+        try {
             return ZonedDateTime.parse(value.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+        } catch (DateTimeException e) {
+            return null;
+        }
+    }
+
+    /// Returns a singleton field's value, or `null` if the field is absent or repeated.
+    private static @Nullable String singleHeader(HttpHeaders headers, String name) {
+        @Unmodifiable List<String> values = headers.allValues(name);
+        return values.size() == 1 ? values.get(0) : null;
+    }
+
+    /// Removes an observed URL mapping when a response disallows storage, preserving concurrent updates.
+    private void evictObserved(State current, WebURL url, @Nullable CacheSnapshot observed) {
+        if (observed == CacheSnapshot.MISS)
+            return;
+        ETagIndex.@Nullable Entry target;
+        if (observed instanceof ETagIndex.Entry entry) {
+            target = entry;
+        } else if (observed == null) {
+            refresh(current.remote);
+            target = current.remote.get(url);
+        } else {
+            return;
+        }
+        if (target == null)
+            return;
+        try {
+            withIndexLock(current.cacheDirectory, () -> stateForUpdate(current).remote.replace(url, target, null));
+        } catch (IOException e) {
+            LOG.warning("Unable to evict cached response metadata", e);
         }
     }
 
     /// Checks the cache policy before hashing or staging a reusable response.
-    private @Nullable Path cacheData(UrlResponseInfo info, @Nullable String knownHash,
-                                     ExceptionalSupplier<InputStream, IOException> source) throws IOException {
-        WebURL url = remoteCacheKey(info.url());
-        CacheRequest request;
-        @Nullable CacheSnapshot observed;
-        if (info.cacheSnapshot() instanceof CacheRequest captured) {
-            if (!captured.key.equals(url))
-                throw new IllegalArgumentException("Response URL differs from request URL");
-            request = captured;
-            observed = captured.item == null ? CacheSnapshot.MISS : captured.item;
-        } else {
-            // Only writes without a request snapshot may observe the current mapping here.
-            observed = info.cacheSnapshot();
-            request = observed == null ? snapshot(url) : new CacheRequest(state, url, null);
-        }
-        @Nullable State current = request.directory;
+    private @Nullable Path cacheData(UrlResponseInfo info, ExceptionalSupplier<InputStream, IOException> source) throws IOException {
+        @Nullable State current = state;
         if (current == null)
             return null;
-
-        @Nullable String eTag = info.singleValue("etag");
-        @Nullable String lastModified = info.singleValue("last-modified");
-        String control = String.join(",", info.headers().allValues("cache-control"));
-        @Nullable String date = info.singleValue("expires");
-        CachePolicy policy = CachePolicy.parse(info, control, date);
-        if (!policy.allowsStorage(eTag, lastModified)) {
-            request.evict();
+        WebURL url = remoteCacheKey(info.url());
+        HttpHeaders headers = info.headers();
+        @Nullable String rawETag = singleHeader(headers, "etag");
+        @Nullable String eTag = ETagIndex.isEntityTag(rawETag) ? rawETag : null;
+        @Nullable String rawLastModified = singleHeader(headers, "last-modified");
+        @Nullable String lastModified = parseHttpDate(rawLastModified) != null ? rawLastModified : null;
+        String control = String.join(",", headers.allValues("cache-control"));
+        @Nullable String expiresHeader = singleHeader(headers, "expires");
+        CachePolicy policy = parseCachePolicy(info, control, expiresHeader);
+        if (!policy.allowsStorage(eTag != null || lastModified != null)) {
+            evictObserved(current, url, info.cacheSnapshot());
             return null;
         }
 
         String hash;
-        if (knownHash != null) {
-            hash = knownHash;
-        } else {
-            try (InputStream in = source.get()) {
-                hash = DigestUtils.digestToString(SHA1, in);
-            }
+        try (InputStream in = source.get()) {
+            hash = DigestUtils.digestToString(SHA1, in);
         }
         return publish(current, hash, source, cached -> {
             State selected = stateForUpdate(current);
             long modified = Files.getLastModifiedTime(cached).toMillis();
             var item = new ETagIndex.Entry(url.toString(), eTag, hash, modified, lastModified, policy.expires(),
-                    info.contentType(), control, date, ETagIndex.Entry.varies(info, false));
-            @Nullable String replaced = selected.remote.put(url, item, observed,
+                    info.contentType(), control, expiresHeader);
+            @Nullable String replaced = selected.remote.put(url, item, info.cacheSnapshot(),
                     oldHash -> findVerifiedFile(selected.cacheDirectory, SHA1, oldHash) != null);
             if (replaced != null)
                 selected.discard(replaced);

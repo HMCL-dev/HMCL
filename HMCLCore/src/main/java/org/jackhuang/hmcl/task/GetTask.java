@@ -32,7 +32,6 @@ public final class GetTask extends FetchTask<String> {
         setName(url.get(0).toString());
     }
 
-    /// Creates a text download task using the supplied candidate order and retry settings.
     public GetTask(DownloadCandidates candidates) {
         super(candidates);
         setName(candidates.getPrimaryCandidate().displayUrl());
@@ -67,7 +66,7 @@ public final class GetTask extends FetchTask<String> {
 
             /// {@inheritDoc}
             @Override
-            public String finish(@Nullable UrlResponseInfo response) {
+            public String finish() {
                 byte @Unmodifiable [] bytes = baos.toByteArray();
                 if (response != null)
                     tryCache(() -> repository.cacheBytes(response, bytes));
@@ -76,12 +75,10 @@ public final class GetTask extends FetchTask<String> {
         };
     }
 
-    /// Parses the downloaded text as a non-null JSON value of the given class.
     public <T> Task<T> thenGetJsonAsync(Class<T> type) {
         return thenGetJsonAsync(TypeToken.get(type));
     }
 
-    /// Parses the downloaded text as a non-null JSON value of the specified generic type.
     public <T> Task<T> thenGetJsonAsync(TypeToken<T> type) {
         return thenApplyAsync(jsonString -> JsonUtils.fromNonNullJson(jsonString, type));
     }

@@ -4,13 +4,11 @@ package org.jackhuang.hmcl.download;
 
 import com.google.gson.annotations.SerializedName;
 import org.glavo.url.WebURL;
-import org.jackhuang.hmcl.download.CacheRepository.CachePolicy;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.Lang;
-import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo.CacheSnapshot;
+import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -21,6 +19,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /// Tracks HTTP validators for one directory. Callers must hold the directory's
 /// index file lock when updating the index.
@@ -59,9 +58,6 @@ final class ETagIndex extends CacheIndex {
     @Nullable String put(WebURL url, Entry entry, @Nullable CacheSnapshot observed, Predicate<String> isCached) throws IOException {
         reload();
         @Nullable Entry old = entries.get(url);
-        // An eviction invalidates outstanding requests that observed the removed entry.
-        if (old == null && observed != null && observed.hash() != null)
-            return null;
         if (old != null && old.contentType != null && old.shouldKeep(entry, observed) && isCached.test(old.hash))
             return null;
 
@@ -97,10 +93,23 @@ final class ETagIndex extends CacheIndex {
     }
 
     /// HTTP entries from disk. Older files may contain incomplete records.
-    ///
-    /// @param eTag saved responses, possibly missing or incomplete
     @NotNullByDefault
     private record Snapshot(@Nullable Collection<@Nullable Entry> eTag) {
+    }
+
+    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
+    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
+
+    /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
+    @Contract(value = "null -> false", pure = true)
+    static boolean isStrongETag(@Nullable String eTag) {
+        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
+    }
+
+    /// Returns whether `value` is a single strong or weak entity-tag, excluding wildcards and tag lists.
+    @Contract(value = "null -> false", pure = true)
+    static boolean isEntityTag(@Nullable String value) {
+        return value != null && isStrongETag(value.startsWith("W/") ? value.substring(2) : value);
     }
 
     /// HTTP metadata associated with a content-addressed file.
@@ -112,92 +121,26 @@ final class ETagIndex extends CacheIndex {
     /// @param remoteLastModified server modification date, if available
     /// @param expires expiration time in epoch milliseconds, or zero for immediate revalidation
     /// @param contentType response Content-Type, empty when absent and `null` for legacy entries
-    /// @param cacheControl combined Cache-Control fields, empty if absent or null if unknown
+    /// @param cacheControl combined Cache-Control fields, empty if absent and `null` for legacy entries
     /// @param expiresHeader original Expires field, independent of any max-age override
-    /// @param vary whether request fields must be checked before reuse
     @NotNullByDefault
     record Entry(String url, @Nullable String eTag, String hash, @SerializedName("local") long localLastModified,
                  @SerializedName("remote") @Nullable String remoteLastModified, long expires, @Nullable String contentType,
-                 @Nullable String cacheControl, @Nullable String expiresHeader, boolean vary) implements CacheSnapshot {
-        /// Discards malformed tags and requires validation when the request fields selected by Vary are unknown.
+                 @Nullable String cacheControl, @Nullable String expiresHeader) implements CacheSnapshot {
+        /// Discards malformed entity-tags so they are never sent in conditional requests.
         Entry {
-            if (!UrlResponseInfo.isEntityTag(eTag))
+            if (!isEntityTag(eTag))
                 eTag = null;
-            if (vary)
-                expires = 0L;
         }
 
-        /// A 304 that omits Vary retains the stored restriction.
-        static boolean varies(UrlResponseInfo info, boolean previous) {
-            @Unmodifiable List<String> fields = info.headers().allValues("vary");
-            return fields.isEmpty() ? previous : fields.stream().anyMatch(StringUtils::isNotBlank);
-        }
-
-        /// A modification date alone cannot distinguish variants with the same timestamp.
+        /// Uses the ETag in preference to a modification date.
         @Override
         public @Unmodifiable Map<String, String> validators() {
             if (eTag != null)
                 return Map.of("if-none-match", eTag);
-            if (!vary && remoteLastModified != null && modificationTime() != null)
+            if (remoteLastModified != null && modificationTime() != null)
                 return Map.of("if-modified-since", remoteLastModified);
             return Map.of();
-        }
-
-        /// Merges a 304 with this snapshot. Returns this entry for one-time reuse without
-        /// refresh, or null for eviction. A conflicting validator requires a full response.
-        @Nullable Entry revalidated(UrlResponseInfo info) throws IOException {
-            boolean newVary = varies(info, vary);
-            if (newVary && eTag == null)
-                throw new IOException("Cannot validate a varying response by modification time alone");
-            @Nullable String tag = info.singleValue("etag");
-            @Nullable String modified = info.singleValue("last-modified");
-            if ((!info.headers().allValues("etag").isEmpty() && !UrlResponseInfo.isEntityTag(tag))
-                    || info.headers().allValues("last-modified").size() > 1)
-                throw new IOException("Invalid validators in a 304 response");
-            boolean refresh = matchesValidator(tag, modified);
-
-            @Unmodifiable List<String> controls = info.headers().allValues("cache-control");
-            @Nullable String control = controls.isEmpty() ? cacheControl : String.join(",", controls);
-            // Legacy entries lack the original policy, which may have required validation.
-            @Nullable String newExpiresHeader = control == null || info.headers().allValues("expires").isEmpty()
-                    ? expiresHeader : info.singleValue("expires");
-            long newExpires = expires;
-            if (control != null) {
-                CachePolicy policy = CachePolicy.parse(info, control, newExpiresHeader);
-                if (policy.noStore())
-                    return null;
-                // Avoid rewriting the index solely to zero an already expired timestamp.
-                if (policy.expires() != 0L || expires > info.requestTimeMillis())
-                    newExpires = policy.expires();
-            }
-            if (!refresh)
-                return this;
-            @Nullable String type = info.singleValue("content-type");
-            return new Entry(url, tag != null ? tag : eTag, hash, localLastModified,
-                    modified != null ? modified : remoteLastModified, newExpires,
-                    type != null ? type : contentType, control, newExpiresHeader, newVary);
-        }
-
-        /// Returns whether a 304 identifies this entry for refresh (RFC 9111 §4.3.4).
-        /// A weak comparison can allow reuse even when a new strong tag cannot be adopted.
-        ///
-        /// @throws IOException if the response contradicts the cached validators
-        private boolean matchesValidator(@Nullable String tag, @Nullable String modified) throws IOException {
-            boolean strong = UrlResponseInfo.isStrongETag(tag);
-            if (strong && tag.equals(eTag))
-                return true;
-            boolean hasTags = tag != null && eTag != null;
-            if (hasTags && !weakETag(tag).equals(weakETag(eTag)))
-                throw new IOException("ETag changed in a 304 response");
-            if (modified != null && StringUtils.isNotBlank(remoteLastModified) && !modified.equals(remoteLastModified))
-                throw new IOException("Last-Modified changed in a 304 response");
-            return !strong && (hasTags || (modified != null && modified.equals(remoteLastModified)));
-        }
-
-        /// Normalizes an entity tag for weak comparison by trimming and dropping a leading `W/` (RFC 9110 §8.8.3.2).
-        private static String weakETag(String eTag) {
-            String trimmed = eTag.trim();
-            return trimmed.startsWith("W/") ? trimmed.substring(2) : trimmed;
         }
 
         /// A competing refresh wins unless the incoming response is demonstrably newer.

@@ -17,6 +17,7 @@ import java.nio.charset.Charset;
 import java.time.Duration;
 import java.util.*;
 import java.util.Map.Entry;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -321,34 +322,15 @@ public final class NetworkUtils {
         return builder.toString();
     }
 
-    /// Returns whether the status code denotes a redirect followed by the downloader.
-    public static boolean isRedirect(int code) {
-        return switch (code) {
-            case 300, 301, 302, 303, 307, 308 -> true;
-            default -> false;
-        };
-    }
-
-    /// Resolves a Location field against the current request URL.
-    ///
-    /// @param followed the number of redirects already followed for this attempt
-    /// @throws IOException if twenty redirects have already been followed or the field
-    ///                     is missing, blank, or does not resolve to an HTTP(S) URL
-    public static WebURL resolveRedirect(WebURL current, @Nullable String location, int followed) throws IOException {
-        if (followed >= 20)
-            throw new IOException("Too many redirects");
-        if (isBlank(location))
-            throw new IOException("Redirected to an empty location");
-        @Nullable WebURL target = WebURL.tryParse(location, current);
-        if (target == null || !isHttpUri(target))
-            throw new IOException("Invalid HTTP redirect target");
-        return target;
-    }
-
-    /// Follows up to twenty HTTP(S) redirects, resolving Location fields with [WebURL].
-    /// Disconnects intermediate connections. The caller owns the returned connection.
-    ///
-    /// @throws IOException if a response cannot be obtained or a redirect cannot be followed
+    /**
+     * This method is a work-around that aims to solve problem when "Location" in
+     * stupid server's response is not encoded.
+     *
+     * @param conn the stupid http connection.
+     * @return manually redirected http connection.
+     * @throws IOException if an I/O error occurs.
+     * @see <a href="https://github.com/curl/curl/issues/473">Issue with libcurl</a>
+     */
     public static HttpURLConnection resolveConnection(HttpURLConnection conn) throws IOException {
         final boolean useCache = conn.getUseCaches();
         int redirect = 0;
@@ -360,11 +342,15 @@ public final class NetworkUtils {
             Map<String, List<String>> properties = conn.getRequestProperties();
             String method = conn.getRequestMethod();
             int code = conn.getResponseCode();
-            if (isRedirect(code)) {
-                @Nullable String location = conn.getHeaderField("Location");
+            if (code >= 300 && code <= 308 && code != 306 && code != 304) {
+                String newURL = conn.getHeaderField("Location");
                 conn.disconnect();
 
-                WebURL redirectedUrl = resolveRedirect(WebURL.of(conn.getURL()), location, redirect);
+                if (redirect > 20) {
+                    throw new IOException("Too much redirects");
+                }
+
+                WebURL redirectedUrl = WebURL.of(conn.getURL()).resolve(newURL);
                 HttpURLConnection redirected = (HttpURLConnection) redirectedUrl.toURL().openConnection();
                 properties.forEach((key, value) -> value.forEach(element -> redirected.addRequestProperty(key, element)));
                 injectApiKey(redirectedUrl, redirected);
@@ -449,44 +435,20 @@ public final class NetworkUtils {
         return readFullyAsString(con);
     }
 
-    /// Returns the next delimiter outside quoted strings, or the field length if there is none.
-    ///
-    /// @param start index of the first character of a field element
-    public static int headerElementEnd(String field, int start, char delimiter) {
-        boolean quoted = false;
-        for (int i = start; i < field.length(); i++) {
-            char c = field.charAt(i);
-            if (c == '"')
-                quoted = !quoted;
-            else if (quoted && c == '\\')
-                i++;
-            else if (!quoted && c == delimiter)
-                return i;
-        }
-        return field.length();
-    }
+    static final Pattern CHARSET_REGEX = Pattern.compile("\\s*(charset)\\s*=\\s*['|\"]?(?<charset>[^\"^';,]+)['|\"]?");
 
-    /// Returns the charset named by the first charset parameter, or UTF-8 for an absent
-    /// field, missing parameter, or unsupported charset name.
-    public static Charset getCharsetFromContentType(@Nullable String contentType) {
+    public static Charset getCharsetFromContentType(String contentType) {
         if (contentType == null || contentType.isBlank())
             return UTF_8;
 
-        for (int start = 0, end; start < contentType.length(); start = end + 1) {
-            end = headerElementEnd(contentType, start, ';');
-            String parameter = contentType.substring(start, end);
-            int separator = parameter.indexOf('=');
-            if (separator < 0 || !parameter.substring(0, separator).trim().equalsIgnoreCase("charset"))
-                continue;
-            String charsetName = parameter.substring(separator + 1).trim();
-            if (charsetName.length() >= 2 && (charsetName.startsWith("\"") && charsetName.endsWith("\"")
-                    || charsetName.startsWith("'") && charsetName.endsWith("'")))
-                charsetName = charsetName.substring(1, charsetName.length() - 1);
+        Matcher matcher = CHARSET_REGEX.matcher(contentType);
+        if (matcher.find()) {
+            String charsetName = matcher.group("charset");
             try {
                 return Charset.forName(charsetName);
-            } catch (IllegalArgumentException e) {
+            } catch (Throwable e) {
+                // Ignore invalid charset
                 LOG.warning("Bad charset name: " + charsetName + ", using UTF-8 instead", e);
-                return UTF_8;
             }
         }
         return UTF_8;
