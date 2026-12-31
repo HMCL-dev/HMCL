@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.util.i18n;
 import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.AddonLoaderType;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.download.ArtifactMalformedException;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.InstallStage;
@@ -157,6 +158,7 @@ public final class I18n {
         return MinecraftWiki.getWikiLink(locale, remoteVersion);
     }
 
+    /// Returns the localized label for a loader type, falling back to its default display name.
     public static String translateLoaderType(AddonLoaderType loaderType) {
         if (loaderType instanceof ModLoaderType modLoaderType) {
             return switch (modLoaderType) {
@@ -169,11 +171,24 @@ public final class I18n {
                 case LEGACY_FABRIC -> i18n("install.installer.legacyfabric");
                 default -> modLoaderType.displayName();
             };
+        } else if (loaderType instanceof ShaderLoaderType shaderLoaderType) {
+            return switch (shaderLoaderType) {
+                case OPTIFINE_IRIS -> i18n("shaderpack.loader.optifine_iris");
+                case APERTURE -> i18n("shaderpack.loader.aperture");
+            };
         }
         return loaderType.displayName();
     }
 
+    /// Returns a display label for a repository tag, keeping Iris and OptiFine distinct
+    /// even though they share a shader pack format.
     public static String translateLoaderName(AddonLoader loader) {
+        if (loader.type() == ShaderLoaderType.OPTIFINE_IRIS) {
+            if ("iris".equalsIgnoreCase(loader.name()))
+                return i18n("modrinth.category.iris");
+            if ("optifine".equalsIgnoreCase(loader.name()))
+                return i18n("modrinth.category.optifine");
+        }
         if (loader.type() != null)
             return translateLoaderType(loader.type());
         else return "bungeecord".equalsIgnoreCase(loader.name())
