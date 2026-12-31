@@ -50,7 +50,8 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
             dependents.add(Task
                     .supplyAsync(Schedulers.io(), () -> Files.createTempFile("hmcl-addon-update-", ".tmp"))
                     .thenComposeAsync(tempFile ->
-                            new FileDownloadTask(downloadProvider.getDownloadCandidates(remote.file().url()), tempFile)
+                            new FileDownloadTask(downloadProvider.getDownloadCandidates(remote.file().url()),
+                                    tempFile, remote.file().getIntegrityCheck())
                                     .setName(remote.name())
                                     .thenRunAsync(Schedulers.javafx(), () -> local.setOld(true))
                                     .thenRunAsync(Schedulers.io(), () -> Files.move(tempFile, targetFile))
