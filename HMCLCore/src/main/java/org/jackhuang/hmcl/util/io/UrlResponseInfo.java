@@ -3,6 +3,8 @@
 package org.jackhuang.hmcl.util.io;
 
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.util.DigestUtils;
+import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -14,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 
 /// Captures request timing and the status, URL, and headers of an HTTP response.
 ///
@@ -54,6 +57,27 @@ public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
     /// Associates a response with a cache snapshot when the request start time is unknown.
     public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers, @Nullable CacheSnapshot cacheSnapshot) {
         this(responseCode, url, headers, System.currentTimeMillis(), cacheSnapshot);
+    }
+
+    /// Matches one strong or weak entity-tag (RFC 9110 §8.8.3).
+    private static final Pattern ENTITY_TAG = Pattern.compile("(?:W/)?\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
+
+    /// Returns whether the value is a single entity-tag, excluding wildcards and tag lists.
+    @Contract(value = "null -> false", pure = true)
+    public static boolean isEntityTag(@Nullable String value) {
+        return value != null && ENTITY_TAG.matcher(value).matches();
+    }
+
+    /// Returns the only value of the named field, or `null` if the field is absent or repeated.
+    public @Nullable String singleHeader(String name) {
+        @Unmodifiable List<String> values = headers.allValues(name);
+        return values.size() == 1 ? values.get(0) : null;
+    }
+
+    /// Returns the advertised SHA-1 digest, or `null` if missing, ambiguous, or malformed.
+    public @Nullable String bmclapiHash() {
+        @Nullable String hash = singleHeader("x-bmclapi-hash");
+        return DigestUtils.isSha1Digest(hash) ? hash : null;
     }
 
     /// Returns the declared Content-Type or an empty string when absent.

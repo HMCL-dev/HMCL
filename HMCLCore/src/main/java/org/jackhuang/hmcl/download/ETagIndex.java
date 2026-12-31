@@ -5,21 +5,17 @@ package org.jackhuang.hmcl.download;
 import com.google.gson.annotations.SerializedName;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.util.DigestUtils;
-import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo.CacheSnapshot;
-import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.function.Predicate;
-import java.util.regex.Pattern;
 
 /// Tracks HTTP validators for one directory. Callers must hold the directory's
 /// index file lock when updating the index.
@@ -58,6 +54,9 @@ final class ETagIndex extends CacheIndex {
     @Nullable String put(WebURL url, Entry entry, @Nullable CacheSnapshot observed, Predicate<String> isCached) throws IOException {
         reload();
         @Nullable Entry old = entries.get(url);
+        // An eviction also invalidates requests that were still using the removed entry.
+        if (old == null && observed instanceof Entry)
+            return null;
         if (old != null && old.contentType != null && old.shouldKeep(entry, observed) && isCached.test(old.hash))
             return null;
 
@@ -97,21 +96,6 @@ final class ETagIndex extends CacheIndex {
     private record Snapshot(@Nullable Collection<@Nullable Entry> eTag) {
     }
 
-    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
-    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
-
-    /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
-    @Contract(value = "null -> false", pure = true)
-    static boolean isStrongETag(@Nullable String eTag) {
-        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
-    }
-
-    /// Returns whether `value` is a single strong or weak entity-tag, excluding wildcards and tag lists.
-    @Contract(value = "null -> false", pure = true)
-    static boolean isEntityTag(@Nullable String value) {
-        return value != null && isStrongETag(value.startsWith("W/") ? value.substring(2) : value);
-    }
-
     /// HTTP metadata associated with a content-addressed file.
     ///
     /// @param url cache key without a fragment
@@ -123,22 +107,28 @@ final class ETagIndex extends CacheIndex {
     /// @param contentType response Content-Type, empty when absent and `null` for legacy entries
     /// @param cacheControl combined Cache-Control fields, empty if absent and `null` for legacy entries
     /// @param expiresHeader original Expires field, independent of any max-age override
+    /// @param vary whether Vary selects request fields that cannot be matched locally
     @NotNullByDefault
     record Entry(String url, @Nullable String eTag, String hash, @SerializedName("local") long localLastModified,
                  @SerializedName("remote") @Nullable String remoteLastModified, long expires, @Nullable String contentType,
-                 @Nullable String cacheControl, @Nullable String expiresHeader) implements CacheSnapshot {
-        /// Discards malformed entity-tags so they are never sent in conditional requests.
+                 @Nullable String cacheControl, @Nullable String expiresHeader, boolean vary) implements CacheSnapshot {
+        /// Normalizes persisted metadata and prevents direct reuse of unmatched variants.
         Entry {
-            if (!isEntityTag(eTag))
+            if (!UrlResponseInfo.isEntityTag(eTag))
                 eTag = null;
+            // An index that recorded Expires also recorded Cache-Control when present.
+            if (cacheControl == null && expiresHeader != null)
+                cacheControl = "";
+            if (vary)
+                expires = 0L;
         }
 
-        /// Uses the ETag in preference to a modification date.
+        /// Uses the ETag in preference to a date, which cannot distinguish simultaneous variants.
         @Override
         public @Unmodifiable Map<String, String> validators() {
             if (eTag != null)
                 return Map.of("if-none-match", eTag);
-            if (remoteLastModified != null && modificationTime() != null)
+            if (!vary && remoteLastModified != null && CacheRepository.parseHttpDate(remoteLastModified) != null)
                 return Map.of("if-modified-since", remoteLastModified);
             return Map.of();
         }
@@ -153,15 +143,9 @@ final class ETagIndex extends CacheIndex {
 
         /// Returns whether both server dates are known and this response is newer.
         boolean isNewerThan(Entry other) {
-            @Nullable ZonedDateTime time = modificationTime();
-            @Nullable ZonedDateTime otherTime = other.modificationTime();
-            return time != null && otherTime != null && time.isAfter(otherTime);
-        }
-
-        /// Returns the parsed server timestamp, or `null` when unavailable.
-        private @Nullable ZonedDateTime modificationTime() {
-            return remoteLastModified == null ? null : Lang.ignoringException(
-                    () -> ZonedDateTime.parse(remoteLastModified, DateTimeFormatter.RFC_1123_DATE_TIME), null);
+            @Nullable Long time = CacheRepository.parseHttpDate(remoteLastModified);
+            @Nullable Long otherTime = CacheRepository.parseHttpDate(other.remoteLastModified);
+            return time != null && otherTime != null && time > otherTime;
         }
     }
 }

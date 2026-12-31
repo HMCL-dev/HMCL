@@ -170,14 +170,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         throw last;
     }
 
-    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
-    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
-
     /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
     @VisibleForTesting
     @Contract(value = "null -> false", pure = true)
     static boolean isStrongETag(@Nullable String eTag) {
-        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
+        return UrlResponseInfo.isEntityTag(eTag) && !eTag.startsWith("W/");
     }
 
     /// Tracks a partial transfer and its range validators.
@@ -297,12 +294,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
     /// Returns a valid content hash advertised by a BMCLAPI response.
     protected static @Nullable String bmclapiHash(UrlResponseInfo response) {
-        @Unmodifiable List<String> values = response.headers().allValues("x-bmclapi-hash");
-        return values.size() == 1 && DigestUtils.isSha1Digest(values.get(0)) ? values.get(0) : null;
+        return response.bmclapiHash();
     }
 
     /// Looks up a body identified by a conditional response or a BMCLAPI hash, including on redirects.
-    private @Nullable CacheRepository.CachedResponse findCachedResponse(UrlResponseInfo response) {
+    private @Nullable CacheRepository.CachedResponse findCachedResponse(UrlResponseInfo response, @Nullable String redirectHash) {
         int code = response.responseCode();
         if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
             @Nullable var revalidated = repository.getRevalidatedResponse(response);
@@ -314,6 +310,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
         @Nullable String hash = bmclapiHash(response);
         if (hash == null || !supportsHashLookup(hash))
+            return null;
+        if (redirectHash != null && !redirectHash.equalsIgnoreCase(hash))
             return null;
         if (code == HttpURLConnection.HTTP_NOT_MODIFIED && response.cacheSnapshot() != null
                 && hash.equalsIgnoreCase(response.cacheSnapshot().hash()))
@@ -339,6 +337,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 try {
                     boolean started = false;
                     WebURL currentURI = url;
+                    @Nullable String redirectHash = null;
                     @Nullable CacheSnapshot retryWithoutValidators = null;
                     @Nullable HttpResumeContext resume = context == null ? null : context.resume;
                     while (true) {
@@ -351,16 +350,17 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             snapshot = resume.cacheSnapshot;
                         } else if (checkETag && snapshot == null) {
                             @Nullable var fresh = repository.getCachedResponse(key);
-                            if (fresh != null) {
+                            snapshot = fresh == null ? repository.snapshot(key) : fresh.snapshot();
+                            // A redirect can identify newer content than the target's URL entry.
+                            boolean matches = redirectHash == null || redirectHash.equalsIgnoreCase(snapshot.hash());
+                            if (matches && fresh != null) {
                                 try {
                                     return useRemoteCachedResult(url, fresh);
                                 } catch (IOException e) {
                                     // A 304 cannot fix a fresh body rejected by the caller.
                                     LOG.warning("Unable to use cached file for " + NetworkUtils.dropQuery(currentURI), e);
-                                    snapshot = fresh.snapshot();
                                 }
-                            } else {
-                                snapshot = repository.snapshot(key);
+                            } else if (matches) {
                                 validators = snapshot.validators();
                             }
                         }
@@ -388,17 +388,21 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             if (code == HttpURLConnection.HTTP_NOT_MODIFIED && validators.isEmpty())
                                 throw new ResponseCodeException(url, code);
 
-                            @Nullable var cached = findCachedResponse(response);
+                            @Nullable var cached = findCachedResponse(response, redirectHash);
                             if (cached != null) {
                                 try {
-                                    return useRemoteCachedResult(url, cached);
+                                    T result = useRemoteCachedResult(url, cached);
+                                    // A 200 served by hash still replaces the observed URL's cache policy.
+                                    if (code == HttpURLConnection.HTTP_OK && snapshot != null)
+                                        tryCache(() -> repository.cacheRemoteFile(response, cached.file()));
+                                    return result;
                                 } catch (IOException e) {
                                     LOG.warning("Unable to use cached file for " + NetworkUtils.dropQuery(url), e);
                                 }
                             }
                             if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
-                                // Include our own 304 update, but never adopt a concurrent writer's snapshot.
-                                retryWithoutValidators = cached == null ? snapshot : cached.snapshot();
+                                // A rejected 304 may have evicted the entry. Never adopt a concurrent writer's snapshot.
+                                retryWithoutValidators = cached == null ? CacheSnapshot.MISS : cached.snapshot();
                                 continue;
                             }
                             retryWithoutValidators = null;
@@ -420,6 +424,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                 if (!NetworkUtils.isHttpUri(target))
                                     throw new IOException("Redirected to non-HTTP URL: " + target);
 
+                                if (redirectHash == null)
+                                    redirectHash = bmclapiHash(response);
                                 currentURI = target;
                                 continue;
                             }

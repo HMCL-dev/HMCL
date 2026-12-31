@@ -144,7 +144,7 @@ final class CacheRepositoryTest {
         assertEquals("body", cachedText(new CacheRepository(directory), info.url()));
     }
 
-    /// Computes freshness deadlines using Date, Age, Expires, Vary, directives, and overflow clamping.
+    /// Computes freshness deadlines using Date, Age, Expires, directives, and overflow clamping.
     @Test
     void freshnessDeadline() {
         long requestTime = Instant.parse("2026-01-01T00:00:30Z").toEpochMilli();
@@ -181,13 +181,48 @@ final class CacheRepositoryTest {
                 "Date", List.of("Thu, 1 Jan 2099 00:00:00 GMT", "Thu, 1 Jan 2026 00:00:00 GMT")), (k, v) -> true), requestTime);
         assertEquals(0L, CacheRepository.parseCachePolicy(repeatedDate, "max-age=3600", null).expires());
 
-        var varyStar = new UrlResponseInfo(200, url, HttpHeaders.of(Map.of(
-                "Vary", List.of("Accept-Encoding, *")), (k, v) -> true), requestTime);
-        assertEquals(0L, CacheRepository.parseCachePolicy(varyStar, "max-age=3600", null).expires());
+        for (String date : List.of("invalid", "1 Jan 999999999 00:00:00 GMT")) {
+            var invalidDate = new UrlResponseInfo(304, url, HttpHeaders.of(Map.of(
+                    "Date", List.of(date)), (k, v) -> true), requestTime);
+            assertEquals(0L, CacheRepository.parseCachePolicy(invalidDate, "max-age=3600", null).expires(), date);
+        }
+    }
 
-        var varyEncoding = new UrlResponseInfo(200, url, HttpHeaders.of(Map.of(
-                "Vary", List.of("Accept-Encoding")), (k, v) -> true), requestTime);
-        assertEquals(requestTime + 3_600_000, CacheRepository.parseCachePolicy(varyEncoding, "max-age=3600", null).expires());
+    /// A 304 retains the previous Vary restriction until the server replaces it.
+    @ParameterizedTest
+    @ValueSource(strings = {"Accept-Language", "Accept-Encoding, *"})
+    void revalidatesVaryingResponse(String vary, @TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var url = WebURL.parse("https://example.org/variant");
+        var headers = HttpHeaders.of(Map.of("ETag", List.of("\"v1\""), "Vary", List.of(vary),
+                "Cache-Control", List.of("max-age=3600")), (k, v) -> true);
+        cache.cacheText(new UrlResponseInfo(200, url, headers), "body");
+        assertNull(cache.getCachedResponse(url));
+
+        var unchanged = HttpHeaders.of(Map.of("ETag", List.of("\"v1\"")), (k, v) -> true);
+        var reopened = new CacheRepository(directory);
+        assertNotNull(reopened.getRevalidatedResponse(new UrlResponseInfo(304, url, unchanged, reopened.snapshot(url))));
+        assertNull(cache.getCachedResponse(url));
+
+        var encoding = HttpHeaders.of(Map.of("ETag", List.of("\"v1\""), "Vary", List.of("Accept-Encoding")), (k, v) -> true);
+        assertNotNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, url, encoding, cache.snapshot(url))));
+        assertEquals("body", cachedText(reopened, url));
+    }
+
+    /// Equal modification times cannot distinguish representations selected by language.
+    @Test
+    void varyingResponseNeedsMoreThanAModificationTime(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var url = WebURL.parse("https://example.org/variant");
+        String modified = "Thu, 27 Oct 2022 07:23:58 GMT";
+        var initial = HttpHeaders.of(Map.of("Last-Modified", List.of(modified)), (k, v) -> true);
+        var varying = HttpHeaders.of(Map.of("Last-Modified", List.of(modified),
+                "Vary", List.of("Accept-Language")), (k, v) -> true);
+        cache.cacheText(new UrlResponseInfo(200, url, initial), "old");
+        assertNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, url, varying, cache.snapshot(url))));
+
+        cache.cacheText(new UrlResponseInfo(200, url, varying), "new");
+        assertTrue(cache.snapshot(url).validators().isEmpty());
     }
 
     /// Rejects malformed entity-tags, invalid dates, and ambiguous 304 headers.
@@ -226,17 +261,18 @@ final class CacheRepositoryTest {
         assertNull(cache.snapshot(validUrl).hash());
     }
 
-    /// Prevents weak validators from upgrading to strong ETags, while letting strong ETags update Last-Modified.
+    /// An unmatched strong ETag cannot freshen a response validated by a weak ETag or a date.
     @Test
-    void validatorUpgradeAndPrecedenceOn304(@TempDir Path directory) throws IOException {
+    void validatorUpgradeOn304(@TempDir Path directory) throws IOException {
         var cache = new CacheRepository(directory);
         var weakUrl = WebURL.parse("https://example.org/weak");
         cache.cacheText(new UrlResponseInfo(200, weakUrl, HttpHeaders.of(
                 Map.of("ETag", List.of("W/\"v1\"")), (k, v) -> true)), "body");
         assertNotNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, weakUrl, HttpHeaders.of(
-                Map.of("ETag", List.of("\"v1\""), "Cache-Control", List.of("no-cache")), (k, v) -> true),
+                Map.of("ETag", List.of("\"v1\""), "Cache-Control", List.of("max-age=3600")), (k, v) -> true),
                 cache.snapshot(weakUrl))));
         cache.changeDirectory(directory);
+        assertNull(cache.getCachedResponse(weakUrl));
         assertEquals(Map.of("if-none-match", "W/\"v1\""), cache.snapshot(weakUrl).validators());
 
         var dateUrl = weakUrl.resolve("/date");
@@ -244,51 +280,61 @@ final class CacheRepositoryTest {
         cache.cacheText(new UrlResponseInfo(200, dateUrl, HttpHeaders.of(
                 Map.of("Last-Modified", List.of(firstDate)), (k, v) -> true)), "body");
         assertNotNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, dateUrl, HttpHeaders.of(
-                Map.of("ETag", List.of("\"added\""), "Cache-Control", List.of("no-cache")), (k, v) -> true),
+                Map.of("ETag", List.of("\"added\""), "Cache-Control", List.of("max-age=3600")), (k, v) -> true),
                 cache.snapshot(dateUrl))));
         cache.changeDirectory(directory);
+        assertNull(cache.getCachedResponse(dateUrl));
         assertEquals(Map.of("if-modified-since", firstDate), cache.snapshot(dateUrl).validators());
-
-        var strongUrl = weakUrl.resolve("/strong");
-        String secondDate = "Fri, 28 Oct 2022 07:23:58 GMT";
-        cache.cacheText(new UrlResponseInfo(200, strongUrl, HttpHeaders.of(
-                Map.of("ETag", List.of("\"v1\""), "Last-Modified", List.of(firstDate)), (k, v) -> true)), "body");
-        assertNotNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, strongUrl, HttpHeaders.of(
-                Map.of("ETag", List.of("\"v1\""), "Last-Modified", List.of(secondDate)), (k, v) -> true),
-                cache.snapshot(strongUrl))));
-        cache.changeDirectory(directory);
-        assertNotNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, strongUrl, HttpHeaders.of(
-                Map.of("Last-Modified", List.of(secondDate), "Cache-Control", List.of("max-age=3600")), (k, v) -> true),
-                cache.snapshot(strongUrl))));
-        assertEquals("body", cachedText(cache, strongUrl));
     }
 
-    /// Handles legacy index entries that do not record Cache-Control or Expires headers.
+    /// A matching If-None-Match validator takes precedence over a changed Last-Modified.
+    @ParameterizedTest
+    @ValueSource(strings = {"\"v1\"", "W/\"v1\""})
+    void matchingETagUpdatesModificationTime(String tag, @TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var url = WebURL.parse("https://example.org/file");
+        String firstDate = "Thu, 27 Oct 2022 07:23:58 GMT";
+        String secondDate = "Fri, 28 Oct 2022 07:23:58 GMT";
+        cache.cacheText(new UrlResponseInfo(200, url, HttpHeaders.of(
+                Map.of("ETag", List.of(tag), "Last-Modified", List.of(firstDate)), (k, v) -> true)), "body");
+        assertNotNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, url, HttpHeaders.of(
+                Map.of("ETag", List.of(tag), "Last-Modified", List.of(secondDate)), (k, v) -> true),
+                cache.snapshot(url))));
+        cache.changeDirectory(directory);
+        assertNotNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, url, HttpHeaders.of(
+                Map.of("Last-Modified", List.of(secondDate), "Cache-Control", List.of("max-age=3600")), (k, v) -> true),
+                cache.snapshot(url))));
+        assertEquals("body", cachedText(cache, url));
+    }
+
+    /// Only entries with a known original policy can be refreshed by Expires alone.
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "none         | false | true",
-            "max-age=3600 | true  | true",
-            "no-store     | false | false"
+            "none         | false | false | true",
+            "none         | true  | true  | true",
+            "max-age=3600 | false | true  | true",
+            "no-store     | false | false | false"
     })
-    void legacyIndexWithoutCacheControlOn304(String policy, boolean fresh, boolean retained,
+    void legacyIndexWithoutCacheControlOn304(String policy, boolean storedExpires, boolean fresh, boolean retained,
                                              @TempDir Path directory) throws IOException {
         var url = WebURL.parse("https://example.org/legacy");
         var cache = new CacheRepository(directory);
         cache.cacheText(new UrlResponseInfo(200, url, HttpHeaders.of(
-                Map.of("ETag", List.of("\"old\""), "Cache-Control", List.of("no-cache")), (k, v) -> true)), "old");
+                Map.of("ETag", List.of("\"old\""), "Expires", List.of("Thu, 01 Jan 1970 00:00:00 GMT")), (k, v) -> true)), "old");
 
         Path indexFile = directory.resolve("cache/etag.json");
         JsonObject root = JsonParser.parseString(Files.readString(indexFile)).getAsJsonObject();
         for (JsonElement element : root.getAsJsonArray("eTag")) {
             JsonObject entry = element.getAsJsonObject();
             entry.remove("cacheControl");
-            entry.remove("expiresHeader");
+            if (!storedExpires)
+                entry.remove("expiresHeader");
         }
         Files.writeString(indexFile, JsonUtils.GSON.toJson(root));
 
         var reopened = new CacheRepository(directory);
         @Unmodifiable Map<String, @Unmodifiable List<String>> responseHeaders = "none".equals(policy)
-                ? Map.of("ETag", List.of("\"old\""), "Expires", List.of("Wed, 1 Jan 2099 00:00:00 GMT"))
+                ? Map.of("ETag", List.of("\"old\""), "Expires", List.of("Thu, 1 Jan 2099 00:00:00 GMT"))
                 : Map.of("ETag", List.of("\"old\""), "Cache-Control", List.of(policy));
         var revalidated = Objects.requireNonNull(reopened.getRevalidatedResponse(
                 new UrlResponseInfo(304, url, HttpHeaders.of(responseHeaders, (k, v) -> true), reopened.snapshot(url))));
@@ -302,10 +348,9 @@ final class CacheRepositoryTest {
             assertNull(verified.getCachedResponse(url));
     }
 
-    /// Evicts observed entries on no-store while preserving concurrent entries after a miss,
-    /// and still stores a positive max-age response that expired during download.
+    /// Only a response to a request that observed the current entry may evict it.
     @Test
-    void storagePolicyAndConditionalEviction(@TempDir Path directory) throws IOException {
+    void conditionalEviction(@TempDir Path directory) throws IOException {
         var cache = new CacheRepository(directory);
         var url = WebURL.parse("https://example.org/file");
         var fresh = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=3600")), (k, v) -> true);
@@ -313,12 +358,23 @@ final class CacheRepositoryTest {
 
         cache.cacheText(new UrlResponseInfo(200, url, fresh), "new");
         assertNull(cache.cacheText(new UrlResponseInfo(200, url, noStore, UrlResponseInfo.CacheSnapshot.MISS), "late"));
+        assertNull(cache.cacheText(new UrlResponseInfo(200, url, noStore), "unknown"));
         assertEquals("new", cachedText(new CacheRepository(directory), url));
 
-        assertNull(cache.cacheText(new UrlResponseInfo(200, url, noStore, cache.snapshot(url)), "updated"));
+        var pending = new UrlResponseInfo(200, url, fresh, cache.snapshot(url));
+        var other = new CacheRepository(directory);
+        assertNull(other.cacheText(new UrlResponseInfo(200, url, noStore, other.snapshot(url)), "updated"));
         assertNull(new CacheRepository(directory).snapshot(url).hash());
 
-        var slowUrl = url.resolve("/slow");
+        cache.cacheText(pending, "late");
+        assertNull(new CacheRepository(directory).snapshot(url).hash());
+    }
+
+    /// The caller can still use a download that took longer than its freshness lifetime.
+    @Test
+    void downloadAlreadyStaleOnCompletion(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var slowUrl = WebURL.parse("https://example.org/slow");
         var shortLived = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=1")), (k, v) -> true);
         Path downloaded = Files.writeString(directory.resolve("download"), "content");
         Path cached = Objects.requireNonNull(cache.cacheRemoteFile(
