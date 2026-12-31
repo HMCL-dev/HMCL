@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -18,7 +18,7 @@ public class HMCLDependencyManager extends DefaultDependencyManager {
     public HMCLDependencyManager(
             HMCLGameRepository repository,
             DownloadProvider downloadProvider,
-            DefaultCacheRepository cacheRepository) {
+            CacheRepository cacheRepository) {
         super(repository, downloadProvider, cacheRepository);
     }
 
