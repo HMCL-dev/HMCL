@@ -51,10 +51,24 @@ public final class Metadata {
     public static final String GITHUB_SHA = JarUtils.getAttribute("hmcl.version.hash", null);
 
     public static final Path CURRENT_DIRECTORY = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
-    public static final Path MINECRAFT_DIRECTORY = SystemUtils.getWorkingDirectory("minecraft");
+
+    /// The platform's conventional Minecraft directory, independent of launcher overrides.
+    public static final Path PLATFORM_MINECRAFT_DIRECTORY = SystemUtils.getWorkingDirectory("minecraft");
+
+    /// The initial path for the built-in user game directory and the fallback for shared downloads.
+    /// The `hmcl.minecraft.dir` system property takes precedence over `HMCL_MINECRAFT_DIR`.
+    /// A missing or blank value selects [#PLATFORM_MINECRAFT_DIRECTORY].
+    public static final Path MINECRAFT_DIRECTORY =
+            resolveDirectory("hmcl.minecraft.dir", "HMCL_MINECRAFT_DIR", PLATFORM_MINECRAFT_DIRECTORY);
+
     public static final Path HMCL_USER_HOME;
     public static final Path HMCL_LOCAL_HOME;
     public static final Path DEPENDENCIES_DIRECTORY;
+
+    /// Default root for shared downloads. The repository stores its cache in the `cache` subdirectory.
+    /// The `hmcl.cache.dir` system property takes precedence over `HMCL_CACHE_DIR`.
+    /// A missing or blank value selects [#MINECRAFT_DIRECTORY].
+    public static final Path DEFAULT_COMMON_DIRECTORY;
 
     static {
         String hmclHome = System.getProperty("hmcl.home", System.getenv("HMCL_USER_HOME"));
@@ -73,15 +87,18 @@ public final class Metadata {
             HMCL_USER_HOME = Path.of(hmclHome).toAbsolutePath().normalize();
         }
 
-        String hmclCurrentDir = System.getProperty("hmcl.dir", System.getenv("HMCL_LOCAL_HOME"));
-        HMCL_LOCAL_HOME = StringUtils.isNotBlank(hmclCurrentDir)
-                ? Path.of(hmclCurrentDir).toAbsolutePath().normalize()
-                : CURRENT_DIRECTORY.resolve(".hmcl");
+        HMCL_LOCAL_HOME = resolveDirectory("hmcl.dir", "HMCL_LOCAL_HOME", CURRENT_DIRECTORY.resolve(".hmcl"));
+        DEPENDENCIES_DIRECTORY = resolveDirectory("hmcl.dependencies.dir", "HMCL_DEPENDENCIES_DIR", HMCL_LOCAL_HOME.resolve("dependencies"));
+        DEFAULT_COMMON_DIRECTORY = resolveDirectory("hmcl.cache.dir", "HMCL_CACHE_DIR", MINECRAFT_DIRECTORY);
+    }
 
-        String hmclDependencies = System.getProperty("hmcl.dependencies.dir", System.getenv("HMCL_DEPENDENCIES_DIR"));
-        DEPENDENCIES_DIRECTORY = StringUtils.isNotBlank(hmclDependencies)
-                ? Path.of(hmclDependencies).toAbsolutePath().normalize()
-                : HMCL_LOCAL_HOME.resolve("dependencies");
+    /// Returns the normalized absolute path from the system property or, if absent, the environment variable.
+    /// Returns `fallback` if the selected value is missing or blank.
+    ///
+    /// @throws java.nio.file.InvalidPathException if the nonblank value cannot be converted to a path
+    private static Path resolveDirectory(String property, String environmentVariable, Path fallback) {
+        @Nullable String value = System.getProperty(property, System.getenv(environmentVariable));
+        return StringUtils.isNotBlank(value) ? Path.of(value).toAbsolutePath().normalize() : fallback;
     }
 
     public static boolean isStable() {

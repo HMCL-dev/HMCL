@@ -222,17 +222,16 @@ public final class LauncherSettings extends ObservableSetting implements JsonSch
         return commonDirectory;
     }
 
-    /// Returns the default common Minecraft directory path.
+    /// Returns the path of [Metadata#DEFAULT_COMMON_DIRECTORY].
     public static String getDefaultCommonDirectory() {
-        return Metadata.MINECRAFT_DIRECTORY.toString();
+        return Metadata.DEFAULT_COMMON_DIRECTORY.toString();
     }
 
-    /// Resolves the effective common Minecraft directory from the current directory settings.
-    ///
-    /// @return the effective directory path, or `null` when the configured mode is not recognized
+    /// Returns the custom path when custom mode is selected and the path is nonblank.
+    /// Otherwise returns [#getDefaultCommonDirectory()].
     public String getResolvedCommonDirectory() {
-        EnumCommonDirectory type = commonDirectoryType.get();
-        String customPath = commonDirectory.get();
+        @Nullable EnumCommonDirectory type = commonDirectoryType.get();
+        @Nullable String customPath = commonDirectory.get();
 
         return type == EnumCommonDirectory.CUSTOM && StringUtils.isNotBlank(customPath)
                 ? customPath
