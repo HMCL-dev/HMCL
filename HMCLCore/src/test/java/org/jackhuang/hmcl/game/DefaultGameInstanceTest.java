@@ -257,7 +257,7 @@ public final class DefaultGameInstanceTest {
             writeZipEntry(output, "assets/example/logo.png", "icon");
         }
 
-        LocalAddonFile<?> mod = instance.getModManager().getLocalFiles().getFirst();
+        LocalAddonFile<?> mod = instance.getModManager().getLocalFiles().get(0);
         assertEquals("Example Mod", mod.getName());
         ImageLoader<String> loader = (input, fileName, width, height, preserveRatio, smooth) -> {
             assertEquals("logo.png", fileName);
