@@ -340,21 +340,19 @@ public final class ResourcePackManager extends LocalAddonManager<ResourcePackFil
         }
     }
 
+    /// Copies a resource pack into this instance's resource pack directory and loads the copy.
+    /// A failed import may leave files in the destination directory.
+    ///
+    /// @param file the pack archive or directory to import
+    /// @throws IllegalArgumentException if [ResourcePackFile#isFileResourcePack(Path)] rejects the path
+    /// @throws IOException if refreshing the list, copying the pack or opening the copy fails
     public void importResourcePack(Path file) throws IOException, IllegalArgumentException {
         lock.lock();
         try {
             if (ResourcePackFile.isFileResourcePack(file)) {
                 if (!loaded)
                     refresh();
-                Files.createDirectories(resourcePackDirectory);
-
-                Path newFile = resourcePackDirectory.resolve(file.getFileName());
-                if (Files.isDirectory(file)) {
-                    FileUtils.copyDirectory(file, newFile);
-                } else {
-                    FileUtils.copyFile(file, newFile);
-                }
-
+                Path newFile = FileUtils.copyTo(file, resourcePackDirectory);
                 addResourcePackInfo(newFile);
             } else {
                 throw new IllegalArgumentException("File '" + file + "' is not a resource pack");
