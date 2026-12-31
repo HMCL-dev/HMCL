@@ -43,7 +43,7 @@ final class ShaderPackFolder extends ShaderPackFile {
             ShaderPackMeta meta = null;
             try {
                 meta = JsonUtils.fromJsonFile(JsonUtils.LENIENT_GSON, shadersPath.resolve("pack.json"), ShaderPackMeta.class);
-            } catch (IOException e) {
+            } catch (Exception e) {
                 LOG.warning("Failed to load shader metadata", e);
             }
 

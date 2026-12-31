@@ -60,7 +60,7 @@ final class ShaderPackZipFile extends ShaderPackFile {
                 if (Files.isRegularFile(metaPath)) {
                     try {
                         meta = JsonUtils.fromJsonFile(JsonUtils.LENIENT_GSON, metaPath, ShaderPackMeta.class);
-                    } catch (IOException e) {
+                    } catch (Exception e) {
                         LOG.warning("Failed to load shader metadata", e);
                     }
                 }
