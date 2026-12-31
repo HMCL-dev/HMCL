@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameVerificationFixTask;
+import org.jackhuang.hmcl.download.game.LibraryDownloadTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
@@ -35,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -109,7 +111,7 @@ public final class DefaultGameInstanceTest {
     @Test
     public void testPatchCompletionUsesStoredOptiFineVersion(@TempDir Path tempDirectory) throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         CapturingDependencyManager dependencyManager = new CapturingDependencyManager(repository, cacheRepository);
         GameInstanceID instanceId = new GameInstanceID("instance");
         String gameVersion = "1.21.1";
@@ -242,13 +244,40 @@ public final class DefaultGameInstanceTest {
         assertEquals(GameVersionNumber.asGameVersion("1.21.1"), updated.getVersion());
     }
 
+    /// Installing a legacy Forge JAR restores its missing cached copy.
+    @Test
+    void restoresLegacyLibrary(@TempDir Path directory) throws Exception {
+        var cache = new CacheRepository(directory);
+        var manager = new DefaultDependencyManager(new TestRepository(directory.resolve("game")), new TestDownloadProvider(cache), cache);
+        var artifact = new Artifact("example", "library", "1");
+        Path source = directory.resolve("libraries").resolve(artifact.getPath());
+        Files.createDirectories(source.getParent());
+        String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, "data".getBytes(StandardCharsets.UTF_8));
+        String checksums = sha1.toUpperCase(Locale.ROOT) + " file.txt\r\n";
+        try (var out = new ZipOutputStream(Files.newOutputStream(source))) {
+            writeZipEntry(out, "file.txt", "data");
+            writeZipEntry(out, "checksums.sha1", checksums);
+        }
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, checksums.getBytes(StandardCharsets.UTF_8));
+        var library = new Library(artifact, directory.toUri().toString(), null, List.of(hash.toUpperCase(Locale.ROOT)),
+                null, null, null, null, null);
+        Path cached = cache.cacheLibrary(library, source, true);
+        Files.delete(cached);
+
+        Path installed = directory.resolve("game/library.jar");
+        new LibraryDownloadTask(manager, installed, library).run();
+        assertEquals(-1L, Files.mismatch(source, installed));
+        Files.delete(source);
+        assertEquals(cached, new CacheRepository(directory).getLibrary(library).orElseThrow());
+    }
+
     /// A cached game download can be materialized at an explicit destination.
     @Test
     public void testGameDownloadMaterializesExplicitDestination(@TempDir Path tempDirectory)
             throws Exception {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository =
-                new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository =
+                new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -277,7 +306,7 @@ public final class DefaultGameInstanceTest {
             throws Exception {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         Path cacheDirectory = tempDirectory.resolve("cache");
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(cacheDirectory);
+        CacheRepository cacheRepository = new CacheRepository(cacheDirectory);
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -319,7 +348,7 @@ public final class DefaultGameInstanceTest {
                 markerSha1);
 
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("download-cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("download-cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -351,7 +380,7 @@ public final class DefaultGameInstanceTest {
                 "0000000000000000000000000000000000000000");
 
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("download-cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("download-cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -403,7 +432,7 @@ public final class DefaultGameInstanceTest {
         TestGameInstance instance = instanceRepository.publish(
                 new GameInstanceID("instance"),
                 new GameInstanceManifest(new GameInstanceID("instance")));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 managerRepository,
                 new TestDownloadProvider(cacheRepository),
@@ -424,7 +453,7 @@ public final class DefaultGameInstanceTest {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         GameInstanceID instanceId = new GameInstanceID("instance");
         repository.publish(instanceId, new GameInstanceManifest(instanceId));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -449,7 +478,7 @@ public final class DefaultGameInstanceTest {
         TestGameInstance instance = repository.publish(
                 instanceId,
                 new GameInstanceManifest(instanceId));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -476,7 +505,7 @@ public final class DefaultGameInstanceTest {
                 instanceId,
                 new GameInstanceManifest(instanceId));
         repository.publish(instanceId, new GameInstanceManifest(instanceId));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -497,7 +526,7 @@ public final class DefaultGameInstanceTest {
     public void testGameBuilderCloseAbortsReservedDraft(@TempDir Path tempDirectory)
             throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -522,7 +551,7 @@ public final class DefaultGameInstanceTest {
     public void testGameBuilderBuildFailureAbortsReservedDraft(@TempDir Path tempDirectory)
             throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -611,7 +640,7 @@ public final class DefaultGameInstanceTest {
         Path marker = instance.getInstanceRoot().resolve("marker.txt");
         Files.createDirectories(marker.getParent());
         Files.writeString(marker, "existing");
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -871,7 +900,7 @@ public final class DefaultGameInstanceTest {
         /// @param cacheRepository the test download cache
         private CapturingDependencyManager(
                 DefaultGameRepository repository,
-                DefaultCacheRepository cacheRepository) {
+                CacheRepository cacheRepository) {
             super(repository, new TestDownloadProvider(cacheRepository), cacheRepository);
         }
 

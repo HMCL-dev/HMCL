@@ -9,15 +9,13 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 
 /// Downloads text, decoding HTTP responses using their declared charset or UTF-8.
 public final class GetTask extends FetchTask<String> {
@@ -41,13 +39,19 @@ public final class GetTask extends FetchTask<String> {
 
     /// {@inheritDoc}
     @Override
-    protected String useCachedResult(Path cachedFile) throws IOException {
-        return Files.readString(cachedFile);
+    protected String useCachedResult(Path cachedFile, String contentType) throws IOException {
+        return new String(Files.readAllBytes(cachedFile), NetworkUtils.getCharsetFromContentType(contentType));
+    }
+
+    /// Text decoding requires the Content-Type of the original response.
+    @Override
+    protected boolean supportsHashLookup(String sha1) {
+        return false;
     }
 
     /// {@inheritDoc}
     @Override
-    protected Context<String> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) {
+    protected Context<String> getContext(@Nullable UrlResponseInfo response) {
         long length = -1;
         if (response != null)
             length = response.headers().firstValueAsLong("content-length").orElse(-1L);
@@ -62,17 +66,11 @@ public final class GetTask extends FetchTask<String> {
 
             /// {@inheritDoc}
             @Override
-            public String finish() throws IOException {
-                Charset charset = StandardCharsets.UTF_8;
+            public String finish() {
+                byte @Unmodifiable [] bytes = baos.toByteArray();
                 if (response != null)
-                    charset = NetworkUtils.getCharsetFromContentType(response.headers().firstValue("content-type").orElse(null));
-
-                String result = baos.toString(charset);
-
-                if (checkETag) {
-                    repository.cacheText(Objects.requireNonNull(response), result);
-                }
-                return result;
+                    tryCache(() -> repository.cacheBytes(response, bytes));
+                return new String(bytes, NetworkUtils.getCharsetFromContentType(response == null ? "" : response.contentType()));
             }
         };
     }
