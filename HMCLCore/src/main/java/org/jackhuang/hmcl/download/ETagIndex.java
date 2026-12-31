@@ -9,18 +9,16 @@ import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jackhuang.hmcl.util.io.UrlResponseInfo.CacheSnapshot;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
-import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -30,31 +28,24 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Tracks HTTP validators for one directory. Callers must hold the directory's
-/// index file lock when publishing entries or saving pending removals.
+/// index file lock when updating the index.
 @NotNullByDefault
 final class ETagIndex {
     /// Persistent HTTP metadata for this directory.
     private final Path file;
     /// File identity and timestamp corresponding to the last loaded or saved index.
-    private @Nullable BasicFileAttributes attributes;
+    private @Nullable CacheRepository.IndexVersion version;
     /// Valid entries keyed by fragment-free URLs.
     private Map<WebURL, Entry> entries = new HashMap<>();
-    /// Versions removed locally but not yet removed from disk.
-    private final Map<WebURL, Entry> removed = new HashMap<>();
 
     /// Creates an empty index backed by the given file.
     ETagIndex(Path file) {
         this.file = file;
     }
 
-    /// Checks whether the on-disk snapshot needs to be read under the index lock.
-    synchronized boolean hasChanged() {
-        try {
-            return CacheRepository.indexChanged(attributes, CacheRepository.indexAttributes(file));
-        } catch (IOException e) {
-            // Retry under the lock if the file was being replaced.
-            return true;
-        }
+    /// Returns whether the snapshot needs to be checked under the directory lock.
+    synchronized boolean needsRefresh() {
+        return CacheRepository.needsRefresh(file, version);
     }
 
     /// Loads the latest snapshot if it is readable.
@@ -72,30 +63,21 @@ final class ETagIndex {
         return entry != null && entry.contentType != null ? entry : null;
     }
 
-    /// Queues removal of only the observed version of this URL.
-    synchronized void remove(WebURL url) {
-        @Nullable Entry old = entries.remove(url);
-        if (old != null)
-            removed.put(url, old);
-    }
-
-    /// Returns the conditional request headers for the currently indexed version.
-    @Unmodifiable Map<String, String> validators(WebURL url) {
-        @Nullable Entry entry = get(url);
-        return entry == null ? Map.of() : entry.validators();
+    /// A failed body check must not invalidate a concurrent replacement.
+    synchronized void remove(WebURL url, Entry observed) throws IOException {
+        reload();
+        if (entries.remove(url, observed))
+            write();
     }
 
     /// Merges a response and returns the displaced hash only if no saved URL uses it.
     /// Only a matching request snapshot allows a rollback over a verified newer response.
-    synchronized @Nullable String put(WebURL url, Entry entry, @Nullable @Unmodifiable Map<String, String> validators,
+    synchronized @Nullable String put(WebURL url, Entry entry, @Nullable CacheSnapshot observed,
                                       Predicate<String> isCached) throws IOException {
         reload();
         @Nullable Entry old = entries.get(url);
-        if (old != null && old.contentType != null && old.shouldKeep(entry, validators) && isCached.test(old.hash)) {
-            if (!removed.isEmpty())
-                write();
+        if (old != null && old.contentType != null && old.shouldKeep(entry, observed) && isCached.test(old.hash))
             return null;
-        }
 
         entries.put(url, entry);
         try {
@@ -112,21 +94,20 @@ final class ETagIndex {
         return entries.values().stream().anyMatch(item -> old.hash.equalsIgnoreCase(item.hash)) ? null : old.hash;
     }
 
-    /// Persists pending removals without overwriting other writers' updates.
+    /// Saves the current snapshot without overwriting other writers' updates.
     synchronized void save() throws IOException {
         reload();
         write();
     }
 
-    /// Reads a changed index and applies removals only to matching versions.
-    synchronized void reload() throws IOException {
-        @Nullable BasicFileAttributes current = CacheRepository.indexAttributes(file);
-        if (!CacheRepository.indexChanged(attributes, current))
+    /// Reads a changed index under the directory lock.
+    private void reload() throws IOException {
+        @Nullable var current = CacheRepository.indexVersion(file);
+        if (Objects.equals(version, current))
             return;
         if (current == null) {
             entries.clear();
-            removed.clear();
-            attributes = null;
+            version = null;
             return;
         }
 
@@ -147,11 +128,8 @@ final class ETagIndex {
                     loaded.merge(CacheRepository.remoteCacheKey(url), item, (old, next) -> next.isNewerThan(old) ? next : old);
             }
         }
-        if (loaded.isEmpty())
-            removed.clear();
-        removed.forEach(loaded::remove);
         entries = loaded;
-        attributes = current;
+        version = current;
     }
 
     /// Replaces the on-disk index only after its JSON has been flushed to storage.
@@ -159,20 +137,20 @@ final class ETagIndex {
         FileUtils.replaceFile(file, temp -> {
             try (FileChannel output = FileChannel.open(temp, StandardOpenOption.WRITE);
                  var writer = new BufferedWriter(Channels.newWriter(output, UTF_8))) {
-                CacheRepository.writeIndex(writer, new Snapshot(entries.values()));
+                CacheRepository.writeIndex(writer, new Snapshot(UUID.randomUUID().toString(), entries.values()));
                 writer.flush();
                 output.force(true);
             }
         });
-        attributes = Files.readAttributes(file, BasicFileAttributes.class);
-        removed.clear();
+        version = CacheRepository.indexVersion(file);
     }
 
     /// Serialized HTTP index.
     ///
+    /// @param revision publication identifier, absent in legacy files
     /// @param eTag validators, possibly incomplete when read from disk
     @NotNullByDefault
-    private record Snapshot(@Nullable Collection<@Nullable Entry> eTag) {
+    private record Snapshot(@Nullable String revision, @Nullable Collection<@Nullable Entry> eTag) {
     }
 
     /// HTTP metadata associated with a content-addressed file.
@@ -187,21 +165,21 @@ final class ETagIndex {
     @NotNullByDefault
     record Entry(String url, @Nullable String eTag, String hash, @SerializedName("local") long localLastModified,
                  @SerializedName("remote") @Nullable String remoteLastModified, long expires, @Nullable String contentType) {
-        /// Returns the conditional request headers identifying this response.
-        @Unmodifiable Map<String, String> validators() {
+        /// Identifies the stored body and its preferred HTTP validator.
+        CacheSnapshot snapshot() {
             if (!StringUtils.isBlank(eTag))
-                return Map.of("if-none-match", eTag);
+                return new CacheSnapshot(hash, Map.of("if-none-match", eTag));
             if (!StringUtils.isBlank(remoteLastModified))
-                return Map.of("if-modified-since", remoteLastModified);
-            return Map.of();
+                return new CacheSnapshot(hash, Map.of("if-modified-since", remoteLastModified));
+            return new CacheSnapshot(hash, Map.of());
         }
 
         /// A competing refresh wins unless the incoming response is demonstrably newer.
         /// Without a request snapshot only a known newer server date prevents replacement.
-        private boolean shouldKeep(Entry incoming, @Nullable @Unmodifiable Map<String, String> observed) {
+        private boolean shouldKeep(Entry incoming, @Nullable CacheSnapshot observed) {
             if (observed == null)
                 return isNewerThan(incoming);
-            return !validators().equals(observed) && !incoming.isNewerThan(this);
+            return !snapshot().equals(observed) && !incoming.isNewerThan(this);
         }
 
         /// Returns whether both server dates are known and this response is newer.

@@ -127,12 +127,15 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         integrityCheckHandlers.add(Objects.requireNonNull(handler));
     }
 
-    /// Looks for a verified local copy when checksum-based caching is enabled.
+    /// Prefers a cache hit, then a local candidate to verify during installation.
     @Override
     protected @Nullable Path findCachedFile() {
-        if (integrityCheck == null || !caching)
+        if (integrityCheck == null || !caching || integrityCheck.checksum().isEmpty())
             return null;
-        return repository.checkExistentFile(candidate, integrityCheck.algorithm(), integrityCheck.checksum()).orElse(null);
+        @Nullable Path cached = repository.findCachedFile(integrityCheck.algorithm(), integrityCheck.checksum());
+        if (cached != null)
+            return cached;
+        return candidate != null && Files.isRegularFile(candidate) ? candidate : null;
     }
 
     /// {@inheritDoc}
@@ -146,18 +149,16 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         LOG.trace("Downloading " + url + " to " + file);
     }
 
-    /// {@inheritDoc}
-    @Override
-    protected void verifyRemoteCache(Path cachedFile) throws IOException {
-        if (integrityCheck != null && !integrityCheck.checksum().isEmpty())
-            ChecksumMismatchException.verifyChecksum(cachedFile, integrityCheck.algorithm(), integrityCheck.checksum());
-    }
-
-    /// {@inheritDoc}
+    /// Verifies the staged copy and installs it before attempting to cache a local candidate.
     @Override
     protected @Nullable Void useCachedResult(Path cache, String contentType) throws IOException {
-        checkIntegrity(cache);
-        FileUtils.copyFile(cache, file);
+        FileUtils.copyVerifiedFile(cache, file, staged -> {
+            checkIntegrity(staged);
+            if (integrityCheck != null && !integrityCheck.checksum().isEmpty())
+                ChecksumMismatchException.verifyChecksum(staged, integrityCheck.algorithm(), integrityCheck.checksum());
+        });
+        if (caching && integrityCheck != null && cache.equals(candidate))
+            tryCache(() -> repository.cacheFile(file, integrityCheck.algorithm(), integrityCheck.checksum()));
         LOG.trace("Copied cached file " + cache + " to " + file);
         return null;
     }

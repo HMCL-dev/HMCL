@@ -490,6 +490,21 @@ public final class FileUtils {
         Files.copy(srcFile, destFile, StandardCopyOption.COPY_ATTRIBUTES, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /// Verifies a private copy before replacing the destination. If both paths are
+    /// equal, verifies the file in place.
+    public static void copyVerifiedFile(Path source, Path destination, ExceptionalConsumer<Path, IOException> verify) throws IOException {
+        if (source.equals(destination)) {
+            verify.accept(source);
+            return;
+        }
+        replacePrivateFile(destination, temp -> {
+            try (var output = Files.newOutputStream(temp)) {
+                Files.copy(source, output);
+            }
+            verify.accept(temp);
+        });
+    }
+
     /// Access to staged data is restricted to the owner on POSIX file systems.
     private static final FileAttribute<@Unmodifiable Set<PosixFilePermission>> PRIVATE_FILE_PERMISSIONS =
             PosixFilePermissions.asFileAttribute(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));

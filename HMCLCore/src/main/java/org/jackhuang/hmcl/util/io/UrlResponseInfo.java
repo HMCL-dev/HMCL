@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.util.io;
 
 import org.glavo.url.WebURL;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
@@ -18,10 +19,18 @@ import java.util.Map;
 /// @param responseCode the HTTP response status code
 /// @param url the response URL
 /// @param headers the response headers
-/// @param cacheValidators the validators observed before the request, or `null` if unknown
+/// @param cacheSnapshot the entry observed before the request, or `null` if unknown
 /// @author Glavo
+@NotNullByDefault
 public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
-                              @Nullable @Unmodifiable Map<String, String> cacheValidators) {
+                              @Nullable CacheSnapshot cacheSnapshot) {
+    /// The body hash distinguishes a cache miss from an entry with no conditional headers.
+    @NotNullByDefault
+    public record CacheSnapshot(@Nullable String hash, @Unmodifiable Map<String, String> validators) {
+        /// A lookup that found no cached response.
+        public static final CacheSnapshot MISS = new CacheSnapshot(null, Map.of());
+    }
+
     /// Creates response metadata without a request snapshot.
     public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers) {
         this(responseCode, url, headers, null);
@@ -38,8 +47,8 @@ public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
     }
 
     /// Associates the response with the validators observed before connecting.
-    public static UrlResponseInfo of(HttpURLConnection connection, @Nullable @Unmodifiable Map<String, String> cacheValidators) throws IOException {
-        return new UrlResponseInfo(connection.getResponseCode(), toWebURL(connection.getURL()), headers(connection), cacheValidators);
+    public static UrlResponseInfo of(HttpURLConnection connection, @Nullable CacheSnapshot cacheSnapshot) throws IOException {
+        return new UrlResponseInfo(connection.getResponseCode(), toWebURL(connection.getURL()), headers(connection), cacheSnapshot);
     }
 
     /// Parses a response URL, reporting invalid response addresses as I/O failures.

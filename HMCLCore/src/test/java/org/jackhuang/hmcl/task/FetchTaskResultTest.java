@@ -101,7 +101,7 @@ class FetchTaskResultTest {
         }
     }
 
-    /// An entry published before the request started must not block a later ETag-only response.
+    /// Both the initial request and a fresh retry must see updates published by another repository.
     @Test
     void refreshesValidatorsBeforeRequest(@TempDir Path directory) throws Exception {
         var first = new CacheRepository(directory);
@@ -115,18 +115,24 @@ class FetchTaskResultTest {
         server.createContext("/", exchange -> {
             try (exchange) {
                 validators.add(Objects.toString(exchange.getRequestHeaders().getFirst("If-None-Match"), ""));
-                exchange.getResponseHeaders().set("ETag", "\"v2\"");
+                if (validators.size() == 1) {
+                    var updated = HttpHeaders.of(Map.of("ETag", List.of("\"v2\"")), (name, value) -> true);
+                    first.cacheText(new UrlResponseInfo(200, url, updated), "v2");
+                    exchange.sendResponseHeaders(500, -1);
+                    return;
+                }
+                exchange.getResponseHeaders().set("ETag", "\"v3\"");
                 exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
                 exchange.sendResponseHeaders(200, 2);
-                exchange.getResponseBody().write("v2".getBytes(StandardCharsets.UTF_8));
+                exchange.getResponseBody().write("v3".getBytes(StandardCharsets.UTF_8));
             }
         });
         server.start();
         try {
-            assertEquals("v2", runWithCache(new GetTask(url), second));
-            assertEquals("v2", runWithCache(new GetTask(url), second));
-            assertEquals("v2", Files.readString(new CacheRepository(directory).getCachedRemoteFile(url, true)));
-            assertEquals(List.of("\"v1\""), List.copyOf(validators));
+            assertEquals("v3", runWithCache(new GetTask(url), second));
+            assertEquals("v3", runWithCache(new GetTask(url), second));
+            assertEquals("v3", Files.readString(new CacheRepository(directory).getCachedRemoteFile(url, true)));
+            assertEquals(List.of("\"v1\"", "\"v2\""), List.copyOf(validators));
         } finally {
             server.stop(0);
         }
@@ -409,11 +415,14 @@ class FetchTaskResultTest {
         task.addIntegrityCheckHandler((file, target) -> {
             checked.add(file);
             assertEquals(destination, target);
+            assertFalse(Files.isSameFile(cached, file));
+            assertEquals("invalid", Files.readString(file));
             throw new IOException("Rejected cached contents");
         });
 
         assertThrows(DownloadException.class, () -> runWithCache(task, repository));
-        assertEquals(List.of(cached), checked);
+        assertEquals(1, checked.size());
+        assertFalse(Files.exists(checked.get(0)));
         assertEquals("previous", Files.readString(destination));
     }
 
@@ -473,6 +482,32 @@ class FetchTaskResultTest {
             }
             try (var files = Files.walk(root)) {
                 assertEquals(List.of(destination), files.filter(Files::isRegularFile).toList());
+            }
+        }
+    }
+
+    /// A candidate fits if installed first. A failed cache restore must leave the old file intact.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void installsLocalFilesWithLimitedSpace(boolean cached) throws Exception {
+        var config = Configuration.unix().toBuilder().setBlockSize(4096).setMaxSize(20 * 1024).build();
+        try (var fs = Jimfs.newFileSystem(config)) {
+            Path root = fs.getPath("/");
+            var cache = new CacheRepository(root);
+            Path source = Files.writeString(root.resolve("source"), "x".repeat(8192));
+            Path destination = Files.writeString(root.resolve("destination"), "previous");
+            String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
+            var task = new FileDownloadTask(DownloadCandidates.of("invalid URL"), destination,
+                    new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, hash));
+            task.setCaching(true);
+            if (cached) {
+                cache.cacheFile(source, CacheRepository.SHA1, hash);
+                assertThrows(DownloadException.class, () -> runWithCache(task, cache));
+                assertEquals("previous", Files.readString(destination));
+            } else {
+                task.setCandidate(source);
+                runWithCache(task, cache);
+                assertEquals(-1L, Files.mismatch(source, destination));
             }
         }
     }

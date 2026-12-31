@@ -203,6 +203,23 @@ final class CacheRepositoryTest {
         }
     }
 
+    /// A full cache containing only its indexes can still release their disk space.
+    @Test
+    void clearsIndexesOnFullDisk() throws IOException {
+        var config = Configuration.unix().toBuilder().setBlockSize(4096).setMaxSize(8192).build();
+        try (var fs = Jimfs.newFileSystem(config)) {
+            Path root = fs.getPath("/");
+            Path directory = Files.createDirectory(root.resolve("cache"));
+            Files.writeString(directory.resolve("etag.json"), "{\"eTag\":[]}");
+            Files.writeString(directory.resolve("index.json"), "{\"libraries\":[]}");
+            var store = Files.getFileStore(directory);
+            assertEquals(0, store.getUsableSpace());
+
+            new CacheRepository(root).clear(root);
+            assertEquals(8192, store.getUsableSpace());
+        }
+    }
+
     /// Decoding errors in the JSON body and after it must both prevent replacement.
     @ParameterizedTest
     @ValueSource(ints = {0, 65536})
@@ -248,6 +265,18 @@ final class CacheRepositoryTest {
         assertEquals("new", Files.readString(new CacheRepository(directory).getCachedRemoteFile(newer.url(), true)));
     }
 
+    /// Even without validators, a cache miss cannot authorize overwriting a concurrent response.
+    @Test
+    void preservesConcurrentMaxAgeResponse(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var url = response("file").url();
+        var headers = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=3600")), (key, value) -> true);
+        var pending = new UrlResponseInfo(200, url, headers, cache.snapshot(url));
+        cache.cacheText(new UrlResponseInfo(200, url, headers), "new");
+        cache.cacheText(pending, "old");
+        assertEquals("new", Files.readString(cache.getCachedRemoteFile(url, true)));
+    }
+
     /// Neither an unknown modification time nor corrupt newer content may block replacement.
     @Test
     void replacesUnusableResponse(@TempDir Path directory) throws IOException {
@@ -262,15 +291,40 @@ final class CacheRepositoryTest {
         assertEquals("available", Files.readString(cache.getCachedRemoteFile(older.url(), true)));
     }
 
-    /// A queued removal applies only to the version that was observed locally.
+    /// Neither a fresh lookup nor a 304 can reuse a body retained for another URL.
+    @Test
+    void refreshesSharedResponseBeforeReuse(@TempDir Path directory) throws IOException {
+        var writer = new CacheRepository(directory);
+        var original = response("file");
+        writer.cacheText(original, "old");
+        writer.cacheText(response("other"), "old");
+        var reader = new CacheRepository(directory);
+        var pending = new CacheRepository(directory);
+        var url = original.url();
+        var response = new UrlResponseInfo(304, url, original.headers(), pending.snapshot(url));
+        Path index = directory.resolve("cache/etag.json");
+        var timestamp = Files.getLastModifiedTime(index);
+        writer.cacheText(response("file", "Tue, 02 Jan 2024 12:00:00 GMT"), "new");
+        Files.setLastModifiedTime(index, timestamp);
+
+        assertEquals("new", Files.readString(reader.getCachedRemoteFile(url, true)));
+        assertNull(pending.getRevalidatedResponse(response));
+        assertEquals("old", Files.readString(reader.getCachedRemoteFile(response("other").url(), true)));
+    }
+
+    /// A missing body invalidates only the version that was observed locally.
     @Test
     void preservesRefreshAfterRemoval(@TempDir Path directory) throws IOException {
         var first = new CacheRepository(directory);
         var older = response("file");
         var newer = response("file", "Tue, 02 Jan 2024 12:00:00 GMT");
-        first.cacheText(older, "old");
+        Path body = Objects.requireNonNull(first.cacheText(older, "old"));
         var second = new CacheRepository(directory);
-        first.removeRemoteEntry(older.url());
+        var response = new UrlResponseInfo(304, older.url(), older.headers(), first.snapshot(older.url()));
+        Files.delete(body);
+        assertNull(first.getRevalidatedResponse(response));
+        assertTrue(first.injectConnection(older.url()).isEmpty());
+        assertTrue(new CacheRepository(directory).injectConnection(older.url()).isEmpty());
         second.cacheText(newer, "new");
         first.saveETagIndex();
         assertEquals("new", Files.readString(new CacheRepository(directory).getCachedRemoteFile(newer.url(), true)));
@@ -288,6 +342,7 @@ final class CacheRepositoryTest {
         var library = new Library("example", "library", "1");
         Path shared = Objects.requireNonNull(first.cacheText(info, "shared"));
         assertEquals(shared, second.cacheLibrary(library, Files.writeString(directory.resolve("library"), "shared"), true));
+        assertEquals(shared, first.getLibrary(library).orElseThrow());
         first.cacheText(info, "updated");
         assertEquals(shared, new CacheRepository(directory).getLibrary(library).orElseThrow());
         assertEquals("shared", Files.readString(shared));
@@ -309,19 +364,19 @@ final class CacheRepositoryTest {
         assertEquals("updated", Files.readString(reloaded.getCachedRemoteFile(info.url(), true)));
     }
 
-    /// A failed index lock must not prevent offline use of a still-valid legacy library.
+    /// Looking up a legacy library verifies it without consuming space for another copy.
     @Test
-    void usesVerifiedLegacyLibraryWithoutWritableLock(@TempDir Path directory) throws IOException {
+    void verifiesLegacyLibraryBeforeMigration(@TempDir Path directory) throws IOException {
         String hash = DigestUtils.digestToString(CacheRepository.SHA1, "contents".getBytes(UTF_8));
         var library = new Library(new Artifact("example", "library", "1"), null, null, List.of(hash),
                 null, null, null, null, null);
         Path jar = directory.resolve("libraries").resolve(library.getPath());
         Files.createDirectories(jar.getParent());
         Files.writeString(jar, "contents");
-        Files.createDirectories(directory.resolve("cache/etag.json.lock"));
-
-        assertEquals(jar, new CacheRepository(directory).getLibrary(library).orElseThrow());
-        var cache = beforeFirstUpdate(directory, repo -> Files.writeString(jar, "changed"));
+        var cache = new CacheRepository(directory);
+        assertEquals(jar, cache.getLibrary(library).orElseThrow());
+        assertFalse(Files.exists(directory.resolve("cache")));
+        Files.writeString(jar, "changed");
         assertTrue(cache.getLibrary(library).isEmpty());
     }
 
@@ -339,7 +394,7 @@ final class CacheRepositoryTest {
             Path blocker = Files.writeString(root.resolve("blocker"), "reserved");
             var cache = new CacheRepository(root);
             cache.tryCacheLibrary(library, source);
-            assertTrue(cache.checkExistentFile(null, CacheRepository.SHA1, hash).isPresent());
+            assertNotNull(cache.findCachedFile(CacheRepository.SHA1, hash));
             assertFalse(Files.exists(root.resolve("cache/index.json")));
             assertTrue(cache.getLibrary(library).isEmpty());
 
@@ -360,7 +415,7 @@ final class CacheRepositoryTest {
             Files.setPosixFilePermissions(source, permissions);
             String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
 
-            Path cached = repository.checkExistentFile(source, CacheRepository.SHA1, hash).orElseThrow();
+            Path cached = repository.cacheFile(source, CacheRepository.SHA1, hash);
             assertEquals("contents", Files.readString(cached));
             assertEquals(permissions, Files.getPosixFilePermissions(source));
             assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(cached));
@@ -408,7 +463,7 @@ final class CacheRepositoryTest {
             Path root = fs.getPath("/");
             Path source = Files.writeString(root.resolve("asset"), "original");
             String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
-            Path cached = new CacheRepository(root).checkExistentFile(source, CacheRepository.SHA1, hash).orElseThrow();
+            Path cached = new CacheRepository(root).cacheFile(source, CacheRepository.SHA1, hash);
             assertFalse(Files.isSameFile(source, cached));
             Path legacy = Files.createLink(root.resolve("legacy"), cached);
             var info = response("file");

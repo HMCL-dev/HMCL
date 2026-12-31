@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.task.FileDownloadTask.IntegrityCheck;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -64,7 +65,13 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
         Optional<Path> libPath = cacheRepository.getLibrary(originalLibrary);
         if (libPath.isPresent()) {
             try {
-                FileUtils.copyFile(libPath.get(), jar);
+                FileUtils.copyVerifiedFile(libPath.get(), jar, staged -> {
+                    @Nullable String hash = originalLibrary.getDownload().getSha1();
+                    if (hash != null)
+                        ChecksumMismatchException.verifyChecksum(staged, CacheRepository.SHA1, hash);
+                    verifyLibrary(staged, jar);
+                });
+                cacheRepository.tryCacheLibrary(originalLibrary, jar);
                 return null;
             } catch (IOException e) {
                 LOG.warning("Failed to copy file from cache", e);
@@ -79,7 +86,7 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
                 library.getDownload().getSha1() != null ? new IntegrityCheck("SHA-1", library.getDownload().getSha1()) : null);
         task.setCacheRepository(cacheRepository);
         task.setCaching(true);
-        task.addIntegrityCheckHandler(FileDownloadTask.ZIP_INTEGRITY_CHECK_HANDLER);
+        task.addIntegrityCheckHandler(this::verifyLibrary);
 
         try {
             context.run(task);
@@ -92,10 +99,19 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
         }
 
         try {
-            cacheRepository.cacheLibrary(library, jar, false);
+            boolean legacy = originalLibrary.getDownload().getSha1() == null
+                    && originalLibrary.checksums() != null && !originalLibrary.checksums().isEmpty();
+            cacheRepository.cacheLibrary(originalLibrary, jar, legacy);
         } catch (IOException e) {
             LOG.warning("Failed to cache downloaded library " + library, e);
         }
         return null;
+    }
+
+    /// Applies the same archive and legacy checksum checks to local and downloaded copies.
+    private void verifyLibrary(Path file, Path destination) throws IOException {
+        FileDownloadTask.ZIP_INTEGRITY_CHECK_HANDLER.checkIntegrity(file, destination);
+        if (!originalLibrary.validateChecksums(file))
+            throw new IOException("Invalid library checksum for " + originalLibrary);
     }
 }

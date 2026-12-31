@@ -88,13 +88,10 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
     @Override
     protected @Nullable Path findCachedFile() {
         if (expectedSha1 != null) {
-            Optional<Path> cached = repository.checkExistentFile(
-                    null, CacheRepository.SHA1, expectedSha1);
-            if (cached.isPresent()) {
+            @Nullable Path cached = repository.findCachedFile(CacheRepository.SHA1, expectedSha1);
+            if (cached != null)
                 LOG.info("Using cached file with SHA-1 " + expectedSha1);
-                return cached.get();
-            }
-            return null;
+            return cached;
         }
 
         // Check cache
@@ -122,9 +119,8 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
 
     /// {@inheritDoc}
     @Override
-    protected void verifyRemoteCache(Path cachedFile) throws IOException {
-        if (expectedSha1 != null)
-            ChecksumMismatchException.verifyChecksum(cachedFile, CacheRepository.SHA1, expectedSha1);
+    protected boolean supportsHashLookup(String sha1) {
+        return expectedSha1 == null || expectedSha1.equalsIgnoreCase(sha1);
     }
 
     /// {@inheritDoc}

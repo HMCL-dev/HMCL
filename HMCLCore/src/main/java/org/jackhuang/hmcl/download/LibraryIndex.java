@@ -12,10 +12,11 @@ import org.jetbrains.annotations.Unmodifiable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -26,7 +27,7 @@ final class LibraryIndex {
     /// Persistent library mappings.
     private final Path file;
     /// Identity and timestamp of the last index read or written.
-    private @Nullable BasicFileAttributes attributes;
+    private @Nullable CacheRepository.IndexVersion version;
     /// Library variants available to local lookups.
     private final Set<Entry> entries = new HashSet<>();
 
@@ -35,7 +36,12 @@ final class LibraryIndex {
         this.file = file;
     }
 
-    /// Loads the initial snapshot if it is readable.
+    /// Returns whether the snapshot needs to be checked under the directory lock.
+    synchronized boolean needsRefresh() {
+        return CacheRepository.needsRefresh(file, version);
+    }
+
+    /// Refreshes the snapshot if it is readable.
     synchronized void load() {
         try {
             reload();
@@ -78,7 +84,7 @@ final class LibraryIndex {
                 LOG.warning("Rebuilding invalid library index " + file, e);
             }
             write(new Entry(name, hash, forge ? "forge" : "jar"));
-            attributes = Files.readAttributes(file, BasicFileAttributes.class);
+            version = CacheRepository.indexVersion(file);
         } catch (IOException e) {
             LOG.warning("Unable to update " + file, e);
         }
@@ -90,7 +96,7 @@ final class LibraryIndex {
         try {
             FileUtils.replaceFile(file, temp -> {
                 try (var writer = Files.newBufferedWriter(temp)) {
-                    CacheRepository.writeIndex(writer, new Snapshot(entries));
+                    CacheRepository.writeIndex(writer, new Snapshot(UUID.randomUUID().toString(), entries));
                 }
             });
         } catch (IOException | RuntimeException e) {
@@ -102,12 +108,12 @@ final class LibraryIndex {
 
     /// Refreshes the mappings after another repository has replaced the index.
     private void reload() throws IOException {
-        @Nullable BasicFileAttributes current = CacheRepository.indexAttributes(file);
-        if (!CacheRepository.indexChanged(attributes, current))
+        @Nullable var current = CacheRepository.indexVersion(file);
+        if (Objects.equals(version, current))
             return;
         if (current == null) {
             entries.clear();
-            attributes = null;
+            version = null;
             return;
         }
 
@@ -119,14 +125,15 @@ final class LibraryIndex {
                     entries.add(entry);
             }
         }
-        attributes = current;
+        version = current;
     }
 
     /// Serialized library index.
     ///
+    /// @param revision publication identifier, absent in legacy files
     /// @param libraries library variants, possibly incomplete when read from disk
     @NotNullByDefault
-    private record Snapshot(@Nullable Set<@Nullable Entry> libraries) {
+    private record Snapshot(@Nullable String revision, @Nullable Set<@Nullable Entry> libraries) {
     }
 
     /// Identifies a library variant.

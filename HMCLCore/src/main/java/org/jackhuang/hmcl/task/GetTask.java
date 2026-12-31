@@ -46,7 +46,7 @@ public final class GetTask extends FetchTask<String> {
 
     /// Text decoding requires the Content-Type of the original response.
     @Override
-    protected boolean supportsHashLookup() {
+    protected boolean supportsHashLookup(String sha1) {
         return false;
     }
 

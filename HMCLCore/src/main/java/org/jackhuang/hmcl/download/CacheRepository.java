@@ -16,17 +16,18 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
+import org.jackhuang.hmcl.util.io.UrlResponseInfo.CacheSnapshot;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayInputStream;
 import java.io.Closeable;
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Writer;
 import java.net.http.HttpRequest;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AccessDeniedException;
@@ -37,6 +38,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.security.DigestInputStream;
@@ -44,7 +46,6 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -103,18 +104,27 @@ public class CacheRepository {
         /// Loads both indexes on first lookup. Writers already reload under the same lock.
         void ensureLoaded() {
             if (!loaded)
-                refreshIndexes();
+                refreshIndexes(true);
         }
 
-        /// Refreshes the HTTP index before a request without reloading libraries on every change.
-        void refreshIndexes() {
+        /// Refreshes an existing hit before reuse. A local miss is rechecked when preparing the request.
+        @Nullable ETagIndex.Entry response(WebURL key) {
+            if (loaded && remote.get(key) == null)
+                return null;
+            refreshIndexes(false);
+            return remote.get(key);
+        }
+
+        /// Reads both indexes initially, then only the one needed by the lookup.
+        void refreshIndexes(boolean forLibrary) {
             synchronized (INDEX_WRITE_LOCK) {
-                boolean refresh = loaded ? remote.hasChanged()
-                        : Files.isRegularFile(cacheDirectory.resolve("etag.json")) || Files.isRegularFile(cacheDirectory.resolve("index.json"));
-                if (refresh) {
+                boolean http = (!loaded || !forLibrary) && remote.needsRefresh();
+                boolean library = (!loaded || forLibrary) && libraries.needsRefresh();
+                if (http || library) {
                     try (@SuppressWarnings("unused") @Nullable Closeable lock = lockForReading(cacheDirectory)) {
-                        remote.load();
-                        if (!loaded)
+                        if (http)
+                            remote.load();
+                        if (library)
                             libraries.load();
                     } catch (IOException e) {
                         LOG.trace("Unable to close the cache index lock in " + cacheDirectory, e);
@@ -122,6 +132,15 @@ public class CacheRepository {
                 }
                 loaded = true;
             }
+        }
+
+        /// Validates the body belonging to this exact metadata entry.
+        CachedResponse verify(ETagIndex.Entry item) throws IOException {
+            Path file = resolveFile(cacheDirectory, SHA1, item.hash());
+            if (!Files.readAttributes(file, BasicFileAttributes.class).isRegularFile())
+                throw new IOException("Not a regular file: " + file);
+            ChecksumMismatchException.verifyChecksum(file, SHA1, item.hash());
+            return new CachedResponse(file, Objects.requireNonNull(item.contentType()));
         }
 
         /// Removes a superseded response only if neither index still references it.
@@ -158,7 +177,7 @@ public class CacheRepository {
         state = new State(commonDirectory);
     }
 
-    /// Clears the selected cache while preserving shared index permissions and the lock used by other processes.
+    /// Clears the selected cache, keeping its lock and preserving shared index permissions when possible.
     ///
     /// @throws IOException if the cache cannot be locked or a file cannot be removed
     public void clear(Path commonDirectory) throws IOException {
@@ -183,8 +202,11 @@ public class CacheRepository {
                         Files.deleteIfExists(file);
                 }
                 // Free the cached content before staging the empty indexes.
-                resetIndex(etag, "{\"eTag\":[]}");
-                resetIndex(libraries, "{\"libraries\":[]}");
+                try {
+                    resetIndex(etag, "{\"eTag\":[]}");
+                } finally {
+                    resetIndex(libraries, "{\"libraries\":[]}");
+                }
             } finally {
                 // Refresh both indexes even if only part of the cache could be removed.
                 State selected = stateForUpdate(current);
@@ -194,12 +216,18 @@ public class CacheRepository {
         });
     }
 
-    /// Replaces existing indexes with empty snapshots without following links or creating missing indexes.
+    /// Preserves POSIX access when an empty snapshot can be staged, otherwise removes the index.
     private static void resetIndex(Path file, String emptyIndex) throws IOException {
-        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
-            FileUtils.replaceFile(file, temp -> Files.writeString(temp, emptyIndex, StandardOpenOption.WRITE));
-        else
-            Files.deleteIfExists(file);
+        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                && Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
+            try {
+                FileUtils.replaceFile(file, temp -> Files.writeString(temp, emptyIndex, StandardOpenOption.WRITE));
+                return;
+            } catch (IOException e) {
+                LOG.trace("Unable to preserve cache index permissions for " + file, e);
+            }
+        }
+        Files.deleteIfExists(file);
     }
 
     /// Captures a directory with its indexes ready for lookup.
@@ -319,30 +347,10 @@ public class CacheRepository {
         return cache;
     }
 
-    /// Returns a verified cache file or a matching original installed in the cache.
-    /// An existing original without an expected hash is returned unchanged.
-    /// Returns an empty result if neither file qualifies or caching fails.
-    public Optional<Path> checkExistentFile(@Nullable Path original, String algorithm, @Nullable String hash) {
-        if (hash == null)
-            return Optional.ofNullable(original).filter(Files::exists);
-
+    /// Returns the verified content-addressed file, or `null` on a cache miss.
+    public @Nullable Path findCachedFile(String algorithm, String hash) {
         @Nullable State current = state;
-        if (current == null || !DigestUtils.isSha1Digest(hash))
-            return Optional.empty();
-        @Nullable Path verified = findVerifiedFile(current.cacheDirectory, algorithm, hash);
-        if (verified != null)
-            return Optional.of(verified);
-
-        if (original != null && Files.isRegularFile(original)) {
-            Path cache = resolveFile(current.cacheDirectory, algorithm, hash);
-            try {
-                store(cache, algorithm, hash, () -> Files.newInputStream(original));
-                return Optional.of(cache);
-            } catch (IOException ignored) {
-                // The candidate failed verification or could not be cached.
-            }
-        }
-        return Optional.empty();
+        return current == null ? null : findVerifiedFile(current.cacheDirectory, algorithm, hash);
     }
 
     /// Lets the group of a shared index acquire the same lock even under a restrictive umask.
@@ -465,23 +473,39 @@ public class CacheRepository {
         }
     }
 
-    /// Reads the index identity, distinguishing absence from a failed read.
-    static @Nullable BasicFileAttributes indexAttributes(Path file) throws IOException {
+    /// Identifies one published index even when replacements share a timestamp and size.
+    @NotNullByDefault
+    record IndexVersion(@Nullable Object fileKey, long size, FileTime modified, @Nullable ByteBuffer revision) {
+    }
+
+    /// Checks metadata without opening the index while another process might be replacing it.
+    static boolean needsRefresh(Path file, @Nullable IndexVersion version) {
+        if (version == null)
+            return Files.isRegularFile(file);
+        if (version.fileKey() == null)
+            return true; // Read the revision only under the directory lock.
         try {
-            return Files.readAttributes(file, BasicFileAttributes.class);
-        } catch (NoSuchFileException e) {
-            return null;
+            return !version.equals(indexVersion(file));
+        } catch (IOException e) {
+            return true;
         }
     }
 
-    /// Detects index replacement even when the timestamp has not changed.
-    static boolean indexChanged(@Nullable BasicFileAttributes previous, @Nullable BasicFileAttributes current) {
-        if (current == null)
-            return previous != null;
-        return previous == null || current.fileKey() == null
-                || !current.fileKey().equals(previous.fileKey())
-                || current.size() != previous.size()
-                || !current.lastModifiedTime().equals(previous.lastModifiedTime());
+    /// Uses the leading JSON revision on file systems without stable file keys.
+    static @Nullable IndexVersion indexVersion(Path file) throws IOException {
+        try {
+            var attributes = Files.readAttributes(file, BasicFileAttributes.class);
+            @Nullable ByteBuffer revision = null;
+            if (attributes.fileKey() == null) {
+                // Both indexes start with a fresh revision UUID on every publication.
+                try (var input = Files.newInputStream(file)) {
+                    revision = ByteBuffer.wrap(input.readNBytes(64)).asReadOnlyBuffer();
+                }
+            }
+            return new IndexVersion(attributes.fileKey(), attributes.size(), attributes.lastModifiedTime(), revision);
+        } catch (NoSuchFileException e) {
+            return null;
+        }
     }
 
     /// Caches a library only when its download SHA-1 or nonempty legacy checksum list verifies the file.
@@ -504,38 +528,31 @@ public class CacheRepository {
         }
     }
 
-    /// Finds a verified cached library, falling back to the legacy common-directory layout.
-    /// Legacy files remain usable if caching fails or no checksum metadata is available.
+    /// Finds a cached library or a legacy file matching the available checksums.
+    /// Migration is deferred until the caller has installed the library.
     public Optional<Path> getLibrary(Library library) {
-        @Nullable State current = loadedState();
+        @Nullable State current = state;
         if (current == null)
             return Optional.empty();
         var info = library.getDownload();
         @Nullable String hash = info.getSha1();
-        @Nullable Path cached = findVerifiedFile(current.cacheDirectory, SHA1, hash);
-        if (cached != null)
-            return Optional.of(cached);
-
-        for (String candidate : current.libraries.forgeHashes(library.name())) {
-            @Nullable Path file = findVerifiedFile(current.cacheDirectory, SHA1, candidate);
-            if (file != null && library.validateChecksums(file))
-                return Optional.of(file);
+        if (hash != null) {
+            @Nullable Path cached = findVerifiedFile(current.cacheDirectory, SHA1, hash);
+            if (cached != null)
+                return Optional.of(cached);
+        } else {
+            current.refreshIndexes(true);
+            for (String candidate : current.libraries.forgeHashes(library.name())) {
+                @Nullable Path file = findVerifiedFile(current.cacheDirectory, SHA1, candidate);
+                if (file != null && library.validateChecksums(file))
+                    return Optional.of(file);
+            }
         }
 
         Path jar = current.librariesDirectory.resolve(info.getPath());
         if (!Files.isRegularFile(jar))
             return Optional.empty();
-        if (hash == null && (library.checksums() == null || library.checksums().isEmpty()))
-            return Optional.of(jar);
-        Predicate<Path> valid = hash == null ? library::validateChecksums : file -> matchesFile(file, SHA1, hash);
-        if (!valid.test(jar))
-            return Optional.empty();
-        try {
-            return Optional.of(cacheLibrary(current, library, jar, hash == null));
-        } catch (IOException ignored) {
-            // The original may have changed while the cache was being populated.
-            return Optional.of(jar).filter(valid);
-        }
+        return Optional.of(jar).filter(hash == null ? library::validateChecksums : file -> matchesFile(file, SHA1, hash));
     }
 
     /// Stores a verified library and records its checksum in the library index.
@@ -574,48 +591,70 @@ public class CacheRepository {
     /// Returns the body and metadata from the same entry, optionally requiring freshness.
     public CachedResponse getCachedResponse(WebURL url, boolean checkExpires) throws IOException {
         State current = requireState();
-        current.ensureLoaded();
-        @Nullable ETagIndex.Entry item = current.remote.get(remoteCacheKey(url));
+        @Nullable ETagIndex.Entry item = current.response(remoteCacheKey(url));
         if (item == null)
             throw new IOException("Cannot find the URL");
-        Path file = resolveFile(current.cacheDirectory, SHA1, item.hash());
-        if (!matchesFile(file, SHA1, item.hash()))
-            throw new FileNotFoundException();
         if (checkExpires && System.currentTimeMillis() > item.expires())
             throw new CacheExpiredException(item.expires());
-        return new CachedResponse(file, Objects.requireNonNull(item.contentType()));
+        return current.verify(item);
     }
 
     /// Returns the verified file identified by a conditional request, or `null` if it changed or disappeared.
     public @Nullable CachedResponse getRevalidatedResponse(UrlResponseInfo response) {
-        @Nullable @Unmodifiable Map<String, String> validators = response.cacheValidators();
-        if (validators == null || validators.isEmpty())
+        @Nullable CacheSnapshot snapshot = response.cacheSnapshot();
+        if (snapshot == null || snapshot.validators().isEmpty())
             return null;
-        @Nullable State current = loadedState();
-        if (current == null)
-            return null;
-        @Nullable ETagIndex.Entry item = current.remote.get(remoteCacheKey(response.url()));
-        if (item == null || !validators.equals(item.validators()))
-            return null;
-        @Nullable Path file = findVerifiedFile(current.cacheDirectory, SHA1, item.hash());
-        return file == null ? null : new CachedResponse(file, Objects.requireNonNull(item.contentType()));
-    }
-
-    /// Removes the URL's validator from memory and queues its removal for the next index save.
-    /// The cached file is retained.
-    public void removeRemoteEntry(WebURL url) {
-        @Nullable State current = loadedState();
-        if (current != null)
-            current.remote.remove(remoteCacheKey(url));
-    }
-
-    /// Captures the latest available validators for a new request, or an empty map on a miss.
-    public @Unmodifiable Map<String, String> injectConnection(WebURL url) {
         @Nullable State current = state;
         if (current == null)
-            return Map.of();
-        current.refreshIndexes();
-        return current.remote.validators(remoteCacheKey(url));
+            return null;
+        WebURL key = remoteCacheKey(response.url());
+        @Nullable ETagIndex.Entry item = current.response(key);
+        if (item == null || !snapshot.equals(item.snapshot()))
+            return null;
+        try {
+            return current.verify(item);
+        } catch (NoSuchFileException | ChecksumMismatchException e) {
+            removeRemoteEntry(current, key, item);
+        } catch (IOException e) {
+            // A transient read failure does not invalidate a shared entry.
+            LOG.trace("Unable to read cached response", e);
+        }
+        return null;
+    }
+
+    /// Removes the observed validator without deleting the cached file.
+    public void removeRemoteEntry(WebURL url) {
+        @Nullable State current = loadedState();
+        if (current == null)
+            return;
+        WebURL key = remoteCacheKey(url);
+        @Nullable var observed = current.remote.get(key);
+        if (observed != null)
+            removeRemoteEntry(current, key, observed);
+    }
+
+    /// Persists invalidation only while the entry still matches the failed lookup.
+    private void removeRemoteEntry(State current, WebURL key, ETagIndex.Entry observed) {
+        try {
+            withIndexLock(current.cacheDirectory, () -> stateForUpdate(current).remote.remove(key, observed));
+        } catch (IOException e) {
+            LOG.warning("Unable to remove cached response metadata", e);
+        }
+    }
+
+    /// Captures the current body and validators for one request.
+    public CacheSnapshot snapshot(WebURL url) {
+        @Nullable State current = state;
+        if (current == null)
+            return CacheSnapshot.MISS;
+        current.refreshIndexes(false);
+        @Nullable var entry = current.remote.get(remoteCacheKey(url));
+        return entry == null ? CacheSnapshot.MISS : entry.snapshot();
+    }
+
+    /// Returns conditional headers for the latest available entry.
+    public @Unmodifiable Map<String, String> injectConnection(WebURL url) {
+        return snapshot(url).validators();
     }
 
     /// Adds a conditional request header for the URL's cached validator.
@@ -653,10 +692,10 @@ public class CacheRepository {
     }
 
     /// Matches a no-cache directive in the response.
-    private static final Pattern NO_CACHE = Pattern.compile("(?i)(?:^|,)\\s*no-cache\\s*(?:[=,]|$)");
+    private static final Pattern NO_CACHE = Pattern.compile("(?:^|,)\\s*no-cache\\s*(?:[=,]|$)");
 
     /// Matches a shared or private cache lifetime in seconds.
-    private static final Pattern MAX_AGE = Pattern.compile("(s-maxage|max-age)=(?<time>[0-9]+)");
+    private static final Pattern MAX_AGE = Pattern.compile("(?:^|,)\\s*(s-maxage|max-age)=(?<time>[0-9]+)");
 
     /// Checks the cache policy before hashing or staging a reusable response.
     private @Nullable Path cacheData(UrlResponseInfo info, ExceptionalSupplier<InputStream, IOException> source) throws IOException {
@@ -671,7 +710,7 @@ public class CacheRepository {
 
         expires:
         try {
-            String cacheControl = String.join(",", info.headers().allValues("cache-control"));
+            String cacheControl = String.join(",", info.headers().allValues("cache-control")).toLowerCase(Locale.ROOT);
             if (StringUtils.isNotBlank(cacheControl)) {
                 if (cacheControl.contains("no-store"))
                     return null;
@@ -709,25 +748,19 @@ public class CacheRepository {
             State selected = stateForUpdate(current);
             long modified = Files.getLastModifiedTime(cached).toMillis();
             var item = new ETagIndex.Entry(url.toString(), eTag, hash, modified, lastModified, expiration, info.contentType());
-            @Nullable String replaced = selected.remote.put(url, item, info.cacheValidators(),
+            @Nullable String replaced = selected.remote.put(url, item, info.cacheSnapshot(),
                     oldHash -> findVerifiedFile(selected.cacheDirectory, SHA1, oldHash) != null);
             if (replaced != null)
                 selected.discard(replaced);
         });
     }
 
-    /// Merges pending removals with the on-disk HTTP index and saves the result.
+    /// Saves the latest HTTP index in the current format.
     ///
     /// @throws IOException if no directory is selected or the index cannot be updated
     public void saveETagIndex() throws IOException {
         State current = requireState();
-        withIndexLock(current.cacheDirectory, () -> {
-            // Pending removals belong to the selection that queued them.
-            current.remote.save();
-            State selected = stateForUpdate(current);
-            if (selected != current)
-                selected.remote.reload();
-        });
+        withIndexLock(current.cacheDirectory, () -> stateForUpdate(current).remote.save());
     }
 
     /// Indicates that the requested entry requires revalidation.

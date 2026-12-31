@@ -7,7 +7,6 @@ import org.jackhuang.hmcl.util.Constants;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.ToStringBuilder;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
-import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -234,6 +233,7 @@ public record Library(
     }
 
     /// Validates the legacy `checksums` list against the complete file or a Forge JAR's `checksums.sha1` index.
+    /// The library path identifies JARs even when the cached or staged file lacks a `.jar` extension.
     /// An absent or empty list skips validation without reading the file. I/O failures are logged and return `false`.
     /// This does not check the separate SHA-1 in [#getDownload()] or general archive integrity.
     public boolean validateChecksums(Path file) {
@@ -243,7 +243,7 @@ public record Library(
         try {
             byte[] data = Files.readAllBytes(file);
             return checksums.contains(DigestUtils.digestToString("SHA-1", data))
-                    || (FileUtils.getName(file).endsWith(".jar") && validateJarChecksums(data, checksums));
+                    || (getPath().endsWith(".jar") && validateJarChecksums(data, checksums));
         } catch (IOException e) {
             LOG.warning("Failed to validate " + file, e);
             return false;
