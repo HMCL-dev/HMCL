@@ -5,20 +5,17 @@ package org.jackhuang.hmcl.task;
 import com.google.gson.reflect.TypeToken;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidates;
-import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 
 /// Downloads text, decoding HTTP responses using their declared charset or UTF-8.
 public final class GetTask extends FetchTask<String> {
@@ -35,6 +32,7 @@ public final class GetTask extends FetchTask<String> {
         setName(url.get(0).toString());
     }
 
+    /// Creates a text download task for the supplied candidates in attempt order.
     public GetTask(DownloadCandidates candidates) {
         super(candidates);
         setName(candidates.getPrimaryCandidate().displayUrl());
@@ -42,19 +40,19 @@ public final class GetTask extends FetchTask<String> {
 
     /// {@inheritDoc}
     @Override
-    protected String useCachedResult(Path cachedFile) throws IOException {
-        return Files.readString(cachedFile);
+    protected String useCachedResult(Path cachedFile, String contentType) throws IOException {
+        return new String(Files.readAllBytes(cachedFile), NetworkUtils.getCharsetFromContentType(contentType));
     }
 
-    /// Decodes cached bytes with the charset of the stored response, defaulting to UTF-8.
+    /// Text decoding requires the Content-Type of the original response.
     @Override
-    String useCachedResponse(CacheRepository.CachedResponse response) throws IOException {
-        return new String(Files.readAllBytes(response.file()), NetworkUtils.getCharsetFromContentType(response.contentType()));
+    protected boolean supportsHashLookup(String sha1) {
+        return false;
     }
 
     /// {@inheritDoc}
     @Override
-    protected Context<String> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) {
+    protected Context<String> getContext(@Nullable UrlResponseInfo response) {
         long length = -1;
         if (response != null)
             length = response.headers().firstValueAsLong("content-length").orElse(-1L);
@@ -71,24 +69,21 @@ public final class GetTask extends FetchTask<String> {
             /// Caches the bytes before character decoding so a subsequent file
             /// download of the same URL can reuse the exact representation.
             @Override
-            public String finish() throws IOException {
-                Charset charset = StandardCharsets.UTF_8;
+            public String finish() {
+                byte @Unmodifiable [] bytes = baos.toByteArray();
                 if (response != null)
-                    charset = NetworkUtils.getCharsetFromContentType(response.headers().firstValue("content-type").orElse(null));
-
-                if (!checkETag)
-                    return baos.toString(charset);
-                byte[] bytes = baos.toByteArray();
-                repository.cacheBytes(Objects.requireNonNull(response), bytes);
-                return new String(bytes, charset);
+                    tryCache(() -> repository.cacheBytes(response, bytes));
+                return new String(bytes, NetworkUtils.getCharsetFromContentType(response == null ? "" : response.contentType()));
             }
         };
     }
 
+    /// Parses the downloaded text as a non-null JSON value of the given class.
     public <T> Task<T> thenGetJsonAsync(Class<T> type) {
         return thenGetJsonAsync(TypeToken.get(type));
     }
 
+    /// Parses the downloaded text as a non-null JSON value of the given type.
     public <T> Task<T> thenGetJsonAsync(TypeToken<T> type) {
         return thenApplyAsync(jsonString -> JsonUtils.fromNonNullJson(jsonString, type));
     }

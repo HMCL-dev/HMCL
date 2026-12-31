@@ -29,6 +29,7 @@ import org.jackhuang.hmcl.ui.wizard.WizardPage;
 import org.jackhuang.hmcl.util.SettingsMap;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -148,9 +149,12 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
         }, "", new URLValidator());
     }
 
+    /// Opens the modpack catalog, retaining the wizard's update target only for modpack downloads.
     public void onChooseRepository() {
-        String modPackName = controller.getSettings().get(MODPACK_NAME);
-        DownloadPage downloadPage = new DownloadPage(modPackName != null ? new GameInstanceID(modPackName) : null);
+        @Nullable String modPackName = controller.getSettings().get(MODPACK_NAME);
+        @Nullable GameInstanceID updateInstanceId = modPackName != null ? new GameInstanceID(modPackName) : null;
+        DownloadPage downloadPage = new DownloadPage((downloadProvider, repository, instanceId, addon, file) ->
+                DownloadPage.download(updateInstanceId, downloadProvider, repository, instanceId, addon, file));
         downloadPage.showModpackDownloads();
         Controllers.navigate(downloadPage);
     }

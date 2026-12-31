@@ -3,13 +3,16 @@
 package org.jackhuang.hmcl.task;
 
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadSplitPolicy;
 import org.jackhuang.hmcl.event.Event;
 import org.jackhuang.hmcl.event.EventManager;
 import org.jackhuang.hmcl.util.*;
+import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
 import org.jackhuang.hmcl.util.io.*;
+import org.jackhuang.hmcl.util.io.UrlResponseInfo.CacheSnapshot;
 import org.jetbrains.annotations.*;
 
 import java.io.*;
@@ -59,6 +62,20 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         this.repository = repository;
     }
 
+    /// Logs optional cache write failures without discarding a completed download. Interruptions propagate.
+    protected static void tryCache(ExceptionalRunnable<IOException> write) {
+        try {
+            write.run();
+        } catch (IOException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                var cancelled = new CancellationException("Interrupted while caching download");
+                cancelled.initCause(e);
+                throw cancelled;
+            }
+            LOG.warning("Failed to cache downloaded response", e);
+        }
+    }
+
     /// Invoked before each download attempt, after any cache lookup.
     ///
     /// @param url the candidate URL before redirects
@@ -67,13 +84,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
     /// Reads or installs a cached response and returns the task result.
-    protected abstract T useCachedResult(Path cachedFile) throws IOException;
-
-    /// Consumes a cached HTTP representation. Text tasks can use the stored
-    /// content type to apply the same decoding as for a network response.
-    T useCachedResponse(CacheRepository.CachedResponse response) throws IOException {
-        return useCachedResult(response.file());
-    }
+    ///
+    /// @param cachedFile the cached file or local candidate
+    /// @param contentType the stored Content-Type, or an empty string when unavailable
+    /// @throws IOException if the file cannot be used and a download should be attempted
+    protected abstract T useCachedResult(Path cachedFile, String contentType) throws IOException;
 
     /// Checks for cancellation from a synchronous download hook, including when
     /// this task is running as a child. Has no effect outside the task body.
@@ -82,19 +97,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             activeExecution.checkCancellation();
     }
 
-    /// Checks a file selected by HTTP metadata against the task's integrity requirements
-    /// before [#useCachedResult(Path)] can publish it. The default accepts any file.
-    ///
-    /// @throws IOException if the cached file must be rejected in favor of a download
-    protected void verifyRemoteCache(Path cachedFile) throws IOException {
-    }
-
-    /// Validates and consumes a cache entry selected by a URL, ETag, or BMCLAPI hash.
+    /// Consumes a cache entry selected by a URL, ETag, or BMCLAPI hash.
     private T useRemoteCachedResult(WebURL url, CacheRepository.CachedResponse cache) throws IOException {
         checkCancellation();
-        verifyRemoteCache(cache.file());
-        checkCancellation();
-        T result = useCachedResponse(cache);
+        T result = useCachedResult(cache.file(), cache.contentType());
         LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
         return result;
     }
@@ -109,14 +115,16 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         return true;
     }
 
+    /// Whether the task can use a body identified only by its hash, even on a redirect.
+    protected boolean supportsHashLookup(String sha1) {
+        return true;
+    }
+
     /// Opens a sink for a new response. A resumed response continues writing to the same sink.
     ///
     /// @param response HTTP response metadata, or `null` for other protocols
-    /// @param checkETag whether to use HTTP cache metadata
-    /// @param bmclapiHash the BMCLAPI hash header, or `null` if absent
     /// @throws IOException if the sink cannot be opened
-    protected abstract Context<T> getContext(@Nullable UrlResponseInfo response, boolean checkETag,
-                                             @Nullable String bmclapiHash) throws IOException;
+    protected abstract Context<T> getContext(@Nullable UrlResponseInfo response) throws IOException;
 
     /// Returns the result of a cache hit or a completed download.
     ///
@@ -142,12 +150,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         if (cached != null) {
             try {
                 execution.checkCancellation();
-                return useCachedResult(cached);
+                return useCachedResult(cached, "");
             } catch (IOException e) {
                 LOG.warning("Failed to use cached file " + cached, e);
             }
         }
-        boolean checkETag = shouldCheckETag();
         @Nullable ArrayList<DownloadException> exceptions = null;
 
         SCHEDULER.acquire(execution::checkCancellation);
@@ -168,7 +175,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                 try {
                     if (NetworkUtils.isHttpUri(url))
-                        return downloadHttp(execution, url, retry, connectTimeout, readTimeout, checkETag, candidate.splitPolicy());
+                        return downloadHttp(execution, url, retry, connectTimeout, readTimeout, candidate.splitPolicy());
                     return downloadNotHttp(execution, url, retry, connectTimeout, readTimeout);
                 } catch (DownloadException e) {
                     if (exceptions == null)
@@ -256,11 +263,13 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             if (strongETag == null && StringUtils.isBlank(lastModified))
                 return null;
 
-            return new HttpResumeContext(response.url(), contentLength, strongETag, entityTag, lastModified);
+            return new HttpResumeContext(response, contentLength, strongETag, entityTag, lastModified);
         }
 
         /// Final response URL whose partial content is retained for resumption.
         private final WebURL url;
+        /// Cache entry observed before the partial response, also used if If-Range yields a full response.
+        private final @Nullable CacheSnapshot cacheSnapshot;
         /// Original representation length in bytes.
         private final long contentLength;
         /// Strong entity tag for If-Range, when available.
@@ -274,9 +283,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         long countUncompressed;
 
         /// Records the response URL, total byte length, and available validators for resumption.
-        private HttpResumeContext(WebURL url, long contentLength, @Nullable String strongETag,
+        private HttpResumeContext(UrlResponseInfo response, long contentLength, @Nullable String strongETag,
                                   @Nullable String entityTag, @Nullable String lastModified) {
-            this.url = url;
+            this.url = CacheRepository.remoteCacheKey(response.url());
+            this.cacheSnapshot = response.cacheSnapshot();
             this.contentLength = contentLength;
             this.strongETag = strongETag;
             this.entityTag = entityTag;
@@ -290,7 +300,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
         /// Checks that the response supplies the exact missing suffix of this representation.
         boolean canResume(UrlResponseInfo response) {
-            return url.equals(response.url())
+            return url.equals(CacheRepository.remoteCacheKey(response.url()))
                     && matchesRange(response, countUncompressed, contentLength, contentLength, entityTag)
                     && (strongETag != null || Objects.requireNonNull(lastModified).equals(singleHeader(response, "last-modified")));
         }
@@ -339,19 +349,33 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         }
     }
 
+    /// Returns a valid content hash advertised by a BMCLAPI response.
+    protected static @Nullable String bmclapiHash(UrlResponseInfo response) {
+        return response.headers().firstValue("x-bmclapi-hash").filter(DigestUtils::isSha1Digest).orElse(null);
+    }
+
+    /// Looks up a body identified by a conditional response or a BMCLAPI hash, including on redirects.
+    private @Nullable CacheRepository.CachedResponse findCachedResponse(UrlResponseInfo response) {
+        if (response.responseCode() == HttpURLConnection.HTTP_NOT_MODIFIED)
+            return repository.getRevalidatedResponse(response, this::checkCancellation);
+
+        @Nullable String hash = bmclapiHash(response);
+        if (hash == null || !supportsHashLookup(hash))
+            return null;
+        @Nullable Path file = repository.findCachedFile(CacheRepository.SHA1, hash, this::checkCancellation);
+        return file == null ? null : new CacheRepository.CachedResponse(file, response.contentType(), CacheSnapshot.MISS);
+    }
+
     /// Downloads an HTTP candidate, following HTTP(S) redirects and retrying recoverable failures.
     private T downloadHttp(TaskExecutionContext execution, WebURL url, int retry, Duration connectTimeout,
-                           Duration readTimeout, boolean checkETag, DownloadSplitPolicy policy)
-            throws DownloadException, InterruptedException {
-        boolean useETag = checkETag;
-        if (checkETag) {
-            // Handle cache
+                           Duration readTimeout, DownloadSplitPolicy policy) throws DownloadException, InterruptedException {
+        boolean checkETag = shouldCheckETag();
+        @Nullable var fresh = checkETag ? repository.getCachedResponse(url, this::checkCancellation) : null;
+        if (fresh != null) {
             try {
-                var cache = repository.getCachedRemoteResponse(url, true, Map.of(), execution::checkCancellation);
-                // Once a fresh entry is rejected, a 304 cannot make its contents usable.
-                useETag = false;
-                return useRemoteCachedResult(url, cache);
-            } catch (IOException ignored) {
+                return useRemoteCachedResult(url, fresh);
+            } catch (IOException e) {
+                LOG.warning("Unable to use cached file for " + NetworkUtils.dropQuery(url), e);
             }
         }
 
@@ -374,56 +398,65 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     @Nullable InputStream inputStream;
                     SplitHttpClient client;
                     UrlResponseInfo responseInfo;
-                    @Nullable String bmclapiHash;
                     int responseCode;
 
                     WebURL currentURI = url;
-
+                    @Nullable CacheSnapshot retryWithoutValidators = null;
                     boolean resumeRequested;
-                    @Unmodifiable Map<String, String> validators;
                     do {
                         execution.checkCancellation();
-                        // Validators, including strong ETags, only apply to the resource
-                        // that supplied them. A redirect may change between attempts.
+                        // A redirect may point to a different representation on each attempt.
+                        WebURL key = CacheRepository.remoteCacheKey(currentURI);
                         resumeRequested = resumeContext != null && resumeContext.hasPartialContent()
-                                && resumeContext.url.equals(currentURI);
-                        validators = useETag && !resumeRequested ? repository.injectConnection(currentURI) : Map.of();
-                        var headers = new LinkedHashMap<>(validators);
+                                && resumeContext.url.equals(key);
+                        @Nullable CacheSnapshot snapshot = retryWithoutValidators;
+                        var headers = new LinkedHashMap<String, String>();
+                        boolean conditional = false;
                         headers.put("accept-encoding", resumeRequested ? "identity" : "gzip");
                         if (resumeRequested) {
+                            snapshot = resumeContext.cacheSnapshot;
                             headers.put("range", "bytes=" + resumeContext.countUncompressed + "-");
                             headers.put("if-range", resumeContext.ifRange());
+                        } else if (checkETag && snapshot == null) {
+                            snapshot = repository.snapshot(key);
+                            // A 304 cannot fix a fresh body rejected by the caller.
+                            @Unmodifiable Map<String, String> validators = snapshot.validators();
+                            conditional = fresh == null && !validators.isEmpty();
+                            if (conditional)
+                                headers.putAll(validators);
                         }
                         client = new SplitHttpClient(currentURI, connectTimeout, readTimeout, execution);
-                        var response = client.get(headers, () -> false);
+                        var response = client.get(headers, snapshot, () -> false);
                         inputStream = response.body();
                         boolean keepConnection = false;
                         try {
                             responseInfo = response.info();
                             responseCode = responseInfo.responseCode();
-
-                            bmclapiHash = responseInfo.headers().firstValue("x-bmclapi-hash").orElse(null);
-                            if (bmclapiHash != null)
+                            if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED && !conditional)
+                                throw new ResponseCodeException(url, responseCode);
+                            if (responseInfo.headers().firstValue("x-bmclapi-hash").isPresent())
                                 policy = DownloadSplitPolicy.NEVER;
-                            if (DigestUtils.isSha1Digest(bmclapiHash)) {
-                                Optional<Path> cache = repository.checkExistentFile(null, CacheRepository.SHA1,
-                                        bmclapiHash, execution::checkCancellation);
-                                if (cache.isPresent()) {
-                                    try {
-                                        return useRemoteCachedResult(url, new CacheRepository.CachedResponse(cache.get(),
-                                                responseInfo.headers().firstValue("content-type").orElse(null)));
-                                    } catch (IOException e) {
-                                        // The current response may still contain the requested file or a redirect.
-                                        LOG.warning("Unable to use BMCLAPI cache for " + NetworkUtils.dropQuery(url), e);
-                                    }
+
+                            @Nullable var cached = findCachedResponse(responseInfo);
+                            if (cached != null) {
+                                try {
+                                    return useRemoteCachedResult(url, cached);
+                                } catch (IOException e) {
+                                    LOG.warning("Unable to use cached file for " + NetworkUtils.dropQuery(url), e);
                                 }
                             }
+                            if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                                // Include our own 304 update, but never adopt a concurrent writer's snapshot.
+                                retryWithoutValidators = cached == null ? snapshot : cached.snapshot();
+                                continue;
+                            }
+                            retryWithoutValidators = null;
 
-                            if (responseCode >= 300 && responseCode <= 308 && responseCode != 306 && responseCode != 304) {
+                            if (responseCode >= 300 && responseCode <= 308 && responseCode != 306) {
                                 if (redirects == null) {
                                     redirects = new ArrayList<>();
                                 } else if (redirects.size() >= 20) {
-                                    throw new IOException("Too much redirects");
+                                    throw new IOException("Too many redirects");
                                 }
 
                                 @Nullable String location = responseInfo.headers().firstValue("location").orElse(null);
@@ -457,22 +490,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             continue;
                         }
 
-                        if (!validators.isEmpty() && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
-                            // Handle cache
-                            try {
-                                var cache = repository.getCachedRemoteResponse(responseInfo.url(), false, validators,
-                                        execution::checkCancellation);
-                                return useRemoteCachedResult(url, cache);
-                            } catch (IOException e) {
-                                LOG.warning("Unable to use cached file, redownload " + NetworkUtils.dropQuery(url), e);
-                                repository.removeRemoteEntry(currentURI, validators);
-                                useETag = false;
-                                // Now we must reconnect the server since 304 may result in empty content,
-                                // if we want to redownload the file, we must reconnect the server without etag settings.
-                                attemptsLimit++;
-                                continue;
-                            }
-                        } else if (responseCode / 100 == 4) {
+                        if (responseCode / 100 == 4) {
                             throw new FileNotFoundException(url.toString());
                         } else if (responseCode / 100 != 2
                                 || (responseCode == HttpURLConnection.HTTP_PARTIAL && !resumeRequested)) {
@@ -499,7 +517,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             resumeContext = null;
                             contentLength = responseInfo.headers().firstValueAsLong("content-length").orElse(-1L);
                             contentEncoding = ContentEncoding.fromHeaders(responseInfo.headers());
-                            context = getContext(responseInfo, checkETag, bmclapiHash);
+                            context = getContext(responseInfo);
                             resumeContext = HttpResumeContext.of(responseInfo, contentLength, contentEncoding);
                         }
 
@@ -523,7 +541,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             }
                             inputStream = null;
                         } catch (IOException | InterruptedException | RuntimeException | Error e) {
-                            if (context.broken || resumeContext == null) {
+                            if (context.broken || resumeContext == null || !resumeContext.hasPartialContent()) {
                                 IOUtils.closeQuietly(context, e);
                                 context = null;
                                 resumeContext = null;
@@ -588,11 +606,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 URLConnection conn = NetworkUtils.createConnection(url);
                 conn.setConnectTimeout((int) connectTimeout.toMillis());
                 conn.setReadTimeout((int) readTimeout.toMillis());
-                try (Context<T> context = getContext(null, false, null)) {
-                    download(execution, context,
-                            null, conn.getInputStream(),
-                            conn.getContentLengthLong(),
-                            ContentEncoding.fromConnection(conn));
+                try (Context<T> context = getContext(null)) {
+                    long length = conn.getContentLengthLong();
+                    var encoding = ContentEncoding.fromConnection(conn);
+                    download(execution, context, null, conn.getInputStream(), length, encoding);
                     return context.finish(execution::checkCancellation);
                 }
             } catch (InterruptedException | CancellationException e) {

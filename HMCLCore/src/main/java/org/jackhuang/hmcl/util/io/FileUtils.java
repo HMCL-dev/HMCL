@@ -10,14 +10,18 @@ import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.*;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -197,8 +201,8 @@ public final class FileUtils {
             if (Character.isWhitespace(lastChar))
                 return false;
 
-            // on windows, filename suffixes are not relevant to name validity
-            String basename = StringUtils.substringBeforeLast(name, '.');
+            // Windows recognizes device names before the first dot, even in names like NUL.tar.gz.
+            String basename = StringUtils.substringBefore(name, '.');
             if (INVALID_WINDOWS_RESOURCE_BASE_NAMES.contains(basename.toLowerCase(Locale.ROOT)))
                 return false;
         }
@@ -486,20 +490,58 @@ public final class FileUtils {
         Files.copy(srcFile, destFile, StandardCopyOption.COPY_ATTRIBUTES, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /// Verifies a private copy before replacing the destination. If both paths are
+    /// equal, verifies the file in place.
+    public static void copyVerifiedFile(Path source, Path destination, ExceptionalConsumer<Path, IOException> verify) throws IOException {
+        if (source.equals(destination)) {
+            verify.accept(source);
+            return;
+        }
+        replacePrivateFile(destination, temp -> {
+            try (var output = Files.newOutputStream(temp)) {
+                Files.copy(source, output);
+            }
+            verify.accept(temp);
+        });
+    }
+
+    /// Access to staged data is restricted to the owner on POSIX file systems.
+    private static final FileAttribute<@Unmodifiable Set<PosixFilePermission>> PRIVATE_FILE_PERMISSIONS =
+            PosixFilePermissions.asFileAttribute(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+
+    /// Like [#replacePrivateFile], but preserves the POSIX group and permissions of an existing regular file.
+    public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        replacePrivateFile(destination, temp -> {
+            writer.accept(temp);
+            @Nullable var view = Files.getFileAttributeView(temp, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view != null && Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS)) {
+                var original = Files.readAttributes(destination, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!view.readAttributes().group().equals(original.group()))
+                    view.setGroup(original.group());
+                view.setPermissions(original.permissions());
+            }
+        });
+    }
+
     /// Creates an empty temporary file in the destination directory, creating
-    /// missing directories. The caller must move or delete the returned file.
+    /// missing directories. On POSIX file systems, only the owner has access.
+    /// The caller must move or delete the returned file.
     ///
-    /// @throws IOException if the directory or file cannot be created
+    /// @throws IOException if the destination has no parent or the directory or file cannot be created
     public static Path createTempSibling(Path destination) throws IOException {
         @Nullable Path parent = destination.toAbsolutePath().getParent();
         if (parent == null)
             throw new IOException("Missing parent directory for " + destination);
-        return Files.createTempFile(Files.createDirectories(parent), "hmcl-download-", ".tmp");
+
+        Files.createDirectories(parent);
+        return parent.getFileSystem().supportedFileAttributeViews().contains("posix")
+                ? Files.createTempFile(parent, "hmcl-download-", ".tmp", PRIVATE_FILE_PERMISSIONS)
+                : Files.createTempFile(parent, "hmcl-download-", ".tmp");
     }
 
     /// Moves a finished file over the destination, requesting an atomic rename.
-    /// Falls back to a regular replacing move if the provider does not support
-    /// atomic moves or cannot atomically replace an existing file.
+    /// Falls back to a regular replacing move if the provider reports that atomic
+    /// moves are unsupported or that the destination already exists.
     ///
     /// @throws IOException if the file cannot be moved
     public static void moveReplacing(Path source, Path destination) throws IOException {
@@ -510,14 +552,17 @@ public final class FileUtils {
         }
     }
 
-    /// Writes a replacement to a unique temporary sibling. The writer must close
-    /// its output before returning. If it fails, the destination is left unchanged.
+    /// Writes to an owner-only temporary sibling on POSIX and replaces the destination
+    /// atomically where supported. The writer must close its output without replacing
+    /// the temporary file. If writing fails, the destination is left unchanged.
     /// Attempts to remove the temporary file on failure.
     ///
     /// @throws IOException if staging, writing or installing the replacement fails
-    public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
-        if (Files.exists(destination) && !Files.isWritable(destination))
-            throw new IOException("Destination '" + destination + "' exists but is read-only");
+    public static void replacePrivateFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isSymbolicLink(destination)
+                && !Files.isWritable(destination))
+            throw new AccessDeniedException(destination.toString());
         Path temp = createTempSibling(destination);
         try {
             writer.accept(temp);

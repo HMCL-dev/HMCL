@@ -3,11 +3,10 @@
 package org.jackhuang.hmcl.task;
 
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
-import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
-import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNull;
@@ -16,12 +15,15 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
-import java.util.*;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Downloads a remote file to a cache repository. Returns the cached path, or null
-/// if the server's cache policy prevents storage and no checksum was supplied.
+/// Downloads a remote file to a cache repository and returns the cached path.
+/// Without an expected checksum, the result is `null` if the repository is
+/// unconfigured or the server's cache policy prevents storage.
 ///
 /// @author Glavo
 public final class CacheFileTask extends FetchTask<@Nullable Path> {
@@ -50,6 +52,9 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         this(DownloadCandidates.ofUrls(urls));
     }
 
+    /// Creates a task that uses HTTP cache metadata to select a reusable response.
+    ///
+    /// @throws IllegalArgumentException if a candidate is not an HTTP or HTTPS URL
     public CacheFileTask(DownloadCandidates candidates) {
         super(candidates);
         this.expectedSha1 = null;
@@ -57,6 +62,9 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         setName(candidates.getPrimaryCandidate().displayUrl());
     }
 
+    /// Creates a task that requires the given hexadecimal SHA-1 before caching a file.
+    ///
+    /// @throws IllegalArgumentException if the digest is invalid or a candidate is not an HTTP or HTTPS URL
     public CacheFileTask(DownloadCandidates candidates, String expectedSha1) {
         super(candidates);
         if (!DigestUtils.isSha1Digest(expectedSha1)) {
@@ -84,27 +92,20 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
     @Override
     protected @Nullable Path findCachedFile() {
         if (expectedSha1 != null) {
-            Optional<Path> cached = repository.checkExistentFile(
-                    null, CacheRepository.SHA1, expectedSha1, this::checkCancellation);
-            if (cached.isPresent()) {
+            @Nullable Path cached = repository.findCachedFile(CacheRepository.SHA1, expectedSha1, this::checkCancellation);
+            if (cached != null)
                 LOG.info("Using cached file with SHA-1 " + expectedSha1);
-                return cached.get();
-            }
-            return null;
+            return cached;
         }
 
-        // Check cache
         for (DownloadCandidate candidate : candidates.getCandidates()) {
             @Nullable WebURL url = candidate.url();
-            if (url == null) continue;
-
-            try {
-                Path cached = repository.getCachedRemoteFile(url, true, this::checkCancellation);
+            if (url == null)
+                continue;
+            @Nullable var cached = repository.getCachedResponse(url, this::checkCancellation);
+            if (cached != null) {
                 LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
-                return cached;
-            } catch (CacheRepository.CacheExpiredException e) {
-                LOG.info("Cache expired for " + NetworkUtils.dropQuery(url));
-            } catch (IOException ignored) {
+                return cached.file();
             }
         }
         return null;
@@ -118,29 +119,21 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
 
     /// {@inheritDoc}
     @Override
-    protected void verifyRemoteCache(Path cachedFile) throws IOException {
-        if (expectedSha1 != null)
-            ChecksumMismatchException.verifyChecksum(cachedFile, CacheRepository.SHA1, expectedSha1, this::checkCancellation);
+    protected boolean supportsHashLookup(String sha1) {
+        return expectedSha1 == null || expectedSha1.equalsIgnoreCase(sha1);
     }
 
     /// {@inheritDoc}
     @Override
-    protected Path useCachedResult(Path cache) {
+    protected Path useCachedResult(Path cache, String contentType) {
         return cache;
     }
 
-    /// Creates a temporary sink that publishes a successful download to the cache repository.
-    ///
-    /// @param response     the HTTP response metadata
-    /// @param checkETag    whether remote cache metadata is being checked
-    /// @param bmclapiHash  the hash supplied by BMCLAPI, or `null`
-    /// @return the temporary download sink
-    /// @throws IOException if required response metadata is missing or the temporary file cannot be opened
+    /// Publishes verified content under its supplied hash or the server's HTTP cache policy.
     @Override
-    protected Context<@Nullable Path> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-        if (expectedSha1 == null && (!checkETag || response == null)) {
+    protected Context<@Nullable Path> getContext(@Nullable UrlResponseInfo response) throws IOException {
+        if (expectedSha1 == null && response == null)
             throw new IOException("Remote response metadata is unavailable");
-        }
 
         @Nullable MessageDigest digest = expectedSha1 == null ? null : DigestUtils.getDigest(CacheRepository.SHA1);
         return new FileDownloadContext<>(null, expectedSha1 != null) {
@@ -157,8 +150,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             @Nullable Path publish(Runnable checkCancellation) throws IOException {
                 if (expectedSha1 != null) {
                     verifyChecksum(CacheRepository.SHA1, expectedSha1, digest, checkCancellation);
-                    return repository.cacheFile(
-                            temp, CacheRepository.SHA1, expectedSha1);
+                    return repository.cacheFile(temp, CacheRepository.SHA1, expectedSha1);
                 } else {
                     return repository.cacheRemoteFile(Objects.requireNonNull(response), temp, checkCancellation);
                 }

@@ -31,8 +31,8 @@ import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
-import org.jackhuang.hmcl.addon.resourcepack.ResourcePackFile;
-import org.jackhuang.hmcl.addon.resourcepack.ResourcePackManager;
+import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
+import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackManager;
 import org.jackhuang.hmcl.addon.update.AddonCheckUpdatesTask;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.image.ImageLoaders;
@@ -44,9 +44,9 @@ import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
+import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
-import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -395,27 +395,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
         }
 
         Path resourcePackDirectory = gameInstance.getResourcePackManager().getDirectory();
-        Runnable action = () -> Controllers.taskDialog(Task
-                        .composeOptionalAsync(() -> {
-                            GameVersionNumber version = gameInstance.getVersion();
-                            if (version != GameVersionNumber.unknown()) {
-                                return new AddonCheckUpdatesTask(DownloadProviders.getDownloadProvider(), version.toString(), resourcePacks);
-                            } else {
-                                LOG.warning("Failed to check for updates, due to unable to get instance game version");
-                                return null;
-                            }
-                        })
-                        .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
-                            if (exception != null || result == null) {
-                                Controllers.dialog(i18n("addon.check_update.failed_check"), i18n("message.failed"), MessageDialogPane.MessageType.ERROR);
-                            } else if (result.commonUpdates().isEmpty()) {
-                                Controllers.dialog(i18n("addon.check_update.empty"));
-                            } else {
-                                Controllers.navigateForward(new AddonUpdatesPage(DownloadProviders.getDownloadProvider(), resourcePackDirectory, result));
-                            }
-                        })
-                        .withStageHints(AddonCheckUpdatesTask.STAGE),
-                i18n("addon.check_update"), TaskCancellationAction.NORMAL);
+        Runnable action = () -> AddonCheckUpdatesTask.openAddonsCheckUpdateDialog(gameInstance, resourcePacks, resourcePackDirectory);
 
         if (gameInstance.isModpack()) {
             Controllers.confirm(
@@ -670,10 +650,9 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
                         FXUtils.runInFX(() -> {
                             button.setOnAction(e -> {
                                 fireEvent(new DialogCloseEvent());
-                                Controllers.navigate(new DownloadPage(
-                                        new DownloadListPage(RemoteAddon.Type.RESOURCE_PACK, repository),
-                                        remoteAddon, HMCLGameInstance.Optional.of(gameInstance),
-                                        org.jackhuang.hmcl.ui.download.DownloadPage.FOR_RESOURCE_PACK));
+                                var downloads = new DownloadListPage(RemoteAddon.Type.RESOURCE_PACK, repository, DownloadPage.DEFAULT_CALLBACK, false);
+                                Controllers.navigate(new AddonDownloadPage(downloads, remoteAddon,
+                                        HMCLGameInstance.Optional.of(gameInstance), downloads.getCallback()));
                             });
                             button.setDisable(false);
                         });

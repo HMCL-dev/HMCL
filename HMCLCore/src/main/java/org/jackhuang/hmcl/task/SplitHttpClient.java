@@ -62,8 +62,10 @@ final class SplitHttpClient {
     /// Sends a GET request and waits for its headers. The caller must close the
     /// returned body. The supplier may be polled until the headers arrive.
     ///
+    /// @param snapshot cache entry observed before the request, or `null` for requests without a cache lookup
     /// @throws IOException if the request fails or is abandoned
-    Response get(Map<String, String> headers, BooleanSupplier obsolete) throws IOException {
+    Response get(Map<String, String> headers, @Nullable UrlResponseInfo.CacheSnapshot snapshot,
+                 BooleanSupplier obsolete) throws IOException {
         checkRequest(obsolete);
         HttpURLConnection connection = NetworkUtils.createHttpConnection(url);
         connection.setConnectTimeout(connectTimeout);
@@ -77,7 +79,7 @@ final class SplitHttpClient {
                 connection.disconnect();
                 throw new CancellationException("HTTP request cancelled while connecting");
             }
-            return UrlResponseInfo.of(connection);
+            return UrlResponseInfo.of(connection, snapshot);
         });
         try {
             var info = await(request, obsolete);

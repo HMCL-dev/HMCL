@@ -3,12 +3,13 @@
 package org.jackhuang.hmcl.task;
 
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidates;
-import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -23,6 +24,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
@@ -50,7 +52,7 @@ class FileDownloadContextTest {
         String hash = DigestUtils.digestToString("SHA-512", "abcdef".getBytes(StandardCharsets.US_ASCII));
         var task = new FileDownloadTask("https://example.org/", destination,
                 new FileDownloadTask.IntegrityCheck("SHA-512", hash));
-        try (var context = (FileDownloadContext<?>) task.getContext(null, false, null)) {
+        try (var context = (FileDownloadContext<?>) task.getContext(null)) {
             assertTrue(context.hasExpectedChecksum());
             writeRanges(context);
             assertFalse(Files.exists(destination));
@@ -67,7 +69,7 @@ class FileDownloadContextTest {
         var task = new FileDownloadTask("https://example.org/", destination,
                 new FileDownloadTask.IntegrityCheck("SHA-512", hash));
         Path temp;
-        try (var context = (FileDownloadContext<?>) task.getContext(null, false, null)) {
+        try (var context = (FileDownloadContext<?>) task.getContext(null)) {
             temp = context.temp;
             writeRanges(context);
             assertThrows(ChecksumMismatchException.class, context::finish);
@@ -86,7 +88,7 @@ class FileDownloadContextTest {
         task.setCacheRepository(repository);
         Path temp;
         Path cached;
-        try (var context = (FileDownloadContext<?>) task.getContext(null, false, null)) {
+        try (var context = (FileDownloadContext<?>) task.getContext(null)) {
             temp = context.temp;
             assertTrue(context.hasExpectedChecksum());
             writeRanges(context);
@@ -96,29 +98,30 @@ class FileDownloadContextTest {
         assertEquals("abcdef", Files.readString(cached));
     }
 
-    /// A different writer can replace the destination between computing the HTTP
-    /// cache digest and copying the response. The entry must still contain this response.
+    /// A different writer can replace the destination before the HTTP cache
+    /// copies the response. The entry must still contain this download's bytes.
     @Test
     void cachesVerifiedResponseWhenDestinationChanges(@TempDir Path directory) throws IOException {
         Path destination = directory.resolve("artifact");
         var repository = new CacheRepository() {
             /// Simulates the other writer committing just before the cache copy.
             @Override
-            public Path cacheFile(Path file, String algorithm, String hash) throws IOException {
+            public @Nullable Path cacheRemoteFile(UrlResponseInfo info, Path file, Runnable checkCancellation) throws IOException {
                 Files.writeString(destination, "other response");
-                return super.cacheFile(file, algorithm, hash);
+                return super.cacheRemoteFile(info, file, checkCancellation);
             }
         };
         repository.changeDirectory(directory);
         var url = WebURL.parse("https://example.org/file");
-        var headers = HttpHeaders.of(Map.of("etag", List.of("\"revision\"")), (name, value) -> true);
+        var headers = HttpHeaders.of(Map.of("etag", List.of("\"revision\""), "cache-control", List.of("max-age=3600")), (name, value) -> true);
         var task = new FileDownloadTask(url.href(), destination);
         task.setCacheRepository(repository);
-        try (var context = (FileDownloadContext<?>) task.getContext(new UrlResponseInfo(200, url, headers), true, null)) {
+        try (var context = (FileDownloadContext<?>) task.getContext(new UrlResponseInfo(200, url, headers, repository.snapshot(url)))) {
             writeRanges(context);
             context.finish();
         }
-        assertEquals("abcdef", Files.readString(repository.getCachedRemoteFile(url, false)));
+        assertEquals("abcdef", Files.readString(destination));
+        assertEquals("abcdef", Files.readString(Objects.requireNonNull(repository.getCachedResponse(url)).file()));
     }
 
     /// Concurrent downloads of the same object can all return the same complete
@@ -150,7 +153,7 @@ class FileDownloadContextTest {
             results.add(Schedulers.io().submit(() -> {
                 var task = new CacheFileTask(DownloadCandidates.of("https://example.org/file"), expected);
                 task.setCacheRepository(repository);
-                try (var context = (FileDownloadContext<?>) task.getContext(null, false, null)) {
+                try (var context = (FileDownloadContext<?>) task.getContext(null)) {
                     context.beginSplit();
                     context.writeAt(0, bytes, 0, bytes.length);
                     Path published = assertInstanceOf(Path.class, context.finish());
@@ -178,7 +181,7 @@ class FileDownloadContextTest {
         var task = cacheOnly ? new CacheFileTask(url) : new FileDownloadTask(url.href(), destination);
         task.setCacheRepository(repository);
         Path temp;
-        try (var context = (FileDownloadContext<?>) task.getContext(new UrlResponseInfo(200, url, headers), true, null)) {
+        try (var context = (FileDownloadContext<?>) task.getContext(new UrlResponseInfo(200, url, headers, repository.snapshot(url)))) {
             temp = context.temp;
             writeRanges(context);
             var checks = new AtomicInteger();
@@ -189,15 +192,17 @@ class FileDownloadContextTest {
         }
         assertFalse(Files.exists(temp));
         assertEquals("previous", Files.readString(destination));
-        assertThrows(IOException.class, () -> repository.getCachedRemoteFile(url, false));
-        assertTrue(repository.injectConnection(url).isEmpty());
+        assertNull(repository.snapshot(url).hash());
+        assertTrue(repository.snapshot(url).validators().isEmpty());
     }
 
     /// A hash from the response cannot authorize splitting without an independent validator.
     @Test
     void responseHashIsNotAnExpectedChecksum(@TempDir Path directory) throws IOException {
-        var task = new FileDownloadTask("https://example.org/", directory.resolve("artifact"));
-        try (var context = (FileDownloadContext<?>) task.getContext(null, false, "0".repeat(40))) {
+        var url = WebURL.parse("https://example.org/");
+        var headers = HttpHeaders.of(Map.of("x-bmclapi-hash", List.of("0".repeat(40))), (name, value) -> true);
+        var task = new FileDownloadTask(url.href(), directory.resolve("artifact"));
+        try (var context = (FileDownloadContext<?>) task.getContext(new UrlResponseInfo(200, url, headers))) {
             assertFalse(context.hasExpectedChecksum());
         }
     }

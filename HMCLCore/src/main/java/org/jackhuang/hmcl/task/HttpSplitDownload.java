@@ -254,7 +254,7 @@ final class HttpSplitDownload {
             if (tag != null)
                 headers.put("If-Range", tag);
 
-            var response = client.get(headers, () -> source.position >= start);
+            var response = client.get(headers, null, () -> source.position >= start);
             try (InputStream input = response.body()) {
                 boolean matches = response.info().headers().firstValue("x-bmclapi-hash").isEmpty()
                         && FetchTask.matchesRange(response.info(), start, suffix.end, total, tag);

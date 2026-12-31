@@ -9,7 +9,7 @@ import javafx.animation.KeyValue;
 import javafx.animation.Timeline;
 import javafx.application.Application;
 import javafx.application.Platform;
-import javafx.beans.binding.Bindings;
+import javafx.beans.InvalidationListener;
 import javafx.beans.value.ObservableBooleanValue;
 import javafx.geometry.Rectangle2D;
 import javafx.scene.control.Alert;
@@ -19,7 +19,7 @@ import javafx.scene.control.ButtonType;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.util.Duration;
-import org.jackhuang.hmcl.game.HMCLCacheRepository;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.setting.*;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
@@ -157,15 +157,25 @@ public final class Launcher extends Application {
         AuthlibInjectorServers.init();
         AnimationUtils.init();
 
-        CacheRepository.setInstance(HMCLCacheRepository.REPOSITORY);
-        HMCLCacheRepository.REPOSITORY.directoryProperty().bind(Bindings.createStringBinding(() -> {
-            String commonDirectory = settings().getResolvedCommonDirectory();
-            if (commonDirectory != null && FileUtils.canCreateDirectory(commonDirectory)) {
-                return commonDirectory;
-            } else {
-                return LauncherSettings.getDefaultCommonDirectory();
-            }
-        }, settings().commonDirectoryProperty(), settings().commonDirectoryTypeProperty()));
+        initializeCacheRepository(settings(), CacheRepository.getInstance());
+    }
+
+    /// Applies the common directory settings at startup and whenever either setting changes.
+    static void initializeCacheRepository(LauncherSettings settings, CacheRepository repository) {
+        Runnable update = () -> {
+            @Nullable String directory = settings.getResolvedCommonDirectory();
+            if (directory == null || !FileUtils.canCreateDirectory(directory))
+                directory = LauncherSettings.getDefaultCommonDirectory();
+
+            Path path = Path.of(directory);
+            if (!path.equals(repository.getCommonDirectory()))
+                repository.changeDirectory(path);
+        };
+
+        InvalidationListener listener = observable -> update.run();
+        settings.commonDirectoryProperty().addListener(listener);
+        settings.commonDirectoryTypeProperty().addListener(listener);
+        update.run();
     }
 
     private static void appendScreen(StringBuilder builder, Screen screen) {
