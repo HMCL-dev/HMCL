@@ -19,6 +19,7 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.ZonedDateTime;
@@ -493,13 +494,17 @@ public final class FileUtils {
     private static final FileAttribute<@Unmodifiable Set<PosixFilePermission>> PRIVATE_FILE_PERMISSIONS =
             PosixFilePermissions.asFileAttribute(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
 
-    /// Like [#replacePrivateFile], but preserves the POSIX permissions of an existing regular file.
+    /// Like [#replacePrivateFile], but preserves the POSIX group and permissions of an existing regular file.
     public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
         replacePrivateFile(destination, temp -> {
             writer.accept(temp);
-            if (destination.getFileSystem().supportedFileAttributeViews().contains("posix")
-                    && Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS))
-                Files.setPosixFilePermissions(temp, Files.getPosixFilePermissions(destination, LinkOption.NOFOLLOW_LINKS));
+            @Nullable var view = Files.getFileAttributeView(temp, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view != null && Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS)) {
+                var original = Files.readAttributes(destination, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!view.readAttributes().group().equals(original.group()))
+                    view.setGroup(original.group());
+                view.setPermissions(original.permissions());
+            }
         });
     }
 

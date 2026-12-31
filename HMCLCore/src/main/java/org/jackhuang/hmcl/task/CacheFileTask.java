@@ -129,7 +129,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
 
     /// {@inheritDoc}
     @Override
-    protected Path useCachedResult(Path cache) {
+    protected Path useCachedResult(Path cache, String contentType) {
         return cache;
     }
 

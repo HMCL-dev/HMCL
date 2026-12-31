@@ -27,6 +27,11 @@ public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
         this(responseCode, url, headers, null);
     }
 
+    /// Returns the declared Content-Type or an empty string when absent.
+    public String contentType() {
+        return headers.firstValue("content-type").orElse("");
+    }
+
     /// Creates response metadata from a URL connection.
     public static UrlResponseInfo of(HttpURLConnection connection) throws IOException {
         return of(connection, null);

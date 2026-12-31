@@ -153,7 +153,7 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
     /// {@inheritDoc}
     @Override
-    protected @Nullable Void useCachedResult(Path cache) throws IOException {
+    protected @Nullable Void useCachedResult(Path cache, String contentType) throws IOException {
         checkIntegrity(cache);
         FileUtils.copyFile(cache, file);
         LOG.trace("Copied cached file " + cache + " to " + file);
@@ -224,6 +224,12 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
                 Files.createDirectories(file.toAbsolutePath().getParent());
 
+                // Cache the verified bytes before another download can replace the destination.
+                if (caching && algorithm != null)
+                    tryCache(() -> repository.cacheFile(temp, algorithm, checksum));
+                if (checkETag)
+                    tryCache(() -> repository.cacheRemoteFile(requireNonNull(response), temp));
+
                 try {
                     Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
                     moved = true;
@@ -231,10 +237,6 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                     throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
                 }
 
-                if (caching && algorithm != null)
-                    tryCache(() -> repository.cacheFile(file, algorithm, checksum));
-                if (checkETag)
-                    tryCache(() -> repository.cacheRemoteFile(requireNonNull(response), file));
                 return null;
             }
 

@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
@@ -158,6 +159,32 @@ final class CacheRepositoryTest {
             });
             writer.saveETagIndex();
             assertTrue(Files.isRegularFile(lock));
+        }
+    }
+
+    /// Clearing keeps the lock inode and drops both indexes without following links out of the cache.
+    @Test
+    void clearsCacheUnderIndexLock() throws IOException {
+        try (var fs = Jimfs.newFileSystem(Configuration.unix())) {
+            Path root = fs.getPath("/");
+            var cache = new CacheRepository(root);
+            var info = response("file");
+            var library = new Library("example", "library", "1");
+            Path source = Files.writeString(root.resolve("source"), "shared");
+            Path cached = cache.cacheLibrary(library, source, true);
+            cache.cacheText(info, "shared");
+            Path directory = root.resolve("cache");
+            Files.createSymbolicLink(directory.resolve("link"), root);
+            Path lock = directory.resolve("etag.json.lock");
+            var key = Objects.requireNonNull(Files.readAttributes(lock, BasicFileAttributes.class).fileKey());
+
+            cache.clear(root);
+            assertEquals(key, Files.readAttributes(lock, BasicFileAttributes.class).fileKey());
+            assertEquals("shared", Files.readString(source));
+            assertFalse(Files.exists(cached));
+            assertTrue(cache.injectConnection(info.url()).isEmpty());
+            cache.cacheText(info, "shared");
+            assertTrue(cache.getLibrary(library).isEmpty());
         }
     }
 
@@ -330,32 +357,50 @@ final class CacheRepositoryTest {
         }
     }
 
-    /// Replacing a shared index preserves the access granted to its group.
+    /// The replaced index and its lock remain writable by the original group.
     @Test
     void preservesSharedIndexPermissions() throws IOException {
         var config = Configuration.unix().toBuilder().setAttributeViews("basic", "posix").build();
         try (var fs = Jimfs.newFileSystem(config)) {
-            var repository = new CacheRepository(fs.getPath("/"));
-            Path index = fs.getPath("/cache/etag.json");
-            repository.saveETagIndex();
+            Path directory = Files.createDirectory(fs.getPath("/cache"));
+            Path index = Files.writeString(directory.resolve("etag.json"), "{}");
+            var group = fs.getUserPrincipalLookupService().lookupPrincipalByGroupName("shared");
+            Files.setAttribute(index, "posix:group", group);
             var permissions = PosixFilePermissions.fromString("rw-rw----");
             Files.setPosixFilePermissions(index, permissions);
+
+            var repository = new CacheRepository(fs.getPath("/"));
+            Path lock = directory.resolve("etag.json.lock");
+            assertEquals(group, Files.getAttribute(lock, "posix:group"));
+            assertEquals(permissions, Files.getPosixFilePermissions(lock));
+
+            // A lock created by an older launcher may lack group write access.
+            var key = Files.getAttribute(lock, "basic:fileKey");
+            Files.setPosixFilePermissions(lock, PosixFilePermissions.fromString("rw-r--r--"));
             repository.saveETagIndex();
+            assertEquals(key, Files.getAttribute(lock, "basic:fileKey"));
+            assertEquals(permissions, Files.getPosixFilePermissions(lock));
+            assertEquals(group, Files.getAttribute(index, "posix:group"));
             assertEquals(permissions, Files.getPosixFilePermissions(index));
         }
     }
 
-    /// A verified local candidate remains available if it cannot be linked
-    /// to the cache because it resides on a different file system.
+    /// New copies are independent and legacy hard links are verified after waiting for the lock.
     @Test
-    void preservesCandidateOnAnotherFileSystem(@TempDir Path directory) throws Exception {
-        var repository = new CacheRepository(directory);
-        try (var fileSystem = Jimfs.newFileSystem(Configuration.unix())) {
-            Path source = Files.writeString(fileSystem.getPath("/asset"), "contents");
+    void isolatesWritableCandidate() throws IOException {
+        var config = Configuration.unix().toBuilder().setFileTimeSource(() -> FileTime.fromMillis(0)).build();
+        try (var fs = Jimfs.newFileSystem(config)) {
+            Path root = fs.getPath("/");
+            Path source = Files.writeString(root.resolve("asset"), "original");
             String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
-            Path cached = repository.checkExistentFile(source, CacheRepository.SHA1, hash).orElseThrow();
-            assertEquals("contents", Files.readString(cached));
-            assertEquals("contents", Files.readString(source));
+            Path cached = new CacheRepository(root).checkExistentFile(source, CacheRepository.SHA1, hash).orElseThrow();
+            assertFalse(Files.isSameFile(source, cached));
+            Path legacy = Files.createLink(root.resolve("legacy"), cached);
+            var info = response("file");
+            var repository = beforeFirstUpdate(root, cache -> Files.writeString(legacy, "modified"));
+            assertEquals(cached, repository.cacheRemoteFile(info, source));
+            assertEquals("original", Files.readString(repository.getCachedRemoteFile(info.url(), true)));
+            assertEquals("modified", Files.readString(legacy));
         }
     }
 
@@ -608,7 +653,7 @@ final class CacheRepositoryTest {
     void verifiesConcurrentWinner(@TempDir Path directory) throws IOException {
         Path target = directory.resolve("target");
         String hash = DigestUtils.digestToString(CacheRepository.SHA1, "original".getBytes(UTF_8));
-        CacheRepository.store(target, CacheRepository.SHA1, hash, staged -> {
+        CacheRepository.store(target, CacheRepository.SHA1, hash, () -> {
             Files.writeString(target, "original");
             throw new AccessDeniedException(target.toString());
         });
@@ -617,7 +662,7 @@ final class CacheRepositoryTest {
         Files.writeString(target, "modified");
         var denied = new AccessDeniedException(target.toString());
         assertSame(denied, assertThrows(AccessDeniedException.class,
-                () -> CacheRepository.store(target, CacheRepository.SHA1, hash, staged -> {
+                () -> CacheRepository.store(target, CacheRepository.SHA1, hash, () -> {
                     throw denied;
                 })));
         try (var files = Files.list(directory)) {

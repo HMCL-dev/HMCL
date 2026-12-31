@@ -37,6 +37,21 @@ import static org.junit.jupiter.api.Assertions.*;
 /// Verifies result publication and cleanup for streamed downloads and cache hits.
 @NotNullByDefault
 class FetchTaskResultTest {
+    /// Redirects requests without accepting validators belonging to the target.
+    private static void redirect(HttpServer server, String target) {
+        server.createContext("/start", exchange -> {
+            try (exchange) {
+                var headers = exchange.getRequestHeaders();
+                if (headers.containsKey("Range") || headers.containsKey("If-Range") || headers.containsKey("If-None-Match")) {
+                    exchange.sendResponseHeaders(400, -1);
+                    return;
+                }
+                exchange.getResponseHeaders().set("Location", target);
+                exchange.sendResponseHeaders(302, -1);
+            }
+        });
+    }
+
     /// A full response may roll back the original entry, including after a range retry, but not a concurrent refresh.
     @ParameterizedTest
     @CsvSource({"false, false", "false, true", "true, false", "true, true"})
@@ -47,6 +62,7 @@ class FetchTaskResultTest {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
         cacheVersion(repository, url, "initial", "Tue, 02 Jan 2024 12:00:00 GMT", "no-cache");
+        redirect(server, "/");
         server.createContext("/", exchange -> {
             try (exchange) {
                 boolean first = requests.incrementAndGet() == 1;
@@ -73,7 +89,7 @@ class FetchTaskResultTest {
         });
         server.start();
         try {
-            assertEquals("new", runWithCache(new GetTask(url), repository));
+            assertEquals("new", runWithCache(new GetTask(resume ? url.resolve("/start") : url), repository));
             assertEquals(concurrent ? "newer" : "new", runWithCache(new GetTask(url), new CacheRepository(directory)));
             assertEquals(resume ? 1 : 0, resumed.get());
             assertEquals(resume ? 2 : 1, requests.get());
@@ -131,30 +147,30 @@ class FetchTaskResultTest {
         }
     }
 
-    /// A redirected 304 must not reuse or remove a different directory's response.
-    @Test
-    void retriesChangedRedirectTarget(@TempDir Path directory) throws Exception {
+    /// A redirected 304 and its unconditional retry must preserve a concurrent refresh.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retriesChangedRedirectTarget(boolean switchDirectory, @TempDir Path directory) throws Exception {
         var cache = new CacheRepository(directory);
-        Path other = directory.resolve("other");
+        Path active = switchDirectory ? directory.resolve("other") : directory;
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var target = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/target");
         cacheVersion(cache, target, "v2", "Tue, 02 Jan 2024 12:00:00 GMT", "no-cache");
-        cacheVersion(new CacheRepository(other), target, "v1", "Mon, 01 Jan 2024 12:00:00 GMT", "no-cache");
         var requests = new AtomicInteger();
-        server.createContext("/start", exchange -> {
-            try (exchange) {
-                exchange.getResponseHeaders().set("Location", "/target");
-                exchange.sendResponseHeaders(302, -1);
-            }
-        });
+        redirect(server, "/target");
         server.createContext("/target", exchange -> {
             try (exchange) {
                 requests.incrementAndGet();
                 if ("\"v2\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
-                    cache.changeDirectory(other);
+                    if (switchDirectory)
+                        cache.changeDirectory(active);
+                    cacheVersion(cache, target, "v3", "Wed, 03 Jan 2024 12:00:00 GMT", "max-age=3600");
                     exchange.sendResponseHeaders(304, -1);
                 } else if (!exchange.getRequestHeaders().containsKey("If-None-Match")) {
-                    exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                    exchange.getResponseHeaders().set("ETag", "\"v2\"");
+                    if (switchDirectory)
+                        exchange.getResponseHeaders().set("Last-Modified", "Tue, 02 Jan 2024 12:00:00 GMT");
+                    exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
                     exchange.sendResponseHeaders(200, 2);
                     exchange.getResponseBody().write("v2".getBytes(StandardCharsets.UTF_8));
                 } else {
@@ -166,7 +182,7 @@ class FetchTaskResultTest {
         try {
             assertEquals("v2", runWithCache(new GetTask(target.resolve("/start")), cache));
             assertEquals(2, requests.get());
-            assertEquals("v1", Files.readString(cache.getCachedRemoteFile(target, false)));
+            assertEquals("v3", Files.readString(new CacheRepository(active).getCachedRemoteFile(target, true)));
         } finally {
             server.stop(0);
         }
@@ -206,19 +222,24 @@ class FetchTaskResultTest {
         }
     }
 
-    /// Checks HTTP decoding, verified file publication, and reuse of both cache representations.
+    /// A fresh hit and a redirected 304 both preserve the original bytes and their declared charset.
     @Test
     void streamedAndCachedResults(@TempDir Path directory) throws Exception {
-        CacheRepository repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         String text = "caf\u00e9";
-        byte[] bytes = text.getBytes(StandardCharsets.ISO_8859_1);
+        byte @Unmodifiable [] bytes = text.getBytes(StandardCharsets.ISO_8859_1);
         String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, bytes);
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> {
+        redirect(server, "/artifact");
+        server.createContext("/artifact", exchange -> {
             try (exchange) {
-                requests.incrementAndGet();
+                if (requests.incrementAndGet() > 1) {
+                    exchange.getResponseHeaders().set("X-BMCLAPI-Hash", sha1);
+                    boolean conditional = "\"revision\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"));
+                    exchange.sendResponseHeaders(conditional ? 304 : 400, -1);
+                    return;
+                }
                 exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=ISO-8859-1");
                 exchange.getResponseHeaders().set("ETag", "\"revision\"");
                 exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
@@ -229,20 +250,20 @@ class FetchTaskResultTest {
         server.start();
         try {
             WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/artifact");
-            assertEquals(text, runWithCache(new GetTask(url), repository));
-            assertEquals(text, runWithCache(new GetTask(url), repository));
+            WebURL start = url.resolve("/start");
+            assertEquals(text, runWithCache(new GetTask(start), repository));
+            var reloaded = new CacheRepository(directory);
+            assertEquals(text, runWithCache(new GetTask(url), reloaded));
+            Path file = Objects.requireNonNull(runWithCache(new CacheFileTask(url), reloaded));
+            assertArrayEquals(bytes, Files.readAllBytes(file));
+            assertEquals(file, runWithCache(new CacheFileTask(DownloadCandidates.of(url), sha1), reloaded));
             assertEquals(1, requests.get());
 
-            DownloadCandidates candidates = DownloadCandidates.of(url);
-            Path streamedFile = Objects.requireNonNull(runWithCache(new CacheFileTask(candidates, sha1), repository));
-            assertArrayEquals(bytes, Files.readAllBytes(streamedFile));
-            assertEquals(streamedFile, runWithCache(new CacheFileTask(candidates, sha1), repository));
             Path destination = directory.resolve("downloaded");
-            var download = new FileDownloadTask(candidates, destination, new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, sha1));
-            download.setCaching(true);
-            runWithCache(download, repository);
+            runWithCache(new FileDownloadTask(DownloadCandidates.of(start), destination), reloaded);
             assertArrayEquals(bytes, Files.readAllBytes(destination));
-            assertEquals(2, requests.get());
+            assertEquals(text, runWithCache(new GetTask(start), reloaded));
+            assertEquals(3, requests.get());
         } finally {
             server.stop(0);
         }

@@ -105,7 +105,11 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
                 task.setCaching(true);
                 dependencies.add(task.withCounter());
             } else if (cache.getCacheDirectory() != null) {
-                cache.tryCacheFile(file, CacheRepository.SHA1, assetObject.hash());
+                try {
+                    cache.tryCacheFile(file, CacheRepository.SHA1, assetObject.hash());
+                } catch (IOException e) {
+                    LOG.warning("Unable to cache asset " + file, e);
+                }
             }
 
             progress.update(++completed, index.getObjects().size());

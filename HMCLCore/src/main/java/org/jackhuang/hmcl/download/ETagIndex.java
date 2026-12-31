@@ -56,9 +56,10 @@ final class ETagIndex {
         }
     }
 
-    /// Returns the current local entry, or `null` if absent.
+    /// Older indexes may refer to transcoded text. Refresh those entries before reusing their bytes.
     synchronized @Nullable Entry get(WebURL url) {
-        return entries.get(url);
+        @Nullable Entry entry = entries.get(url);
+        return entry != null && entry.contentType != null ? entry : null;
     }
 
     /// Queues removal of only the observed version of this URL.
@@ -80,8 +81,7 @@ final class ETagIndex {
                                       Predicate<String> isCached) throws IOException {
         reload();
         @Nullable Entry old = entries.get(url);
-        if (old != null && (validators == null || !old.validators().equals(validators))
-                && old.isNewerThan(entry) && isCached.test(old.hash)) {
+        if (old != null && old.contentType != null && old.shouldKeep(entry, validators) && isCached.test(old.hash)) {
             if (!removed.isEmpty())
                 write();
             return null;
@@ -115,6 +115,7 @@ final class ETagIndex {
             return;
         if (current == null) {
             entries.clear();
+            removed.clear();
             attributes = null;
             return;
         }
@@ -170,9 +171,10 @@ final class ETagIndex {
     /// @param localLastModified modification time of the cached copy in epoch milliseconds
     /// @param remoteLastModified server modification date, if available
     /// @param expires expiration time in epoch milliseconds, or zero for immediate revalidation
+    /// @param contentType response Content-Type, empty when absent and `null` for legacy entries
     @NotNullByDefault
     record Entry(String url, @Nullable String eTag, String hash, @SerializedName("local") long localLastModified,
-                 @SerializedName("remote") @Nullable String remoteLastModified, long expires) {
+                 @SerializedName("remote") @Nullable String remoteLastModified, long expires, @Nullable String contentType) {
         /// Returns the conditional request headers identifying this response.
         @Unmodifiable Map<String, String> validators() {
             if (!StringUtils.isBlank(eTag))
@@ -180,6 +182,14 @@ final class ETagIndex {
             if (!StringUtils.isBlank(remoteLastModified))
                 return Map.of("if-modified-since", remoteLastModified);
             return Map.of();
+        }
+
+        /// A competing refresh wins unless the incoming response is demonstrably newer.
+        /// Without a request snapshot only a known newer server date prevents replacement.
+        private boolean shouldKeep(Entry incoming, @Nullable @Unmodifiable Map<String, String> observed) {
+            if (observed == null)
+                return isNewerThan(incoming);
+            return !validators().equals(observed) && !incoming.isNewerThan(this);
         }
 
         /// Returns whether both server dates are known and this response is newer.

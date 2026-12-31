@@ -194,7 +194,7 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
 
         /// {@inheritDoc}
         @Override
-        protected InputStream useCachedResult(Path cachedFile) throws IOException {
+        protected InputStream useCachedResult(Path cachedFile, String contentType) throws IOException {
             return Files.newInputStream(cachedFile);
         }
 

@@ -9,11 +9,10 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -41,8 +40,14 @@ public final class GetTask extends FetchTask<String> {
 
     /// {@inheritDoc}
     @Override
-    protected String useCachedResult(Path cachedFile) throws IOException {
-        return Files.readString(cachedFile);
+    protected String useCachedResult(Path cachedFile, String contentType) throws IOException {
+        return new String(Files.readAllBytes(cachedFile), NetworkUtils.getCharsetFromContentType(contentType));
+    }
+
+    /// Text decoding requires the Content-Type of the original response.
+    @Override
+    protected boolean supportsHashLookup() {
+        return false;
     }
 
     /// {@inheritDoc}
@@ -63,15 +68,10 @@ public final class GetTask extends FetchTask<String> {
             /// {@inheritDoc}
             @Override
             public String finish() {
-                Charset charset = StandardCharsets.UTF_8;
-                if (response != null)
-                    charset = NetworkUtils.getCharsetFromContentType(response.headers().firstValue("content-type").orElse(null));
-
-                String result = baos.toString(charset);
-
+                byte @Unmodifiable [] bytes = baos.toByteArray();
                 if (checkETag)
-                    tryCache(() -> repository.cacheText(Objects.requireNonNull(response), result));
-                return result;
+                    tryCache(() -> repository.cacheBytes(Objects.requireNonNull(response), bytes));
+                return new String(bytes, NetworkUtils.getCharsetFromContentType(response == null ? "" : response.contentType()));
             }
         };
     }

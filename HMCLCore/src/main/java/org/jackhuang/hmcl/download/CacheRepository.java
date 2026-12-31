@@ -14,6 +14,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.IOUtils;
+import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -34,9 +35,10 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.security.DigestInputStream;
 import java.time.Instant;
 import java.time.ZonedDateTime;
@@ -46,7 +48,7 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.attribute.PosixFilePermission.*;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Stores content-addressed files, HTTP responses and Minecraft libraries.
@@ -62,6 +64,9 @@ public class CacheRepository {
 
     /// Prevents overlapping JVM file locks when repositories share a directory.
     private static final Object INDEX_WRITE_LOCK = new Object();
+
+    /// Stable lock shared by both indexes and retained during cache cleanup.
+    private static final String INDEX_LOCK_FILE = "etag.json.lock";
 
     /// Directories locked by the thread holding INDEX_WRITE_LOCK.
     private static final Set<Path> LOCKED_DIRECTORIES = new HashSet<>();
@@ -148,6 +153,37 @@ public class CacheRepository {
         state = new State(commonDirectory);
     }
 
+    /// Clears the requested cache if it is still selected, preserving the lock used by other processes.
+    ///
+    /// @throws IOException if the cache cannot be locked or a file cannot be removed
+    public void clear(Path commonDirectory) throws IOException {
+        @Nullable State current = state;
+        if (current == null || !current.commonDirectory.equals(commonDirectory))
+            return;
+        Path directory = current.cacheDirectory;
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS))
+            return;
+
+        withIndexLock(directory, () -> {
+            Path lock = directory.resolve(INDEX_LOCK_FILE);
+            try (var files = Files.newDirectoryStream(directory)) {
+                for (Path file : files) {
+                    if (file.equals(lock))
+                        continue;
+                    if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS))
+                        FileUtils.deleteDirectory(file);
+                    else
+                        Files.deleteIfExists(file);
+                }
+            } finally {
+                // Refresh both indexes even if only part of the cache could be removed.
+                State selected = stateForUpdate(current);
+                selected.remote.load();
+                selected.libraries.load();
+            }
+        });
+    }
+
     /// Captures a directory with its indexes ready for lookup.
     private @Nullable State loadedState() {
         @Nullable State current = state;
@@ -209,27 +245,26 @@ public class CacheRepository {
         return resolveFile(current.cacheDirectory, algorithm, hash);
     }
 
-    /// Reuses a verified file or publishes the writer's complete output at the target.
-    /// The writer must supply content matching the hash and close its output before returning.
+    /// Reuses a verified file or installs a verified copy of the source.
     ///
     /// @throws IOException if publication fails and no matching copy can be reused
-    static void store(Path target, String algorithm, String hash, ExceptionalConsumer<Path, IOException> writer) throws IOException {
-        if (matchesFile(target, algorithm, hash, LinkOption.NOFOLLOW_LINKS))
-            return;
-
-        try {
-            FileUtils.replacePrivateFile(target, writer);
-        } catch (AccessDeniedException | FileAlreadyExistsException e) {
-            // Windows can deny replacement while a reader has the winning copy open.
-            if (!matchesFile(target, algorithm, hash, LinkOption.NOFOLLOW_LINKS))
-                throw e;
-        }
-    }
-
-    /// Writes into the original staging file to retain its private, writable permissions.
-    private static void copyToStaged(Path source, Path staged) throws IOException {
-        try (var out = Files.newOutputStream(staged, StandardOpenOption.WRITE)) {
-            Files.copy(source, out);
+    static void store(Path target, String algorithm, String hash, ExceptionalSupplier<InputStream, IOException> source) throws IOException {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (matchesFile(target, algorithm, hash, LinkOption.NOFOLLOW_LINKS))
+                return;
+            try {
+                FileUtils.replacePrivateFile(target, staged -> copyAndVerify(source, staged, algorithm, hash));
+                return;
+            } catch (NoSuchFileException e) {
+                // A concurrent cache clear can remove the staging file before the move.
+                if (attempt > 0)
+                    throw e;
+            } catch (AccessDeniedException | FileAlreadyExistsException e) {
+                // Windows can deny replacement while a reader has the winning copy open.
+                if (!matchesFile(target, algorithm, hash, LinkOption.NOFOLLOW_LINKS))
+                    throw e;
+                return;
+            }
         }
     }
 
@@ -253,17 +288,16 @@ public class CacheRepository {
     public void tryCacheFile(Path path, String algorithm, String hash) throws IOException {
         Path cache = cachePath(algorithm, hash);
         if (!Files.isRegularFile(cache))
-            store(cache, algorithm, hash, staged -> copyToStaged(path, staged));
+            store(cache, algorithm, hash, () -> Files.newInputStream(path));
     }
 
-    /// Reuses a verified cache file, copying the source only on a miss.
-    /// The caller must verify the source against the supplied hash.
+    /// Reuses a verified cache file or verifies the source while copying it.
     ///
     /// @return the path of the cached copy
     /// @throws IOException if no directory is selected, the hash is invalid, or publication fails
     public Path cacheFile(Path path, String algorithm, String hash) throws IOException {
         Path cache = cachePath(algorithm, hash);
-        store(cache, algorithm, hash, staged -> copyToStaged(path, staged));
+        store(cache, algorithm, hash, () -> Files.newInputStream(path));
         return cache;
     }
 
@@ -281,44 +315,46 @@ public class CacheRepository {
         if (verified != null)
             return Optional.of(verified);
 
-        if (original != null && matchesFile(original, algorithm, hash)) {
+        if (original != null && Files.isRegularFile(original)) {
             Path cache = resolveFile(current.cacheDirectory, algorithm, hash);
             try {
-                store(cache, algorithm, hash,
-                        staged -> copyAndVerify(() -> Files.newInputStream(original), staged, algorithm, hash));
-                return Optional.of(restore(original, cache));
+                store(cache, algorithm, hash, () -> Files.newInputStream(original));
+                return Optional.of(cache);
             } catch (IOException ignored) {
-                // The verified candidate could not be copied into the cache.
+                // The candidate failed verification or could not be cached.
             }
         }
         return Optional.empty();
     }
 
-    /// Tries to replace a writable original with a hard link preserving its POSIX permissions.
-    /// Returns the cached path even when linking is unavailable.
-    private static Path restore(Path original, Path cache) {
-        if (original.getFileSystem() != cache.getFileSystem() || !Files.isWritable(original))
-            return cache;
-
-        // Linking may fail across volumes even with the same file system provider.
-        Path link = original.resolveSibling("hmcl-link-" + UUID.randomUUID() + ".tmp");
-        try {
-            if (original.getFileSystem().supportedFileAttributeViews().contains("posix")
-                    && !Files.getPosixFilePermissions(original).equals(Files.getPosixFilePermissions(cache)))
-                return cache;
-
-            Files.createLink(link, cache);
+    /// Lets the group of a shared index acquire the same lock even under a restrictive umask.
+    private static void shareIndexLock(Path file) {
+        @Nullable var view = Files.getFileAttributeView(file, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        if (view == null)
+            return;
+        for (String name : List.of("etag.json", "index.json")) {
             try {
-                // Linking is optional. Keep the original if it cannot be replaced atomically.
-                Files.move(link, original, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                // A rename between two links to the same inode can be a no-op.
-                Files.deleteIfExists(link);
+                var index = Files.readAttributes(file.resolveSibling(name), PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!index.isRegularFile() || !index.permissions().contains(GROUP_WRITE))
+                    continue;
+
+                var lock = view.readAttributes();
+                if (!lock.group().equals(index.group()))
+                    view.setGroup(index.group());
+                var permissions = EnumSet.of(OWNER_READ, OWNER_WRITE, GROUP_WRITE);
+                if (index.permissions().contains(GROUP_READ))
+                    permissions.add(GROUP_READ);
+                if (!lock.permissions().equals(permissions))
+                    view.setPermissions(permissions);
+                return;
+            } catch (NoSuchFileException ignored) {
+                // Either index may be absent.
+            } catch (IOException | UnsupportedOperationException e) {
+                // A group member can use the lock without owning it.
+                LOG.trace("Unable to adjust cache lock permissions for " + file, e);
+                return;
             }
-        } catch (IOException | UnsupportedOperationException e) {
-            LOG.trace("Unable to link " + original + " to " + cache, e);
         }
-        return cache;
     }
 
     /// Acquires a directory lock under INDEX_WRITE_LOCK, returning `null` on reentry.
@@ -329,8 +365,10 @@ public class CacheRepository {
                 return null;
         }
 
-        FileChannel channel = FileChannel.open(directory.resolve("etag.json.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        Path file = directory.resolve(INDEX_LOCK_FILE);
+        FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
         try {
+            shareIndexLock(file);
             channel.lock();
             LOCKED_DIRECTORIES.add(directory);
         } catch (Throwable e) {
@@ -377,15 +415,17 @@ public class CacheRepository {
         }
     }
 
-    /// Stores verified content before locking and restores it if reclaimed before publication.
+    /// Stages new content outside the lock and verifies reused files at publication.
     private Path publish(State current, String hash, ExceptionalSupplier<InputStream, IOException> source,
                          ExceptionalConsumer<Path, IOException> update) throws IOException {
         Path target = resolveFile(current.cacheDirectory, SHA1, hash);
-        ExceptionalConsumer<Path, IOException> writer = staged -> copyAndVerify(source, staged, SHA1, hash);
-        store(target, SHA1, hash, writer);
+        boolean existing = Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS);
+        if (!existing)
+            store(target, SHA1, hash, source);
         withIndexLock(current.cacheDirectory, () -> {
-            if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS))
-                store(target, SHA1, hash, writer);
+            // Older launchers linked cache files to mutable originals. Timestamps cannot prove a hit.
+            if (existing || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS))
+                store(target, SHA1, hash, source);
             update.accept(target);
         });
         return target;
@@ -422,6 +462,7 @@ public class CacheRepository {
             return previous != null;
         return previous == null || current.fileKey() == null
                 || !current.fileKey().equals(previous.fileKey())
+                || current.size() != previous.size()
                 || !current.lastModifiedTime().equals(previous.lastModifiedTime());
     }
 
@@ -472,7 +513,7 @@ public class CacheRepository {
         if (!valid.test(jar))
             return Optional.empty();
         try {
-            return Optional.of(restore(jar, cacheLibrary(current, library, jar, hash == null)));
+            return Optional.of(cacheLibrary(current, library, jar, hash == null));
         } catch (IOException ignored) {
             // The original may have changed while the cache was being populated.
             return Optional.of(jar).filter(valid);
@@ -498,12 +539,22 @@ public class CacheRepository {
                 cached -> stateForUpdate(current).libraries.add(library.name(), hash, forge));
     }
 
+    /// A verified HTTP body and the Content-Type used to decode it.
+    @NotNullByDefault
+    public record CachedResponse(Path file, String contentType) {
+    }
+
     /// Returns an existing cache file for the URL, ignoring its fragment.
     ///
     /// @param url the remote URL
     /// @param checkExpires whether to reject expired entries
     /// @throws IOException if the entry is missing, invalid, unreadable, or expired when checked
     public Path getCachedRemoteFile(WebURL url, boolean checkExpires) throws IOException {
+        return getCachedResponse(url, checkExpires).file();
+    }
+
+    /// Returns the body and metadata from the same entry, optionally requiring freshness.
+    public CachedResponse getCachedResponse(WebURL url, boolean checkExpires) throws IOException {
         State current = requireState();
         current.ensureLoaded();
         @Nullable ETagIndex.Entry item = current.remote.get(remoteCacheKey(url));
@@ -514,11 +565,11 @@ public class CacheRepository {
             throw new FileNotFoundException();
         if (checkExpires && System.currentTimeMillis() > item.expires())
             throw new CacheExpiredException(item.expires());
-        return file;
+        return new CachedResponse(file, Objects.requireNonNull(item.contentType()));
     }
 
     /// Returns the verified file identified by a conditional request, or `null` if it changed or disappeared.
-    public @Nullable Path getRevalidatedFile(UrlResponseInfo response) {
+    public @Nullable CachedResponse getRevalidatedResponse(UrlResponseInfo response) {
         @Nullable @Unmodifiable Map<String, String> validators = response.cacheValidators();
         if (validators == null || validators.isEmpty())
             return null;
@@ -528,7 +579,8 @@ public class CacheRepository {
         @Nullable ETagIndex.Entry item = current.remote.get(remoteCacheKey(response.url()));
         if (item == null || !validators.equals(item.validators()))
             return null;
-        return findVerifiedFile(current.cacheDirectory, SHA1, item.hash());
+        @Nullable Path file = findVerifiedFile(current.cacheDirectory, SHA1, item.hash());
+        return file == null ? null : new CachedResponse(file, Objects.requireNonNull(item.contentType()));
     }
 
     /// Removes the URL's validator from memory and queues its removal for the next index save.
@@ -558,12 +610,12 @@ public class CacheRepository {
         return cacheData(info, () -> Files.newInputStream(downloaded));
     }
 
-    /// Caches a reusable text response encoded as UTF-8.
+    /// Encodes supplied text in the response charset, defaulting to UTF-8.
     ///
     /// @return the cached path, or `null` if the response does not qualify for caching
     /// @throws IOException if writing the data or cache metadata fails
     public @Nullable Path cacheText(UrlResponseInfo info, String text) throws IOException {
-        return cacheBytes(info, text.getBytes(UTF_8));
+        return cacheBytes(info, text.getBytes(NetworkUtils.getCharsetFromContentType(info.contentType())));
     }
 
     /// Stores a reusable response under its SHA-1, publishing only a completed copy.
@@ -575,7 +627,7 @@ public class CacheRepository {
     }
 
     /// Removes the fragment while retaining the query as part of the resource identity.
-    static WebURL remoteCacheKey(WebURL url) {
+    public static WebURL remoteCacheKey(WebURL url) {
         return url.getRawFragment() == null ? url : WebURL.newBuilder(url).setRawFragment(null).build();
     }
 
@@ -635,7 +687,7 @@ public class CacheRepository {
         return publish(current, hash, source, cached -> {
             State selected = stateForUpdate(current);
             long modified = Files.getLastModifiedTime(cached).toMillis();
-            var item = new ETagIndex.Entry(url.toString(), eTag, hash, modified, lastModified, expiration);
+            var item = new ETagIndex.Entry(url.toString(), eTag, hash, modified, lastModified, expiration, info.contentType());
             @Nullable String replaced = selected.remote.put(url, item, info.cacheValidators(),
                     oldHash -> findVerifiedFile(selected.cacheDirectory, SHA1, oldHash) != null);
             if (replaced != null)
