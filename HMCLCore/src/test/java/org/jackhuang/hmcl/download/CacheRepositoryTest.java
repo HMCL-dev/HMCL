@@ -162,10 +162,11 @@ final class CacheRepositoryTest {
         }
     }
 
-    /// Clearing keeps the lock inode and drops both indexes without following links out of the cache.
+    /// Clearing drops both indexes' entries but keeps their shared access and the lock inode.
     @Test
     void clearsCacheUnderIndexLock() throws IOException {
-        try (var fs = Jimfs.newFileSystem(Configuration.unix())) {
+        var config = Configuration.unix().toBuilder().setAttributeViews("basic", "posix").build();
+        try (var fs = Jimfs.newFileSystem(config)) {
             Path root = fs.getPath("/");
             var cache = new CacheRepository(root);
             var info = response("file");
@@ -177,14 +178,28 @@ final class CacheRepositoryTest {
             Files.createSymbolicLink(directory.resolve("link"), root);
             Path lock = directory.resolve("etag.json.lock");
             var key = Objects.requireNonNull(Files.readAttributes(lock, BasicFileAttributes.class).fileKey());
+            @Unmodifiable List<Path> indexes = List.of(directory.resolve("etag.json"), directory.resolve("index.json"));
+            var group = fs.getUserPrincipalLookupService().lookupPrincipalByGroupName("shared");
+            var permissions = PosixFilePermissions.fromString("rw-rw-r--");
+            for (Path index : indexes) {
+                Files.setAttribute(index, "posix:group", group);
+                Files.setPosixFilePermissions(index, permissions);
+            }
 
             cache.clear(root);
             assertEquals(key, Files.readAttributes(lock, BasicFileAttributes.class).fileKey());
+            assertEquals(group, Files.getAttribute(lock, "posix:group"));
+            assertEquals(PosixFilePermissions.fromString("rw-rw----"), Files.getPosixFilePermissions(lock));
             assertEquals("shared", Files.readString(source));
             assertFalse(Files.exists(cached));
             assertTrue(cache.injectConnection(info.url()).isEmpty());
             cache.cacheText(info, "shared");
             assertTrue(cache.getLibrary(library).isEmpty());
+            new CacheRepository(root).cacheLibrary(library, source, true);
+            for (Path index : indexes) {
+                assertEquals(group, Files.getAttribute(index, "posix:group"));
+                assertEquals(permissions, Files.getPosixFilePermissions(index));
+            }
         }
     }
 

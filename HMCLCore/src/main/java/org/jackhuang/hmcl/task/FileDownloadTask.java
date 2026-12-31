@@ -15,6 +15,8 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,8 +29,8 @@ import static java.util.Objects.requireNonNull;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Downloads a file to the destination after applying the configured integrity checks.
-/// Once the file has been installed, I/O failures while caching it are logged
-/// and do not cause the download to be retried or reported as failed.
+/// Stages the download beside its destination before attempting optional cache writes.
+/// Cache I/O failures are logged without retrying or failing the download.
 ///
 /// @author huangyuhui
 public class FileDownloadTask extends FetchTask<@Nullable Void> {
@@ -185,11 +187,17 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
         @Nullable MessageDigest digest = algorithm != null ? DigestUtils.getDigest(algorithm) : null;
 
-        Path temp = Files.createTempFile(null, null);
-        FileChannel fileOutput = FileChannel.open(temp,
-                StandardOpenOption.WRITE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.CREATE);
+        @Nullable Path parent = file.toAbsolutePath().getParent();
+        if (parent == null)
+            throw new IOException("Missing parent directory for " + file);
+        Path temp = Files.createTempFile(Files.createDirectories(parent), "hmcl-download-", ".tmp");
+        FileChannel fileOutput;
+        try {
+            fileOutput = FileChannel.open(temp, StandardOpenOption.WRITE);
+        } catch (Throwable failure) {
+            deleteTempFile(temp);
+            throw failure;
+        }
         return new Context<>() {
             /// Whether the temporary file has been moved to the destination.
             private boolean moved;
@@ -222,8 +230,6 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                     }
                 }
 
-                Files.createDirectories(file.toAbsolutePath().getParent());
-
                 // Cache the verified bytes before another download can replace the destination.
                 if (caching && algorithm != null)
                     tryCache(() -> repository.cacheFile(temp, algorithm, checksum));
@@ -231,11 +237,11 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                     tryCache(() -> repository.cacheRemoteFile(requireNonNull(response), temp));
 
                 try {
+                    Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException | FileAlreadyExistsException e) {
                     Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-                    moved = true;
-                } catch (Exception e) {
-                    throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
                 }
+                moved = true;
 
                 return null;
             }
@@ -250,20 +256,20 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                     throw e;
                 } finally {
                     if (!moved) {
-                        deleteTempFile();
+                        deleteTempFile(temp);
                     }
                 }
             }
-
-            /// Removes an unpublished file, logging any cleanup failure.
-            private void deleteTempFile() {
-                try {
-                    Files.deleteIfExists(temp);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete file: " + temp, e);
-                }
-            }
         };
+    }
+
+    /// Removes an unpublished file, logging any cleanup failure.
+    private static void deleteTempFile(Path temp) {
+        try {
+            Files.deleteIfExists(temp);
+        } catch (IOException e) {
+            LOG.warning("Failed to delete file: " + temp, e);
+        }
     }
 
     public interface IntegrityCheckHandler {

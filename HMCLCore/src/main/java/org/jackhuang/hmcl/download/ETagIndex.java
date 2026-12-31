@@ -47,7 +47,17 @@ final class ETagIndex {
         this.file = file;
     }
 
-    /// Loads the initial snapshot if it is readable.
+    /// Checks whether the on-disk snapshot needs to be read under the index lock.
+    synchronized boolean hasChanged() {
+        try {
+            return CacheRepository.indexChanged(attributes, CacheRepository.indexAttributes(file));
+        } catch (IOException e) {
+            // Retry under the lock if the file was being replaced.
+            return true;
+        }
+    }
+
+    /// Loads the latest snapshot if it is readable.
     synchronized void load() {
         try {
             reload();
@@ -137,6 +147,8 @@ final class ETagIndex {
                     loaded.merge(CacheRepository.remoteCacheKey(url), item, (old, next) -> next.isNewerThan(old) ? next : old);
             }
         }
+        if (loaded.isEmpty())
+            removed.clear();
         removed.forEach(loaded::remove);
         entries = loaded;
         attributes = current;

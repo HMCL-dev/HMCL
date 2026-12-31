@@ -102,15 +102,20 @@ public class CacheRepository {
 
         /// Loads both indexes on first lookup. Writers already reload under the same lock.
         void ensureLoaded() {
-            if (loaded)
-                return;
+            if (!loaded)
+                refreshIndexes();
+        }
+
+        /// Refreshes the HTTP index before a request without reloading libraries on every change.
+        void refreshIndexes() {
             synchronized (INDEX_WRITE_LOCK) {
-                if (loaded)
-                    return;
-                if (Files.isRegularFile(cacheDirectory.resolve("etag.json")) || Files.isRegularFile(cacheDirectory.resolve("index.json"))) {
+                boolean refresh = loaded ? remote.hasChanged()
+                        : Files.isRegularFile(cacheDirectory.resolve("etag.json")) || Files.isRegularFile(cacheDirectory.resolve("index.json"));
+                if (refresh) {
                     try (@SuppressWarnings("unused") @Nullable Closeable lock = lockForReading(cacheDirectory)) {
                         remote.load();
-                        libraries.load();
+                        if (!loaded)
+                            libraries.load();
                     } catch (IOException e) {
                         LOG.trace("Unable to close the cache index lock in " + cacheDirectory, e);
                     }
@@ -153,7 +158,7 @@ public class CacheRepository {
         state = new State(commonDirectory);
     }
 
-    /// Clears the requested cache if it is still selected, preserving the lock used by other processes.
+    /// Clears the selected cache while preserving shared index permissions and the lock used by other processes.
     ///
     /// @throws IOException if the cache cannot be locked or a file cannot be removed
     public void clear(Path commonDirectory) throws IOException {
@@ -166,15 +171,20 @@ public class CacheRepository {
 
         withIndexLock(directory, () -> {
             Path lock = directory.resolve(INDEX_LOCK_FILE);
+            Path etag = directory.resolve("etag.json");
+            Path libraries = directory.resolve("index.json");
             try (var files = Files.newDirectoryStream(directory)) {
                 for (Path file : files) {
                     if (file.equals(lock))
                         continue;
                     if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS))
                         FileUtils.deleteDirectory(file);
-                    else
+                    else if (!file.equals(etag) && !file.equals(libraries))
                         Files.deleteIfExists(file);
                 }
+                // Free the cached content before staging the empty indexes.
+                resetIndex(etag, "{\"eTag\":[]}");
+                resetIndex(libraries, "{\"libraries\":[]}");
             } finally {
                 // Refresh both indexes even if only part of the cache could be removed.
                 State selected = stateForUpdate(current);
@@ -182,6 +192,14 @@ public class CacheRepository {
                 selected.libraries.load();
             }
         });
+    }
+
+    /// Replaces existing indexes with empty snapshots without following links or creating missing indexes.
+    private static void resetIndex(Path file, String emptyIndex) throws IOException {
+        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+            FileUtils.replaceFile(file, temp -> Files.writeString(temp, emptyIndex, StandardOpenOption.WRITE));
+        else
+            Files.deleteIfExists(file);
     }
 
     /// Captures a directory with its indexes ready for lookup.
@@ -381,7 +399,7 @@ public class CacheRepository {
         };
     }
 
-    /// Allows an initial read without a file lock when the lock file is unavailable.
+    /// Allows reading the indexes without a file lock when the lock file is unavailable.
     private static @Nullable Closeable lockForReading(Path directory) {
         try {
             return acquireIndexLock(directory);
@@ -591,10 +609,13 @@ public class CacheRepository {
             current.remote.remove(remoteCacheKey(url));
     }
 
-    /// Returns immutable conditional request headers for the URL's cached validator, or an empty map.
+    /// Captures the latest available validators for a new request, or an empty map on a miss.
     public @Unmodifiable Map<String, String> injectConnection(WebURL url) {
-        @Nullable State current = loadedState();
-        return current == null ? Map.of() : current.remote.validators(remoteCacheKey(url));
+        @Nullable State current = state;
+        if (current == null)
+            return Map.of();
+        current.refreshIndexes();
+        return current.remote.validators(remoteCacheKey(url));
     }
 
     /// Adds a conditional request header for the URL's cached validator.

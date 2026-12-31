@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
+import com.google.common.jimfs.Configuration;
+import com.google.common.jimfs.Jimfs;
 import com.sun.net.httpserver.HttpServer;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.CacheRepository;
@@ -30,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -93,6 +96,37 @@ class FetchTaskResultTest {
             assertEquals(concurrent ? "newer" : "new", runWithCache(new GetTask(url), new CacheRepository(directory)));
             assertEquals(resume ? 1 : 0, resumed.get());
             assertEquals(resume ? 2 : 1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// An entry published before the request started must not block a later ETag-only response.
+    @Test
+    void refreshesValidatorsBeforeRequest(@TempDir Path directory) throws Exception {
+        var first = new CacheRepository(directory);
+        var second = new CacheRepository(directory);
+        var validators = new ConcurrentLinkedQueue<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var headers = HttpHeaders.of(Map.of("ETag", List.of("\"v1\""), "Cache-Control", List.of("max-age=3600")),
+                (name, value) -> true);
+        first.cacheText(new UrlResponseInfo(200, url, headers), "v1");
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                validators.add(Objects.toString(exchange.getRequestHeaders().getFirst("If-None-Match"), ""));
+                exchange.getResponseHeaders().set("ETag", "\"v2\"");
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                exchange.sendResponseHeaders(200, 2);
+                exchange.getResponseBody().write("v2".getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        server.start();
+        try {
+            assertEquals("v2", runWithCache(new GetTask(url), second));
+            assertEquals("v2", runWithCache(new GetTask(url), second));
+            assertEquals("v2", Files.readString(new CacheRepository(directory).getCachedRemoteFile(url, true)));
+            assertEquals(List.of("\"v1\""), List.copyOf(validators));
         } finally {
             server.stop(0);
         }
@@ -416,7 +450,34 @@ class FetchTaskResultTest {
         return server;
     }
 
-    /// A cache write failure after publication must not trigger another download.
+    /// Cache writes must not consume installation space, and a failed download must preserve the old file.
+    @ParameterizedTest
+    @CsvSource({"false, 12", "true, 12", "true, 8"})
+    void reservesSpaceForInstallationBeforeCaching(boolean caching, int capacityKiB, @TempDir Path directory) throws Exception {
+        Path source = Files.writeString(directory.resolve("source"), "x".repeat(8192));
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
+        var config = Configuration.unix().toBuilder().setBlockSize(4096).setMaxSize(capacityKiB * 1024).build();
+        try (var fs = Jimfs.newFileSystem(config)) {
+            Path root = fs.getPath("/");
+            Path destination = Files.writeString(root.resolve("destination"), "previous");
+            var task = new FileDownloadTask(source.toUri().toString(), destination,
+                    new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, hash));
+            task.setCaching(caching);
+            var cache = new CacheRepository(root);
+            if (capacityKiB == 8) {
+                assertThrows(DownloadException.class, () -> runWithCache(task, cache));
+                assertEquals("previous", Files.readString(destination));
+            } else {
+                runWithCache(task, cache);
+                assertEquals(-1L, Files.mismatch(source, destination));
+            }
+            try (var files = Files.walk(root)) {
+                assertEquals(List.of(destination), files.filter(Files::isRegularFile).toList());
+            }
+        }
+    }
+
+    /// A cache write failure must not trigger another download.
     @Test
     void remoteCacheFailureKeepsPublishedFile(@TempDir Path directory) throws Exception {
         CacheRepository repository = new CacheRepository();
