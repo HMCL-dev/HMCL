@@ -27,7 +27,6 @@ import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -267,7 +266,7 @@ class FetchTaskResultTest {
         }
     }
 
-    /// A fresh hit and a redirected 304 both preserve the original bytes and their declared charset.
+    /// A redirected 304 updates freshness while preserving the original bytes and charset.
     @Test
     void streamedAndCachedResults(@TempDir Path directory) throws Exception {
         var repository = new CacheRepository(directory);
@@ -279,7 +278,9 @@ class FetchTaskResultTest {
         redirect(server, "/artifact");
         server.createContext("/artifact", exchange -> {
             try (exchange) {
-                if (requests.incrementAndGet() > 1) {
+                int request = requests.incrementAndGet();
+                if (request > 1) {
+                    exchange.getResponseHeaders().set("Cache-Control", request == 2 ? "no-cache" : "max-age=3600");
                     exchange.getResponseHeaders().set("X-BMCLAPI-Hash", sha1);
                     boolean conditional = "\"revision\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"));
                     exchange.sendResponseHeaders(conditional ? 304 : 400, -1);
@@ -307,7 +308,8 @@ class FetchTaskResultTest {
             Path destination = directory.resolve("downloaded");
             runWithCache(new FileDownloadTask(DownloadCandidates.of(start), destination), reloaded);
             assertArrayEquals(bytes, Files.readAllBytes(destination));
-            assertEquals(text, runWithCache(new GetTask(start), reloaded));
+            assertEquals(text, runWithCache(new GetTask(url), new CacheRepository(directory)));
+            assertEquals(text, runWithCache(new GetTask(url), new CacheRepository(directory)));
             assertEquals(3, requests.get());
         } finally {
             server.stop(0);
@@ -376,14 +378,14 @@ class FetchTaskResultTest {
         server.createContext("/", exchange -> {
             try (exchange) {
                 int request = requests.incrementAndGet();
+                if (fresh || request > 1)
+                    exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
                 if (exchange.getRequestHeaders().containsKey("If-None-Match")) {
                     exchange.sendResponseHeaders(304, -1);
                     return;
                 }
                 byte[] bytes = request == 1 ? "old".getBytes(StandardCharsets.UTF_8) : body;
                 exchange.getResponseHeaders().set("ETag", request == 1 ? "\"old\"" : "\"new\"");
-                if (fresh)
-                    exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);
             }
@@ -397,6 +399,7 @@ class FetchTaskResultTest {
             Path destination = directory.resolve("destination");
             runWithCache(new FileDownloadTask(candidates, destination, check), repository);
             assertArrayEquals(body, Files.readAllBytes(destination));
+            assertEquals("new", runWithCache(new GetTask(url), new CacheRepository(directory)));
             assertEquals(fresh ? 2 : 3, requests.get());
         } finally {
             server.stop(0);
@@ -431,21 +434,22 @@ class FetchTaskResultTest {
         assertEquals("previous", Files.readString(destination));
     }
 
-    /// An unreadable index must not cause a successful response to be discarded or retried.
-    @Test
-    void returnsTextWhenIndexIsUnreadable(@TempDir Path directory) throws Exception {
+    /// An invalid record or a truncated UTF-8 sequence is replaced by the next cacheable response.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rebuildsMalformedIndex(boolean truncated, @TempDir Path directory) throws Exception {
         Path index = Files.createDirectory(directory.resolve("cache")).resolve("etag.json");
-        // The invalid byte comes after a complete JSON value and several reader buffers.
-        Files.writeString(index, "{}" + " ".repeat(65536));
-        Files.write(index, new byte[]{(byte) 0xFF}, StandardOpenOption.APPEND);
-        byte @Unmodifiable [] invalid = Files.readAllBytes(index);
+        if (truncated)
+            Files.write(index, new byte[]{(byte) 0xC3});
+        else
+            Files.writeString(index, "{\"eTag\":[{\"expires\":null}]}");
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startFileServer(requests);
         try {
             WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             assertEquals("x", runWithCache(new GetTask(url), new CacheRepository(directory)));
             assertEquals(1, requests.get());
-            assertArrayEquals(invalid, Files.readAllBytes(index));
+            assertNotNull(new CacheRepository(directory).snapshot(url).hash());
         } finally {
             server.stop(0);
         }
@@ -524,8 +528,9 @@ class FetchTaskResultTest {
     void remoteCacheFailureKeepsPublishedFile(@TempDir Path directory) throws Exception {
         CacheRepository repository = new CacheRepository();
         repository.changeDirectory(directory);
-        // Block creation of the cache directory without affecting the destination.
-        Files.createFile(repository.getCacheDirectory());
+        // A file system error is not a corrupt document that can be overwritten.
+        Path index = Files.createDirectories(directory.resolve("cache/etag.json"));
+        Path marker = Files.writeString(index.resolve("marker"), "preserve");
         Path destination = Files.writeString(directory.resolve("destination"), "previous");
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startFileServer(requests);
@@ -534,6 +539,7 @@ class FetchTaskResultTest {
             var candidate = new DownloadCandidate(url, null, 1, null, null);
             runWithCache(new FileDownloadTask(DownloadCandidates.of(candidate), destination), repository);
             assertEquals("x", Files.readString(destination));
+            assertEquals("preserve", Files.readString(marker));
             assertEquals(1, requests.get());
         } finally {
             server.stop(0);

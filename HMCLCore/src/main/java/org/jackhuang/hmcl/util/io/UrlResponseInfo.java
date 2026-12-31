@@ -24,11 +24,19 @@ import java.util.Map;
 @NotNullByDefault
 public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
                               @Nullable CacheSnapshot cacheSnapshot) {
-    /// The body hash distinguishes a cache miss from an entry with no conditional headers.
+    /// The immutable cache entry observed before connecting, including its freshness policy.
     @NotNullByDefault
-    public record CacheSnapshot(@Nullable String hash, @Unmodifiable Map<String, String> validators) {
+    public interface CacheSnapshot {
         /// A lookup that found no cached response.
-        public static final CacheSnapshot MISS = new CacheSnapshot(null, Map.of());
+        CacheSnapshot MISS = () -> null;
+
+        /// Returns the body hash, or null for a miss.
+        @Nullable String hash();
+
+        /// Returns the conditional headers for this request, empty when no validator is available.
+        default @Unmodifiable Map<String, String> validators() {
+            return Map.of();
+        }
     }
 
     /// Creates response metadata without a request snapshot.

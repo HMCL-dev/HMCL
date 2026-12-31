@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -241,8 +242,9 @@ public record Library(
             return true;
         }
         try {
-            byte[] data = Files.readAllBytes(file);
-            return checksums.contains(DigestUtils.digestToString("SHA-1", data))
+            byte @Unmodifiable [] data = Files.readAllBytes(file);
+            String actual = DigestUtils.digestToString("SHA-1", data);
+            return checksums.stream().anyMatch(actual::equalsIgnoreCase)
                     || (getPath().endsWith(".jar") && validateJarChecksums(data, checksums));
         } catch (IOException e) {
             LOG.warning("Failed to validate " + file, e);
@@ -251,23 +253,26 @@ public record Library(
     }
 
     /// Verifies a trusted Forge checksum index and every file it names, preserving the legacy line format.
-    private static boolean validateJarChecksums(byte[] data, List<String> checksums) throws IOException {
+    private static boolean validateJarChecksums(byte @Unmodifiable [] data, List<String> checksums) throws IOException {
         Map<String, String> files = new HashMap<>();
-        String @Nullable [] hashes = null;
+        String @Nullable @Unmodifiable [] hashes = null;
         try (JarInputStream jar = new JarInputStream(new ByteArrayInputStream(data))) {
             @Nullable JarEntry entry;
             while ((entry = jar.getNextJarEntry()) != null) {
-                byte[] entryData = jar.readAllBytes();
+                if (entry.isDirectory())
+                    continue;
+                byte @Unmodifiable [] entryData = jar.readAllBytes();
+                String digest = DigestUtils.digestToString("SHA-1", entryData);
                 if (entry.getName().equals("checksums.sha1")) {
-                    hashes = new String(entryData, StandardCharsets.UTF_8).split("\n");
+                    if (checksums.stream().noneMatch(digest::equalsIgnoreCase))
+                        return false;
+                    hashes = new String(entryData, StandardCharsets.UTF_8).split("\\r?\\n");
                 }
-                if (!entry.isDirectory()) {
-                    files.put(entry.getName(), DigestUtils.digestToString("SHA-1", entryData));
-                }
+                files.put(entry.getName(), digest);
             }
         }
 
-        if (hashes == null || !checksums.contains(files.get("checksums.sha1"))) {
+        if (hashes == null) {
             return false;
         }
         for (String hash : hashes) {
@@ -282,7 +287,7 @@ public record Library(
             if (checksum == null) {
                 LOG.warning("    " + target + " : missing");
                 return false;
-            } else if (!checksum.equals(validChecksum)) {
+            } else if (!checksum.equalsIgnoreCase(validChecksum)) {
                 LOG.warning("    " + target + " : failed (" + checksum + ", " + validChecksum + ")");
                 return false;
             }

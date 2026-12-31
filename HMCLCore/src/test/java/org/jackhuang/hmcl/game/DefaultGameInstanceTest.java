@@ -8,6 +8,7 @@ import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameVerificationFixTask;
+import org.jackhuang.hmcl.download.game.LibraryDownloadTask;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
@@ -29,12 +30,15 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -240,6 +244,38 @@ public final class DefaultGameInstanceTest {
         assertNotSame(originalModManager, updated.getModManager());
         assertNotSame(originalResourcePackManager, updated.getResourcePackManager());
         assertEquals(GameVersionNumber.asGameVersion("1.21.1"), updated.getVersion());
+    }
+
+    /// Restoring a legacy JAR repairs its missing or damaged indexed copy, including Forge checksum indexes.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void restoresLegacyLibrary(boolean forge, @TempDir Path directory) throws Exception {
+        var cache = new CacheRepository(directory);
+        var manager = new DefaultDependencyManager(new TestRepository(directory.resolve("game")), new TestDownloadProvider(cache), cache);
+        var artifact = new Artifact("example", "library", "1");
+        Path source = directory.resolve("libraries").resolve(artifact.getPath());
+        Files.createDirectories(source.getParent());
+        String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, "data".getBytes(StandardCharsets.UTF_8));
+        String checksums = sha1.toUpperCase(Locale.ROOT) + " file.txt\r\n";
+        try (var out = new ZipOutputStream(Files.newOutputStream(source))) {
+            writeZipEntry(out, "file.txt", "data");
+            writeZipEntry(out, "checksums.sha1", checksums);
+        }
+        String hash = forge ? DigestUtils.digestToString(CacheRepository.SHA1, checksums.getBytes(StandardCharsets.UTF_8)).toUpperCase(Locale.ROOT)
+                : DigestUtils.digestToString(CacheRepository.SHA1, source);
+        var library = new Library(artifact, directory.toUri().toString(), null, List.of(hash), null, null, null, null, null);
+        assertTrue(library.validateChecksums(source));
+        Path cached = cache.cacheLibrary(library, source, true);
+        if (forge)
+            Files.writeString(cached, "damaged");
+        else
+            Files.delete(cached);
+
+        Path installed = directory.resolve("game/library.jar");
+        new LibraryDownloadTask(manager, installed, library).run();
+        assertEquals(-1L, Files.mismatch(source, installed));
+        Files.delete(source);
+        assertEquals(cached, new CacheRepository(directory).getLibrary(library).orElseThrow());
     }
 
     /// A cached game download can be materialized at an explicit destination.

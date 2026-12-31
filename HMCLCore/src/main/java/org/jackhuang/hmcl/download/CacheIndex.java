@@ -3,7 +3,7 @@
 package org.jackhuang.hmcl.download;
 
 import com.google.gson.JsonIOException;
-import com.google.gson.JsonSyntaxException;
+import com.google.gson.JsonParseException;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.MalformedJsonException;
@@ -17,6 +17,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -54,23 +55,22 @@ abstract class CacheIndex {
         return version.fileKey == null || !version.equals(readVersion());
     }
 
-    /// Reads a changed snapshot. Decode the whole file before parsing so an I/O
-    /// failure cannot be mistaken for malformed JSON and overwritten by a writer.
-    /// Returns false if malformed metadata prevents a reliable reference check.
+    /// Corrupt JSON or UTF-8 can be rebuilt on the next write, but cannot establish which files are unused.
+    /// File system errors propagate so a writer never replaces an index it could not read.
     final boolean reload() throws IOException {
-        @Nullable Version current = readVersion();
-        if (!Objects.equals(version, current)) {
-            try {
+        try {
+            @Nullable Version current = readVersion();
+            if (!Objects.equals(version, current)) {
                 read(current == null ? "" : Files.readString(file));
-            } catch (JsonSyntaxException e) {
-                invalidate();
-                LOG.warning("Rebuilding invalid cache index " + file, e);
-                return false;
+                version = current;
             }
-            version = current;
+            loaded = true;
+            return true;
+        } catch (JsonParseException | CharacterCodingException e) {
+            invalidate();
+            LOG.warning("Rebuilding invalid cache index " + file, e);
+            return false;
         }
-        loaded = true;
-        return true;
     }
 
     /// Discards stale entries so the next lookup reads the directory again.

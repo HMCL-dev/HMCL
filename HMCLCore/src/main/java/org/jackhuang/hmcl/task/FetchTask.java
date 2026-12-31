@@ -309,7 +309,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         if (hash == null || !supportsHashLookup(hash))
             return null;
         @Nullable Path file = repository.findCachedFile(CacheRepository.SHA1, hash);
-        return file == null ? null : new CacheRepository.CachedResponse(file, response.contentType());
+        return file == null ? null : new CacheRepository.CachedResponse(file, response.contentType(), CacheSnapshot.MISS);
     }
 
     /// Downloads an HTTP candidate, following HTTP(S) redirects and retrying recoverable failures.
@@ -361,9 +361,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             } else if (checkETag && snapshot == null) {
                                 snapshot = repository.snapshot(key);
                                 // A 304 cannot fix a fresh body rejected by the caller.
-                                conditional = fresh == null && !snapshot.validators().isEmpty();
+                                @Unmodifiable Map<String, String> validators = snapshot.validators();
+                                conditional = fresh == null && !validators.isEmpty();
                                 if (conditional)
-                                    snapshot.validators().forEach(connection::setRequestProperty);
+                                    validators.forEach(connection::setRequestProperty);
                             }
                             UrlResponseInfo response = UrlResponseInfo.of(connection, snapshot);
                             int code = response.responseCode();
@@ -379,8 +380,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                 }
                             }
                             if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
-                                // Repeat this URL once, keeping the original snapshot for publication.
-                                retryWithoutValidators = snapshot;
+                                // Include our own 304 update, but never adopt a concurrent writer's snapshot.
+                                retryWithoutValidators = cached == null ? snapshot : cached.snapshot();
                                 continue;
                             }
                             retryWithoutValidators = null;

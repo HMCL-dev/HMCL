@@ -10,7 +10,7 @@ import org.jackhuang.hmcl.game.Library;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.function.ExceptionalConsumer;
-import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
+import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
@@ -33,6 +33,7 @@ import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -67,12 +68,12 @@ final class CacheRepositoryTest {
 
             /// Interleaves the operation before acquiring the file lock.
             @Override
-            void withIndexLock(Path root, ExceptionalRunnable<IOException> action) throws IOException {
+            <T extends @Nullable Object> T withIndexLock(Path root, ExceptionalSupplier<T, IOException> action) throws IOException {
                 if (pending) {
                     pending = false;
                     operation.accept(this);
                 }
-                super.withIndexLock(root, action);
+                return super.withIndexLock(root, action);
             }
         };
     }
@@ -125,6 +126,7 @@ final class CacheRepositoryTest {
             var load = Schedulers.io().submit(() -> reader.changeDirectory(directory));
             assertDoesNotThrow(() -> load.get(5, TimeUnit.SECONDS));
             assertEquals(directory, reader.getCommonDirectory());
+            return null;
         });
         assertEquals(writer.snapshot(info.url()), reader.snapshot(info.url()));
     }
@@ -145,6 +147,7 @@ final class CacheRepositoryTest {
                 var reader = new CacheRepository(root);
                 assertEquals(writer.snapshot(info.url()), reader.snapshot(info.url()));
                 assertFalse(Files.exists(lock));
+                return null;
             });
             writer.cacheText(info, "new");
             assertTrue(Files.isRegularFile(lock));
@@ -288,6 +291,27 @@ final class CacheRepositoryTest {
         assertEquals("old", Files.readString(cachedFile(reader, response("other").url())));
     }
 
+    /// Only a matching 304 may update the policy, even if concurrent writes leave the body and validators intact.
+    @Test
+    void preservesRevalidatedPolicy(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var url = WebURL.parse("https://example.org/file");
+        var headers = HttpHeaders.of(Map.of("ETag", List.of("\"v1\""), "Cache-Control", List.of("max-age=3600")), (k, v) -> true);
+        cache.cacheText(new UrlResponseInfo(200, url, headers), "body");
+        var pending = new UrlResponseInfo(304, url, headers, cache.snapshot(url));
+        var conflict = HttpHeaders.of(Map.of("ETag", List.of("\"v2\"")), (k, v) -> true);
+        assertNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, url, conflict, pending.cacheSnapshot())));
+
+        var writer = new CacheRepository(directory);
+        var revalidate = HttpHeaders.of(Map.of("Cache-Control", List.of("no-cache")), (key, value) -> true);
+        assertNotNull(writer.getRevalidatedResponse(new UrlResponseInfo(304, url, revalidate, writer.snapshot(url))));
+        assertNull(cache.getRevalidatedResponse(pending));
+
+        var expires = HttpHeaders.of(Map.of("Expires", List.of("Fri, 01 Jan 2100 12:00:00 GMT")), (key, value) -> true);
+        assertNotNull(cache.getRevalidatedResponse(new UrlResponseInfo(304, url, expires, cache.snapshot(url))));
+        assertNull(new CacheRepository(directory).getCachedResponse(url));
+    }
+
     /// A missing body invalidates only the version that failed verification.
     @ParameterizedTest
     @CsvSource({"missing,", "repaired, old", "replaced, new"})
@@ -349,7 +373,7 @@ final class CacheRepositoryTest {
     /// Looking up a legacy library verifies it without consuming space for another copy.
     @Test
     void verifiesLegacyLibraryBeforeMigration(@TempDir Path directory) throws IOException {
-        String hash = DigestUtils.digestToString(CacheRepository.SHA1, "contents".getBytes(UTF_8));
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, "contents".getBytes(UTF_8)).toUpperCase(Locale.ROOT);
         var library = new Library(new Artifact("example", "library", "1"), null, null, List.of(hash),
                 null, null, null, null, null);
         Path jar = directory.resolve("libraries").resolve(library.getPath());

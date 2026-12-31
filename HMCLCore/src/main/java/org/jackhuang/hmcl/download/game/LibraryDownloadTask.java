@@ -64,14 +64,15 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         Optional<Path> libPath = cacheRepository.getLibrary(originalLibrary);
         if (libPath.isPresent()) {
+            Path source = libPath.get();
             try {
-                FileUtils.copyVerifiedFile(libPath.get(), jar, staged -> {
+                FileUtils.copyVerifiedFile(source, jar, staged -> {
                     @Nullable String hash = originalLibrary.getDownload().getSha1();
                     if (hash != null)
                         ChecksumMismatchException.verifyChecksum(staged, CacheRepository.SHA1, hash);
                     verifyLibrary(staged, jar);
                 });
-                cacheRepository.tryCacheLibrary(originalLibrary, jar);
+                cacheRepository.tryCacheLibrary(originalLibrary, jar, source);
                 return null;
             } catch (IOException e) {
                 LOG.warning("Failed to copy file from cache", e);

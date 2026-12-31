@@ -38,14 +38,18 @@ final class ETagIndex extends CacheIndex {
         return entry != null && entry.contentType != null ? entry : null;
     }
 
-    /// A failed body check must not invalidate a concurrent replacement.
-    void remove(WebURL url, Entry observed) throws IOException {
+    /// Updates or removes the observed entry unless a concurrent writer has replaced it.
+    boolean replace(WebURL url, Entry observed, @Nullable Entry replacement) throws IOException {
         reload();
-        if (observed.equals(entries.get(url))) {
-            var updated = new HashMap<>(entries);
+        if (!observed.equals(entries.get(url)))
+            return false;
+        var updated = new HashMap<>(entries);
+        if (replacement == null)
             updated.remove(url);
-            save(updated);
-        }
+        else
+            updated.put(url, replacement);
+        save(updated);
+        return true;
     }
 
     /// Merges a response and returns the displaced hash only if no saved URL uses it.
@@ -101,16 +105,20 @@ final class ETagIndex extends CacheIndex {
     /// @param remoteLastModified server modification date, if available
     /// @param expires expiration time in epoch milliseconds, or zero for immediate revalidation
     /// @param contentType response Content-Type, empty when absent and `null` for legacy entries
+    /// @param cacheControl stored Cache-Control directives for merging partial 304 responses
+    /// @param expiresHeader original Expires field, independent of any max-age override
     @NotNullByDefault
     record Entry(String url, @Nullable String eTag, String hash, @SerializedName("local") long localLastModified,
-                 @SerializedName("remote") @Nullable String remoteLastModified, long expires, @Nullable String contentType) {
-        /// Identifies the stored body and its preferred HTTP validator.
-        CacheSnapshot snapshot() {
-            if (!StringUtils.isBlank(eTag))
-                return new CacheSnapshot(hash, Map.of("if-none-match", eTag));
-            if (!StringUtils.isBlank(remoteLastModified))
-                return new CacheSnapshot(hash, Map.of("if-modified-since", remoteLastModified));
-            return new CacheSnapshot(hash, Map.of());
+                 @SerializedName("remote") @Nullable String remoteLastModified, long expires, @Nullable String contentType,
+                 @Nullable String cacheControl, @Nullable String expiresHeader) implements CacheSnapshot {
+        /// Uses the ETag in preference to a modification date.
+        @Override
+        public @Unmodifiable Map<String, String> validators() {
+            if (StringUtils.isNotBlank(eTag))
+                return Map.of("if-none-match", eTag);
+            if (StringUtils.isNotBlank(remoteLastModified))
+                return Map.of("if-modified-since", remoteLastModified);
+            return Map.of();
         }
 
         /// A competing refresh wins unless the incoming response is demonstrably newer.
@@ -118,7 +126,7 @@ final class ETagIndex extends CacheIndex {
         private boolean shouldKeep(Entry incoming, @Nullable CacheSnapshot observed) {
             if (observed == null)
                 return isNewerThan(incoming);
-            return !snapshot().equals(observed) && !incoming.isNewerThan(this);
+            return !equals(observed) && !incoming.isNewerThan(this);
         }
 
         /// Returns whether both server dates are known and this response is newer.
