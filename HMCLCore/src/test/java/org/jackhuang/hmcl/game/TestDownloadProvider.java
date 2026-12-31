@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jetbrains.annotations.NotNullByDefault;
 
@@ -11,18 +11,18 @@ import org.jetbrains.annotations.NotNullByDefault;
 final class TestDownloadProvider extends DownloadProvider {
 
     /// Cache supplied by the test that created this provider.
-    private final DefaultCacheRepository cacheRepository;
+    private final CacheRepository cacheRepository;
 
     /// Creates a provider backed by the supplied cache.
     ///
     /// @param cacheRepository the isolated download cache
-    TestDownloadProvider(DefaultCacheRepository cacheRepository) {
+    TestDownloadProvider(CacheRepository cacheRepository) {
         this.cacheRepository = cacheRepository;
     }
 
     /// Returns the cache supplied when this provider was created.
     @Override
-    public DefaultCacheRepository getCacheRepository() {
+    public CacheRepository getCacheRepository() {
         return cacheRepository;
     }
 }
