@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.util.io;
 
 import org.glavo.url.WebURL;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.net.*;
@@ -17,11 +18,23 @@ import java.util.Map;
 /// @param responseCode the HTTP response status code
 /// @param url the response URL
 /// @param headers the response headers
+/// @param cacheValidators the validators observed before the request, or `null` if unknown
 /// @author Glavo
-public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers) {
+public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
+                              @Nullable @Unmodifiable Map<String, String> cacheValidators) {
+    /// Creates response metadata without a request snapshot.
+    public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers) {
+        this(responseCode, url, headers, null);
+    }
+
     /// Creates response metadata from a URL connection.
     public static UrlResponseInfo of(HttpURLConnection connection) throws IOException {
-        return new UrlResponseInfo(connection.getResponseCode(), toWebURL(connection.getURL()), headers(connection));
+        return of(connection, null);
+    }
+
+    /// Associates the response with the validators observed before connecting.
+    public static UrlResponseInfo of(HttpURLConnection connection, @Nullable @Unmodifiable Map<String, String> cacheValidators) throws IOException {
+        return new UrlResponseInfo(connection.getResponseCode(), toWebURL(connection.getURL()), headers(connection), cacheValidators);
     }
 
     /// Parses a response URL, reporting invalid response addresses as I/O failures.

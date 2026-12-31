@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -19,11 +20,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -106,6 +109,44 @@ class FetchTaskResultTest {
             reloaded.changeDirectory(directory);
             assertEquals("cached content", runWithCache(new GetTask(url), reloaded));
             assertEquals(hasLastModified ? 1 : 0, conditionalRequests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// A rollback is authoritative unless a competing request has already published a newer version.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void handlesServerRollback(boolean concurrent, @TempDir Path directory) throws Exception {
+        var cache = new CacheRepository(directory);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var requests = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                boolean initial = requests.incrementAndGet() == 1;
+                if (!initial && concurrent) {
+                    var headers = HttpHeaders.of(Map.of(
+                            "ETag", List.of("\"newer\""), "Last-Modified", List.of("Wed, 03 Jan 2024 12:00:00 GMT"),
+                            "Cache-Control", List.of("max-age=3600")), (key, value) -> true);
+                    cache.cacheText(new UrlResponseInfo(200, url, headers), "newer");
+                }
+                exchange.getResponseHeaders().set("ETag", initial ? "\"initial\"" : "\"rollback\"");
+                exchange.getResponseHeaders().set("Last-Modified", initial
+                        ? "Tue, 02 Jan 2024 12:00:00 GMT" : "Mon, 01 Jan 2024 12:00:00 GMT");
+                exchange.getResponseHeaders().set("Cache-Control", initial ? "no-cache" : "max-age=3600");
+                byte @Unmodifiable [] body = (initial ? "initial" : "rollback").getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            assertEquals("initial", runWithCache(new GetTask(url), cache));
+            assertEquals("rollback", runWithCache(new GetTask(url), cache));
+            var reloaded = new CacheRepository(directory);
+            assertEquals(concurrent ? "newer" : "rollback", runWithCache(new GetTask(url), reloaded));
+            assertEquals(2, requests.get());
         } finally {
             server.stop(0);
         }

@@ -361,8 +361,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     headers.put("accept-encoding", "gzip");
 
                     boolean resumeRequested = resumeContext != null && resumeContext.hasPartialContent();
-                    if (useETag && !resumeRequested)
-                        headers.putAll(repository.injectConnection(url));
                     if (resumeRequested) {
                         headers.put("range", "bytes=" + resumeContext.countUncompressed + "-");
                         headers.put("if-range", resumeContext.ifRange());
@@ -374,9 +372,12 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         connection.setReadTimeout((int) readTimeout.toMillis());
                         boolean keepConnection = false;
                         try {
+                            @Unmodifiable Map<String, String> validators = checkETag ? repository.injectConnection(currentURI) : Map.of();
+                            if (useETag && !resumeRequested)
+                                validators.forEach(connection::setRequestProperty);
                             headers.forEach(connection::setRequestProperty);
                             responseCode = connection.getResponseCode();
-                            responseInfo = UrlResponseInfo.of(connection);
+                            responseInfo = UrlResponseInfo.of(connection, validators);
 
                             bmclapiHash = responseInfo.headers().firstValue("x-bmclapi-hash").orElse(null);
                             if (DigestUtils.isSha1Digest(bmclapiHash)) {

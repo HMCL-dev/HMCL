@@ -7,10 +7,11 @@ import com.google.gson.annotations.SerializedName;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.Lang;
-import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -41,11 +42,13 @@ final class ETagIndex {
     /// Versions removed locally but not yet removed from disk.
     private final Map<WebURL, Entry> removed = new HashMap<>();
 
-    /// Starts empty unless loading existing validators is requested and succeeds.
-    ETagIndex(Path file, boolean load) {
+    /// Creates an empty index backed by the given file.
+    ETagIndex(Path file) {
         this.file = file;
-        if (!load)
-            return;
+    }
+
+    /// Loads the initial snapshot if it is readable.
+    synchronized void load() {
         try {
             reload();
         } catch (Exception e) {
@@ -65,12 +68,19 @@ final class ETagIndex {
             removed.put(url, old);
     }
 
+    /// Returns the conditional request headers for the currently indexed version.
+    @Unmodifiable Map<String, String> validators(WebURL url) {
+        @Nullable Entry entry = get(url);
+        return entry == null ? Map.of() : entry.validators();
+    }
+
     /// Merges a response and returns the displaced hash only if no saved URL uses it.
-    /// Retains a newer response only if its content is still usable.
-    synchronized @Nullable String put(WebURL url, Entry entry, Predicate<String> isCached) throws IOException {
+    /// Only a competing update can supersede a successful revalidation.
+    synchronized @Nullable String put(WebURL url, Entry entry, @Unmodifiable Map<String, String> validators,
+                                      Predicate<String> isCached) throws IOException {
         reload();
         @Nullable Entry old = entries.get(url);
-        if (old != null && old.isNewerThan(entry) && isCached.test(old.hash)) {
+        if (old != null && !old.validators().equals(validators) && old.isNewerThan(entry) && isCached.test(old.hash)) {
             if (!removed.isEmpty())
                 write();
             return null;
@@ -135,7 +145,7 @@ final class ETagIndex {
         FileUtils.replaceFile(file, temp -> {
             try (FileChannel output = FileChannel.open(temp, StandardOpenOption.WRITE);
                  var writer = new BufferedWriter(Channels.newWriter(output, UTF_8))) {
-                JsonUtils.GSON.toJson(new Snapshot(entries.values()), writer);
+                CacheRepository.writeIndex(writer, new Snapshot(entries.values()));
                 writer.flush();
                 output.force(true);
             }
@@ -162,6 +172,15 @@ final class ETagIndex {
     @NotNullByDefault
     record Entry(String url, @Nullable String eTag, String hash, @SerializedName("local") long localLastModified,
                  @SerializedName("remote") @Nullable String remoteLastModified, long expires) {
+        /// Returns the conditional request headers identifying this response.
+        @Unmodifiable Map<String, String> validators() {
+            if (!StringUtils.isBlank(eTag))
+                return Map.of("if-none-match", eTag);
+            if (!StringUtils.isBlank(remoteLastModified))
+                return Map.of("if-modified-since", remoteLastModified);
+            return Map.of();
+        }
+
         /// Returns whether both server dates are known and this response is newer.
         boolean isNewerThan(Entry other) {
             @Nullable ZonedDateTime time = modificationTime();

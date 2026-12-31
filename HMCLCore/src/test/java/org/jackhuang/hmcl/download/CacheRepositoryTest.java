@@ -16,8 +16,11 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.http.HttpHeaders;
@@ -28,6 +31,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -121,15 +125,49 @@ final class CacheRepositoryTest {
         assertEquals(cache.injectConnection(info.url()), new CacheRepository(directory).injectConnection(info.url()));
     }
 
-    /// A decoding failure while Gson checks for trailing data must reach callers as an I/O error.
+    /// Selecting a directory must not wait for another repository to finish writing.
     @Test
-    void reportsIndexReadFailure(@TempDir Path directory) throws IOException {
+    void selectsDirectoryWhileWriterHoldsLock(@TempDir Path directory) throws IOException {
+        var writer = new CacheRepository(directory);
+        var reader = new CacheRepository();
+        var info = response("file");
+        writer.cacheText(info, "original");
+        writer.withIndexLock(directory.resolve("cache"), () -> {
+            var load = Schedulers.io().submit(() -> reader.changeDirectory(directory));
+            assertDoesNotThrow(() -> load.get(5, TimeUnit.SECONDS));
+            assertEquals(directory, reader.getCommonDirectory());
+        });
+        assertEquals(writer.injectConnection(info.url()), reader.injectConnection(info.url()));
+    }
+
+    /// Decoding errors in the JSON body and after it must both prevent replacement.
+    @ParameterizedTest
+    @ValueSource(ints = {0, 65536})
+    void reportsIndexReadFailure(int padding, @TempDir Path directory) throws IOException {
         var cache = new CacheRepository(directory);
         Path index = Files.createDirectory(directory.resolve("cache")).resolve("etag.json");
-        // Keep the invalid UTF-8 beyond the reader's initial buffer.
-        Files.writeString(index, "{}" + " ".repeat(65536));
+        Files.writeString(index, padding == 0 ? "" : "{}" + " ".repeat(padding));
         Files.write(index, new byte[]{(byte) 0xFF}, StandardOpenOption.APPEND);
+        byte @Unmodifiable [] original = Files.readAllBytes(index);
         assertThrows(MalformedInputException.class, cache::saveETagIndex);
+        assertArrayEquals(original, Files.readAllBytes(index));
+    }
+
+    /// Running out of space before Gson finishes writing must leave the previous index intact.
+    @Test
+    void reportsIndexWriteFailure() throws IOException {
+        var config = Configuration.unix().toBuilder().setBlockSize(4096).setMaxSize(32768).build();
+        try (var fs = Jimfs.newFileSystem(config)) {
+            Path root = fs.getPath("/");
+            var cache = new CacheRepository(root);
+            var info = response("file");
+            cache.cacheText(info, "original");
+            // The oversized URL forces the buffered writer to flush during serialization.
+            var large = response("x".repeat(65536));
+            assertThrows(IOException.class, () -> cache.cacheText(large, "original"));
+            assertTrue(cache.injectConnection(large.url()).isEmpty());
+            assertEquals("original", Files.readString(new CacheRepository(root).getCachedRemoteFile(info.url(), true)));
+        }
     }
 
     /// A late response must not replace a newer version already committed by another writer.
@@ -217,6 +255,22 @@ final class CacheRepositoryTest {
         assertEquals("updated", Files.readString(reloaded.getCachedRemoteFile(info.url(), true)));
     }
 
+    /// A failed index lock must not prevent offline use of a still-valid legacy library.
+    @Test
+    void usesVerifiedLegacyLibraryWithoutWritableLock(@TempDir Path directory) throws IOException {
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, "contents".getBytes(UTF_8));
+        var library = new Library(new Artifact("example", "library", "1"), null, null, List.of(hash),
+                null, null, null, null, null);
+        Path jar = directory.resolve("libraries").resolve(library.getPath());
+        Files.createDirectories(jar.getParent());
+        Files.writeString(jar, "contents");
+        Files.createDirectories(directory.resolve("cache/etag.json.lock"));
+
+        assertEquals(jar, new CacheRepository(directory).getLibrary(library).orElseThrow());
+        var cache = beforeFirstUpdate(directory, repo -> Files.writeString(jar, "changed"));
+        assertTrue(cache.getLibrary(library).isEmpty());
+    }
+
     /// A failed index write must leave the same library eligible for a later scan.
     @Test
     void retriesLibraryAfterIndexWriteFailure(@TempDir Path directory) throws IOException {
@@ -238,6 +292,24 @@ final class CacheRepositoryTest {
             Files.delete(blocker);
             cache.tryCacheLibrary(library, source);
             assertEquals("contents", Files.readString(new CacheRepository(root).getLibrary(library).orElseThrow()));
+        }
+    }
+
+    /// Caching a read-only candidate must not make the original writable.
+    @Test
+    void preservesReadOnlyCandidatePermissions() throws IOException {
+        var config = Configuration.unix().toBuilder().setAttributeViews("basic", "posix").build();
+        try (var fs = Jimfs.newFileSystem(config)) {
+            var repository = new CacheRepository(fs.getPath("/"));
+            Path source = Files.writeString(fs.getPath("/asset"), "contents");
+            var permissions = PosixFilePermissions.fromString("r--r--r--");
+            Files.setPosixFilePermissions(source, permissions);
+            String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
+
+            Path cached = repository.checkExistentFile(source, CacheRepository.SHA1, hash).orElseThrow();
+            assertEquals("contents", Files.readString(cached));
+            assertEquals(permissions, Files.getPosixFilePermissions(source));
+            assertFalse(Files.isSameFile(source, cached));
         }
     }
 

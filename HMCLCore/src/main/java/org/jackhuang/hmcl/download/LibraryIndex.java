@@ -4,7 +4,6 @@ package org.jackhuang.hmcl.download;
 
 import com.google.gson.JsonSyntaxException;
 import org.jackhuang.hmcl.util.DigestUtils;
-import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -31,11 +30,13 @@ final class LibraryIndex {
     /// Library variants available to local lookups.
     private final Set<Entry> entries = new HashSet<>();
 
-    /// Starts empty unless loading existing library variants is requested and succeeds.
-    LibraryIndex(Path file, boolean load) {
+    /// Creates an empty index backed by the given file.
+    LibraryIndex(Path file) {
         this.file = file;
-        if (!load)
-            return;
+    }
+
+    /// Loads the initial snapshot if it is readable.
+    synchronized void load() {
         try {
             reload();
         } catch (Exception e) {
@@ -89,7 +90,7 @@ final class LibraryIndex {
         try {
             FileUtils.replaceFile(file, temp -> {
                 try (var writer = Files.newBufferedWriter(temp)) {
-                    JsonUtils.GSON.toJson(new Snapshot(entries), writer);
+                    CacheRepository.writeIndex(writer, new Snapshot(entries));
                 }
             });
         } catch (IOException | RuntimeException e) {
