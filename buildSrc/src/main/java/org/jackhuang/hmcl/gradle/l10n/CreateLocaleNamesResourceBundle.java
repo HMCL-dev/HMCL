@@ -67,7 +67,7 @@ public abstract class CreateLocaleNamesResourceBundle extends DefaultTask {
         List<Locale> supportedLanguages;
         try (var reader = Files.newBufferedReader(languagesFile)) {
             supportedLanguages = new Gson().fromJson(reader, new TypeToken<List<String>>() {
-                    }).stream()
+            }).stream()
                     .map(Locale::forLanguageTag)
                     .sorted(LocalizationUtils::compareLocale)
                     .toList();

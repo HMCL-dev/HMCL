@@ -79,7 +79,7 @@ public abstract class CheckUpdate extends DefaultTask {
                 Pattern namePattern = Pattern.compile("release%2F3\\.\\d+");
 
                 List<BuildMetadata> metadatas = Objects.requireNonNull(helper.gson.fromJson(body.get("jobs"), new TypeToken<List<SubJobInfo>>() {
-                        }), "jobs")
+                }), "jobs")
                         .stream()
                         .filter(it -> WORKFLOW_JOB.equals(it._class()))
                         .filter(it -> namePattern.matcher(it.name()).matches())

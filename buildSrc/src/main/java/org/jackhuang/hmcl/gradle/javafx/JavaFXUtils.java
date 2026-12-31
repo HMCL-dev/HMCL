@@ -25,6 +25,9 @@ import java.nio.file.Path;
 public final class JavaFXUtils {
     public static final String[] MODULES = {"base", "graphics", "controls"};
 
+    private JavaFXUtils() {
+    }
+
     private static void addDependencies(Project rootProject) {
         try {
             Class.forName("javafx.application.Application", false, JavaFXUtils.class.getClassLoader());
