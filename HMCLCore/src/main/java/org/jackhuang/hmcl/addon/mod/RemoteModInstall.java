@@ -4,7 +4,6 @@ package org.jackhuang.hmcl.addon.mod;
 
 import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.RemoteAddon;
-import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.task.FileDownloadTask;
@@ -34,9 +33,11 @@ public final class RemoteModInstall {
     }
 
     public record Plan(Path directory, @Unmodifiable List<Entry> entries,
+                       @Unmodifiable List<RemoteAddon.Dependency> requiredDependencies,
                        @Unmodifiable List<RemoteAddon.Dependency> optionalDependencies, boolean instanceCompatible) {
         public Plan {
             entries = List.copyOf(entries);
+            requiredDependencies = List.copyOf(requiredDependencies);
             optionalDependencies = List.copyOf(optionalDependencies);
         }
     }
@@ -73,7 +74,7 @@ public final class RemoteModInstall {
         }
     }
 
-    private record ProjectVersions(@Unmodifiable List<RemoteAddon.Version> compatible,
+    private record ProjectVersions(@Unmodifiable List<RemoteAddon.Version> forGameVersion,
                                    @Unmodifiable List<RemoteAddon.Version> installed) {
     }
 
@@ -93,19 +94,21 @@ public final class RemoteModInstall {
     private final String instanceGameVersion;
     private final Set<ModLoaderType> instanceLoaders;
     private final @Unmodifiable List<Path> installedFiles;
+    private final @Unmodifiable Set<RemoteAddon.Dependency> skippedRequired;
     private final Map<Project, ProjectVersions> projects = new HashMap<>();
     private final Map<String, RemoteAddon.Version> exactVersions = new HashMap<>();
     private final Map<String, Map<String, Path>> installedHashes = new HashMap<>();
 
     private RemoteModInstall(DownloadProvider provider, DefaultGameInstance instance, RemoteAddon.Version version,
-                             Optional<String> gameVersion,
+                             Optional<String> gameVersion, @Unmodifiable Set<RemoteAddon.Dependency> skippedRequired,
                              TaskExecutionContext context)
             throws IOException {
         this.provider = provider;
         this.context = context;
         this.directory = instance.getModsDirectory();
         this.gameVersion = gameVersion;
-        this.rootLoaders = loaderNames(version);
+        this.skippedRequired = skippedRequired;
+        this.rootLoaders = runtimeLoaderNames(version);
         this.instanceGameVersion = instance.getVersion().toString();
         var modManager = instance.getModManager();
         modManager.refresh();
@@ -121,8 +124,9 @@ public final class RemoteModInstall {
     public static Task<Plan> plan(DownloadProvider provider, DefaultGameInstance instance,
                                   RemoteAddon addon, RemoteAddon.Version version,
                                   Optional<String> gameVersion,
-                                  @Unmodifiable List<RemoteAddon.Dependency> optional) {
-        return ioTask(context -> new RemoteModInstall(provider, instance, version, gameVersion, context)
+                                  @Unmodifiable List<RemoteAddon.Dependency> optional,
+                                  @Unmodifiable Set<RemoteAddon.Dependency> skippedRequired) {
+        return ioTask(context -> new RemoteModInstall(provider, instance, version, gameVersion, skippedRequired, context)
                 .resolvePlan(addon.title(), version, optional));
     }
 
@@ -132,7 +136,7 @@ public final class RemoteModInstall {
     }
 
     private Plan resolvePlan(String title, RemoteAddon.Version version, @Unmodifiable List<RemoteAddon.Dependency> optional)
-            throws IOException {
+            throws Exception {
         Project root = Project.of(version);
         var selected = new LinkedHashMap<Project, RemoteAddon.Version>();
         selected.put(root, version);
@@ -141,9 +145,12 @@ public final class RemoteModInstall {
 
         var requirements = requiredDependencies(version);
         requirements.addAll(requirements(optional, title, root));
-        var entries = resolve(requirements, selected);
+        var entries = resolvePreferred(requirements, selected, version);
         entries.set(0, new Entry(title, version, entries.get(0).installedFile()));
 
+        @Unmodifiable List<RemoteAddon.Dependency> availableRequired = selected.values().stream()
+                .flatMap(value -> declaredRequiredDependencies(value).stream())
+                .distinct().toList();
         @Unmodifiable List<RemoteAddon.Dependency> availableOptional = selected.values().stream()
                 .flatMap(value -> value.dependencies().stream())
                 .filter(dependency -> dependency.getType() == RemoteAddon.DependencyType.OPTIONAL)
@@ -153,14 +160,12 @@ public final class RemoteModInstall {
                     return source != null && (id == null ? dependency.getVersionId().isPresent()
                             : !selected.containsKey(new Project(source, id)));
                 })
+                .filter(dependency -> !skippedRequired.contains(requiredChoice(dependency)))
                 .filter(dependency -> selectedPin(dependency, selected.values()).isEmpty())
                 .distinct().toList();
-        Set<String> sharedLoaders = sharedLoaders(selected.values());
         boolean instanceCompatible = selected.values().stream()
-                .allMatch(selectedVersion -> selectedVersion.gameVersions().contains(instanceGameVersion))
-                && (sharedLoaders.isEmpty() ? isCompatible(version, instanceGameVersion, instanceLoaders)
-                : instanceLoaders.stream().map(ModLoaderType::name).anyMatch(sharedLoaders::contains));
-        return new Plan(directory, entries, availableOptional, instanceCompatible);
+                .allMatch(selectedVersion -> isCompatible(selectedVersion, instanceGameVersion, instanceLoaders));
+        return new Plan(directory, entries, availableRequired, availableOptional, instanceCompatible);
     }
 
     private List<Entry> buildEntries(Collection<RemoteAddon.Version> selected) throws IOException {
@@ -187,20 +192,38 @@ public final class RemoteModInstall {
         return entries;
     }
 
-    private boolean isCompatible(RemoteAddon.Version version) {
-        return gameVersion.map(version.gameVersions()::contains).orElse(true)
-                && (rootLoaders.isEmpty() || (version.source() == RemoteAddon.Source.CURSEFORGE && version.loaders().isEmpty())
-                || !Collections.disjoint(rootLoaders, loaderNames(version)));
+    private boolean matchesTargetGame(RemoteAddon.Version version) {
+        return gameVersion.map(version.gameVersions()::contains).orElse(true);
+    }
+
+    private boolean isCompatible(RemoteAddon.Version version, boolean requireInstanceCompatibility) {
+        if (!matchesTargetGame(version))
+            return false;
+        if (requireInstanceCompatibility)
+            return isCompatible(version, instanceGameVersion, instanceLoaders);
+        return rootLoaders.isEmpty() || (version.source() == RemoteAddon.Source.CURSEFORGE && version.loaders().isEmpty())
+                || !Collections.disjoint(rootLoaders, runtimeLoaderNames(version));
     }
 
     public static boolean isCompatible(RemoteAddon.Version version, String gameVersion, Set<ModLoaderType> loaders) {
         return version.gameVersions().contains(gameVersion)
                 && ((version.source() == RemoteAddon.Source.CURSEFORGE && version.loaders().isEmpty())
-                || version.loaders().stream().anyMatch(loader -> loader.type() instanceof ModLoaderType type && loaders.contains(type)));
+                || version.loaders().stream().anyMatch(loader -> loader.type() instanceof ModLoaderType type
+                && (loaders.contains(type) || loaders.stream().anyMatch(runtime ->
+                        runtime.additionalSupportedLoader(gameVersion).filter(type::equals).isPresent()))));
     }
 
-    private static Set<String> loaderNames(RemoteAddon.Version version) {
-        return version.loaders().stream().map(RemoteModInstall::loaderName).collect(Collectors.toUnmodifiableSet());
+    private Set<String> runtimeLoaderNames(RemoteAddon.Version version) {
+        var declared = version.loaders().stream().map(RemoteModInstall::loaderName).collect(Collectors.toUnmodifiableSet());
+        if (declared.isEmpty())
+            return declared;
+        Set<String> runtimes = new HashSet<>(declared);
+        String target = gameVersion.orElse("");
+        for (ModLoaderType runtime : ModLoaderType.values()) {
+            if (runtime.additionalSupportedLoader(target).map(ModLoaderType::name).filter(declared::contains).isPresent())
+                runtimes.add(runtime.name());
+        }
+        return Set.copyOf(runtimes);
     }
 
     private static String loaderName(AddonLoader loader) {
@@ -214,7 +237,7 @@ public final class RemoteModInstall {
         Set<String> shared = new HashSet<>();
         Set<Project> conflicts = new HashSet<>();
         for (var version : selected) {
-            var names = loaderNames(version);
+            var names = runtimeLoaderNames(version);
             if (names.isEmpty())
                 continue;
             if (shared.isEmpty()) {
@@ -229,37 +252,84 @@ public final class RemoteModInstall {
         return Set.copyOf(shared);
     }
 
-    private RemoteAddon.Version exactVersion(String versionId) throws IOException {
+    private RemoteAddon.Version exactVersion(String versionId) throws Exception {
         if (!exactVersions.containsKey(versionId)) {
-            exactVersions.put(versionId, ModrinthRemoteAddonRepository.getVersionById(provider, versionId)
+            exactVersions.put(versionId, context.run(RemoteModPreview.loadExactVersion(provider, versionId))
                     .orElseThrow(() -> new PlanningException("mods.install.unresolved", versionId)));
         }
         return exactVersions.get(versionId);
     }
 
-    private List<Requirement> requiredDependencies(RemoteAddon.Version version) throws IOException {
-        return requirements(version.dependencies().stream()
-                .filter(dependency -> dependency.getType() == RemoteAddon.DependencyType.REQUIRED).toList(),
-                version.name(), Project.of(version));
+    public static @Unmodifiable List<RemoteAddon.Dependency> declaredRequiredDependencies(RemoteAddon.Version version) {
+        return version.dependencies().stream()
+                .filter(dependency -> dependency.getType() == RemoteAddon.DependencyType.REQUIRED)
+                .map(RemoteModInstall::requiredChoice).distinct().toList();
     }
 
-    private List<Requirement> requirements(List<RemoteAddon.Dependency> dependencies, String title, Project origin) throws IOException {
+    public static RemoteAddon.Dependency requiredChoice(RemoteAddon.Dependency dependency) {
+        var source = dependency.getSource();
+        var id = dependency.getId();
+        if (source != null && id != null)
+            return RemoteAddon.Dependency.ofGeneral(RemoteAddon.DependencyType.REQUIRED, source, id);
+        if (source == RemoteAddon.Source.MODRINTH && dependency.getVersionId().isPresent())
+            return RemoteAddon.Dependency.ofModrinth(RemoteAddon.DependencyType.REQUIRED, Optional.empty(), dependency.getVersionId());
+        return dependency;
+    }
+
+    private List<Requirement> requiredDependencies(RemoteAddon.Version version) throws Exception {
+        List<RemoteAddon.Dependency> dependencies = version.dependencies().stream()
+                .filter(dependency -> dependency.getType() == RemoteAddon.DependencyType.REQUIRED).toList();
+        return requirements(dependencies, version.name(), Project.of(version));
+    }
+
+    private List<Requirement> requirements(List<RemoteAddon.Dependency> dependencies, String title, Project origin)
+            throws Exception {
+        List<String> pins = dependencies.stream()
+                .filter(dependency -> dependency.getId() == null && !skippedRequired.contains(requiredChoice(dependency)))
+                .flatMap(dependency -> dependency.getVersionId().stream())
+                .filter(id -> !exactVersions.containsKey(id))
+                .distinct().toList();
+        if (pins.size() > 1) {
+            var versions = context.runAll(pins.stream()
+                    .map(id -> RemoteModPreview.loadExactVersion(provider, id)).toList(), 6);
+            for (int index = 0; index < pins.size(); index++) {
+                var resolved = versions.get(index);
+                if (resolved.isPresent())
+                    exactVersions.put(pins.get(index), resolved.get());
+            }
+        }
         List<Requirement> requirements = new ArrayList<>();
         for (RemoteAddon.Dependency dependency : dependencies) {
+            if (skippedRequired.contains(requiredChoice(dependency)))
+                continue;
             RemoteAddon.Source source = Objects.requireNonNull(dependency.getSource());
             Optional<String> versionId = dependency.getVersionId();
             Optional<String> projectId = Optional.ofNullable(dependency.getId());
             if (projectId.isEmpty() && versionId.isPresent())
                 projectId = Optional.of(exactVersion(versionId.orElseThrow()).projectId());
-            requirements.add(new Requirement(new Project(source, projectId
-                    .orElseThrow(() -> new PlanningException("mods.install.unresolved", title))), versionId, origin));
+            String id = projectId.orElseThrow(() -> new PlanningException("mods.install.unresolved", title));
+            if (!skippedRequired.contains(RemoteAddon.Dependency.ofGeneral(RemoteAddon.DependencyType.REQUIRED, source, id)))
+                requirements.add(new Requirement(new Project(source, id), versionId, origin));
         }
         return requirements;
     }
 
-    private List<Entry> resolve(List<Requirement> pending, Map<Project, RemoteAddon.Version> selected) throws IOException {
+    private List<Entry> resolvePreferred(List<Requirement> pending, Map<Project, RemoteAddon.Version> selected,
+                                         RemoteAddon.Version root) throws Exception {
+        if (isCompatible(root, instanceGameVersion, instanceLoaders)) {
+            try {
+                return resolve(pending, selected, true);
+            } catch (PlanningException ignored) {
+            }
+        }
+        return resolve(pending, selected, false);
+    }
+
+    private List<Entry> resolve(List<Requirement> pending, Map<Project, RemoteAddon.Version> selected,
+                                boolean requireInstanceCompatibility) throws Exception {
         context.checkCancellation();
-        sharedLoaders(selected.values());
+        if (!requireInstanceCompatibility)
+            sharedLoaders(selected.values());
         Map<Project, List<Requirement>> unresolved = new LinkedHashMap<>();
         for (Requirement requirement : pending) {
             Project project = requirement.project();
@@ -277,10 +347,11 @@ public final class RemoteModInstall {
             return entries;
         }
 
+        preloadProjectVersions(unresolved);
         Choice next = null;
         for (var group : unresolved.entrySet()) {
             context.checkCancellation();
-            Choice choice = choice(group.getKey(), group.getValue());
+            Choice choice = choice(group.getKey(), group.getValue(), requireInstanceCompatibility);
             if (next == null || choice.candidates().size() < next.candidates().size())
                 next = choice;
         }
@@ -307,7 +378,7 @@ public final class RemoteModInstall {
             dependencies.addAll(remaining);
             selected.put(project, candidate);
             try {
-                return resolve(dependencies, selected);
+                return resolve(dependencies, selected, requireInstanceCompatibility);
             } catch (PlanningException e) {
                 selected.remove(project);
                 if (!e.conflicts.contains(project))
@@ -320,7 +391,7 @@ public final class RemoteModInstall {
         throw new PlanningException(failure.key(), failure.getMessage(), conflicts);
     }
 
-    private Choice choice(Project project, List<Requirement> requirements) throws IOException {
+    private Choice choice(Project project, List<Requirement> requirements, boolean requireInstanceCompatibility) throws Exception {
         Set<Project> origins = new HashSet<>();
         Optional<String> pin = Optional.empty();
         for (Requirement requirement : requirements) {
@@ -333,7 +404,7 @@ public final class RemoteModInstall {
         }
         @Unmodifiable List<RemoteAddon.Version> candidates;
         try {
-            candidates = candidates(project, pin);
+            candidates = candidates(project, pin, requireInstanceCompatibility);
         } catch (PlanningException e) {
             throw new PlanningException(e.key(), e.getMessage(), origins);
         }
@@ -342,26 +413,30 @@ public final class RemoteModInstall {
         return new Choice(project, candidates, Set.copyOf(origins));
     }
 
-    private @Unmodifiable List<RemoteAddon.Version> candidates(Project project, Optional<String> pin) throws IOException {
+    private @Unmodifiable List<RemoteAddon.Version> candidates(Project project, Optional<String> pin,
+                                                              boolean requireInstanceCompatibility) throws Exception {
         var installed = installedVersions(project);
         if (!installed.isEmpty()) {
             var version = installed.get(0);
-            if (installed.size() > 1 || pin.filter(id -> !id.equals(version.versionId())).isPresent() || !isCompatible(version))
+            if (installed.size() > 1 || pin.filter(id -> !id.equals(version.versionId())).isPresent()
+                    || !isCompatible(version, requireInstanceCompatibility))
                 throw new PlanningException("mods.install.existing_version", project.id());
             return List.of(version);
         }
         if (pin.isEmpty())
-            return projectVersions(project).compatible();
+            return projectVersions(project).forGameVersion().stream()
+                    .filter(version -> isCompatible(version, requireInstanceCompatibility)).toList();
 
         String versionId = pin.get();
         var known = projects.get(project);
         var pinned = known == null ? Optional.<RemoteAddon.Version>empty()
-                : known.compatible().stream().filter(version -> versionId.equals(version.versionId())).findFirst();
+                : known.forGameVersion().stream().filter(version -> versionId.equals(version.versionId())).findFirst();
         var version = pinned.isPresent() ? pinned.get() : exactVersion(versionId);
-        return isCompatible(version) && Project.of(version).equals(project) ? List.of(version) : List.of();
+        return isCompatible(version, requireInstanceCompatibility) && Project.of(version).equals(project)
+                ? List.of(version) : List.of();
     }
 
-    private void checkIncompatibleDependencies(Map<Project, RemoteAddon.Version> selected) throws IOException {
+    private void checkIncompatibleDependencies(Map<Project, RemoteAddon.Version> selected) throws Exception {
         for (RemoteAddon.Version version : selected.values()) {
             Project owner = Project.of(version);
             for (RemoteAddon.Dependency dependency : version.dependencies()) {
@@ -409,31 +484,45 @@ public final class RemoteModInstall {
                 .findFirst());
     }
 
-    private @Unmodifiable List<RemoteAddon.Version> installedVersions(Project project) throws IOException {
+    private @Unmodifiable List<RemoteAddon.Version> installedVersions(Project project) throws Exception {
         return installedFiles.isEmpty() ? List.of() : projectVersions(project).installed();
     }
 
-    private ProjectVersions projectVersions(Project project) throws IOException {
-        var known = projects.get(project);
-        if (known != null)
-            return known;
+    private void preloadProjectVersions(Map<Project, List<Requirement>> unresolved) throws Exception {
+        @Unmodifiable List<Project> uncached = unresolved.entrySet().stream()
+                .filter(entry -> !projects.containsKey(entry.getKey()))
+                .filter(entry -> !installedFiles.isEmpty() || entry.getValue().stream().allMatch(requirement -> requirement.versionId().isEmpty()))
+                .map(Map.Entry::getKey).toList();
+        if (uncached.size() < 2)
+            return;
 
-        var repository = project.source().getRepository();
-        List<RemoteAddon.Version> compatible = new ArrayList<>();
+        var catalogs = context.runAll(uncached.stream().map(this::loadProjectVersions).toList(), 6);
+        for (int index = 0; index < uncached.size(); index++)
+            rememberProjectVersions(uncached.get(index), catalogs.get(index));
+    }
+
+    private Task<@Unmodifiable List<RemoteAddon.Version>> loadProjectVersions(Project project) {
+        return RemoteModPreview.loadVersions(provider, project.source(), project.id(),
+                installedFiles.isEmpty() ? gameVersion : Optional.empty());
+    }
+
+    private ProjectVersions projectVersions(Project project) throws Exception {
+        var known = projects.get(project);
+        return known != null ? known : rememberProjectVersions(project, context.run(loadProjectVersions(project)));
+    }
+
+    private ProjectVersions rememberProjectVersions(Project project, @Unmodifiable List<RemoteAddon.Version> versions)
+            throws IOException {
+        List<RemoteAddon.Version> forGameVersion = new ArrayList<>();
         List<RemoteAddon.Version> installed = new ArrayList<>();
-        try (var versions = installedFiles.isEmpty() && gameVersion.isPresent()
-                ? repository.getRemoteVersionsById(provider, project.id(), gameVersion.get())
-                : repository.getRemoteVersionsById(provider, project.id())) {
-            for (var iterator = versions.iterator(); iterator.hasNext(); ) {
-                context.checkCancellation();
-                var version = iterator.next();
-                if (installedFile(version).isPresent())
-                    installed.add(version);
-                if (isCompatible(version))
-                    compatible.add(version);
-            }
+        for (var version : versions) {
+            context.checkCancellation();
+            if (installedFile(version).isPresent())
+                installed.add(version);
+            if (matchesTargetGame(version))
+                forGameVersion.add(version);
         }
-        var result = new ProjectVersions(compatible.stream().sorted(PREFERRED_VERSION).toList(), List.copyOf(installed));
+        var result = new ProjectVersions(forGameVersion.stream().sorted(PREFERRED_VERSION).toList(), List.copyOf(installed));
         projects.put(project, result);
         return result;
     }

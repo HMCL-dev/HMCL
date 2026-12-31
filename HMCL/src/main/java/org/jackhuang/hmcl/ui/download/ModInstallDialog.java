@@ -48,14 +48,16 @@ public final class ModInstallDialog extends JFXDialogLayout {
     private final Optional<String> gameVersion;
     private final Label status = new Label();
     private final Label compatibilityWarning = new Label();
-    private final SpinnerPane spinner = new SpinnerPane();
-    private final ComponentList entries = new ComponentList();
     private final ComponentList options = new ComponentList();
+    private final Hyperlink retry = new Hyperlink(i18n("button.refresh"));
     private final JFXButton install = new JFXButton(i18n("button.install"));
     private final JFXButton selectAll = new JFXButton(i18n("button.select_all"));
     private final Map<RemoteAddon.Dependency, JFXCheckBox> choices = new LinkedHashMap<>();
+    private final Set<RemoteAddon.Dependency> selectedOptional = new LinkedHashSet<>();
+    private final Set<RemoteAddon.Dependency> skippedRequired = new HashSet<>();
+    private @Unmodifiable List<RemoteAddon.Dependency> requiredChoices = List.of();
+    private final Set<RemoteAddon.Dependency> optionalChoices = new LinkedHashSet<>();
     private Task<?> planning;
-    private Task<?> previewMetadata;
     private Task<?> optionMetadata;
     private long planningRevision;
     private boolean selectingAll;
@@ -91,28 +93,38 @@ public final class ModInstallDialog extends JFXDialogLayout {
         Label target = new Label(instance.getId().id() + " · Minecraft " + instance.getVersion());
         target.setWrapText(true);
         status.setWrapText(true);
+        status.visibleProperty().bind(status.textProperty().isNotEmpty());
+        status.managedProperty().bind(status.visibleProperty());
         compatibilityWarning.setText(i18n("mods.install.incompatible", addon.title()));
         compatibilityWarning.setWrapText(true);
         compatibilityWarning.setVisible(!version.gameVersions().isEmpty()
                 && !version.gameVersions().contains(instance.getVersion().toString()));
         compatibilityWarning.managedProperty().bind(compatibilityWarning.visibleProperty());
-        entries.getStyleClass().add("mod-install-list");
         options.getStyleClass().add("mod-install-list");
-        VBox lists = new VBox(entries, options);
-        ScrollPane scroll = new ScrollPane(lists);
+        ScrollPane scroll = new ScrollPane(options);
         scroll.setFitToWidth(true);
         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.visibleProperty().bind(Bindings.isNotEmpty(options.getContent()));
+        scroll.managedProperty().bind(scroll.visibleProperty());
         FXUtils.setOverflowHidden(scroll, 8);
-        scroll.prefViewportHeightProperty().bind(Bindings.min(lists.heightProperty(),
+        scroll.prefViewportHeightProperty().bind(Bindings.min(options.heightProperty(),
                 Controllers.getDecorator().contentHeightProperty().multiply(0.46)));
         ScrollUtils.installSmoothScrolling(scroll);
 
-        spinner.setContent(scroll);
-        VBox.setVgrow(spinner, Priority.ALWAYS);
+        VBox.setVgrow(scroll, Priority.ALWAYS);
         install.getStyleClass().add("dialog-accept");
         install.setDisable(true);
         selectAll.setVisible(false);
         selectAll.managedProperty().bind(selectAll.visibleProperty());
+        selectAll.setOnAction(event -> {
+            selectingAll = true;
+            skippedRequired.clear();
+            choices.keySet().stream().filter(dependency -> dependency.getType() == RemoteAddon.DependencyType.OPTIONAL)
+                    .forEach(selectedOptional::add);
+            choices.values().forEach(checkbox -> checkbox.setSelected(true));
+            selectingAll = false;
+            updateSelection();
+        });
         JFXButton cancel = new JFXButton(i18n("button.cancel"));
         cancel.getStyleClass().add("dialog-cancel");
         cancel.setOnAction(event -> close());
@@ -130,33 +142,58 @@ public final class ModInstallDialog extends JFXDialogLayout {
         });
         links.getChildren().add(save);
 
-        VBox body = new VBox(6, target, links, compatibilityWarning, status, spinner);
+        retry.setVisible(false);
+        retry.managedProperty().bind(retry.visibleProperty());
+        retry.setOnAction(event -> updateSelection());
+        VBox body = new VBox(6, target, links, compatibilityWarning, status, scroll, retry);
         body.setPadding(new Insets(4, 0, 4, 0));
         setBody(body);
 
-        spinner.setOnFailedAction(event -> loadInitialPlan());
-        loadInitialPlan();
+        showChoices(RemoteModInstall.declaredRequiredDependencies(version), List.of(), List.of());
+        updateSelection();
     }
 
-    private void loadInitialPlan() {
-        spinner.setLoading(true);
-        resolve(RemoteModPreview.plan(provider, instance, addon, version, gameVersion, List.of()), plan -> {
-            populateOptions(plan.optionalDependencies());
-            showPreview(plan);
-        }, failure -> spinner.setFailedReason(i18n("download.failed.refresh")));
+    private void showChoices(@Unmodifiable List<RemoteAddon.Dependency> required,
+                             @Unmodifiable List<RemoteAddon.Dependency> optional,
+                             @Unmodifiable List<RemoteModInstall.Entry> files) {
+        optionalChoices.addAll(optional);
+        requiredChoices = required;
+        if (optionMetadata != null)
+            optionMetadata.cancel();
+        choices.clear();
+        options.getContent().clear();
+        List<Task<Void>> metadata = new ArrayList<>();
+        addChoices("addon.dependency.required", requiredChoices, true, files, metadata);
+        @Unmodifiable List<RemoteAddon.Dependency> visibleOptional = optionalChoices.stream()
+                .filter(dependency -> !requiredChoices.contains(RemoteModInstall.requiredChoice(dependency))).toList();
+        addChoices("mods.install.optional", visibleOptional, false, files, metadata);
+        updateChoiceStatus();
+        optionMetadata = Task.allOf(metadata, 6);
+        optionMetadata.start();
     }
 
-    private void populateOptions(List<RemoteAddon.Dependency> dependencies) {
+    private void addChoices(String titleKey, Collection<RemoteAddon.Dependency> dependencies,
+                            boolean required, @Unmodifiable List<RemoteModInstall.Entry> files, List<Task<Void>> metadata) {
         if (dependencies.isEmpty())
             return;
 
-        options.getContent().add(ComponentList.createComponentListTitle(i18n("mods.install.optional")));
-        List<Task<Void>> metadata = new ArrayList<>();
+        if (required) {
+            Label heading = new Label(i18n(titleKey));
+            heading.setWrapText(true);
+            heading.setPadding(new Insets(0, 8, 0, 8));
+            options.getContent().add(heading);
+        } else {
+            options.getContent().add(ComponentList.createComponentListTitle(i18n(titleKey)));
+        }
         for (var dependency : dependencies) {
-            String title = Optional.ofNullable(dependency.getId()).or(dependency::getVersionId).orElseThrow();
+            Optional<RemoteModInstall.Entry> file = files.stream().filter(entry -> matches(dependency, entry)).findFirst();
+            String title = file.map(RemoteModInstall.Entry::title)
+                    .or(() -> Optional.ofNullable(dependency.getId()).or(dependency::getVersionId)).orElse(version.name());
             ImageContainer icon = new ImageContainer(36);
             TwoLineListItem row = createRow(title, icon);
+            file.ifPresent(entry -> showFile(row, entry));
             JFXCheckBox checkbox = new JFXCheckBox();
+            checkbox.setSelected(required ? !skippedRequired.contains(dependency) : selectedOptional.contains(dependency));
             checkbox.setAccessibleText(title);
             HBox item = new HBox(10, checkbox, row);
             item.setAlignment(Pos.CENTER_LEFT);
@@ -165,31 +202,40 @@ public final class ModInstallDialog extends JFXDialogLayout {
             options.getContent().add(item);
             metadata.add(loadMetadata(provider, dependency, info -> {
                 showMetadata(row, icon, info);
-                row.setSubtitle(info.description());
+                if (file.isEmpty())
+                    row.setSubtitle(info.description());
                 checkbox.setAccessibleText(info.title());
             }));
-            checkbox.selectedProperty().addListener(ignored -> {
-                if (!selectingAll)
-                    updateSelection();
+            checkbox.selectedProperty().addListener((ignored, before, selected) -> {
+                if (selectingAll)
+                    return;
+                Set<RemoteAddon.Dependency> selection = required ? skippedRequired : selectedOptional;
+                if (selected != required) {
+                    selection.add(dependency);
+                    if (required)
+                        selectedOptional.removeIf(choice -> dependency.equals(RemoteModInstall.requiredChoice(choice)));
+                    else
+                        skippedRequired.remove(RemoteModInstall.requiredChoice(dependency));
+                } else {
+                    selection.remove(dependency);
+                }
+                updateSelection();
             });
         }
-        selectAll.setVisible(true);
-        selectAll.setOnAction(event -> {
-            selectingAll = true;
-            choices.values().forEach(checkbox -> checkbox.setSelected(true));
-            selectingAll = false;
-            updateSelection();
-        });
-        optionMetadata = Task.allOf(metadata, 6);
-        optionMetadata.start();
+    }
+
+    private void updateChoiceStatus() {
+        selectAll.setVisible(!choices.isEmpty());
+        selectAll.setDisable(choices.values().stream().allMatch(JFXCheckBox::isSelected));
     }
 
     private void updateSelection() {
-        @Unmodifiable List<RemoteAddon.Dependency> optional = choices.entrySet().stream()
-                .filter(choice -> choice.getValue().isSelected()).map(Map.Entry::getKey).toList();
-        selectAll.setDisable(optional.size() == choices.size());
-        resolve(RemoteModPreview.plan(provider, instance, addon, version, gameVersion, optional), this::showPreview,
-                failure -> entries.getContent().clear());
+        updateChoiceStatus();
+        resolve(RemoteModPreview.plan(provider, instance, addon, version, gameVersion,
+                List.copyOf(selectedOptional), Set.copyOf(skippedRequired)), this::showPreview, failure -> {
+            showChoices(requiredChoices, List.of(), List.of());
+            retry.setVisible(true);
+        });
     }
 
     private void resolve(Task<RemoteModInstall.Plan> task, Consumer<RemoteModInstall.Plan> onResolved,
@@ -197,8 +243,7 @@ public final class ModInstallDialog extends JFXDialogLayout {
         long revision = ++planningRevision;
         if (planning != null)
             planning.cancel();
-        if (previewMetadata != null)
-            previewMetadata.cancel();
+        retry.setVisible(false);
         install.setDisable(true);
         install.setOnAction(null);
         status.setText(i18n("mods.install.resolving"));
@@ -212,54 +257,44 @@ public final class ModInstallDialog extends JFXDialogLayout {
                 status.setText(message(failure));
                 onFailure.accept(failure);
             } else {
-                spinner.setFailedReason(null);
                 onResolved.accept(Objects.requireNonNull(result));
             }
-            spinner.setLoading(false);
         });
         planning.start();
     }
 
     private void showPreview(RemoteModInstall.Plan plan) {
+        showChoices(plan.requiredDependencies(), plan.optionalDependencies(),
+                plan.entries().subList(1, plan.entries().size()));
         compatibilityWarning.setVisible(!plan.instanceCompatible());
-        List<Node> rows = new ArrayList<>();
-        List<Task<Void>> metadata = new ArrayList<>();
-        var root = plan.entries().get(0);
-        for (var entry : plan.entries()) {
-            ImageContainer icon = new ImageContainer(36);
-            TwoLineListItem row = createRow(entry.title(), icon);
-            String filename = entry.installedFile().map(path -> path.getFileName().toString())
-                    .orElse(entry.version().file().filename());
-            String versionNumber = entry.version().version();
-            row.setSubtitle(StringUtils.isNotBlank(versionNumber) && !versionNumber.equals(filename)
-                    ? versionNumber + " · " + filename : filename);
-            if (entry.installedFile().isPresent())
-                row.addTag(i18n("mods.install.installed"));
-            rows.add(row);
-            if (entry == root) {
-                showMetadata(row, icon, addon);
-            } else {
-                metadata.add(loadMetadata(provider, RemoteModPreview.dependencyOf(entry), info -> showMetadata(row, icon, info)));
-            }
-        }
-        entries.getContent().setAll(rows);
-        long count = plan.entries().stream().filter(entry -> entry.installedFile().isEmpty()).count();
-        status.setText(i18n(count == 0 ? "mods.install.installed" : "mods.install.summary", count));
-        install.setDisable(count == 0);
+        boolean allInstalled = plan.entries().stream().allMatch(entry -> entry.installedFile().isPresent());
+        status.setText(allInstalled ? i18n("mods.install.installed") : "");
+        install.setDisable(allInstalled);
         install.setOnAction(event -> {
             close();
             install(provider, plan, addon.title());
         });
-        previewMetadata = Task.allOf(metadata, 6);
-        previewMetadata.start();
+    }
+
+    private static boolean matches(RemoteAddon.Dependency dependency, RemoteModInstall.Entry entry) {
+        var version = entry.version();
+        return dependency.getSource() == version.source()
+                && Optional.ofNullable(dependency.getId()).map(version.projectId()::equals)
+                .orElseGet(() -> dependency.getVersionId().filter(version.versionId()::equals).isPresent());
+    }
+
+    private static void showFile(TwoLineListItem row, RemoteModInstall.Entry entry) {
+        row.setSubtitle(entry.installedFile().map(path -> path.getFileName().toString())
+                .orElse(entry.version().file().filename()));
+        row.getTags().clear();
+        if (entry.installedFile().isPresent())
+            row.addTag(i18n("mods.install.installed"));
     }
 
     private void close() {
         planningRevision++;
         if (planning != null)
             planning.cancel();
-        if (previewMetadata != null)
-            previewMetadata.cancel();
         if (optionMetadata != null)
             optionMetadata.cancel();
         fireEvent(new DialogCloseEvent());

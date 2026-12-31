@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.addon.mod;
 
 import org.jackhuang.hmcl.addon.RemoteAddon;
+import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.task.Schedulers;
@@ -27,13 +28,15 @@ import java.util.stream.Stream;
 public final class RemoteModPreview {
     private static final PreviewCache<PlanKey, RemoteModInstall.Plan> PLANS = new PreviewCache<>(32);
     private static final PreviewCache<MetadataKey, RemoteAddon> METADATA = new PreviewCache<>(256);
+    private static final PreviewCache<VersionListKey, @Unmodifiable List<RemoteAddon.Version>> VERSION_LISTS = new PreviewCache<>(64);
+    private static final PreviewCache<VersionKey, Optional<RemoteAddon.Version>> EXACT_VERSIONS = new PreviewCache<>(128);
 
     private RemoteModPreview() {
     }
 
     public static void prefetch(DownloadProvider provider, DefaultGameInstance instance,
                                RemoteAddon addon, RemoteAddon.Version version, Optional<String> selectedGameVersion) {
-        plan(provider, instance, addon, version, selectedGameVersion, List.of())
+        plan(provider, instance, addon, version, selectedGameVersion, List.of(), Set.of())
                 .thenComposeAsync(plan -> Task.allOf(Stream.concat(
                                 plan.entries().stream().skip(1).map(RemoteModPreview::dependencyOf),
                                 plan.optionalDependencies().stream())
@@ -47,14 +50,16 @@ public final class RemoteModPreview {
     public static Task<RemoteModInstall.Plan> plan(DownloadProvider provider, DefaultGameInstance instance,
                                                    RemoteAddon addon, RemoteAddon.Version version,
                                                    Optional<String> selectedGameVersion,
-                                                   @Unmodifiable List<RemoteAddon.Dependency> optional) {
+                                                   @Unmodifiable List<RemoteAddon.Dependency> optional,
+                                                   @Unmodifiable Set<RemoteAddon.Dependency> skippedRequired) {
         var gameVersion = RemoteModInstall.targetGameVersion(version, selectedGameVersion);
         Supplier<Task<RemoteModInstall.Plan>> loader =
-                () -> RemoteModInstall.plan(provider, instance, addon, version, gameVersion, optional);
+                () -> RemoteModInstall.plan(provider, instance, addon, version, gameVersion, optional, skippedRequired);
         return Task.composeAsync(Schedulers.io(), () -> {
             Path directory = instance.getModsDirectory();
             return readFileState(directory)
-                    .map(files -> PLANS.load(new PlanKey(provider, instance, addon.title(), version, gameVersion, optional, directory, files),
+                    .map(files -> PLANS.load(new PlanKey(provider, instance, addon.title(), version, gameVersion, optional,
+                                    skippedRequired, directory, files),
                             loader))
                     .orElseGet(loader);
         });
@@ -102,9 +107,35 @@ public final class RemoteModPreview {
                 entry.version().source(), entry.version().projectId());
     }
 
+    static Task<@Unmodifiable List<RemoteAddon.Version>> loadVersions(DownloadProvider provider, RemoteAddon.Source source,
+                                                                      String projectId, Optional<String> gameVersion) {
+        var key = new VersionListKey(provider, source, projectId, gameVersion);
+        return Task.composeAsync(() -> VERSION_LISTS.load(key, () -> Task.supplyAsync(Schedulers.io(), () -> {
+            var repository = source.getRepository();
+            try (var versions = gameVersion.isPresent()
+                    ? repository.getRemoteVersionsById(provider, projectId, gameVersion.get())
+                    : repository.getRemoteVersionsById(provider, projectId)) {
+                return versions.toList();
+            }
+        })));
+    }
+
+    static Task<Optional<RemoteAddon.Version>> loadExactVersion(DownloadProvider provider, String versionId) {
+        return Task.composeAsync(() -> EXACT_VERSIONS.load(new VersionKey(provider, versionId),
+                () -> Task.supplyAsync(Schedulers.io(), () -> ModrinthRemoteAddonRepository.getVersionById(provider, versionId))));
+    }
+
+    private record VersionListKey(DownloadProvider provider, RemoteAddon.Source source, String projectId,
+                                  Optional<String> gameVersion) {
+    }
+
+    private record VersionKey(DownloadProvider provider, String versionId) {
+    }
+
     private record PlanKey(DownloadProvider provider, DefaultGameInstance instance, String title,
                            RemoteAddon.Version version, Optional<String> gameVersion,
-                           @Unmodifiable List<RemoteAddon.Dependency> optional, Path directory,
+                           @Unmodifiable List<RemoteAddon.Dependency> optional,
+                           @Unmodifiable Set<RemoteAddon.Dependency> skippedRequired, Path directory,
                            @Unmodifiable Map<Path, FileState> files) {
     }
 
