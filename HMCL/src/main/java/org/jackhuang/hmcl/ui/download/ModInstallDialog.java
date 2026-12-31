@@ -15,6 +15,7 @@ import javafx.scene.control.ScrollPane;
 import javafx.scene.layout.*;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.mod.RemoteModInstall;
+import org.jackhuang.hmcl.addon.mod.RemoteModPreview;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.GameInstanceID;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
@@ -31,7 +32,6 @@ import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jetbrains.annotations.Unmodifiable;
 
-import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
@@ -45,7 +45,9 @@ public final class ModInstallDialog extends JFXDialogLayout {
     private final HMCLGameInstance instance;
     private final RemoteAddon addon;
     private final RemoteAddon.Version version;
+    private final Optional<String> gameVersion;
     private final Label status = new Label();
+    private final Label compatibilityWarning = new Label();
     private final SpinnerPane spinner = new SpinnerPane();
     private final ComponentList entries = new ComponentList();
     private final ComponentList options = new ComponentList();
@@ -60,25 +62,26 @@ public final class ModInstallDialog extends JFXDialogLayout {
 
     static void open(DownloadProvider provider, HMCLGameRepository repository, GameInstanceID instanceId,
                      RemoteAddon addon, RemoteAddon.Version version) {
-        open(provider, HMCLGameInstance.Optional.of(repository, instanceId), addon, version, List.of());
+        open(provider, HMCLGameInstance.Optional.of(repository, instanceId), addon, version, Optional.empty(), List.of());
     }
 
     public static void open(DownloadProvider provider, HMCLGameInstance.Optional instanceReference,
-                            RemoteAddon addon, RemoteAddon.Version version, List<Node> details) {
+                            RemoteAddon addon, RemoteAddon.Version version, Optional<String> gameVersion, List<Node> details) {
         var instance = instanceReference.instance();
         if (instance == null) {
             Controllers.dialog(i18n("mods.install.select_instance"));
             return;
         }
-        Controllers.dialog(new ModInstallDialog(provider, instance, addon, version, details));
+        Controllers.dialog(new ModInstallDialog(provider, instance, addon, version, gameVersion, details));
     }
 
     private ModInstallDialog(DownloadProvider provider, HMCLGameInstance instance,
-                             RemoteAddon addon, RemoteAddon.Version version, List<Node> details) {
+                             RemoteAddon addon, RemoteAddon.Version version, Optional<String> gameVersion, List<Node> details) {
         this.provider = provider;
         this.instance = instance;
         this.addon = addon;
         this.version = version;
+        this.gameVersion = RemoteModInstall.targetGameVersion(version, gameVersion);
 
         Label heading = new Label(i18n("mods.install.title", addon.title()));
         heading.setWrapText(true);
@@ -88,6 +91,11 @@ public final class ModInstallDialog extends JFXDialogLayout {
         Label target = new Label(instance.getId().id() + " · Minecraft " + instance.getVersion());
         target.setWrapText(true);
         status.setWrapText(true);
+        compatibilityWarning.setText(i18n("mods.install.incompatible", addon.title()));
+        compatibilityWarning.setWrapText(true);
+        compatibilityWarning.setVisible(!version.gameVersions().isEmpty()
+                && !version.gameVersions().contains(instance.getVersion().toString()));
+        compatibilityWarning.managedProperty().bind(compatibilityWarning.visibleProperty());
         entries.getStyleClass().add("mod-install-list");
         options.getStyleClass().add("mod-install-list");
         VBox lists = new VBox(entries, options);
@@ -122,7 +130,7 @@ public final class ModInstallDialog extends JFXDialogLayout {
         });
         links.getChildren().add(save);
 
-        VBox body = new VBox(6, target, links, status, spinner);
+        VBox body = new VBox(6, target, links, compatibilityWarning, status, spinner);
         body.setPadding(new Insets(4, 0, 4, 0));
         setBody(body);
 
@@ -132,19 +140,19 @@ public final class ModInstallDialog extends JFXDialogLayout {
 
     private void loadInitialPlan() {
         spinner.setLoading(true);
-        resolve(RemoteModInstall.plan(provider, instance, addon, version), plan -> {
-            populateOptions(plan);
+        resolve(RemoteModPreview.plan(provider, instance, addon, version, gameVersion, List.of()), plan -> {
+            populateOptions(plan.optionalDependencies());
             showPreview(plan);
         }, failure -> spinner.setFailedReason(i18n("download.failed.refresh")));
     }
 
-    private void populateOptions(RemoteModInstall.Plan base) {
-        if (base.optionalDependencies().isEmpty())
+    private void populateOptions(List<RemoteAddon.Dependency> dependencies) {
+        if (dependencies.isEmpty())
             return;
 
         options.getContent().add(ComponentList.createComponentListTitle(i18n("mods.install.optional")));
         List<Task<Void>> metadata = new ArrayList<>();
-        for (var dependency : base.optionalDependencies()) {
+        for (var dependency : dependencies) {
             String title = Optional.ofNullable(dependency.getId()).or(dependency::getVersionId).orElseThrow();
             ImageContainer icon = new ImageContainer(36);
             TwoLineListItem row = createRow(title, icon);
@@ -162,7 +170,7 @@ public final class ModInstallDialog extends JFXDialogLayout {
             }));
             checkbox.selectedProperty().addListener(ignored -> {
                 if (!selectingAll)
-                    updateSelection(base);
+                    updateSelection();
             });
         }
         selectAll.setVisible(true);
@@ -170,17 +178,17 @@ public final class ModInstallDialog extends JFXDialogLayout {
             selectingAll = true;
             choices.values().forEach(checkbox -> checkbox.setSelected(true));
             selectingAll = false;
-            updateSelection(base);
+            updateSelection();
         });
         optionMetadata = Task.allOf(metadata, 6);
         optionMetadata.start();
     }
 
-    private void updateSelection(RemoteModInstall.Plan base) {
+    private void updateSelection() {
         @Unmodifiable List<RemoteAddon.Dependency> optional = choices.entrySet().stream()
                 .filter(choice -> choice.getValue().isSelected()).map(Map.Entry::getKey).toList();
         selectAll.setDisable(optional.size() == choices.size());
-        resolve(RemoteModInstall.plan(provider, instance, base, optional), this::showPreview,
+        resolve(RemoteModPreview.plan(provider, instance, addon, version, gameVersion, optional), this::showPreview,
                 failure -> entries.getContent().clear());
     }
 
@@ -213,8 +221,10 @@ public final class ModInstallDialog extends JFXDialogLayout {
     }
 
     private void showPreview(RemoteModInstall.Plan plan) {
+        compatibilityWarning.setVisible(!plan.instanceCompatible());
         List<Node> rows = new ArrayList<>();
         List<Task<Void>> metadata = new ArrayList<>();
+        var root = plan.entries().get(0);
         for (var entry : plan.entries()) {
             ImageContainer icon = new ImageContainer(36);
             TwoLineListItem row = createRow(entry.title(), icon);
@@ -226,12 +236,10 @@ public final class ModInstallDialog extends JFXDialogLayout {
             if (entry.installedFile().isPresent())
                 row.addTag(i18n("mods.install.installed"));
             rows.add(row);
-            if (entry.version() == version) {
+            if (entry == root) {
                 showMetadata(row, icon, addon);
             } else {
-                var dependency = RemoteAddon.Dependency.ofGeneral(RemoteAddon.DependencyType.REQUIRED,
-                        entry.version().source(), entry.version().projectId());
-                metadata.add(loadMetadata(provider, dependency, info -> showMetadata(row, icon, info)));
+                metadata.add(loadMetadata(provider, RemoteModPreview.dependencyOf(entry), info -> showMetadata(row, icon, info)));
             }
         }
         entries.getContent().setAll(rows);
@@ -259,13 +267,8 @@ public final class ModInstallDialog extends JFXDialogLayout {
 
     private static Task<Void> loadMetadata(DownloadProvider provider, RemoteAddon.Dependency dependency,
                                            Consumer<RemoteAddon> onLoaded) {
-        return Task.<Optional<RemoteAddon>>supplyAsync(Schedulers.io(), () -> {
-            try {
-                return Optional.of(dependency.load(provider)).filter(addon -> addon != RemoteAddon.BROKEN);
-            } catch (IOException ignored) {
-                return Optional.empty();
-            }
-        }).thenAcceptAsync(Schedulers.javafx(), project -> project.ifPresent(onLoaded));
+        return RemoteModPreview.dependencyMetadata(provider, dependency)
+                .thenAcceptAsync(Schedulers.javafx(), project -> project.ifPresent(onLoaded));
     }
 
     private static TwoLineListItem createRow(String title, ImageContainer icon) {

@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
+import javafx.animation.PauseTransition;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
@@ -15,12 +16,15 @@ import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.FileChooser;
+import javafx.util.Duration;
 import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.AddonProjectInfo;
 import org.jackhuang.hmcl.addon.AddonProjectInfoRegistry;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.addon.mod.RemoteModInstall;
+import org.jackhuang.hmcl.addon.mod.RemoteModPreview;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.task.FileDownloadTask;
@@ -72,6 +76,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
     private final DownloadListPage page;
     /// Project type used for display, falling back to the catalog type if unknown.
     private final RemoteAddon.Type type;
+    private final PauseTransition prefetchDelay = new PauseTransition(Duration.millis(180));
 
     /// Versions grouped by game version, or null until the first successful lookup.
     private @Nullable SimpleMultimap<String, RemoteAddon.Version, List<RemoteAddon.Version>> versions;
@@ -173,13 +178,25 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
     }
 
     /// Requests installation for this project, or opens the save dialog if installation is unavailable.
-    public void download(RemoteAddon.Version file) {
+    private void download(RemoteAddon.Version file, Optional<String> gameVersion) {
         if (callback == null) {
             saveAs(file);
         } else if (addon.type() == RemoteAddon.Type.MOD) {
-            ModInstallDialog.open(page.getDownloadProvider(), instanceReference.refreshed(), addon, file, List.of(versionLinks(file)));
+            ModInstallDialog.open(page.getDownloadProvider(), instanceReference.refreshed(), addon, file, gameVersion, List.of(versionLinks(file)));
         } else {
             callback.download(page.getDownloadProvider(), instanceReference.repository(), instanceReference.instanceId(), addon, file);
+        }
+    }
+
+    private boolean canPreviewMod() {
+        return callback != null && addon.type() == RemoteAddon.Type.MOD && instanceReference.isPresent();
+    }
+
+    private void prefetchVersion(RemoteAddon.Version version, Optional<String> gameVersion) {
+        if (canPreviewMod()) {
+            var instance = instanceReference.refreshed().instance();
+            if (instance != null)
+                RemoteModPreview.prefetch(page.getDownloadProvider(), instance, addon, version, gameVersion);
         }
     }
 
@@ -297,30 +314,17 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                         String gameVersion = instance.getVersion().toString();
                         if (!GameVersionNumber.unknown().equals(instance.getVersion())
                                 && control.versions.containsKey(gameVersion)) {
-                            List<RemoteAddon.Version> addonVersions = control.versions.get(gameVersion);
-                            if (addonVersions != null && !addonVersions.isEmpty()) {
-                                Set<ModLoaderType> targetLoaders = instance.getModLoaders();
-
-                                resolve:
-                                for (RemoteAddon.Version addonVersion : addonVersions) {
-                                    if (getSkinnable().type == RemoteAddon.Type.MOD) {
-                                        for (AddonLoader loader : addonVersion.loaders()) {
-                                            if (loader.type() instanceof ModLoaderType modLoaderType && targetLoaders.contains(modLoaderType)) {
-                                                list.getContent().addAll(
-                                                        ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
-                                                        new AddonItem(control.addon, addonVersion, control)
-                                                );
-                                                break resolve;
-                                            }
-                                        }
-                                    } else {
-                                        list.getContent().addAll(
-                                                ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
-                                                new AddonItem(control.addon, addonVersion, control)
-                                        );
-                                        break;
-                                    }
-                                }
+                            Set<ModLoaderType> targetLoaders = instance.getModLoaders();
+                            for (RemoteAddon.Version addonVersion : control.versions.get(gameVersion)) {
+                                if (control.type == RemoteAddon.Type.MOD
+                                        && !RemoteModInstall.isCompatible(addonVersion, gameVersion, targetLoaders))
+                                    continue;
+                                list.getContent().addAll(
+                                        ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
+                                        new AddonItem(control.addon, addonVersion, control, true, false, Optional.of(gameVersion))
+                                );
+                                control.prefetchVersion(addonVersion, Optional.of(gameVersion));
+                                break;
                             }
                         }
                     } else if (getSkinnable().type == RemoteAddon.Type.MODPACK) {
@@ -349,11 +353,11 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
 
                         /// Creates a lazily populated sublist for the specified game versions.
                         static ComponentSublist createSublist(AddonDownloadPage control, String title, List<String> target) {
-                            ArrayList<RemoteAddon.Version> versions = new ArrayList<>();
+                            List<Pair<String, RemoteAddon.Version>> versions = new ArrayList<>();
                             for (String gv : target) {
                                 List<RemoteAddon.Version> list = control.versions.get(gv);
                                 if (list != null) {
-                                    versions.addAll(list);
+                                    list.forEach(version -> versions.add(Pair.pair(gv, version)));
                                 }
                             }
 
@@ -367,11 +371,13 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                         }
 
                         /// Creates the items of one page, followed by a button that loads the next page if there is one.
-                        static List<Node> createPage(AddonDownloadPage control, ComponentSublist sublist, List<RemoteAddon.Version> versions, int from) {
+                        static List<Node> createPage(AddonDownloadPage control, ComponentSublist sublist,
+                                                     List<Pair<String, RemoteAddon.Version>> versions, int from) {
                             int to = Math.min(from + PAGE_SIZE, versions.size());
                             ArrayList<Node> items = new ArrayList<>(to - from + 1);
                             for (int i = from; i < to; i++) {
-                                items.add(new AddonItem(control.addon, versions.get(i), control, true, true));
+                                var version = versions.get(i);
+                                items.add(new AddonItem(control.addon, version.value(), control, true, true, Optional.of(version.key())));
                             }
 
                             if (to < versions.size()) {
@@ -480,16 +486,17 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
 
         /// Creates a version summary that opens its details when clicked.
         AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, AddonDownloadPage selfPage) {
-            this(mod, dataItem, selfPage, true, false);
+            this(mod, dataItem, selfPage, true, false, Optional.empty());
         }
 
         /// Creates a top-level version summary with optional navigation to its details.
         AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, AddonDownloadPage selfPage, boolean interactive) {
-            this(mod, dataItem, selfPage, interactive, false);
+            this(mod, dataItem, selfPage, interactive, false, Optional.empty());
         }
 
         /// Creates a version summary, optionally enabling navigation to its details.
-        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, AddonDownloadPage selfPage, boolean interactive, boolean subItem) {
+        AddonItem(RemoteAddon mod, RemoteAddon.Version dataItem, AddonDownloadPage selfPage, boolean interactive,
+                  boolean subItem, Optional<String> gameVersion) {
             VBox pane = new VBox(8);
             pane.setPadding(new Insets(8, 0, 8, 0));
 
@@ -553,12 +560,19 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
             RipplerContainer container = new RipplerContainer(pane);
             container.setPressFeedbackEnabled(interactive);
             if (interactive) {
+                if (selfPage.canPreviewMod()) {
+                    container.setOnMouseEntered(event -> {
+                        selfPage.prefetchDelay.setOnFinished(ignored -> selfPage.prefetchVersion(dataItem, gameVersion));
+                        selfPage.prefetchDelay.playFromStart();
+                    });
+                    container.setOnMouseExited(event -> selfPage.prefetchDelay.stop());
+                }
                 container.setOnAction(event -> {
-                    if (selfPage.callback != null && mod.type() == RemoteAddon.Type.MOD
-                            && selfPage.instanceReference.isPresent()) {
-                        selfPage.download(dataItem);
+                    selfPage.prefetchDelay.stop();
+                    if (selfPage.canPreviewMod()) {
+                        selfPage.download(dataItem, gameVersion);
                     } else {
-                        Controllers.dialog(new AddonVersion(mod, dataItem, selfPage));
+                        Controllers.dialog(new AddonVersion(mod, dataItem, selfPage, gameVersion));
                     }
                 });
             }
@@ -591,7 +605,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
     @NotNullByDefault
     private static final class AddonVersion extends JFXDialogLayout {
         /// Creates version details with dependency downloads and a non-navigating summary.
-        public AddonVersion(RemoteAddon addon, RemoteAddon.Version version, AddonDownloadPage selfPage) {
+        public AddonVersion(RemoteAddon addon, RemoteAddon.Version version, AddonDownloadPage selfPage, Optional<String> gameVersion) {
             prefWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
             prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.7));
             RemoteAddon.Type type = selfPage.type;
@@ -640,7 +654,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                             || !spinnerPane.isLoading() && spinnerPane.getFailedReason() == null) {
                         fireEvent(new DialogCloseEvent());
                     }
-                    selfPage.download(version);
+                    selfPage.download(version, gameVersion);
                 });
             }
 
@@ -688,7 +702,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                         dependencies.put(dependency.getType(), Pair.pair(title, list));
                     }
 
-                    queue.add(Task.supplyAsync(Schedulers.io(), () -> dependency.load(selfPage.page.getDownloadProvider()))
+                    queue.add(RemoteModPreview.loadDependency(selfPage.page.getDownloadProvider(), dependency)
                             .setSignificance(Task.Significance.MINOR)
                             .thenAcceptAsync(Schedulers.javafx(), dep -> {
                                 if (dep == RemoteAddon.BROKEN) {
