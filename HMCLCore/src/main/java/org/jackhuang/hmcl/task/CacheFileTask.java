@@ -7,20 +7,16 @@ import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.util.DigestUtils;
-import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.security.MessageDigest;
-import java.util.*;
+import java.util.List;
+import java.util.Locale;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -94,18 +90,14 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             return cached;
         }
 
-        // Check cache
         for (DownloadCandidate candidate : candidates.getCandidates()) {
             @Nullable WebURL url = candidate.url();
-            if (url == null) continue;
-
-            try {
-                Path cached = repository.getCachedRemoteFile(url, true);
+            if (url == null)
+                continue;
+            @Nullable var cached = repository.getCachedResponse(url);
+            if (cached != null) {
                 LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
-                return cached;
-            } catch (CacheRepository.CacheExpiredException e) {
-                LOG.info("Cache expired for " + NetworkUtils.dropQuery(url));
-            } catch (IOException ignored) {
+                return cached.file();
             }
         }
         return null;
@@ -129,80 +121,15 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         return cache;
     }
 
-    /// Creates a temporary sink that publishes a successful download to the cache repository.
-    ///
-    /// @param response     the HTTP response metadata
-    /// @param checkETag    whether remote cache metadata is being checked
-    /// @param bmclapiHash  the hash supplied by BMCLAPI, or `null`
-    /// @return the temporary download sink
-    /// @throws IOException if required response metadata is missing or the temporary file cannot be opened
+    /// Publishes verified content under its supplied hash or the server's HTTP cache policy.
     @Override
-    protected Context<@Nullable Path> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-        if (expectedSha1 == null && (!checkETag || response == null)) {
+    protected Context<@Nullable Path> getContext(@Nullable UrlResponseInfo response) throws IOException {
+        if (response == null)
             throw new IOException("Remote response metadata is unavailable");
-        }
 
-        MessageDigest digest = DigestUtils.getDigest(CacheRepository.SHA1);
-        return new Context<>() {
-            /// Temporary file retained across range requests.
-            private final Path temp = Files.createTempFile("hmcl-download-", null);
-            /// Channel closed before validation and caching.
-            private final FileChannel fileOutput = FileChannel.open(temp,
-                    StandardOpenOption.WRITE,
-                    StandardOpenOption.TRUNCATE_EXISTING,
-                    StandardOpenOption.CREATE);
-
-            /// {@inheritDoc}
-            @Override
-            public void write(byte[] buffer, int offset, int len) throws IOException {
-                ByteBuffer byteBuffer = ByteBuffer.wrap(buffer, offset, len);
-                while (byteBuffer.hasRemaining()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    fileOutput.write(byteBuffer);
-                }
-                if (expectedSha1 != null) {
-                    digest.update(buffer, offset, len);
-                }
-            }
-
-            /// {@inheritDoc}
-            @Override
-            public @Nullable Path finish() throws IOException {
-                fileOutput.close();
-                if (expectedSha1 != null) {
-                    String actualSha1 = HexFormat.of().formatHex(digest.digest());
-                    if (!expectedSha1.equals(actualSha1)) {
-                        throw new ChecksumMismatchException(CacheRepository.SHA1, expectedSha1, actualSha1);
-                    }
-                    return repository.cacheFile(
-                            temp, CacheRepository.SHA1, expectedSha1);
-                } else {
-                    return repository.cacheRemoteFile(
-                            Objects.requireNonNull(response), temp);
-                }
-            }
-
-            /// {@inheritDoc}
-            @Override
-            public void close() throws IOException {
-                try {
-                    fileOutput.close();
-                } catch (IOException e) {
-                    LOG.warning("Failed to close file: " + temp, e);
-                    throw e;
-                } finally {
-                    deleteTempFile();
-                }
-            }
-
-            /// Removes the temporary copy, logging any cleanup failure.
-            private void deleteTempFile() {
-                try {
-                    Files.deleteIfExists(temp);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete file: " + temp, e);
-                }
-            }
-        };
+        @Nullable var check = FileDownloadTask.IntegrityCheck.of(CacheRepository.SHA1, expectedSha1);
+        return FileDownloadTask.fileContext(Files.createTempFile("hmcl-download-", null), check, temp ->
+                expectedSha1 != null ? repository.cacheFile(temp, CacheRepository.SHA1, expectedSha1)
+                        : repository.cacheRemoteFile(response, temp));
     }
 }

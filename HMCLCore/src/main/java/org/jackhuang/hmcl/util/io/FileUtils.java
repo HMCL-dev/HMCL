@@ -523,6 +523,27 @@ public final class FileUtils {
         });
     }
 
+    /// Creates a private temporary file in the destination directory, creating its parents if needed.
+    public static Path createTempSibling(Path destination) throws IOException {
+        @Nullable Path parent = destination.toAbsolutePath().getParent();
+        if (parent == null)
+            throw new IOException("Missing parent directory for " + destination);
+
+        Files.createDirectories(parent);
+        return parent.getFileSystem().supportedFileAttributeViews().contains("posix")
+                ? Files.createTempFile(parent, "hmcl-download-", ".tmp", PRIVATE_FILE_PERMISSIONS)
+                : Files.createTempFile(parent, "hmcl-download-", ".tmp");
+    }
+
+    /// Moves a completed sibling into place, using atomic replacement when supported.
+    public static void moveReplacing(Path source, Path destination) throws IOException {
+        try {
+            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException | FileAlreadyExistsException e) {
+            Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
     /// Writes to an owner-only temporary sibling on POSIX and replaces the destination
     /// atomically where supported. The writer must close its output without replacing
     /// the temporary file. If writing fails, the destination is left unchanged.
@@ -533,21 +554,10 @@ public final class FileUtils {
                 && !Files.isSymbolicLink(destination)
                 && !Files.isWritable(destination))
             throw new AccessDeniedException(destination.toString());
-        @Nullable Path parent = destination.toAbsolutePath().getParent();
-        if (parent == null)
-            throw new IOException("Missing parent directory for " + destination);
-
-        Files.createDirectories(parent);
-        Path temp = parent.getFileSystem().supportedFileAttributeViews().contains("posix")
-                ? Files.createTempFile(parent, "hmcl-download-", ".tmp", PRIVATE_FILE_PERMISSIONS)
-                : Files.createTempFile(parent, "hmcl-download-", ".tmp");
+        Path temp = createTempSibling(destination);
         try {
             writer.accept(temp);
-            try {
-                Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException | FileAlreadyExistsException e) {
-                Files.move(temp, destination, StandardCopyOption.REPLACE_EXISTING);
-            }
+            moveReplacing(temp, destination);
         } catch (Throwable failure) {
             try {
                 Files.deleteIfExists(temp);

@@ -16,7 +16,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 
 /// Downloads text, decoding HTTP responses using their declared charset or UTF-8.
 public final class GetTask extends FetchTask<String> {
@@ -52,7 +51,7 @@ public final class GetTask extends FetchTask<String> {
 
     /// {@inheritDoc}
     @Override
-    protected Context<String> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) {
+    protected Context<String> getContext(@Nullable UrlResponseInfo response) {
         long length = -1;
         if (response != null)
             length = response.headers().firstValueAsLong("content-length").orElse(-1L);
@@ -69,8 +68,8 @@ public final class GetTask extends FetchTask<String> {
             @Override
             public String finish() {
                 byte @Unmodifiable [] bytes = baos.toByteArray();
-                if (checkETag)
-                    tryCache(() -> repository.cacheBytes(Objects.requireNonNull(response), bytes));
+                if (response != null)
+                    tryCache(() -> repository.cacheBytes(response, bytes));
                 return new String(bytes, NetworkUtils.getCharsetFromContentType(response == null ? "" : response.contentType()));
             }
         };

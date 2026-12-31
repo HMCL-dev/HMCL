@@ -27,6 +27,7 @@ import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -41,9 +42,11 @@ import static org.junit.jupiter.api.Assertions.*;
 @NotNullByDefault
 class FetchTaskResultTest {
     /// Redirects requests without accepting validators belonging to the target.
-    private static void redirect(HttpServer server, String target) {
+    private static AtomicInteger redirect(HttpServer server, String target) {
+        var redirects = new AtomicInteger();
         server.createContext("/start", exchange -> {
             try (exchange) {
+                redirects.incrementAndGet();
                 var headers = exchange.getRequestHeaders();
                 if (headers.containsKey("Range") || headers.containsKey("If-Range") || headers.containsKey("If-None-Match")) {
                     exchange.sendResponseHeaders(400, -1);
@@ -53,6 +56,7 @@ class FetchTaskResultTest {
                 exchange.sendResponseHeaders(302, -1);
             }
         });
+        return redirects;
     }
 
     /// A full response may roll back the original entry, including after a range retry, but not a concurrent refresh.
@@ -131,7 +135,7 @@ class FetchTaskResultTest {
         try {
             assertEquals("v3", runWithCache(new GetTask(url), second));
             assertEquals("v3", runWithCache(new GetTask(url), second));
-            assertEquals("v3", Files.readString(new CacheRepository(directory).getCachedRemoteFile(url, true)));
+            assertEquals("v3", runWithCache(new GetTask(url), new CacheRepository(directory)));
             assertEquals(List.of("\"v1\"", "\"v2\""), List.copyOf(validators));
         } finally {
             server.stop(0);
@@ -197,7 +201,7 @@ class FetchTaskResultTest {
         var target = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/target");
         cacheVersion(cache, target, "v2", "Tue, 02 Jan 2024 12:00:00 GMT", "no-cache");
         var requests = new AtomicInteger();
-        redirect(server, "/target");
+        var redirects = redirect(server, "/target");
         server.createContext("/target", exchange -> {
             try (exchange) {
                 requests.incrementAndGet();
@@ -221,8 +225,9 @@ class FetchTaskResultTest {
         server.start();
         try {
             assertEquals("v2", runWithCache(new GetTask(target.resolve("/start")), cache));
+            assertEquals("v3", runWithCache(new GetTask(target), new CacheRepository(active)));
+            assertEquals(1, redirects.get());
             assertEquals(2, requests.get());
-            assertEquals("v3", Files.readString(new CacheRepository(active).getCachedRemoteFile(target, true)));
         } finally {
             server.stop(0);
         }
@@ -430,8 +435,10 @@ class FetchTaskResultTest {
     @Test
     void returnsTextWhenIndexIsUnreadable(@TempDir Path directory) throws Exception {
         Path index = Files.createDirectory(directory.resolve("cache")).resolve("etag.json");
-        byte @Unmodifiable [] invalid = {(byte) 0xFF};
-        Files.write(index, invalid);
+        // The invalid byte comes after a complete JSON value and several reader buffers.
+        Files.writeString(index, "{}" + " ".repeat(65536));
+        Files.write(index, new byte[]{(byte) 0xFF}, StandardOpenOption.APPEND);
+        byte @Unmodifiable [] invalid = Files.readAllBytes(index);
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startFileServer(requests);
         try {

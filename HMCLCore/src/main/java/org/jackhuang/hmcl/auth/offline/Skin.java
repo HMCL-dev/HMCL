@@ -17,6 +17,7 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -200,7 +201,7 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
 
         /// {@inheritDoc}
         @Override
-        protected Context<InputStream> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
+        protected Context<InputStream> getContext(@Nullable UrlResponseInfo response) throws IOException {
             return new Context<>() {
                 /// Accumulates texture bytes until the response is complete.
                 private final ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -214,9 +215,9 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
                 /// {@inheritDoc}
                 @Override
                 public InputStream finish() {
-                    byte[] bytes = baos.toByteArray();
-                    if (checkETag)
-                        tryCache(() -> repository.cacheBytes(Objects.requireNonNull(response), bytes));
+                    byte @Unmodifiable [] bytes = baos.toByteArray();
+                    if (response != null)
+                        tryCache(() -> repository.cacheBytes(response, bytes));
                     return new ByteArrayInputStream(bytes);
                 }
             };
