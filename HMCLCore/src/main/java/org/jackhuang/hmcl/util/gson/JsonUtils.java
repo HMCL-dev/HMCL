@@ -24,9 +24,10 @@ import java.util.UUID;
 /// Utility class providing shared [Gson] instances and convenience methods for
 /// JSON serialization and deserialization.
 ///
-/// Two pre-configured [Gson] instances are exposed:
-/// - [GSON] — pretty-printing instance with all standard HMCL type adapters registered.
-/// - [UGLY_GSON] — compact (non-pretty) instance with the same adapter set minus
+/// The shared instances use the following configurations.
+/// - [#GSON] — pretty-printing instance with all standard HMCL type adapters registered.
+/// - [#LENIENT_GSON] — the same configuration with lenient JSON syntax.
+/// - [#UGLY_GSON] — compact (non-pretty) instance with the same adapter set minus
 ///   complex-map-key serialization and the built-in type adapters for [java.time.Instant],
 ///   [java.util.UUID] and [java.nio.file.Path].
 ///
@@ -66,6 +67,10 @@ public final class JsonUtils {
     /// - [ValidationTypeAdapterFactory], [LowerCaseEnumTypeAdapter#FACTORY], and
     ///   [JsonTypeAdapterFactory].
     public static final Gson GSON = defaultGsonBuilder().create();
+
+    /// Uses the adapters and formatting of [#GSON] with [Strictness#LENIENT].
+    /// Type-specific validation still applies.
+    public static final Gson LENIENT_GSON = defaultGsonBuilder().setStrictness(Strictness.LENIENT).create();
 
     /// A compact [Gson] instance without pretty printing and without the extra
     /// type adapters for [java.time.Instant], [java.util.UUID], and [java.nio.file.Path].
