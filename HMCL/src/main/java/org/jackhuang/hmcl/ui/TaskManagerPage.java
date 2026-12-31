@@ -19,7 +19,7 @@ public final class TaskManagerPage extends DecoratorAnimatedPage implements Deco
 
     /// Navigation metadata for the task list.
     private final ReadOnlyObjectWrapper<State> state =
-            new ReadOnlyObjectWrapper<>(State.fromTitle(i18n("task.list")));
+            new ReadOnlyObjectWrapper<>(State.fromTitle(i18n("task.list.title")));
 
     /// Creates and selects the task list tab backed by the application-wide task manager.
     public TaskManagerPage() {
@@ -28,7 +28,7 @@ public final class TaskManagerPage extends DecoratorAnimatedPage implements Deco
         TabController tabController = new TabController(transitionPane, tasksTab);
         tabController.selectTab(tasksTab);
 
-        getSidebar().addNavigationDrawerTab(tabController, tasksTab, i18n("task.list"), SVG.LIST_ALT);
+        getSidebar().addNavigationDrawerTab(tabController, tasksTab, i18n("task.list.processes"), SVG.LIST_ALT);
         setContent(transitionPane);
     }
 

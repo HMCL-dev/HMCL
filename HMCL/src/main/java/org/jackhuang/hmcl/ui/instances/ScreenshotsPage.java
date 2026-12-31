@@ -84,6 +84,11 @@ public final class ScreenshotsPage extends ListPaneBase<ScreenshotsPage.Screensh
         getStyleClass().add("notice-pane");
         var listView = getListView();
 
+        StackPane placeholderContainer = new StackPane();
+        placeholderContainer.getStyleClass().add("notice-pane");
+        placeholderContainer.getChildren().add(new Label(i18n("screenshots.empty")));
+        listView.setPlaceholder(placeholderContainer);
+
         {
 
             // Toolbar Normal

@@ -37,7 +37,7 @@ import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
-import static org.jackhuang.hmcl.ui.instances.DownloadPage.saveAs;
+import static org.jackhuang.hmcl.ui.instances.AddonDownloadPage.saveAs;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public final class ModInstallDialog extends JFXDialogLayout {
