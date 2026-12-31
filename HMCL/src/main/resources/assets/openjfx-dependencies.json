@@ -1,6 +1,6 @@
 {
   "windows-x86": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -28,7 +28,7 @@
     ]
   },
   "windows-x86_64": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -54,7 +54,7 @@
         "sha1": "8df549ee6a93091680c4d2f395d6945c7157e6da"
       }
     ],
-    "modern": [
+    "23": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -82,7 +82,7 @@
     ]
   },
   "windows-arm64": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.glavo.hmcl.openjfx",
@@ -110,7 +110,7 @@
     ]
   },
   "macos-x86_64": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -136,7 +136,7 @@
         "sha1": "a08cdb06668f8b1a5058288eea3f186de8cfd234"
       }
     ],
-    "modern": [
+    "23": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -164,7 +164,7 @@
     ]
   },
   "macos-arm64": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -190,7 +190,7 @@
         "sha1": "72b688d29a8903387f7b9c4602bd3652a5aaf090"
       }
     ],
-    "modern": [
+    "23": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -218,7 +218,7 @@
     ]
   },
   "linux-x86_64": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -244,7 +244,7 @@
         "sha1": "b4e7d4eb8769f61728565f2eb9ad18cb450f7f43"
       }
     ],
-    "modern": [
+    "23": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -272,7 +272,7 @@
     ]
   },
   "linux-arm32": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -300,7 +300,7 @@
     ]
   },
   "linux-arm64": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -326,7 +326,7 @@
         "sha1": "ad7b31977534f66e80ebb939a88651cba2c34122"
       }
     ],
-    "modern": [
+    "23": [
       {
         "module": "javafx.base",
         "groupId": "org.openjfx",
@@ -354,7 +354,7 @@
     ]
   },
   "linux-loongarch64": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.glavo.hmcl.openjfx",
@@ -382,7 +382,7 @@
     ]
   },
   "linux-loongarch64_ow": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.glavo.hmcl.openjfx",
@@ -410,7 +410,7 @@
     ]
   },
   "linux-riscv64": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.glavo.hmcl.openjfx",
@@ -438,7 +438,7 @@
     ]
   },
   "freebsd-x86_64": {
-    "classic": [
+    "17": [
       {
         "module": "javafx.base",
         "groupId": "org.glavo.hmcl.openjfx",
@@ -462,6 +462,31 @@
         "version": "21.0.11-freebsd",
         "classifier": "freebsd",
         "sha1": "41590baecf9637e3fc1f7d9479527cf6eb9e8d44"
+      }
+    ]
+  },
+  "purefx": {
+    "25": [
+      {
+        "module": "javafx.base",
+        "groupId": "org.glavo.purefx",
+        "artifactId": "javafx-base",
+        "version": "27.0.1.1-pure.1",
+        "sha1": "b7e52f1de61d9186eab139d2fafd07f0a418deb0"
+      },
+      {
+        "module": "javafx.graphics",
+        "groupId": "org.glavo.purefx",
+        "artifactId": "javafx-graphics",
+        "version": "27.0.1.1-pure.1",
+        "sha1": "fb263da1e07c76786090c616b6a2cd28bc7a254c"
+      },
+      {
+        "module": "javafx.controls",
+        "groupId": "org.glavo.purefx",
+        "artifactId": "javafx-controls",
+        "version": "27.0.1.1-pure.1",
+        "sha1": "38ca4c441d1fe386fd95c59f059f1c93ef4defea"
       }
     ]
   }
