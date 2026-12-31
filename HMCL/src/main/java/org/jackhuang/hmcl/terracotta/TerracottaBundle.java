@@ -9,7 +9,6 @@ import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.terracotta.provider.AbstractTerracottaProvider;
-import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -59,8 +58,8 @@ public final class TerracottaBundle {
                     FileDownloadTask download = new FileDownloadTask(links, pkg, hash) {
                         /// {@inheritDoc}
                         @Override
-                        protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, CacheRepository.@Nullable CacheRequest cacheRequest) throws IOException {
-                            FetchTask.Context<@Nullable Void> delegate = super.getContext(response, cacheRequest);
+                        protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response) throws IOException {
+                            FetchTask.Context<@Nullable Void> delegate = super.getContext(response);
                             return new Context<>() {
                                 /// {@inheritDoc}
                                 @Override

@@ -11,13 +11,13 @@ import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -195,13 +195,13 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
 
         /// {@inheritDoc}
         @Override
-        protected InputStream useCachedResult(Path cachedFile) throws IOException {
+        protected InputStream useCachedResult(Path cachedFile, String contentType) throws IOException {
             return Files.newInputStream(cachedFile);
         }
 
         /// {@inheritDoc}
         @Override
-        protected Context<InputStream> getContext(@Nullable UrlResponseInfo response, CacheRepository.@Nullable CacheRequest cacheRequest) throws IOException {
+        protected Context<InputStream> getContext(@Nullable UrlResponseInfo response) throws IOException {
             return new Context<>() {
                 /// Accumulates texture bytes until the response is complete.
                 private final ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -214,11 +214,10 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
 
                 /// {@inheritDoc}
                 @Override
-                public InputStream finish(@Nullable UrlResponseInfo response) throws IOException {
-                    byte[] bytes = baos.toByteArray();
-                    if (cacheRequest != null) {
-                        cacheRequest.cacheBytes(Objects.requireNonNull(response), bytes);
-                    }
+                public InputStream finish(@Nullable UrlResponseInfo response) {
+                    byte @Unmodifiable [] bytes = baos.toByteArray();
+                    if (response != null)
+                        tryCache(() -> repository.cacheBytes(response, bytes));
                     return new ByteArrayInputStream(bytes);
                 }
             };

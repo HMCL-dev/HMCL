@@ -7,9 +7,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
-import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
@@ -83,8 +83,7 @@ class FetchTaskResultTest {
         });
         server.start();
         try {
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             assertEquals("new", runWithCache(new GetTask(url), repository));
             assertEquals(expectedRange == null ? List.of() : List.of(expectedRange), ranges);
@@ -136,15 +135,14 @@ class FetchTaskResultTest {
         });
         server.start();
         try {
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             var candidates = DownloadCandidates.of(new DownloadCandidate(source, null, 1, null, null));
             String expected = changed ? "newend" : "oldend";
             assertEquals(expected, runWithCache(new GetTask(candidates), repository));
             assertEquals(2, redirects.get());
             assertEquals(changed ? 0 : 1, ranges.get());
             var target = source.resolve(changed ? "/other" : "/original");
-            assertEquals(expected, Files.readString(repository.getCachedRemoteFile(target, true)));
+            assertEquals(expected, cachedText(repository, target));
         } finally {
             server.stop(0);
         }
@@ -178,15 +176,14 @@ class FetchTaskResultTest {
         });
         server.start();
         try {
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 1, null, null));
             assertEquals("abcdef", runWithCache(new GetTask(candidates), repository));
             assertEquals(2, requests.get());
             repository.changeDirectory(directory);
-            assertThrows(IOException.class, () -> repository.getCachedRemoteFile(url, true));
-            assertEquals(retained, !repository.injectConnection(url).isEmpty());
+            assertNull(repository.getCachedResponse(url));
+            assertEquals(retained, !repository.snapshot(url).validators().isEmpty());
         } finally {
             server.stop(0);
         }
@@ -196,8 +193,7 @@ class FetchTaskResultTest {
     @ParameterizedTest
     @ValueSource(ints = {206, 404, 503})
     void invalidResponseCannotPublishContent(int status, @TempDir Path directory) throws Exception {
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         Path body = Files.writeString(directory.resolve("cached"), "old");
         String hash = DigestUtils.digestToString(CacheRepository.SHA1, body);
         repository.cacheFile(body, CacheRepository.SHA1, hash);
@@ -221,10 +217,15 @@ class FetchTaskResultTest {
             var task = new FileDownloadTask(candidates, destination);
             assertThrows(DownloadException.class, () -> runWithCache(task, repository));
             assertEquals("previous", Files.readString(destination));
-            assertThrows(IOException.class, () -> repository.getCachedRemoteFile(url, false));
+            assertNull(repository.snapshot(url).hash());
         } finally {
             server.stop(0);
         }
+    }
+
+    /// Reads the bytes of a fresh cache entry as UTF-8.
+    private static String cachedText(CacheRepository repository, WebURL url) throws IOException {
+        return Files.readString(Objects.requireNonNull(repository.getCachedResponse(url)).file());
     }
 
     /// Runs a fresh task against the test's cache repository.
@@ -233,11 +234,12 @@ class FetchTaskResultTest {
         return task.run();
     }
 
+    /// Last-Modified allows revalidation without an ETag.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void conditionalRequestWithoutETag(boolean hasLastModified, @TempDir Path directory) throws Exception {
         String timestamp = "Thu, 27 Oct 2022 07:23:58 GMT";
-        byte[] body = "cached content".getBytes(StandardCharsets.UTF_8);
+        byte @Unmodifiable [] body = "cached content".getBytes(StandardCharsets.UTF_8);
         var conditionalRequests = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -257,12 +259,9 @@ class FetchTaskResultTest {
         server.start();
         try {
             WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             assertEquals("cached content", runWithCache(new GetTask(url), repository));
-            var reloaded = new CacheRepository();
-            reloaded.changeDirectory(directory);
-            assertEquals("cached content", runWithCache(new GetTask(url), reloaded));
+            assertEquals("cached content", runWithCache(new GetTask(url), new CacheRepository(directory)));
             assertEquals(hasLastModified ? 1 : 0, conditionalRequests.get());
         } finally {
             server.stop(0);
@@ -310,13 +309,11 @@ class FetchTaskResultTest {
         server.start();
         try {
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             assertEquals("old", runWithCache(new GetTask(url), repository));
             assertEquals("old", runWithCache(new GetTask(url), repository));
-            var reloaded = new CacheRepository();
-            reloaded.changeDirectory(directory);
-            assertEquals(retained, !reloaded.injectConnection(url).isEmpty());
+            var reloaded = new CacheRepository(directory);
+            assertEquals(retained, !reloaded.snapshot(url).validators().isEmpty());
             assertEquals(fresh ? "old" : "new", runWithCache(new GetTask(url), reloaded));
             assertEquals(fresh ? 2 : 3, requests.get());
         } finally {
@@ -344,8 +341,7 @@ class FetchTaskResultTest {
         server.start();
         try {
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/0");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             var task = new GetTask(DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null)));
             if (hops == 20) {
                 assertEquals("x", runWithCache(task, repository));
@@ -367,8 +363,7 @@ class FetchTaskResultTest {
         var targetRequests = new AtomicInteger();
         var source = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/source");
         var target = source.resolve("/target");
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         var sourceHeaders = HttpHeaders.of(Map.of("ETag", List.of("\"source\"")), (k, v) -> true);
         var targetHeaders = HttpHeaders.of(Map.of("ETag", List.of("\"target\"")), (k, v) -> true);
         repository.cacheText(new UrlResponseInfo(200, source, sourceHeaders), "source");
@@ -397,8 +392,9 @@ class FetchTaskResultTest {
             var candidates = DownloadCandidates.of(new DownloadCandidate(source, null, 0, null, null));
             assertEquals("target", runWithCache(new GetTask(candidates), repository));
             repository.changeDirectory(directory);
-            assertEquals("target", Files.readString(repository.getCachedRemoteFile(target, true)));
-            assertThrows(CacheRepository.CacheExpiredException.class, () -> repository.getCachedRemoteFile(source, true));
+            assertEquals("target", cachedText(repository, target));
+            assertNull(repository.getCachedResponse(source));
+            assertEquals(Map.of("if-none-match", "\"source\""), repository.snapshot(source).validators());
             assertEquals("target", runWithCache(new GetTask(candidates), repository));
             assertEquals(2, sourceRequests.get());
             assertEquals(1, targetRequests.get());
@@ -414,8 +410,7 @@ class FetchTaskResultTest {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var source = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/source");
         var target = source.resolve("/target");
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         String modified = "Thu, 27 Oct 2022 07:23:58 GMT";
         var initial = HttpHeaders.of(Map.of("Last-Modified", List.of(modified), "Vary", List.of("Accept-Language")),
                 (name, value) -> firstVary == 200 || !name.equalsIgnoreCase("vary"));
@@ -448,7 +443,7 @@ class FetchTaskResultTest {
             assertEquals("current language", runWithCache(new GetTask(candidates), repository));
             assertEquals(firstVary == 200 ? 1 : 2, requests.get());
             repository.changeDirectory(directory);
-            assertTrue(repository.injectConnection(target).isEmpty());
+            assertTrue(repository.snapshot(target).validators().isEmpty());
         } finally {
             server.stop(0);
         }
@@ -463,8 +458,7 @@ class FetchTaskResultTest {
     void lateFullResponsePreservesConcurrentUpdate(String initial, String policy, @TempDir Path directory) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         if (!initial.equals("miss")) {
             var headers = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=1"), "ETag", List.of("\"old\"")),
                     (k, v) -> initial.equals("conditional") || !k.equalsIgnoreCase("etag"));
@@ -485,9 +479,9 @@ class FetchTaskResultTest {
         server.start();
         try {
             assertEquals("v1", runWithCache(new GetTask(url), repository));
-            assertEquals("new", Files.readString(repository.getCachedRemoteFile(url, true)));
+            assertEquals("new", cachedText(repository, url));
             repository.changeDirectory(directory);
-            assertEquals("new", Files.readString(repository.getCachedRemoteFile(url, true)));
+            assertEquals("new", cachedText(repository, url));
         } finally {
             server.stop(0);
         }
@@ -499,10 +493,10 @@ class FetchTaskResultTest {
     void overlappingIndexLockKeepsDownload(int status, @TempDir Path directory) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         var headers = HttpHeaders.of(Map.of("ETag", List.of("\"v1\"")), (k, v) -> true);
-        repository.cacheText(new UrlResponseInfo(200, url, headers), "old");
+        var cached = Objects.requireNonNull(repository.cacheText(new UrlResponseInfo(200, url, headers), "old"));
+        var snapshot = repository.snapshot(url);
         var requests = new AtomicInteger();
         server.createContext("/", exchange -> {
             try (exchange) {
@@ -515,7 +509,7 @@ class FetchTaskResultTest {
             }
         });
         server.start();
-        try (var channel = FileChannel.open(directory.resolve("cache/etag.json"), StandardOpenOption.WRITE);
+        try (var channel = FileChannel.open(directory.resolve("cache/etag.json.lock"), StandardOpenOption.WRITE);
              var ignored = channel.lock()) {
             var destination = directory.resolve("destination");
             var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
@@ -526,7 +520,10 @@ class FetchTaskResultTest {
             server.stop(0);
         }
         repository.changeDirectory(directory);
-        assertEquals("old", Files.readString(repository.getCachedRemoteFile(url, false)));
+        assertNull(repository.getCachedResponse(url));
+        assertEquals(snapshot.hash(), repository.snapshot(url).hash());
+        assertEquals(snapshot.validators(), repository.snapshot(url).validators());
+        assertEquals("old", Files.readString(cached));
     }
 
     /// An in-flight 304 must not overwrite a concurrent policy change or evict a new representation.
@@ -535,8 +532,7 @@ class FetchTaskResultTest {
     void lateRevalidationPreservesConcurrentUpdate(boolean sameTag, @TempDir Path directory) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         var initial = HttpHeaders.of(Map.of("ETag", List.of("\"v1\""),
                 "Cache-Control", List.of("max-age=0")), (k, v) -> true);
         repository.cacheText(new UrlResponseInfo(200, url, initial), "old");
@@ -563,24 +559,24 @@ class FetchTaskResultTest {
             assertEquals(body, runWithCache(new GetTask(candidates), repository));
             assertEquals(1, requests.get());
             repository.changeDirectory(directory);
-            assertEquals(Map.of("if-none-match", tag), repository.injectConnection(url));
+            assertEquals(Map.of("if-none-match", tag), repository.snapshot(url).validators());
             if (sameTag)
-                assertThrows(CacheRepository.CacheExpiredException.class, () -> repository.getCachedRemoteFile(url, true));
+                assertNull(repository.getCachedResponse(url));
             else
-                assertEquals(body, Files.readString(repository.getCachedRemoteFile(url, true)));
+                assertEquals(body, cachedText(repository, url));
         } finally {
             server.stop(0);
         }
     }
 
-    /// A 304 with a different SHA-1 must use the identified file or retry unconditionally.
+    /// A 304 with a different SHA-1 must use the identified file or retry unconditionally
+    /// in the cache directory selected before the request.
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void revalidationChecksBmclapiHash(boolean cached, @TempDir Path directory) throws Exception {
+    @CsvSource({"true, false", "false, false", "true, true", "false, true"})
+    void revalidationChecksBmclapiHash(boolean cached, boolean switchDirectory, @TempDir Path directory) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-        var repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         String tag = "W/\"v1\"";
         var initial = HttpHeaders.of(Map.of("ETag", List.of(tag)), (k, v) -> true);
         repository.cacheText(new UrlResponseInfo(200, url, initial), "old");
@@ -593,6 +589,8 @@ class FetchTaskResultTest {
             try (exchange) {
                 int request = requests.incrementAndGet();
                 if (request == 1 && tag.equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                    if (switchDirectory)
+                        repository.changeDirectory(directory.resolve("second"));
                     exchange.getResponseHeaders().set("ETag", tag);
                     exchange.getResponseHeaders().set("X-BMCLAPI-Hash", hash);
                     exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
@@ -611,9 +609,10 @@ class FetchTaskResultTest {
             var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
             Path file = Objects.requireNonNull(runWithCache(new CacheFileTask(candidates), repository));
             assertArrayEquals(body, Files.readAllBytes(file));
+            assertTrue(file.startsWith(directory.resolve("cache")));
             assertEquals(cached ? 1 : 2, requests.get());
             repository.changeDirectory(directory);
-            assertTrue(repository.injectConnection(url).isEmpty());
+            assertTrue(repository.snapshot(url).validators().isEmpty());
         } finally {
             server.stop(0);
         }
@@ -646,8 +645,7 @@ class FetchTaskResultTest {
         server.start();
         try {
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             assertEquals("old", runWithCache(new GetTask(url), repository));
             assertEquals("new", runWithCache(new GetTask(url), repository));
             assertEquals(3, requests.get());
@@ -682,12 +680,10 @@ class FetchTaskResultTest {
         server.start();
         try {
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             assertEquals("old", runWithCache(new GetTask(url), repository));
             assertEquals("old", runWithCache(new GetTask(url), repository));
-            var reloaded = new CacheRepository();
-            reloaded.changeDirectory(directory);
+            var reloaded = new CacheRepository(directory);
             assertEquals("old", runWithCache(new GetTask(url), reloaded));
             assertEquals(2, requests.get());
         } finally {
@@ -734,14 +730,12 @@ class FetchTaskResultTest {
         server.start();
         try {
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             assertEquals("old", runWithCache(new GetTask(url), repository));
             assertEquals("old", runWithCache(new GetTask(url), repository));
-            var reloaded = new CacheRepository();
-            reloaded.changeDirectory(directory);
+            var reloaded = new CacheRepository(directory);
             assertEquals(weakETag ? Map.of("if-none-match", "W/\"v1\"") : Map.of("if-modified-since", lastModified),
-                    reloaded.injectConnection(url));
+                    reloaded.snapshot(url).validators());
             assertEquals("new", runWithCache(new GetTask(url), reloaded));
             assertEquals(3, requests.get());
         } finally {
@@ -778,8 +772,7 @@ class FetchTaskResultTest {
         server.start();
         try {
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             assertEquals("old", runWithCache(new GetTask(url), repository));
 
             if (hashHit)
@@ -790,9 +783,8 @@ class FetchTaskResultTest {
             runWithCache(new FileDownloadTask(candidates, destination, check), repository);
             assertArrayEquals(updated, Files.readAllBytes(destination));
 
-            var reloaded = new CacheRepository();
-            reloaded.changeDirectory(directory);
-            assertTrue(reloaded.injectConnection(url).isEmpty());
+            var reloaded = new CacheRepository(directory);
+            assertTrue(reloaded.snapshot(url).validators().isEmpty());
             assertEquals("new", runWithCache(new GetTask(url), reloaded));
             assertEquals(3, requests.get());
         } finally {
@@ -834,8 +826,7 @@ class FetchTaskResultTest {
         server.start();
         try {
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var writer = new CacheRepository();
-            writer.changeDirectory(directory);
+            var writer = new CacheRepository(directory);
             assertEquals("old", runWithCache(new GetTask(url), writer));
 
             Path indexFile = directory.resolve("cache/etag.json");
@@ -847,13 +838,11 @@ class FetchTaskResultTest {
             }
             Files.writeString(indexFile, JsonUtils.GSON.toJson(root));
 
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             assertEquals("old", runWithCache(new GetTask(url), repository));
 
-            var reloaded = new CacheRepository();
-            reloaded.changeDirectory(directory);
-            assertEquals(retained, !reloaded.injectConnection(url).isEmpty());
+            var reloaded = new CacheRepository(directory);
+            assertEquals(retained, !reloaded.snapshot(url).validators().isEmpty());
             assertEquals(fresh ? "old" : "new", runWithCache(new GetTask(url), reloaded));
             assertEquals(fresh ? 2 : 3, requests.get());
         } finally {
@@ -861,56 +850,59 @@ class FetchTaskResultTest {
         }
     }
 
+    /// Query strings distinguish cache entries, and only a positive max-age permits reuse without validators.
     @Test
     void maxAgeWithoutValidators(@TempDir Path directory) throws Exception {
         var requests = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
-                byte[] body = Integer.toString(requests.incrementAndGet()).getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("Cache-Control", "max-age=2");
+                byte @Unmodifiable [] body = Integer.toString(requests.incrementAndGet()).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Cache-Control", exchange.getRequestURI().getQuery());
                 exchange.sendResponseHeaders(200, body.length);
                 exchange.getResponseBody().write(body);
             }
         });
         server.start();
         try {
-            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/?distribution=temurin");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
-            assertEquals("1", runWithCache(new GetTask(url), repository));
-            assertEquals("1", runWithCache(new GetTask(url), repository));
-            assertEquals(1, requests.get());
-
-            WebURL other = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/?distribution=zulu");
-            assertEquals("2", runWithCache(new GetTask(other), repository));
-            assertEquals("1", runWithCache(new GetTask(url), repository));
-            assertEquals(2, requests.get());
-
-            Thread.sleep(2100);
-            assertEquals("3", runWithCache(new GetTask(url), repository));
-            assertEquals(3, requests.get());
+            var repository = new CacheRepository(directory);
+            var fresh = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/?max-age=3600");
+            var stale = fresh.resolve("/?max-age=0");
+            assertEquals("1", runWithCache(new GetTask(fresh), repository));
+            assertEquals("2", runWithCache(new GetTask(stale), repository));
+            assertEquals("1", runWithCache(new GetTask(fresh), repository));
+            assertEquals("3", runWithCache(new GetTask(stale), repository));
         } finally {
             server.stop(0);
         }
     }
 
-    /// Checks HTTP decoding, verified file publication, and reuse of both cache representations.
+    /// A redirected 304 updates freshness while preserving the original bytes and charset.
     @Test
     void streamedAndCachedResults(@TempDir Path directory) throws Exception {
-        CacheRepository repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        var repository = new CacheRepository(directory);
         String text = "caf\u00e9";
-        byte[] bytes = text.getBytes(StandardCharsets.ISO_8859_1);
+        byte @Unmodifiable [] bytes = text.getBytes(StandardCharsets.ISO_8859_1);
         String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, bytes);
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> {
+        server.createContext("/start", exchange -> {
             try (exchange) {
-                requests.incrementAndGet();
-                exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=ISO-8859-1");
+                exchange.getResponseHeaders().set("Location", "/artifact");
+                exchange.sendResponseHeaders(302, -1);
+            }
+        });
+        server.createContext("/artifact", exchange -> {
+            try (exchange) {
+                int request = requests.incrementAndGet();
+                exchange.getResponseHeaders().set("Cache-Control", request <= 2 ? "no-cache" : "max-age=3600");
                 exchange.getResponseHeaders().set("ETag", "\"revision\"");
-                exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
+                if (request > 1) {
+                    boolean conditional = "\"revision\"".equals(exchange.getRequestHeaders().getFirst("If-None-Match"));
+                    exchange.sendResponseHeaders(conditional ? 304 : 400, -1);
+                    return;
+                }
+                exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=ISO-8859-1");
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);
             }
@@ -918,26 +910,27 @@ class FetchTaskResultTest {
         server.start();
         try {
             WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/artifact");
-            assertEquals(text, runWithCache(new GetTask(url), repository));
-            assertEquals(text, runWithCache(new GetTask(url), repository));
+            WebURL start = url.resolve("/start");
+            assertEquals(text, runWithCache(new GetTask(start), repository));
+            var reloaded = new CacheRepository(directory);
+            Path file = Objects.requireNonNull(runWithCache(new CacheFileTask(DownloadCandidates.of(url), sha1), reloaded));
+            assertArrayEquals(bytes, Files.readAllBytes(file));
             assertEquals(1, requests.get());
 
-            DownloadCandidates candidates = DownloadCandidates.of(url);
-            Path streamedFile = Objects.requireNonNull(runWithCache(new CacheFileTask(candidates, sha1), repository));
-            assertArrayEquals(bytes, Files.readAllBytes(streamedFile));
-            assertEquals(streamedFile, runWithCache(new CacheFileTask(candidates, sha1), repository));
             Path destination = directory.resolve("downloaded");
-            var download = new FileDownloadTask(candidates, destination, new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, sha1));
-            download.setCaching(true);
-            runWithCache(download, repository);
+            runWithCache(new FileDownloadTask(DownloadCandidates.of(start), destination), reloaded);
             assertArrayEquals(bytes, Files.readAllBytes(destination));
             assertEquals(2, requests.get());
+            assertEquals(text, runWithCache(new GetTask(start), new CacheRepository(directory)));
+            assertEquals(text, runWithCache(new GetTask(url), reloaded));
+            assertEquals(file, runWithCache(new CacheFileTask(url), reloaded));
+            assertEquals(3, requests.get());
         } finally {
             server.stop(0);
         }
     }
 
-    /// Raw files and UTF-8 copies of non-UTF-8 text must not satisfy each other's requests.
+    /// Text and file consumers share the original bytes and decode them only when needed.
     @ParameterizedTest
     @CsvSource({"true, charset=ISO-8859-1", "false, charset=ISO-8859-1", "true, 'x-charset=UTF-8; Charset=\"ISO-8859-1\"'"})
     void cachedTextPreservesOriginalFileBytes(boolean fresh, String parameters, @TempDir Path directory) throws Exception {
@@ -962,8 +955,7 @@ class FetchTaskResultTest {
         server.start();
         try {
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             assertEquals(text, runWithCache(new GetTask(url), repository));
             repository.changeDirectory(directory);
             Path file = Objects.requireNonNull(runWithCache(new CacheFileTask(url), repository));
@@ -993,13 +985,12 @@ class FetchTaskResultTest {
         server.start();
         try {
             var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
+            var repository = new CacheRepository(directory);
             String text = new String(bytes, StandardCharsets.UTF_8);
             assertEquals(text, runWithCache(new GetTask(url), repository));
             repository.changeDirectory(directory);
             assertEquals(text, runWithCache(new GetTask(url), repository));
-            assertArrayEquals(bytes, Files.readAllBytes(repository.getCachedRemoteFile(url, true)));
+            assertArrayEquals(bytes, Files.readAllBytes(Objects.requireNonNull(repository.getCachedResponse(url)).file()));
             assertEquals(1, requests.get());
         } finally {
             server.stop(0);
@@ -1009,12 +1000,11 @@ class FetchTaskResultTest {
     /// A server-supplied SHA-1 must not override the caller's checksum, even for a cache hit.
     @Test
     void bmclapiCacheRespectsExpectedChecksum(@TempDir Path directory) throws Exception {
-        CacheRepository repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        CacheRepository repository = new CacheRepository(directory);
         Path stale = Files.writeString(directory.resolve("stale"), "old");
         String staleSha1 = DigestUtils.digestToString(CacheRepository.SHA1, stale);
         repository.cacheFile(stale, CacheRepository.SHA1, staleSha1);
-        byte[] body = "new".getBytes(StandardCharsets.UTF_8);
+        byte @Unmodifiable [] body = "new".getBytes(StandardCharsets.UTF_8);
         String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, body);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -1046,8 +1036,7 @@ class FetchTaskResultTest {
             assertEquals("previous", Files.readString(destination));
 
             // Use a separate repository so the preceding download cannot satisfy the initial lookup.
-            CacheRepository other = new CacheRepository();
-            other.changeDirectory(directory.resolve("other"));
+            CacheRepository other = new CacheRepository(directory.resolve("other"));
             other.cacheFile(stale, CacheRepository.SHA1, staleSha1);
             Path cached = Objects.requireNonNull(runWithCache(new CacheFileTask(candidates, sha1), other));
             assertArrayEquals(body, Files.readAllBytes(cached));
@@ -1058,27 +1047,25 @@ class FetchTaskResultTest {
 
     /// Rejects mismatched URL cache entries both before the request and after a 304 response.
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void remoteCacheRespectsExpectedChecksum(boolean fresh, @TempDir Path directory) throws Exception {
-        CacheRepository repository = new CacheRepository();
-        repository.changeDirectory(directory);
+    @CsvSource({"true, false", "false, false", "false, true"})
+    void remoteCacheRespectsExpectedChecksum(boolean fresh, boolean noStore, @TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository(directory);
         AtomicInteger requests = new AtomicInteger();
-        byte[] body = "new".getBytes(StandardCharsets.UTF_8);
+        byte @Unmodifiable [] body = "new".getBytes(StandardCharsets.UTF_8);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
                 int request = requests.incrementAndGet();
                 if (exchange.getRequestHeaders().containsKey("If-None-Match")) {
+                    exchange.getResponseHeaders().set("ETag", "\"old\"");
                     exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
                     exchange.sendResponseHeaders(304, -1);
                     return;
                 }
-                byte[] bytes = request == 1 ? "old".getBytes(StandardCharsets.UTF_8) : body;
+                byte @Unmodifiable [] bytes = request == 1 ? "old".getBytes(StandardCharsets.UTF_8) : body;
                 exchange.getResponseHeaders().set("ETag", request == 1 ? "\"old\"" : "\"new\"");
-                if (fresh)
-                    exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
-                else if (request > 1)
-                    exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                if (fresh || request > 1)
+                    exchange.getResponseHeaders().set("Cache-Control", noStore ? "no-store" : "max-age=3600");
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);
             }
@@ -1092,12 +1079,13 @@ class FetchTaskResultTest {
             Path destination = directory.resolve("destination");
             runWithCache(new FileDownloadTask(candidates, destination, check), repository);
             assertArrayEquals(body, Files.readAllBytes(destination));
-            assertEquals(fresh ? 2 : 3, requests.get());
-            var reloaded = new CacheRepository();
-            reloaded.changeDirectory(directory);
-            if (!fresh)
-                assertTrue(reloaded.injectConnection(url).isEmpty());
+            int downloadRequests = fresh ? 2 : 3;
+            assertEquals(downloadRequests, requests.get());
+            var reloaded = new CacheRepository(directory);
+            if (noStore)
+                assertNull(reloaded.snapshot(url).hash());
             assertEquals("new", runWithCache(new GetTask(url), reloaded));
+            assertEquals(downloadRequests + (noStore ? 1 : 0), requests.get());
         } finally {
             server.stop(0);
         }
@@ -1106,8 +1094,7 @@ class FetchTaskResultTest {
     /// Registered checks can reject a checksum-matched entry before it replaces the destination.
     @Test
     void rejectedLocalCachePreservesDestination(@TempDir Path directory) throws Exception {
-        CacheRepository repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        CacheRepository repository = new CacheRepository(directory);
         Path source = Files.writeString(directory.resolve("source"), "invalid");
         String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, source);
         Path cached = repository.cacheFile(source, CacheRepository.SHA1, sha1);
@@ -1120,30 +1107,35 @@ class FetchTaskResultTest {
         task.addIntegrityCheckHandler((file, target) -> {
             checked.add(file);
             assertEquals(destination, target);
+            assertFalse(Files.isSameFile(cached, file));
+            assertEquals("invalid", Files.readString(file));
             throw new IOException("Rejected cached contents");
         });
 
         assertThrows(DownloadException.class, () -> runWithCache(task, repository));
-        assertEquals(List.of(cached), checked);
+        assertEquals(1, checked.size());
+        assertFalse(Files.exists(checked.get(0)));
         assertEquals("previous", Files.readString(destination));
     }
 
-    /// A decoded result must remain unpublished if caching fails during completion.
+    /// A failed cache write prevents publication of a cached path but leaves downloaded text usable.
     @Test
-    void failedFinishDoesNotPublishResult(@TempDir Path directory) throws IOException {
-        CacheRepository repository = new CacheRepository();
-        repository.changeDirectory(directory);
-        // Fail the body write after decoding, before publishing the result.
-        Files.createFile(repository.getCacheDirectory());
+    void cacheWriteFailurePreservesTextButNotPath(@TempDir Path directory) throws Exception {
+        CacheRepository repository = new CacheRepository(directory);
+        Files.createFile(directory.resolve("cache"));
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startFileServer(requests);
         try {
             WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-            var task = new GetTask(DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null)));
+            var candidates = DownloadCandidates.of(new DownloadCandidate(url, null, 0, null, null));
+            assertEquals("x", runWithCache(new GetTask(candidates), repository));
+            assertEquals(1, requests.get());
+
+            var task = new CacheFileTask(candidates);
             DownloadException exception = assertThrows(DownloadException.class, () -> runWithCache(task, repository));
             assertInstanceOf(IOException.class, exception.getCause());
             assertThrows(IllegalStateException.class, task::resultNow);
-            assertEquals(1, requests.get());
+            assertEquals(2, requests.get());
         } finally {
             server.stop(0);
         }
@@ -1164,13 +1156,30 @@ class FetchTaskResultTest {
         return server;
     }
 
-    /// A cache write failure after publication must not trigger another download.
+    /// A matching local candidate can be installed and cached without downloading it.
+    @Test
+    void installsLocalCandidate(@TempDir Path directory) throws Exception {
+        var cache = new CacheRepository(directory);
+        Path source = Files.writeString(directory.resolve("source"), "contents");
+        Path destination = directory.resolve("destination");
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
+        var task = new FileDownloadTask(DownloadCandidates.of("invalid URL"), destination,
+                new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, hash));
+        task.setCandidate(source);
+        task.setCaching(true);
+
+        runWithCache(task, cache);
+        assertEquals("contents", Files.readString(destination));
+        assertNotNull(cache.findCachedFile(CacheRepository.SHA1, hash));
+    }
+
+    /// A cache write failure must not trigger another download.
     @Test
     void remoteCacheFailureKeepsPublishedFile(@TempDir Path directory) throws Exception {
-        CacheRepository repository = new CacheRepository();
-        repository.changeDirectory(directory);
-        // Block creation of the cache directory without affecting the destination.
-        Files.createFile(repository.getCacheDirectory());
+        CacheRepository repository = new CacheRepository(directory);
+        // A file system error is not a corrupt document that can be overwritten.
+        Path index = Files.createDirectories(directory.resolve("cache/etag.json"));
+        Path marker = Files.writeString(index.resolve("marker"), "preserve");
         Path destination = Files.writeString(directory.resolve("destination"), "previous");
         AtomicInteger requests = new AtomicInteger();
         HttpServer server = startFileServer(requests);
@@ -1179,6 +1188,7 @@ class FetchTaskResultTest {
             var candidate = new DownloadCandidate(url, null, 1, null, null);
             runWithCache(new FileDownloadTask(DownloadCandidates.of(candidate), destination), repository);
             assertEquals("x", Files.readString(destination));
+            assertEquals("preserve", Files.readString(marker));
             assertEquals(1, requests.get());
         } finally {
             server.stop(0);
@@ -1188,8 +1198,7 @@ class FetchTaskResultTest {
     /// Cancellation during completion aborts retries and fallback for both HTTP and file URLs.
     @Test
     void cancellationDuringFinishStopsRetries(@TempDir Path directory) throws IOException {
-        CacheRepository repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        CacheRepository repository = new CacheRepository(directory);
         Path source = Files.writeString(directory.resolve("source"), "x");
         Path destination = Files.writeString(directory.resolve("destination"), "previous");
         AtomicInteger requests = new AtomicInteger();
@@ -1231,8 +1240,7 @@ class FetchTaskResultTest {
             throw new IOException("Invalid contents");
         });
 
-        CacheRepository repository = new CacheRepository();
-        repository.changeDirectory(directory);
+        CacheRepository repository = new CacheRepository(directory);
         task.setCacheRepository(repository);
         assertThrows(DownloadException.class, task::run);
         assertThrows(IllegalStateException.class, task::resultNow);

@@ -5,20 +5,17 @@ package org.jackhuang.hmcl.task;
 import com.google.gson.reflect.TypeToken;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.DownloadCandidates;
-import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 
 /// Downloads text, decoding HTTP responses using their declared charset or UTF-8.
 public final class GetTask extends FetchTask<String> {
@@ -41,21 +38,21 @@ public final class GetTask extends FetchTask<String> {
         setName(candidates.getPrimaryCandidate().displayUrl());
     }
 
-    /// Decodes the cached UTF-8 bytes with the same replacement behavior as a network response.
+    /// {@inheritDoc}
     @Override
-    protected String useCachedResult(Path cachedFile) throws IOException {
-        return new String(Files.readAllBytes(cachedFile), StandardCharsets.UTF_8);
+    protected String useCachedResult(Path cachedFile, String contentType) throws IOException {
+        return new String(Files.readAllBytes(cachedFile), NetworkUtils.getCharsetFromContentType(contentType));
+    }
+
+    /// Text decoding requires the Content-Type of the original response.
+    @Override
+    protected boolean supportsHashLookup(String sha1) {
+        return false;
     }
 
     /// {@inheritDoc}
     @Override
-    protected CacheRepository.BodyType cachedBodyType() {
-        return CacheRepository.BodyType.TEXT;
-    }
-
-    /// {@inheritDoc}
-    @Override
-    protected Context<String> getContext(@Nullable UrlResponseInfo response, CacheRepository.@Nullable CacheRequest cacheRequest) {
+    protected Context<String> getContext(@Nullable UrlResponseInfo response) {
         long length = -1;
         if (response != null)
             length = response.headers().firstValueAsLong("content-length").orElse(-1L);
@@ -70,18 +67,11 @@ public final class GetTask extends FetchTask<String> {
 
             /// {@inheritDoc}
             @Override
-            public String finish(@Nullable UrlResponseInfo response) throws IOException {
-                Charset charset = response == null ? StandardCharsets.UTF_8 : response.charset();
-                if (cacheRequest != null && charset.equals(StandardCharsets.UTF_8)) {
-                    // Preserve the original bytes even when decoding replaces malformed input.
-                    byte @Unmodifiable [] bytes = baos.toByteArray();
-                    cacheRequest.cacheBytes(Objects.requireNonNull(response), bytes);
-                    return new String(bytes, charset);
-                }
-                String result = baos.toString(charset);
-                if (cacheRequest != null)
-                    cacheRequest.cacheText(Objects.requireNonNull(response), result);
-                return result;
+            public String finish(@Nullable UrlResponseInfo response) {
+                byte @Unmodifiable [] bytes = baos.toByteArray();
+                if (response != null)
+                    tryCache(() -> repository.cacheBytes(response, bytes));
+                return new String(bytes, NetworkUtils.getCharsetFromContentType(response == null ? "" : response.contentType()));
             }
         };
     }

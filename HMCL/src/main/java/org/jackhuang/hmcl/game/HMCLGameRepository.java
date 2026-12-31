@@ -6,6 +6,7 @@ import javafx.beans.binding.Bindings;
 import javafx.beans.binding.ObjectBinding;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.modpack.ModAdviser;
 import org.jackhuang.hmcl.modpack.Modpack;
@@ -201,7 +202,7 @@ public final class HMCLGameRepository extends DefaultGameRepository {
     /// @param downloadProvider the remote download provider
     /// @return a new dependency manager for this repository
     public HMCLDependencyManager getDependency(DownloadProvider downloadProvider) {
-        return new HMCLDependencyManager(this, downloadProvider, HMCLCacheRepository.REPOSITORY);
+        return new HMCLDependencyManager(this, downloadProvider, CacheRepository.getInstance());
     }
 
     /// Resolves the run directory from modpack state and local settings.
