@@ -175,7 +175,7 @@ public final class I18n {
             return switch (shaderLoaderType) {
                 case OPTIFINE -> i18n("modrinth.category.optifine");
                 case IRIS -> i18n("modrinth.category.iris");
-                case APERTURE -> "Aperture";
+                case APERTURE -> i18n("shaderpack.loader.aperture");
             };
         }
         return loaderType.displayName();
