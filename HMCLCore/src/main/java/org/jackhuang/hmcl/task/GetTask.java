@@ -62,16 +62,15 @@ public final class GetTask extends FetchTask<String> {
 
             /// {@inheritDoc}
             @Override
-            public String finish() throws IOException {
+            public String finish() {
                 Charset charset = StandardCharsets.UTF_8;
                 if (response != null)
                     charset = NetworkUtils.getCharsetFromContentType(response.headers().firstValue("content-type").orElse(null));
 
                 String result = baos.toString(charset);
 
-                if (checkETag) {
-                    repository.cacheText(Objects.requireNonNull(response), result);
-                }
+                if (checkETag)
+                    tryCache(() -> repository.cacheText(Objects.requireNonNull(response), result));
                 return result;
             }
         };

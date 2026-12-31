@@ -213,11 +213,10 @@ public record Skin(Type type, String cslApi, TextureModel textureModel, String l
 
                 /// {@inheritDoc}
                 @Override
-                public InputStream finish() throws IOException {
+                public InputStream finish() {
                     byte[] bytes = baos.toByteArray();
-                    if (checkETag) {
-                        repository.cacheBytes(Objects.requireNonNull(response), bytes);
-                    }
+                    if (checkETag)
+                        tryCache(() -> repository.cacheBytes(Objects.requireNonNull(response), bytes));
                     return new ByteArrayInputStream(bytes);
                 }
             };

@@ -183,7 +183,7 @@ public class CacheRepository {
     }
 
     /// Returns a verified file in the captured directory, or `null` on a cache miss.
-    @Nullable Path findVerifiedFile(Path cacheDirectory, String algorithm, @Nullable String hash) {
+    private static @Nullable Path findVerifiedFile(Path cacheDirectory, String algorithm, @Nullable String hash) {
         if (hash == null || !DigestUtils.isSha1Digest(hash))
             return null;
         Path file = resolveFile(cacheDirectory, algorithm, hash);
@@ -218,7 +218,7 @@ public class CacheRepository {
             return;
 
         try {
-            FileUtils.replaceFile(target, writer);
+            FileUtils.replacePrivateFile(target, writer);
         } catch (AccessDeniedException | FileAlreadyExistsException e) {
             // Windows can deny replacement while a reader has the winning copy open.
             if (!matchesFile(target, algorithm, hash, LinkOption.NOFOLLOW_LINKS))
@@ -226,10 +226,10 @@ public class CacheRepository {
         }
     }
 
-    /// Copies only the contents so the staged file stays writable even for read-only sources.
+    /// Writes into the original staging file to retain its private, writable permissions.
     private static void copyToStaged(Path source, Path staged) throws IOException {
-        try (InputStream in = Files.newInputStream(source)) {
-            Files.copy(in, staged, StandardCopyOption.REPLACE_EXISTING);
+        try (var out = Files.newOutputStream(staged, StandardOpenOption.WRITE)) {
+            Files.copy(source, out);
         }
     }
 
@@ -237,8 +237,9 @@ public class CacheRepository {
     private static void copyAndVerify(ExceptionalSupplier<InputStream, IOException> source, Path staged,
                                       String algorithm, String expectedHash) throws IOException {
         var digest = DigestUtils.getDigest(algorithm);
-        try (var in = new DigestInputStream(source.get(), digest)) {
-            Files.copy(in, staged, StandardCopyOption.REPLACE_EXISTING);
+        try (var in = new DigestInputStream(source.get(), digest);
+             var out = Files.newOutputStream(staged, StandardOpenOption.WRITE)) {
+            in.transferTo(out);
         }
         String actualHash = HexFormat.of().formatHex(digest.digest());
         if (!expectedHash.equalsIgnoreCase(actualHash))
@@ -366,7 +367,14 @@ public class CacheRepository {
     /// Called under the index lock during an update.
     private State stateForUpdate(State original) {
         @Nullable State active = state;
-        return active != null && active.cacheDirectory.equals(original.cacheDirectory) ? active : original;
+        if (active == null || active == original)
+            return original;
+        try {
+            return Files.isSameFile(active.cacheDirectory, original.cacheDirectory) ? active : original;
+        } catch (IOException ignored) {
+            // The newly selected cache may not exist yet.
+            return original;
+        }
     }
 
     /// Stores verified content before locking and restores it if reclaimed before publication.
@@ -509,6 +517,20 @@ public class CacheRepository {
         return file;
     }
 
+    /// Returns the verified file identified by a conditional request, or `null` if it changed or disappeared.
+    public @Nullable Path getRevalidatedFile(UrlResponseInfo response) {
+        @Nullable @Unmodifiable Map<String, String> validators = response.cacheValidators();
+        if (validators == null || validators.isEmpty())
+            return null;
+        @Nullable State current = loadedState();
+        if (current == null)
+            return null;
+        @Nullable ETagIndex.Entry item = current.remote.get(remoteCacheKey(response.url()));
+        if (item == null || !validators.equals(item.validators()))
+            return null;
+        return findVerifiedFile(current.cacheDirectory, SHA1, item.hash());
+    }
+
     /// Removes the URL's validator from memory and queues its removal for the next index save.
     /// The cached file is retained.
     public void removeRemoteEntry(WebURL url) {
@@ -565,7 +587,7 @@ public class CacheRepository {
 
     /// Checks the cache policy before hashing or staging a reusable response.
     private @Nullable Path cacheData(UrlResponseInfo info, ExceptionalSupplier<InputStream, IOException> source) throws IOException {
-        @Nullable State current = loadedState();
+        @Nullable State current = state;
         if (current == null)
             return null;
         @Nullable String eTag = info.headers().firstValue("etag").orElse(null);

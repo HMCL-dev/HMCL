@@ -9,6 +9,7 @@ import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.event.Event;
 import org.jackhuang.hmcl.event.EventManager;
 import org.jackhuang.hmcl.util.*;
+import org.jackhuang.hmcl.util.function.ExceptionalRunnable;
 import org.jackhuang.hmcl.util.io.*;
 import org.jetbrains.annotations.*;
 
@@ -55,6 +56,20 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Selects the repository used for cache lookups and writes.
     public void setCacheRepository(CacheRepository repository) {
         this.repository = repository;
+    }
+
+    /// Logs optional cache write failures without discarding a completed download. Interruptions propagate.
+    protected static void tryCache(ExceptionalRunnable<IOException> write) {
+        try {
+            write.run();
+        } catch (IOException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                var cancelled = new CancellationException("Interrupted while caching download");
+                cancelled.initCause(e);
+                throw cancelled;
+            }
+            LOG.warning("Failed to cache downloaded response", e);
+        }
     }
 
     /// Invoked before each download attempt, after any cache lookup.
@@ -172,6 +187,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
     }
 
+    /// Tracks a partial transfer and the cache snapshot that preceded it.
     private static final class HttpResumeContext {
         private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
 
@@ -198,11 +214,11 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             if (strongETag == null && StringUtils.isBlank(lastModified))
                 return null;
 
-            return new HttpResumeContext(response.url(), contentLength, strongETag, entityTag, lastModified);
+            return new HttpResumeContext(response, contentLength, strongETag, entityTag, lastModified);
         }
 
-        /// Final response URL whose partial content is retained for resumption.
-        private final WebURL url;
+        /// The original response, including the validators seen before any retry.
+        private final UrlResponseInfo initial;
         private final long contentLength;
         private final @Nullable String strongETag;
         /// Non-blank raw ETag header retained to verify continuity across resumed responses.
@@ -211,10 +227,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
         long countUncompressed;
 
-        /// Records the response URL, total byte length, and available validators for resumption.
-        private HttpResumeContext(WebURL url, long contentLength, @Nullable String strongETag,
+        /// Records the original response and its range validators.
+        private HttpResumeContext(UrlResponseInfo initial, long contentLength, @Nullable String strongETag,
                                   @Nullable String entityTag, @Nullable String lastModified) {
-            this.url = url;
+            this.initial = initial;
             this.contentLength = contentLength;
             this.strongETag = strongETag;
             this.entityTag = entityTag;
@@ -244,7 +260,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             }
 
             if (strongETag == null) {
-                if (!url.equals(response.url()))
+                if (!initial.url().equals(response.url()))
                     return false;
 
                 String lastModified = response.headers().firstValue("last-modified").orElse("");
@@ -372,11 +388,16 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         connection.setReadTimeout((int) readTimeout.toMillis());
                         boolean keepConnection = false;
                         try {
-                            // If-Range describes the partial download, not the current cache entry.
-                            @Nullable @Unmodifiable Map<String, String> validators = checkETag && !resumeRequested
-                                    ? repository.injectConnection(currentURI) : null;
-                            if (useETag && validators != null)
-                                validators.forEach(connection::setRequestProperty);
+                            @Nullable @Unmodifiable Map<String, String> validators = null;
+                            if (resumeRequested) {
+                                // A full 200 may replace the partial response. Keep its original cache snapshot.
+                                if (currentURI.equals(resumeContext.initial.url()))
+                                    validators = resumeContext.initial.cacheValidators();
+                            } else if (checkETag) {
+                                validators = repository.injectConnection(currentURI);
+                                if (useETag)
+                                    validators.forEach(connection::setRequestProperty);
+                            }
                             headers.forEach(connection::setRequestProperty);
                             responseCode = connection.getResponseCode();
                             responseInfo = UrlResponseInfo.of(connection, validators);
@@ -435,22 +456,19 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             continue;
                         }
 
-                        if (useETag && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
-                            // Handle cache
-                            try {
-                                Path cache = repository.getCachedRemoteFile(responseInfo.url(), false);
-                                return useRemoteCachedResult(url, cache);
-                            } catch (CacheRepository.CacheExpiredException e) {
-                                LOG.info("Cache expired for " + NetworkUtils.dropQuery(url));
-                            } catch (IOException e) {
-                                LOG.warning("Unable to use cached file, redownload " + NetworkUtils.dropQuery(url), e);
-                                repository.removeRemoteEntry(currentURI);
-                                useETag = false;
-                                // Now we must reconnect the server since 304 may result in empty content,
-                                // if we want to redownload the file, we must reconnect the server without etag settings.
-                                attemptsLimit++;
-                                continue;
+                        if (useETag && !resumeRequested && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                            @Nullable Path cache = repository.getRevalidatedFile(responseInfo);
+                            if (cache != null) {
+                                try {
+                                    return useRemoteCachedResult(url, cache);
+                                } catch (IOException e) {
+                                    LOG.warning("Unable to use cached file for " + NetworkUtils.dropQuery(url), e);
+                                }
                             }
+                            // A different entry may now own this URL. Retry without invalidating it.
+                            useETag = false;
+                            attemptsLimit++;
+                            continue;
                         } else if (responseCode / 100 == 4) {
                             throw new FileNotFoundException(url.toString());
                         } else if (responseCode / 100 != 2) {
@@ -463,7 +481,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         if (context != null && resumeRequested && responseCode != HttpURLConnection.HTTP_OK) {
                             if (resumeContext.canResume(responseCode, responseInfo)) {
                                 // Resume download
-                                LOG.info("Resuming " + resumeContext.url + " from " + resumeContext.countUncompressed);
+                                LOG.info("Resuming " + resumeContext.initial.url() + " from " + resumeContext.countUncompressed);
                             } else {
                                 // Failed to resume download, so we will retry from the beginning
                                 resumeContext = null;

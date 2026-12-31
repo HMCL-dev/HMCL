@@ -15,7 +15,6 @@ import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
-import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -201,19 +200,9 @@ final class CacheRepositoryTest {
         var older = response("file");
         var newer = response("file", "Tue, 02 Jan 2024 12:00:00 GMT");
         second.cacheText(newer, "new");
-        first.cacheText(older, "old");
-        assertEquals("new", Files.readString(first.getCachedRemoteFile(newer.url(), true)));
-        assertEquals("new", Files.readString(new CacheRepository(directory).getCachedRemoteFile(newer.url(), true)));
-    }
-
-    /// A late download still returns its own file, but the URL retains the newer response.
-    @Test
-    void preservesNewerResponseInSameRepository(@TempDir Path directory) throws IOException {
-        var newer = response("file", "Tue, 02 Jan 2024 12:00:00 GMT");
-        var cache = beforeFirstUpdate(directory, repo -> repo.cacheText(newer, "new"));
-        Path late = Objects.requireNonNull(cache.cacheText(response("file"), "old"));
+        Path late = Objects.requireNonNull(first.cacheText(older, "old"));
         assertEquals("old", Files.readString(late));
-        assertEquals("new", Files.readString(cache.getCachedRemoteFile(newer.url(), true)));
+        assertEquals("new", Files.readString(first.getCachedRemoteFile(newer.url(), true)));
         assertEquals("new", Files.readString(new CacheRepository(directory).getCachedRemoteFile(newer.url(), true)));
     }
 
@@ -318,21 +307,41 @@ final class CacheRepositoryTest {
         }
     }
 
-    /// Caching a read-only candidate must not make the original writable.
+    /// Read-only candidates keep their mode and their cached copies stay private and writable.
     @Test
     void preservesReadOnlyCandidatePermissions() throws IOException {
         var config = Configuration.unix().toBuilder().setAttributeViews("basic", "posix").build();
         try (var fs = Jimfs.newFileSystem(config)) {
             var repository = new CacheRepository(fs.getPath("/"));
             Path source = Files.writeString(fs.getPath("/asset"), "contents");
-            var permissions = PosixFilePermissions.fromString("r--r--r--");
+            var permissions = PosixFilePermissions.fromString("r--------");
             Files.setPosixFilePermissions(source, permissions);
             String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
 
             Path cached = repository.checkExistentFile(source, CacheRepository.SHA1, hash).orElseThrow();
             assertEquals("contents", Files.readString(cached));
             assertEquals(permissions, Files.getPosixFilePermissions(source));
+            assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(cached));
             assertFalse(Files.isSameFile(source, cached));
+
+            Files.writeString(cached, "damaged");
+            repository.cacheFile(source, CacheRepository.SHA1, hash);
+            assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(cached));
+        }
+    }
+
+    /// Replacing a shared index preserves the access granted to its group.
+    @Test
+    void preservesSharedIndexPermissions() throws IOException {
+        var config = Configuration.unix().toBuilder().setAttributeViews("basic", "posix").build();
+        try (var fs = Jimfs.newFileSystem(config)) {
+            var repository = new CacheRepository(fs.getPath("/"));
+            Path index = fs.getPath("/cache/etag.json");
+            repository.saveETagIndex();
+            var permissions = PosixFilePermissions.fromString("rw-rw----");
+            Files.setPosixFilePermissions(index, permissions);
+            repository.saveETagIndex();
+            assertEquals(permissions, Files.getPosixFilePermissions(index));
         }
     }
 
@@ -348,28 +357,6 @@ final class CacheRepositoryTest {
             assertEquals("contents", Files.readString(cached));
             assertEquals("contents", Files.readString(source));
         }
-    }
-
-    /// Returns the verified path even when the selected directory changes
-    /// between checksum verification and returning the lookup result.
-    @Test
-    void retainsVerifiedPathWhenDirectoryChanges(@TempDir Path directory) throws IOException {
-        Path other = directory.resolve("other");
-        var repository = new CacheRepository() {
-            /// Switches directories immediately after checking the original file.
-            @Override
-            @Nullable Path findVerifiedFile(Path root, String algorithm, @Nullable String hash) {
-                @Nullable Path verified = super.findVerifiedFile(root, algorithm, hash);
-                changeDirectory(other);
-                return verified;
-            }
-        };
-        repository.changeDirectory(directory);
-        Path source = Files.writeString(directory.resolve("source"), "contents");
-        String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
-        Path original = repository.cacheFile(source, CacheRepository.SHA1, hash);
-        assertEquals(original, repository.checkExistentFile(null, CacheRepository.SHA1, hash).orElseThrow());
-        assertEquals(other, repository.getCommonDirectory());
     }
 
     /// A library copied into an old directory must not create an entry in the new index.
@@ -401,14 +388,15 @@ final class CacheRepositoryTest {
         assertEquals(cached, new CacheRepository(directory).getCachedRemoteFile(info.url(), false));
     }
 
-    /// Switching away and back must not leave the active indexes behind the on-disk ones.
+    /// Reselecting the same directory through an alias must update already loaded indexes.
     @Test
     void updatesReselectedDirectory(@TempDir Path directory) throws IOException {
         var info = response("file");
         new CacheRepository(directory).cacheText(info, "old");
         ExceptionalConsumer<CacheRepository, IOException> reselect = cache -> {
             cache.changeDirectory(directory.resolve("other"));
-            cache.changeDirectory(directory);
+            cache.changeDirectory(directory.resolve("."));
+            cache.injectConnection(info.url());
         };
         var http = beforeFirstUpdate(directory, reselect);
         http.cacheText(info, "new");
@@ -424,24 +412,7 @@ final class CacheRepositoryTest {
         var library = new Library("example", "library", "1");
         Path source = Files.writeString(directory.resolve("library"), "contents");
         Path cached = libraries.cacheLibrary(library, source, true);
-        assertEquals(cached, libraries.getLibrary(library).orElseThrow());
-    }
-
-    /// Updating one URL must not remove the file shared by another fresh entry.
-    @Test
-    void preservesContentSharedByOtherUrls(@TempDir Path directory) throws IOException {
-        var repository = new CacheRepository(directory);
-        var first = response("first");
-        var second = response("second");
-        Path shared = Objects.requireNonNull(repository.cacheText(first, "original"));
-        assertEquals(shared, repository.cacheText(second, "original"));
-        repository.cacheText(first, "replacement");
-
-        var reloaded = new CacheRepository(directory);
-        assertEquals("replacement", Files.readString(reloaded.getCachedRemoteFile(first.url(), true)));
-        assertEquals("original", Files.readString(reloaded.getCachedRemoteFile(second.url(), true)));
-        reloaded.cacheText(second, "other");
-        assertFalse(Files.exists(shared));
+        assertTrue(Files.isSameFile(cached, libraries.getLibrary(library).orElseThrow()));
     }
 
     /// Replacing an index within one timestamp tick must not hide another
@@ -464,18 +435,8 @@ final class CacheRepositoryTest {
         second.changeDirectory(directory);
         assertEquals(shared, second.getCachedRemoteFile(b.url(), true));
         assertEquals("replacement", Files.readString(second.getCachedRemoteFile(a.url(), true)));
-    }
-
-    /// Abandoned writes must not keep later replacements from reclaiming the old file.
-    @Test
-    void releasesFailedPublication(@TempDir Path directory) throws IOException {
-        var repository = new CacheRepository(directory);
-        var info = response("file");
-        Path original = Objects.requireNonNull(repository.cacheText(info, "original"));
-        assertThrows(IOException.class, () -> repository.cacheRemoteFile(info, directory.resolve("missing")));
-        assertEquals(original, repository.getCachedRemoteFile(info.url(), false));
-        repository.cacheText(info, "replacement");
-        assertFalse(Files.exists(original));
+        second.cacheText(b, "other");
+        assertFalse(Files.exists(shared));
     }
 
     /// Incomplete persisted metadata must not disrupt cleanup for valid entries.

@@ -10,14 +10,17 @@ import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.*;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -486,12 +489,26 @@ public final class FileUtils {
         Files.copy(srcFile, destFile, StandardCopyOption.COPY_ATTRIBUTES, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    /// Writes a replacement to a unique temporary sibling, then moves it into
-    /// place atomically where supported. The writer must close its output before
-    /// returning. If writing fails, the destination is left unchanged.
+    /// Access to staged data is restricted to the owner on POSIX file systems.
+    private static final FileAttribute<@Unmodifiable Set<PosixFilePermission>> PRIVATE_FILE_PERMISSIONS =
+            PosixFilePermissions.asFileAttribute(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+
+    /// Like [#replacePrivateFile], but preserves the POSIX permissions of an existing regular file.
+    public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        replacePrivateFile(destination, temp -> {
+            writer.accept(temp);
+            if (destination.getFileSystem().supportedFileAttributeViews().contains("posix")
+                    && Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS))
+                Files.setPosixFilePermissions(temp, Files.getPosixFilePermissions(destination, LinkOption.NOFOLLOW_LINKS));
+        });
+    }
+
+    /// Writes to an owner-only temporary sibling on POSIX and replaces the destination
+    /// atomically where supported. The writer must close its output without replacing
+    /// the temporary file. If writing fails, the destination is left unchanged.
     ///
     /// @throws IOException if staging, writing or installing the replacement fails
-    public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+    public static void replacePrivateFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
         if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)
                 && !Files.isSymbolicLink(destination)
                 && !Files.isWritable(destination))
@@ -500,7 +517,10 @@ public final class FileUtils {
         if (parent == null)
             throw new IOException("Missing parent directory for " + destination);
 
-        Path temp = Files.createTempFile(Files.createDirectories(parent), "hmcl-download-", ".tmp");
+        Files.createDirectories(parent);
+        Path temp = parent.getFileSystem().supportedFileAttributeViews().contains("posix")
+                ? Files.createTempFile(parent, "hmcl-download-", ".tmp", PRIVATE_FILE_PERMISSIONS)
+                : Files.createTempFile(parent, "hmcl-download-", ".tmp");
         try {
             writer.accept(temp);
             try {

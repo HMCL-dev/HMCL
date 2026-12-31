@@ -231,21 +231,10 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                     throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
                 }
 
-                if (caching && algorithm != null) {
-                    try {
-                        repository.cacheFile(file, algorithm, checksum);
-                    } catch (IOException e) {
-                        LOG.warning("Failed to cache file", e);
-                    }
-                }
-
-                if (checkETag) {
-                    try {
-                        repository.cacheRemoteFile(requireNonNull(response), file);
-                    } catch (IOException e) {
-                        LOG.warning("Failed to cache remote file", e);
-                    }
-                }
+                if (caching && algorithm != null)
+                    tryCache(() -> repository.cacheFile(file, algorithm, checksum));
+                if (checkETag)
+                    tryCache(() -> repository.cacheRemoteFile(requireNonNull(response), file));
                 return null;
             }
 
