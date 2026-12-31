@@ -113,7 +113,8 @@ public final class SelfDependencyPatcher {
         /// Cache directory for the current platform's JavaFX JARs.
         private static final Path DEPENDENCIES_DIR_PATH = Metadata.DEPENDENCIES_DIRECTORY.resolve(SystemInfo.CURRENT_PLATFORM.toString()).resolve("openjfx");
 
-        /// Selects the modules with the highest Java version key that does not exceed `javaVersion`.
+        /// Selects platform-specific modules, falling back to PureFX if the platform is absent
+        /// or has no compatible entry. Each lookup uses the highest key at most `javaVersion`.
         ///
         /// @param platform the platform key in the manifest
         /// @param javaVersion the Java feature version
@@ -126,12 +127,16 @@ public final class SelfDependencyPatcher {
                 var allDependencies = JsonUtils.fromNonNullJsonFully(
                         ResourceNotFoundError.getResourceAsStream(DEPENDENCIES_LIST_FILE),
                         new TypeToken<Map<String, NavigableMap<Integer, List<DependencyDescriptor>>>>() {});
-                @Nullable NavigableMap<Integer, List<DependencyDescriptor>> versions = allDependencies.get(platform);
-                if (versions == null)
-                    return null;
+                for (String candidate : List.of(platform, "purefx")) {
+                    @Nullable NavigableMap<Integer, List<DependencyDescriptor>> versions = allDependencies.get(candidate);
+                    if (versions == null)
+                        continue;
 
-                Map.@Nullable Entry<Integer, List<DependencyDescriptor>> entry = versions.floorEntry(javaVersion);
-                return entry == null ? null : List.copyOf(entry.getValue());
+                    Map.@Nullable Entry<Integer, List<DependencyDescriptor>> entry = versions.floorEntry(javaVersion);
+                    if (entry != null)
+                        return List.copyOf(entry.getValue());
+                }
+                return null;
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
