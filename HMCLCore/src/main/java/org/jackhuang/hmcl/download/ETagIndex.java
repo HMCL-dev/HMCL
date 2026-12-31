@@ -75,12 +75,13 @@ final class ETagIndex {
     }
 
     /// Merges a response and returns the displaced hash only if no saved URL uses it.
-    /// Only a competing update can supersede a successful revalidation.
-    synchronized @Nullable String put(WebURL url, Entry entry, @Unmodifiable Map<String, String> validators,
+    /// Only a matching request snapshot allows a rollback over a verified newer response.
+    synchronized @Nullable String put(WebURL url, Entry entry, @Nullable @Unmodifiable Map<String, String> validators,
                                       Predicate<String> isCached) throws IOException {
         reload();
         @Nullable Entry old = entries.get(url);
-        if (old != null && !old.validators().equals(validators) && old.isNewerThan(entry) && isCached.test(old.hash)) {
+        if (old != null && (validators == null || !old.validators().equals(validators))
+                && old.isNewerThan(entry) && isCached.test(old.hash)) {
             if (!removed.isEmpty())
                 write();
             return null;

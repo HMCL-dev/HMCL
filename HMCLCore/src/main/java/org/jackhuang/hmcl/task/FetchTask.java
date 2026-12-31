@@ -372,8 +372,10 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         connection.setReadTimeout((int) readTimeout.toMillis());
                         boolean keepConnection = false;
                         try {
-                            @Unmodifiable Map<String, String> validators = checkETag ? repository.injectConnection(currentURI) : Map.of();
-                            if (useETag && !resumeRequested)
+                            // If-Range describes the partial download, not the current cache entry.
+                            @Nullable @Unmodifiable Map<String, String> validators = checkETag && !resumeRequested
+                                    ? repository.injectConnection(currentURI) : null;
+                            if (useETag && validators != null)
                                 validators.forEach(connection::setRequestProperty);
                             headers.forEach(connection::setRequestProperty);
                             responseCode = connection.getResponseCode();

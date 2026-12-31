@@ -36,11 +36,15 @@ import static org.junit.jupiter.api.Assertions.*;
 /// Verifies result publication and cleanup for streamed downloads and cache hits.
 @NotNullByDefault
 class FetchTaskResultTest {
-    @Test
-    void reuseFullResponseOnResume(@TempDir Path directory) throws Exception {
+    /// A full response to a range request completes the task without displacing a newer concurrent refresh.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void reuseFullResponseOnResume(boolean concurrent, @TempDir Path directory) throws Exception {
+        var repository = new CacheRepository(directory);
         var requests = new AtomicInteger();
         var resumed = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
         server.createContext("/", exchange -> {
             try (exchange) {
                 if (requests.incrementAndGet() == 1) {
@@ -49,27 +53,39 @@ class FetchTaskResultTest {
                     exchange.sendResponseHeaders(200, 10);
                     exchange.getResponseBody().write("old".getBytes(StandardCharsets.UTF_8));
                     exchange.getResponseBody().flush();
+                    // Publish before closing the incomplete response so the retry observes the refresh.
+                    if (concurrent)
+                        cacheNewerResponse(repository, url);
                     return;
                 }
                 if ("bytes=3-".equals(exchange.getRequestHeaders().getFirst("Range"))
+                        && !exchange.getRequestHeaders().containsKey("If-None-Match")
                         && "\"old\"".equals(exchange.getRequestHeaders().getFirst("If-Range")))
                     resumed.incrementAndGet();
                 exchange.getResponseHeaders().set("ETag", "\"new\"");
+                exchange.getResponseHeaders().set("Last-Modified", "Tue, 02 Jan 2024 12:00:00 GMT");
+                exchange.getResponseHeaders().set("Cache-Control", "max-age=3600");
                 exchange.sendResponseHeaders(200, 3);
                 exchange.getResponseBody().write("new".getBytes(StandardCharsets.UTF_8));
             }
         });
         server.start();
         try {
-            var repository = new CacheRepository();
-            repository.changeDirectory(directory);
-            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
             assertEquals("new", runWithCache(new GetTask(url), repository));
+            assertEquals(concurrent ? "newer" : "new", runWithCache(new GetTask(url), new CacheRepository(directory)));
             assertEquals(1, resumed.get());
             assertEquals(2, requests.get());
         } finally {
             server.stop(0);
         }
+    }
+
+    /// Publishes a fresh version while the original request is in flight.
+    private static void cacheNewerResponse(CacheRepository cache, WebURL url) throws IOException {
+        var headers = HttpHeaders.of(Map.of(
+                "ETag", List.of("\"newer\""), "Last-Modified", List.of("Wed, 03 Jan 2024 12:00:00 GMT"),
+                "Cache-Control", List.of("max-age=3600")), (key, value) -> true);
+        cache.cacheText(new UrlResponseInfo(200, url, headers), "newer");
     }
 
     /// Runs a fresh task against the test's cache repository.
@@ -125,12 +141,8 @@ class FetchTaskResultTest {
         server.createContext("/", exchange -> {
             try (exchange) {
                 boolean initial = requests.incrementAndGet() == 1;
-                if (!initial && concurrent) {
-                    var headers = HttpHeaders.of(Map.of(
-                            "ETag", List.of("\"newer\""), "Last-Modified", List.of("Wed, 03 Jan 2024 12:00:00 GMT"),
-                            "Cache-Control", List.of("max-age=3600")), (key, value) -> true);
-                    cache.cacheText(new UrlResponseInfo(200, url, headers), "newer");
-                }
+                if (!initial && concurrent)
+                    cacheNewerResponse(cache, url);
                 exchange.getResponseHeaders().set("ETag", initial ? "\"initial\"" : "\"rollback\"");
                 exchange.getResponseHeaders().set("Last-Modified", initial
                         ? "Tue, 02 Jan 2024 12:00:00 GMT" : "Mon, 01 Jan 2024 12:00:00 GMT");

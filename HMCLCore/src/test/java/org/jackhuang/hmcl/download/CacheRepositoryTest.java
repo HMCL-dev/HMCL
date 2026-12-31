@@ -140,6 +140,28 @@ final class CacheRepositoryTest {
         assertEquals(writer.injectConnection(info.url()), reader.injectConnection(info.url()));
     }
 
+    /// A lookup inside an update must reuse the writer's lock without opening its path again.
+    @Test
+    void reusesIndexLockDuringLookup() throws IOException {
+        try (var fs = Jimfs.newFileSystem(Configuration.unix())) {
+            Path root = fs.getPath("/");
+            var writer = new CacheRepository(root);
+            var info = response("file");
+            writer.cacheText(info, "original");
+            Path directory = root.resolve("cache");
+            Path lock = directory.resolve("etag.json.lock");
+            writer.withIndexLock(directory, () -> {
+                // Reopening the lock with CREATE would recreate the original name.
+                Files.move(lock, directory.resolve("held.lock"));
+                var reader = new CacheRepository(root);
+                assertEquals(writer.injectConnection(info.url()), reader.injectConnection(info.url()));
+                assertFalse(Files.exists(lock));
+            });
+            writer.saveETagIndex();
+            assertTrue(Files.isRegularFile(lock));
+        }
+    }
+
     /// Decoding errors in the JSON body and after it must both prevent replacement.
     @ParameterizedTest
     @ValueSource(ints = {0, 65536})
@@ -170,11 +192,12 @@ final class CacheRepositoryTest {
         }
     }
 
-    /// A late response must not replace a newer version already committed by another writer.
-    @Test
-    void preservesNewerResponse(@TempDir Path directory) throws IOException {
+    /// Without a request snapshot, a late response must preserve an already committed newer version.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void preservesNewerResponse(boolean sameRepository, @TempDir Path directory) throws IOException {
         var first = new CacheRepository(directory);
-        var second = new CacheRepository(directory);
+        var second = sameRepository ? first : new CacheRepository(directory);
         var older = response("file");
         var newer = response("file", "Tue, 02 Jan 2024 12:00:00 GMT");
         second.cacheText(newer, "new");

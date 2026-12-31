@@ -13,19 +13,20 @@ import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayInputStream;
+import java.io.Closeable;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Writer;
 import java.net.http.HttpRequest;
 import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.FileAlreadyExistsException;
@@ -61,6 +62,9 @@ public class CacheRepository {
 
     /// Prevents overlapping JVM file locks when repositories share a directory.
     private static final Object INDEX_WRITE_LOCK = new Object();
+
+    /// Directories locked by the thread holding INDEX_WRITE_LOCK.
+    private static final Set<Path> LOCKED_DIRECTORIES = new HashSet<>();
 
     /// The selected directory and its indexes, published together.
     private volatile @Nullable State state;
@@ -99,14 +103,11 @@ public class CacheRepository {
                 if (loaded)
                     return;
                 if (Files.isRegularFile(cacheDirectory.resolve("etag.json")) || Files.isRegularFile(cacheDirectory.resolve("index.json"))) {
-                    try (FileChannel channel = openIndexLock(cacheDirectory);
-                         @SuppressWarnings("unused") FileLock lock = channel.lock()) {
+                    try (@SuppressWarnings("unused") @Nullable Closeable lock = lockForReading(cacheDirectory)) {
                         remote.load();
                         libraries.load();
-                    } catch (IOException | UnsupportedOperationException | OverlappingFileLockException e) {
-                        LOG.trace("Reading cache indexes without a file lock in " + cacheDirectory, e);
-                        remote.load();
-                        libraries.load();
+                    } catch (IOException e) {
+                        LOG.trace("Unable to close the cache index lock in " + cacheDirectory, e);
                     }
                 }
                 loaded = true;
@@ -319,17 +320,43 @@ public class CacheRepository {
         return cache;
     }
 
-    /// Opens the shared lock file without creating the cache directory.
-    private static FileChannel openIndexLock(Path directory) throws IOException {
-        return FileChannel.open(directory.resolve("etag.json.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+    /// Acquires a directory lock under INDEX_WRITE_LOCK, returning `null` on reentry.
+    private static @Nullable Closeable acquireIndexLock(Path directory) throws IOException {
+        // Closing a second descriptor for the same file can release the outer POSIX lock.
+        for (Path locked : LOCKED_DIRECTORIES) {
+            if (Files.isSameFile(locked, directory))
+                return null;
+        }
+
+        FileChannel channel = FileChannel.open(directory.resolve("etag.json.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        try {
+            channel.lock();
+            LOCKED_DIRECTORIES.add(directory);
+        } catch (Throwable e) {
+            IOUtils.closeQuietly(channel, e);
+            throw e;
+        }
+        return () -> {
+            LOCKED_DIRECTORIES.remove(directory);
+            channel.close();
+        };
+    }
+
+    /// Allows an initial read without a file lock when the lock file is unavailable.
+    private static @Nullable Closeable lockForReading(Path directory) {
+        try {
+            return acquireIndexLock(directory);
+        } catch (IOException | UnsupportedOperationException | OverlappingFileLockException e) {
+            LOG.trace("Reading cache indexes without a file lock in " + directory, e);
+            return null;
+        }
     }
 
     /// Serializes index updates and reclamation across repositories.
     void withIndexLock(Path directory, ExceptionalRunnable<IOException> action) throws IOException {
         Files.createDirectories(directory);
         synchronized (INDEX_WRITE_LOCK) {
-            try (FileChannel channel = openIndexLock(directory);
-                 @SuppressWarnings("unused") FileLock lock = channel.lock()) {
+            try (@SuppressWarnings("unused") @Nullable Closeable lock = acquireIndexLock(directory)) {
                 action.run();
             }
         }
@@ -544,8 +571,6 @@ public class CacheRepository {
         @Nullable String eTag = info.headers().firstValue("etag").orElse(null);
         @Nullable String lastModified = info.headers().firstValue("last-modified").orElse(null);
         WebURL url = remoteCacheKey(info.url());
-        @Unmodifiable Map<String, String> validators = info.cacheValidators() != null
-                ? info.cacheValidators() : current.remote.validators(url);
         long expires = 0L;
         boolean freshByMaxAge = false;
 
@@ -589,7 +614,7 @@ public class CacheRepository {
             State selected = stateForUpdate(current);
             long modified = Files.getLastModifiedTime(cached).toMillis();
             var item = new ETagIndex.Entry(url.toString(), eTag, hash, modified, lastModified, expiration);
-            @Nullable String replaced = selected.remote.put(url, item, validators,
+            @Nullable String replaced = selected.remote.put(url, item, info.cacheValidators(),
                     oldHash -> findVerifiedFile(selected.cacheDirectory, SHA1, oldHash) != null);
             if (replaced != null)
                 selected.discard(replaced);
