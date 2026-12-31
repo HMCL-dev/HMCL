@@ -33,18 +33,26 @@ final class ResourcePackFolder extends ResourcePackFile {
         return info;
     }
 
+    /// Loads `pack.png` from the resource pack directory.
     @Override
-    public <I> @Nullable I loadIcon(ImageLoader<I> loader) {
-        try (var inputStream = Files.newInputStream(getFile().resolve("pack.png"))) {
-            return loader.load(inputStream, "pack.png", 64, 64, true, true);
+    public <I> @Nullable I loadIcon(ImageLoader<I> loader, int requestedWidth, int requestedHeight,
+                                    boolean preserveRatio, boolean smooth) {
+        Path iconPath = getFile().resolve("pack.png");
+        if (!Files.isRegularFile(iconPath))
+            return null;
+
+        try {
+            return loader.load(iconPath, requestedWidth, requestedHeight, preserveRatio, smooth);
         } catch (Exception e) {
-            LOG.warning("Failed to load resource pack icon", e);
+            LOG.warning("Failed to load resource pack icon " + iconPath, e);
             return null;
         }
     }
 
+    /// Recursively deletes the pack directory if it exists.
+    /// A failure may leave some of its contents deleted.
     @Override
     public void delete() throws IOException {
-        FileUtils.deleteDirectory(file);
+        FileUtils.forceDeleteIfExists(getFile());
     }
 }

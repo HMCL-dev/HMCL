@@ -475,6 +475,19 @@ public final class FileUtils {
             Files.delete(file);
     }
 
+    /// Deletes a file or recursively deletes a directory, ignoring a missing path.
+    /// Symbolic links are deleted without deleting their targets.
+    /// If deletion fails, some entries may already have been removed.
+    ///
+    /// @param file the path to delete
+    /// @throws IOException if a file or directory cannot be deleted
+    public static void forceDeleteIfExists(Path file) throws IOException {
+        if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS))
+            deleteDirectory(file);
+        else
+            Files.deleteIfExists(file);
+    }
+
     public static void copyFile(Path srcFile, Path destFile)
             throws IOException {
         Objects.requireNonNull(srcFile, "Source must not be null");
@@ -488,6 +501,24 @@ public final class FileUtils {
             throw new IOException("Destination '" + destFile + "' exists but is read-only");
 
         Files.copy(srcFile, destFile, StandardCopyOption.COPY_ATTRIBUTES, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /// Copies a file or directory into a destination directory under its original name.
+    /// Creates missing directories, replaces matching files and retains unrelated entries
+    /// in existing directories. A failed copy may leave partial results at the destination.
+    ///
+    /// @param src the source path, which must have a file name
+    /// @param destDir the destination directory, which must be outside the source tree
+    /// @return the path of the copy in the destination directory
+    /// @throws IOException if the source cannot be read or the copy cannot be completed
+    /// @throws NullPointerException if the source path has no file name
+    public static Path copyTo(Path src, Path destDir) throws IOException {
+        Path dest = destDir.resolve(Objects.requireNonNull(src.getFileName(), "Source must have a file name"));
+        if (Files.isDirectory(src))
+            copyDirectory(src, dest);
+        else
+            copyFile(src, dest);
+        return dest;
     }
 
     /// Verifies a private copy before replacing the destination. If both paths are
