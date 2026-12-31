@@ -8,22 +8,25 @@ import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.Set;
 
-/// Groups shader loaders by the shader pack format they use.
+/// Identifies shader loaders named in addon repository metadata.
 @NotNullByDefault
 public enum ShaderLoaderType implements AddonLoaderType {
-    /// The shader pack format used by OptiFine and Iris.
-    OPTIFINE_IRIS("OptiFine/Iris", "optifine", "iris"),
+    /// The OptiFine shader loader.
+    OPTIFINE("OptiFine", "optifine"),
 
-    /// The shader pack format used by Aperture.
+    /// The Iris shader loader.
+    IRIS("Iris", "iris"),
+
+    /// The Aperture shader loader.
     APERTURE("Aperture", "aperture");
 
-    /// The default label for the format.
+    /// The default display name of the loader.
     private final String displayName;
 
-    /// Repository loader names that identify this format.
+    /// The repository names that identify this loader.
     private final @Unmodifiable Set<String> names;
 
-    /// Associates the format's display name with its repository names.
+    /// Associates the loader's display name with its repository names.
     ShaderLoaderType(String displayName, String... names) {
         this.displayName = displayName;
         this.names = Set.of(names);

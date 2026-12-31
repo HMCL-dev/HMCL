@@ -18,8 +18,8 @@ final class AddonLoaderTest {
     /// Shader tags pass the CurseForge filter and retain their spelling when resolved.
     @ParameterizedTest
     @CsvSource({
-            "OptiFine, OPTIFINE_IRIS",
-            "IRIS, OPTIFINE_IRIS",
+            "OptiFine, OPTIFINE",
+            "IRIS, IRIS",
             "aperture, APERTURE"
     })
     void recognizesShaderLoaders(String name, ShaderLoaderType expected) {
