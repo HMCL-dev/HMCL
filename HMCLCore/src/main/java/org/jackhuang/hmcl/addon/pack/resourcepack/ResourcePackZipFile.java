@@ -9,7 +9,6 @@ import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -37,26 +36,11 @@ final class ResourcePackZipFile extends ResourcePackFile {
         return info;
     }
 
+    /// Loads `pack.png` from the root of the resource pack archive.
     @Override
-    public <I> @Nullable I loadIcon(ImageLoader<I> loader) {
-        try (var zipFileTree = CompressingUtils.openZipTree(getFile())) {
-            @Nullable var iconEntry = zipFileTree.getEntry("/pack.png");
-            if (iconEntry == null) {
-                return null;
-            }
-
-            try (var inputStream = zipFileTree.getInputStream(iconEntry)) {
-                return loader.load(inputStream, "pack.png", 64, 64, true, true);
-            }
-        } catch (Exception e) {
-            LOG.warning("Failed to load resource pack icon", e);
-            return null;
-        }
-    }
-
-    @Override
-    public void delete() throws IOException {
-        Files.deleteIfExists(file);
+    public <I> @Nullable I loadIcon(ImageLoader<I> loader, int requestedWidth, int requestedHeight,
+                                    boolean preserveRatio, boolean smooth) {
+        return loadIconFromArchive("pack.png", loader, requestedWidth, requestedHeight, preserveRatio, smooth);
     }
 
     @Override
