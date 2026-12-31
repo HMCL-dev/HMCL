@@ -16,6 +16,8 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -98,6 +100,19 @@ public abstract class ListPaneBase<T> extends StackPane {
             return feedback;
         }
 
+        /// Runs the action on a secondary press or popup trigger over an item.
+        /// The press focuses the list without changing its selection.
+        protected final void onRightClick(Runnable action) {
+            addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+                // macOS Control-click can arrive as a primary press marked as a popup trigger.
+                if (getItem() != null && (event.getButton() == MouseButton.SECONDARY || event.isPopupTrigger())) {
+                    event.consume();
+                    getListView().requestFocus();
+                    action.run();
+                }
+            });
+        }
+
         /// Mirrors the cell's selection state on the styled row.
         protected final void setSelectable() {
             FXUtils.onChangeAndOperate(selectedProperty(), selected -> feedback.pseudoClassStateChanged(SELECTED, selected));
@@ -115,6 +130,12 @@ public abstract class ListPaneBase<T> extends StackPane {
                 updateListItem(hasItem ? item : null);
                 setGraphic(hasItem ? feedback : null);
             }
+        }
+
+        /// Rounds the row height to whole screen pixels, so row separators look the same at fractional display scales.
+        @Override
+        protected double computePrefHeight(double width) {
+            return snapSizeY(super.computePrefHeight(width));
         }
 
         /// Updates the row for the current item, or releases item-specific bindings when cleared.

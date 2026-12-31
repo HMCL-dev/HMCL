@@ -57,15 +57,14 @@ import org.jackhuang.hmcl.ui.animation.AnimationUtils;
 import org.jackhuang.hmcl.ui.animation.ContainerAnimations;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
 import org.jackhuang.hmcl.ui.construct.*;
+import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.util.Lazy;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
-import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
-import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -73,7 +72,6 @@ import java.io.UncheckedIOException;
 import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
@@ -216,8 +214,26 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
             toolbarSelecting.getChildren().setAll(
                     createToolbarButton(i18n("button.remove"), SVG.DELETE_FOREVER, () -> {
-                        Controllers.confirm(i18n("button.remove.confirm"), i18n("button.remove"), () -> {
-                            removeSelected(listView.getSelectionModel().getSelectedItems());
+                        List<ModInfoObject> selectedMods = listView.getSelectionModel().getSelectedItems().stream()
+                            .filter(Objects::nonNull)
+                            .toList();
+
+                        if (selectedMods.isEmpty()) return;
+
+                        List<String> modNames = selectedMods.stream()
+                            .map(mod -> {
+                                LocalModFile modInfo = mod.getModInfo();
+                                String name = modInfo.getName();
+                                return StringUtils.normalizeWhitespaces(StringUtils.isBlank(name) ? modInfo.getFileName() : name);
+                            })
+                            .toList();
+
+                        String message = modNames.size() == 1
+                            ? i18n("mods.delete.confirm", modNames.get(0))
+                            : i18n("mods.delete.confirm.multiple", modNames.size(), String.join("\n", modNames));
+
+                        Controllers.confirmPlainText(message, i18n("button.remove"), () -> {
+                            removeSelected(selectedMods);
                         }, null);
                     }),
                     createToolbarButton(i18n("mods.enable"), SVG.CHECK, () ->
@@ -277,14 +293,6 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             );
             placeholderContainer.getChildren().add(placeholderLabel);
             listView.setPlaceholder(placeholderContainer);
-
-            listView.setOnContextMenuRequested(event -> {
-                @Nullable ModInfoObject selectedItem = listView.getSelectionModel().getSelectedItem();
-                if (selectedItem != null && listView.getSelectionModel().getSelectedItems().size() == 1) {
-                    listView.getSelectionModel().clearSelection();
-                    showModInfo(selectedItem);
-                }
-            });
         }
     }
 
@@ -375,7 +383,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                     // Actually addMod will not throw exceptions because FileChooser has already filtered files.
                 }
             }
-        }).withRunAsync(Schedulers.javafx(), () -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (ignored, failureCause) -> {
             List<String> prompt = new ArrayList<>(1);
             if (!succeeded.isEmpty())
                 prompt.add(i18n("mods.add.success", String.join(", ", succeeded)));
@@ -386,7 +394,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         }).start();
     }
 
-    void removeSelected(ObservableList<ModInfoObject> selectedItems) {
+    void removeSelected(Collection<ModInfoObject> selectedItems) {
         List<String> failed = new ArrayList<>();
         selectedItems.stream()
                 .filter(Objects::nonNull)
@@ -441,29 +449,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         }
 
         Path modDirectory = gameInstance.getModManager().getDirectory();
-        Runnable action = () -> Controllers.taskDialog(Task
-                        .composeAsync(() -> {
-                            GameVersionNumber version = gameInstance.getVersion();
-                            if (version != GameVersionNumber.unknown()) {
-                                return new AddonCheckUpdatesTask(DownloadProviders.getDownloadProvider(), version.toString(), mods);
-                            } else {
-                                LOG.warning("Failed to check for updates, due to unable to get instance game version");
-                                return null;
-                            }
-                        })
-                        .whenComplete(Schedulers.javafx(), (result, exception) -> {
-                            if (exception instanceof CancellationException) return;
-                            if (exception != null || result == null) {
-                                Controllers.dialog(i18n("addon.check_update.failed_check"), i18n("message.failed"), MessageDialogPane.MessageType.ERROR);
-                                if (exception != null) LOG.warning("Failed to check for updates", exception);
-                            } else if (result.commonUpdates().isEmpty()) {
-                                Controllers.dialog(i18n("addon.check_update.empty"));
-                            } else {
-                                Controllers.navigateForward(new AddonUpdatesPage(DownloadProviders.getDownloadProvider(), modDirectory, result));
-                            }
-                        })
-                        .withStagesHints("update.checking"),
-                i18n("addon.check_update"), TaskCancellationAction.NORMAL);
+        Runnable action = () -> AddonCheckUpdatesTask.openAddonsCheckUpdateDialog(gameInstance, mods, modDirectory);
 
         if (gameInstance.isModpack()) {
             Controllers.confirm(
@@ -629,7 +615,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             titleContainer.getChildren().setAll(imageContainer, details);
             setHeading(titleContainer);
 
-            Label description = new Label(modInfo.getModInfo().getDescription().toString());
+            String descriptionText = Objects.toString(modInfo.getModInfo().getDescription(), "");
+            Label description = new Label(descriptionText.isBlank() ? i18n("addon.description.empty") : descriptionText);
             description.setWrapText(true);
             FXUtils.copyOnDoubleClick(description);
 
@@ -673,10 +660,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
                                 button.setOnAction(e -> {
                                     fireEvent(new DialogCloseEvent());
-                                    Controllers.navigate(new DownloadPage(
-                                            new DownloadListPage(RemoteAddon.Type.MOD, repository),
-                                            remoteAddon, HMCLGameInstance.Optional.of(gameInstance),
-                                            org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD));
+                                    var downloads = new DownloadListPage(RemoteAddon.Type.MOD, repository, DownloadPage.DEFAULT_CALLBACK, false);
+                                    Controllers.navigate(new AddonDownloadPage(downloads, remoteAddon,
+                                            HMCLGameInstance.Optional.of(gameInstance), downloads.getCallback()));
                                 });
                                 button.setDisable(false);
                             });
@@ -760,6 +746,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             container.setPadding(new Insets(0, 8, 0, 8));
             HBox.setHgrow(content, Priority.ALWAYS);
             setSelectable();
+            onRightClick(infoButton::fire);
 
             imageContainer.setImage(GameInstanceIconType.COMMAND.getIcon());
 

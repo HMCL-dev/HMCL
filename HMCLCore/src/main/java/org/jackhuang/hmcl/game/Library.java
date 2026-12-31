@@ -312,6 +312,15 @@ public record Library(
         else return url != null;
     }
 
+    public boolean isLocal() {
+        return "local".equals(hint);
+    }
+
+    public @Nullable String getLocalFilename() {
+        if (!isLocal()) return null;
+        return filename() != null ? filename() : artifact().getFileName();
+    }
+
     public Library withoutCommunityFields() {
         return new Library(artifact, url, downloads, checksums, extract, natives, rules, null, null);
     }

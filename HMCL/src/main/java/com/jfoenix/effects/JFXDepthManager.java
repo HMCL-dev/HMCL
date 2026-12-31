@@ -26,21 +26,23 @@ import javafx.scene.effect.BlurType;
 import javafx.scene.effect.DropShadow;
 import javafx.scene.layout.Pane;
 import javafx.scene.paint.Color;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Unmodifiable;
 
-/**
- * it will create a shadow effect for a given node and a specified depth level.
- * depth levels are {0,1,2,3,4,5}
- *
- * @author Shadi Shaheen
- * @version 1.0
- * @since 2016-03-09
- */
+/// Applies material shadows to nodes or their containers.
+///
+/// @author Shadi Shaheen
+/// @version 1.0
+/// @since 2016-03-09
+@NotNullByDefault
 public final class JFXDepthManager {
+    /// Prevents instantiation.
     private JFXDepthManager() {
         throw new AssertionError();
     }
 
-    private static final DropShadow[] depth = new DropShadow[] {
+    /// Shared shadow templates indexed by depth.
+    private static final DropShadow @Unmodifiable [] depth = {
             new DropShadow(BlurType.GAUSSIAN, Color.TRANSPARENT, 0, 0, 0, 0),
             new DropShadow(BlurType.GAUSSIAN, Color.rgb(0, 0, 0, 0.12), 4, 0, 0, 0),
             new DropShadow(BlurType.GAUSSIAN, Color.rgb(0, 0, 0, 0.16), 8, 0, 0, 4),
@@ -49,15 +51,16 @@ public final class JFXDepthManager {
             new DropShadow(BlurType.GAUSSIAN, Color.rgb(0, 0, 0, 0.28), 20, 0, 0, 8)
     };
 
-    /**
-     * this method is used to add shadow effect to the node,
-     * however the shadow is not real ( gets affected with node transformations)
-     * <p>
-     * use {@link #createMaterialNode(Node, int)} instead to generate a real shadow
-     */
+    /// Replaces the node's effect with a shadow that follows its transforms.
+    /// Nonpositive levels clear the effect. Levels above five use level five.
+    /// Use [#createMaterialNode(Node, int)] to apply the shadow to a parent instead.
     public static void setDepth(Node control, int level) {
-        level = level < 0 ? 0 : level;
-        level = level > 5 ? 5 : level;
+        // Even a fully transparent shadow sends the subtree through an offscreen render pass.
+        if (level <= 0) {
+            control.setEffect(null);
+            return;
+        }
+        level = Math.min(level, depth.length - 1);
         control.setEffect(new DropShadow(BlurType.GAUSSIAN,
                 depth[level].getColor(),
                 depth[level].getRadius(),
@@ -66,19 +69,20 @@ public final class JFXDepthManager {
                 depth[level].getOffsetY()));
     }
 
+    /// Returns the number of shadow templates, including level zero.
     public static int getLevels() {
         return depth.length;
     }
 
+    /// Returns the shared, mutable shadow template for the given level.
+    ///
+    /// @throws ArrayIndexOutOfBoundsException if the level is outside `[0, getLevels())`
     public static DropShadow getShadowAt(int level) {
         return depth[level];
     }
 
-    /**
-     * this method will generate a new container node that prevent
-     * control transformation to be applied to the shadow effect
-     * (which makes it looks as a real shadow)
-     */
+    /// Wraps the node in a pane sized to its preferred dimensions and applies
+    /// [#setDepth(Node, int)] to the pane.
     public static Node createMaterialNode(Node control, int level) {
         Node container = new Pane(control) {
             @Override
@@ -103,17 +107,11 @@ public final class JFXDepthManager {
         };
         container.getStyleClass().add("depth-container");
         container.setPickOnBounds(false);
-        level = level < 0 ? 0 : level;
-        level = level > 5 ? 5 : level;
-        container.setEffect(new DropShadow(BlurType.GAUSSIAN,
-                depth[level].getColor(),
-                depth[level].getRadius(),
-                depth[level].getSpread(),
-                depth[level].getOffsetX(),
-                depth[level].getOffsetY()));
+        setDepth(container, level);
         return container;
     }
 
+    /// Replaces the node's effect with a small downward shadow.
     public static void pop(Node control) {
         control.setEffect(new DropShadow(BlurType.GAUSSIAN, Color.rgb(0, 0, 0, 0.26), 5, 0.05, 0, 1));
     }

@@ -38,6 +38,7 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.WeakListenerHolder;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
+import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.javafx.BindingMapping;
@@ -64,6 +65,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
     private final ListProperty<RemoteAddon> items = new SimpleListProperty<>(this, "items", FXCollections.observableArrayList());
     private final ObservableList<GameInstanceID> instances = FXCollections.observableArrayList();
     private final ObjectProperty<GameInstanceID> selectedInstance = new SimpleObjectProperty<>();
+    /// Handles installations opened from this list, including dependencies of a different type.
     private final DownloadPage.DownloadCallback callback;
     private boolean searchInitialized = false;
     protected final BooleanProperty supportChinese = new SimpleBooleanProperty();
@@ -78,14 +80,12 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
     private Runnable retrySearch;
 
-    public DownloadListPage(@NotNull RemoteAddon.Type type, RemoteAddonRepository repository) {
-        this(type, repository, null, false);
-    }
-
+    /// Creates a catalog for the given search type, optionally showing an instance selector.
+    /// The callback receives the project selected for installation, including its actual type.
     public DownloadListPage(@NotNull RemoteAddon.Type type, RemoteAddonRepository repository, DownloadPage.DownloadCallback callback, boolean instanceSelection) {
         this.type = Objects.requireNonNull(type);
         this.repository = repository;
-        this.callback = callback;
+        this.callback = Objects.requireNonNull(callback);
         this.instanceSelection = instanceSelection;
         this.downloadProvider = DownloadProviders.getDownloadProvider();
     }
@@ -147,6 +147,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
         FXUtils.runInFX(() -> selectedInstance.set(instanceId));
     }
 
+    /// Returns the installation callback shared by this catalog and its project pages.
     public DownloadPage.DownloadCallback getCallback() {
         return callback;
     }
@@ -168,7 +169,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
             }
         }).thenApplyAsync(
                 gameVersion -> repository.search(downloadProvider, type, gameVersion, category, pageOffset, 50, searchFilter, sort, RemoteAddonRepository.SortOrder.DESC)
-        ).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        ).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (searchID != currentSearchID) {
                 return;
             }
@@ -183,7 +184,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 pageCount.set(-1);
                 retrySearch = () -> search(userGameVersion, category, pageOffset, searchFilter, sort);
             }
-        }).executor(true);
+        }).start();
     }
 
     protected String getLocalizedCategory(String category, Object self) {
@@ -587,7 +588,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
             graphic.setOnAction(event -> {
                 RemoteAddon item = getItem();
                 if (item != null) {
-                    Controllers.navigate(new DownloadPage(page, item, page.getInstanceOptional(), page.callback));
+                    Controllers.navigate(new AddonDownloadPage(page, item, page.getInstanceOptional(), page.callback));
                 }
             });
 

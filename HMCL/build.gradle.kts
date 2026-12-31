@@ -5,6 +5,7 @@ import org.jackhuang.hmcl.gradle.ci.JenkinsUtils
 import org.jackhuang.hmcl.gradle.download.DownloadDependencyFile
 import org.jackhuang.hmcl.gradle.l10n.*
 import org.jackhuang.hmcl.gradle.pack.CreateDeb
+import org.jackhuang.hmcl.gradle.pack.CreateRpm
 import org.jackhuang.hmcl.gradle.pack.ReleaseType
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigUpgradeTask
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigValidateTask
@@ -295,9 +296,35 @@ val makeDeb = tasks.register("makeDeb", CreateDeb::class) {
     }
 }
 
+val makeRpm = tasks.register("makeRpm", CreateRpm::class) {
+    dependsOn(makeExecutables)
+
+    val rpmProvider = jarProvider.map { resolveArtifactFile(it, "rpm") }
+    val rpmBuildTimestamp = providers.environmentVariable("SOURCE_DATE_EPOCH").map { it.toLong() }
+
+    val rpmChannel = when (versionType) {
+        "stable" -> ReleaseType.STABLE
+        "dev" -> ReleaseType.DEVELOPMENT
+        else -> ReleaseType.NIGHTLY
+    }
+
+    version.set(project.version.toString())
+    releaseType.set(rpmChannel)
+    launcherClassName.set("org.jackhuang.hmcl.Launcher")
+    buildTimestamp.set(rpmBuildTimestamp)
+    appShFile.set(layout.file(jarProvider.map { resolveArtifactFile(it, "sh") }))
+    iconFile.set(layout.projectDirectory.file("image/hmcl.png"))
+    outputFile.set(layout.file(rpmProvider))
+
+    doLast {
+        createChecksum(rpmProvider.get())
+    }
+}
+
 tasks.build {
     dependsOn(makeExecutables)
     dependsOn(makeDeb)
+    dependsOn(makeRpm)
 }
 
 fun parseToolOptions(options: String?): MutableList<String> {
