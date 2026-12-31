@@ -19,7 +19,6 @@ import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
@@ -234,6 +233,7 @@ public class DownloadProvider {
         };
     }
 
+    /// Returns the cache used for downloads from this provider.
     public CacheRepository getCacheRepository() {
         return CacheRepository.getInstance();
     }

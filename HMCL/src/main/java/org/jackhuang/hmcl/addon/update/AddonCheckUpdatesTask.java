@@ -8,11 +8,19 @@ import org.jackhuang.hmcl.addon.mod.LocalModFile;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FileListQuery;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.game.HMCLGameInstance;
+import org.jackhuang.hmcl.setting.DownloadProviders;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskStage;
+import org.jackhuang.hmcl.ui.Controllers;
+import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
+import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
+import org.jackhuang.hmcl.ui.instances.AddonUpdatesPage;
 import org.jackhuang.hmcl.util.Pair;
+import org.jackhuang.hmcl.util.TaskCancellationAction;
+import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -27,6 +35,7 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 import static org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository.FINGERPRINT_BATCH_SIZE;
+import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Checks CurseForge and Modrinth concurrently and selects the newest updates per addon.
@@ -34,6 +43,36 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
     /// Checking for addon updates.
     public static final TaskStage STAGE = new TaskStage.Simple("update.checking");
+
+    /// Submits an update check and opens the results for the supplied directory if updates are available.
+    /// Cancellation dismisses the check without reporting a failure.
+    ///
+    /// @param instance the instance whose game version determines compatible updates
+    /// @param addons the local addons to check
+    /// @param addonsDirectory the target directory for updates selected on the results page
+    /// @return the task dialog for the submitted check
+    public static TaskDialogPane openAddonsCheckUpdateDialog(HMCLGameInstance instance, Collection<? extends LocalAddonFile<?>> addons, Path addonsDirectory) {
+        return Controllers.taskDialog(
+                Task.composeOptionalAsync(() -> {
+                    GameVersionNumber version = instance.getVersion();
+                    if (version == GameVersionNumber.unknown()) {
+                        LOG.warning("Failed to check for updates, due to unable to get instance game version");
+                        return null;
+                    }
+                    return new AddonCheckUpdatesTask(DownloadProviders.getDownloadProvider(), version.toString(), addons);
+                }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
+                    if (exception instanceof CancellationException) return;
+                    if (exception != null || result == null) {
+                        Controllers.dialog(i18n("addon.check_update.failed_check"), i18n("message.failed"), MessageDialogPane.MessageType.ERROR);
+                        if (exception != null) LOG.warning("Failed to check for updates", exception);
+                    } else if (result.commonUpdates().isEmpty()) {
+                        Controllers.dialog(i18n("addon.check_update.empty"));
+                    } else {
+                        Controllers.navigateForward(new AddonUpdatesPage(DownloadProviders.getDownloadProvider(), addonsDirectory, result));
+                    }
+                }).withStageHints(STAGE),
+                i18n("addon.check_update"), TaskCancellationAction.NORMAL);
+    }
 
     /// One counted check per addon, in input order.
     private final @Unmodifiable List<Task<@Nullable Pair<AddonUpdate, @Nullable AddonUpdate>>> dependents;

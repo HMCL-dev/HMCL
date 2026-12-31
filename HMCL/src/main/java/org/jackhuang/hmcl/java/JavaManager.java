@@ -10,6 +10,7 @@ import com.google.gson.stream.JsonWriter;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.setting.SettingsManager;
@@ -440,7 +441,9 @@ public final class JavaManager {
         } else if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS) {
             searcher.searchAllOfficialJava(Path.of(System.getProperty("user.home"), "Library/Application Support/minecraft/runtime"), false);
         }
-        searcher.searchAllOfficialJava(HMCLCacheRepository.REPOSITORY.getCacheDirectory().resolve("java"), true);
+        @Nullable Path cacheDirectory = CacheRepository.getInstance().getCacheDirectory();
+        if (cacheDirectory != null)
+            searcher.searchAllOfficialJava(cacheDirectory.resolve("java"), true);
 
         // Search in PATH.
         if (System.getenv("PATH") != null) {

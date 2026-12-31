@@ -38,14 +38,14 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
     private final DownloadProvider downloadProvider;
 
     /// The cache used to source and retain downloaded artifacts.
-    private final DefaultCacheRepository cacheRepository;
+    private final CacheRepository cacheRepository;
 
     /// Creates a dependency manager for a repository and download context.
     ///
     /// @param repository       the associated game repository
     /// @param downloadProvider the remote download provider
     /// @param cacheRepository  the artifact cache
-    public DefaultDependencyManager(DefaultGameRepository repository, DownloadProvider downloadProvider, DefaultCacheRepository cacheRepository) {
+    public DefaultDependencyManager(DefaultGameRepository repository, DownloadProvider downloadProvider, CacheRepository cacheRepository) {
         this.repository = repository;
         this.downloadProvider = downloadProvider;
         this.cacheRepository = cacheRepository;
@@ -71,8 +71,9 @@ public class DefaultDependencyManager extends AbstractDependencyManager {
         return downloadProvider;
     }
 
+    /// {@inheritDoc}
     @Override
-    public DefaultCacheRepository getCacheRepository() {
+    public CacheRepository getCacheRepository() {
         return cacheRepository;
     }
 

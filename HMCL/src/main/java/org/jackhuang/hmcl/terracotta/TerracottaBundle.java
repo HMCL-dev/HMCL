@@ -58,8 +58,8 @@ public final class TerracottaBundle {
                     FileDownloadTask download = new FileDownloadTask(links, pkg, hash) {
                         /// {@inheritDoc}
                         @Override
-                        protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-                            FetchTask.Context<@Nullable Void> delegate = super.getContext(response, checkETag, bmclapiHash);
+                        protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response) throws IOException {
+                            FetchTask.Context<@Nullable Void> delegate = super.getContext(response);
                             return new Context<>() {
                                 /// {@inheritDoc}
                                 @Override
