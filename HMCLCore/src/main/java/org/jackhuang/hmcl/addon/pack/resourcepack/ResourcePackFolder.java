@@ -17,15 +17,14 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 final class ResourcePackFolder extends ResourcePackFile {
 
     /// Reads `pack.mcmeta` from the directory, retaining the pack without metadata if parsing fails.
-    public static ResourcePackFolder load(ResourcePackManager manager, Path path) {
-        @Nullable PackMcMeta meta = null;
+    static ResourcePackFolder load(ResourcePackManager manager, Path path) {
+        PackMcMeta.@Nullable PackInfo info = null;
         try {
-            meta = PackMcMeta.fromNonNullJsonFile(path.resolve("pack.mcmeta"));
-        } catch (Exception e) {
-            LOG.warning("Failed to parse resource pack meta", e);
+            info = PackMcMeta.fromNonNullJsonFile(path.resolve("pack.mcmeta")).pack();
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("Failed to read resource pack metadata from " + path, e);
         }
-
-        return new ResourcePackFolder(manager, path, meta != null ? meta.pack() : null);
+        return new ResourcePackFolder(manager, path, info);
     }
 
     /// Creates a pack backed by the given directory.

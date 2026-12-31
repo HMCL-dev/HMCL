@@ -158,6 +158,7 @@ public final class I18n {
         return MinecraftWiki.getWikiLink(locale, remoteVersion);
     }
 
+    /// Returns the localized label for a loader type, falling back to its default display name.
     public static String translateLoaderType(AddonLoaderType loaderType) {
         if (loaderType instanceof ModLoaderType modLoaderType) {
             return switch (modLoaderType) {
@@ -173,13 +174,15 @@ public final class I18n {
         } else if (loaderType instanceof ShaderLoaderType shaderLoaderType) {
             return switch (shaderLoaderType) {
                 case OPTIFINE_IRIS -> i18n("shaderpack.loader.optifine_iris");
+                case OPTIFINE -> i18n("modrinth.category.optifine");
+                case IRIS -> i18n("modrinth.category.iris");
                 case APERTURE -> i18n("shaderpack.loader.aperture");
-                default -> shaderLoaderType.displayName();
             };
         }
         return loaderType.displayName();
     }
 
+    /// Returns the localized loader name or formats the original tag if its type is unknown.
     public static String translateLoaderName(AddonLoader loader) {
         if (loader.type() != null)
             return translateLoaderType(loader.type());

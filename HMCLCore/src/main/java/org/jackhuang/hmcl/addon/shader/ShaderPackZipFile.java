@@ -91,8 +91,10 @@ final class ShaderPackZipFile extends ShaderPackFile {
         return null;
     }
 
+    /// Requires a repository tag matching the loader inferred from the archive.
     @Override
     protected AddonUpdateConditions getTargetVersionRestrictions() {
-        return new AddonUpdateConditions(version -> version.loaders().stream().anyMatch(it -> it.type() == getShaderLoaderType()));
+        return new AddonUpdateConditions(version -> version.loaders().stream()
+                .anyMatch(loader -> getShaderLoaderType().matches(loader.type())));
     }
 }

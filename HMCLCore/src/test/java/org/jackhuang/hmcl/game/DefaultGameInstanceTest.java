@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
+import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
+import org.jackhuang.hmcl.addon.RemoteAddon;
+import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
 import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
@@ -32,11 +35,14 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -44,6 +50,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -279,14 +286,14 @@ public final class DefaultGameInstanceTest {
         assertTrue(Files.exists(unrelatedFile));
     }
 
-    /// Both pack formats retain their source files and expose the same icon and deletion API.
+    /// Directory and ZIP imports both accept lenient metadata and leave the source intact on deletion.
     @Test
     public void testLocalResourcePackImportAndDeletion(@TempDir Path tempDirectory) throws IOException {
         var id = new GameInstanceID("instance");
         var instance = new TestRepository(tempDirectory.resolve("game")).publish(id, new GameInstanceManifest(id));
         var manager = instance.getResourcePackManager();
         String metadata = """
-                {"pack":{"pack_format":15,"description":"Example"}}
+                {"pack":{pack_format:15,description:'Example'}}
                 """;
         Path folder = Files.createDirectory(tempDirectory.resolve("folder"));
         Files.writeString(folder.resolve("pack.mcmeta"), metadata);
@@ -308,7 +315,8 @@ public final class DefaultGameInstanceTest {
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);
         };
         assertEquals(2, manager.getLocalFiles().size());
-        for (LocalAddonFile<?> pack : manager.getLocalFiles()) {
+        for (ResourcePackFile pack : manager.getLocalFiles()) {
+            assertEquals("Example", String.valueOf(pack.getDescription()));
             assertEquals(instance.getResourcePackDirectory(), pack.getFile().getParent());
             assertEquals(pack.getFileName(), pack.getName());
             assertEquals("icon", pack.loadIcon(loader));
@@ -322,6 +330,66 @@ public final class DefaultGameInstanceTest {
         }
         assertTrue(Files.exists(folder.resolve("pack.png")));
         assertTrue(Files.exists(archive));
+    }
+
+    /// Archives without a root metadata file must be rejected before copying and skipped on refresh.
+    @ParameterizedTest
+    @ValueSource(strings = {"shaders/example.fsh", "nested/pack.mcmeta", "pack.mcmeta/"})
+    void rejectsArchivesWithoutRootPackMetadata(String entry, @TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        Path archive = directory.resolve("other.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, entry, "");
+        }
+
+        assertFalse(ResourcePackFile.isFileResourcePack(archive));
+        assertThrows(IllegalArgumentException.class, () -> manager.importResourcePack(archive));
+        Path destination = manager.getDirectory().resolve("other.zip");
+        assertFalse(Files.exists(destination));
+
+        Files.createDirectories(manager.getDirectory());
+        Files.copy(archive, destination);
+        manager.refresh();
+        assertTrue(manager.getLocalFiles().isEmpty());
+    }
+
+    /// A ZIP suffix alone must not allow a damaged archive to be copied into the instance.
+    @Test
+    void rejectsUnreadableResourcePackArchive(@TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        Path archive = Files.writeString(directory.resolve("broken.zip"), "not a ZIP");
+
+        assertThrows(IllegalArgumentException.class, () -> manager.importResourcePack(archive));
+        assertFalse(Files.exists(manager.getDirectory().resolve("broken.zip")));
+    }
+
+    /// Unparseable metadata leaves both kinds of pack visible with a compatibility warning.
+    @Test
+    void retainsResourcePacksWithInvalidMetadata(@TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        Path folder = Files.createDirectory(directory.resolve("folder"));
+        Files.writeString(folder.resolve("pack.mcmeta"), "{");
+        Path archive = directory.resolve("archive.ZIP");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "pack.mcmeta", "{");
+        }
+
+        manager.importResourcePack(folder);
+        manager.importResourcePack(archive);
+        manager.refresh();
+        @Unmodifiable List<ResourcePackFile> packs = manager.getLocalFiles();
+        assertEquals(2, packs.size());
+        for (var pack : packs) {
+            assertNull(pack.getPackInfo());
+            assertNull(pack.getDescription());
+            assertEquals(ResourcePackFile.Compatibility.MISSING_PACK_META, pack.getCompatibility());
+        }
     }
 
     /// Removing an imported shader directory deletes the entire copy and leaves the source intact.
@@ -341,6 +409,35 @@ public final class DefaultGameInstanceTest {
 
         assertFalse(Files.exists(pack.getFile()));
         assertTrue(Files.exists(shaders.resolve("pack.json")));
+    }
+
+    /// A shared OptiFine/Iris archive accepts either tag but skips newer Aperture releases.
+    @ParameterizedTest
+    @ValueSource(strings = {"OptiFine", "Iris"})
+    void matchesShaderPackUpdatesByLoader(String loader, @TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        Path archive = Files.createDirectories(instance.getShadersDirectory()).resolve("example.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "shaders/example.fsh", "");
+        }
+        var pack = instance.getShaderPackManager().getLocalFiles().get(0);
+        var current = shaderVersion(1, loader);
+        var compatible = shaderVersion(2, loader);
+        var provider = new TestDownloadProvider(new CacheRepository(directory.resolve("cache")));
+        @Nullable var updates = pack.checkUpdates(provider, "1.21.1", RemoteAddon.Source.CURSEFORGE,
+                Map.of(archive, Optional.of(current)), query -> Stream.of(compatible, shaderVersion(3, "Aperture")));
+
+        assertNotNull(updates);
+        assertEquals(compatible, updates.key().targetVersion());
+    }
+
+    /// Creates a release with one repository loader tag, published in version order.
+    private static RemoteAddon.Version shaderVersion(int number, String loader) {
+        String version = Integer.toString(number);
+        return new RemoteAddon.Version(RemoteAddon.Source.CURSEFORGE, version, "1", "Example", version,
+                Instant.ofEpochSecond(number), RemoteAddon.VersionType.Release,
+                new RemoteAddon.File(Map.of(), "", "example.zip"), List.of(), List.of("1.21.1"), List.of(AddonLoader.of(loader)));
     }
 
     /// Installing a legacy Forge JAR restores its missing cached copy.

@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon.pack.resourcepack;
 
+import kala.compress.archivers.zip.ZipArchiveEntry;
+import kala.compress.archivers.zip.ZipArchiveReader;
 import org.jackhuang.hmcl.addon.pack.PackMcMeta;
 import org.jackhuang.hmcl.addon.update.AddonUpdateConditions;
 import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
+import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
 import java.nio.file.Path;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -15,16 +19,31 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// A resource pack stored in a ZIP archive.
 final class ResourcePackZipFile extends ResourcePackFile {
 
-    /// Reads `pack.mcmeta` from the archive root, retaining the pack without metadata if loading fails.
-    public static ResourcePackZipFile load(ResourcePackManager manager, Path path) {
-        @Nullable PackMcMeta meta = null;
-        try (var zipFileTree = CompressingUtils.openZipTree(path)) {
-            meta = PackMcMeta.fromNonNullJson(zipFileTree.readTextEntry("/pack.mcmeta"));
-        } catch (Exception e) {
-            LOG.warning("Failed to parse resource pack meta", e);
-        }
+    /// Returns the root metadata file in the open archive, or `null` if it is absent.
+    static @Nullable ZipArchiveEntry getMetadataEntry(ZipArchiveReader archive) {
+        @Nullable ZipArchiveEntry entry = archive.getEntry("pack.mcmeta");
+        return entry == null || entry.isDirectory() ? null : entry;
+    }
 
-        return new ResourcePackZipFile(manager, path, meta != null ? meta.pack() : null);
+    /// Loads a ZIP pack, retaining the pack if its metadata cannot be read or decoded.
+    ///
+    /// @return the pack, or `null` if there is no root metadata file
+    /// @throws IOException if the archive cannot be opened or closed
+    static @Nullable ResourcePackZipFile load(ResourcePackManager manager, Path path) throws IOException {
+        try (var archive = CompressingUtils.openZipFile(path)) {
+            @Nullable ZipArchiveEntry entry = getMetadataEntry(archive);
+            if (entry == null)
+                return null;
+
+            PackMcMeta.@Nullable PackInfo info = null;
+            try {
+                String json = IOUtils.readFullyAsString(archive.getInputStream(entry));
+                info = PackMcMeta.fromNonNullJson(json).pack();
+            } catch (IOException | RuntimeException e) {
+                LOG.warning("Failed to read resource pack metadata from " + path, e);
+            }
+            return new ResourcePackZipFile(manager, path, info);
+        }
     }
 
     /// Creates a pack backed by the given ZIP archive.

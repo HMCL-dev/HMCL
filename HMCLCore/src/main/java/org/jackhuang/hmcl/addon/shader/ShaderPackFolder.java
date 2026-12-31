@@ -55,11 +55,12 @@ final class ShaderPackFolder extends ShaderPackFile {
         super(manager, file, loaderType, shaderPackMeta);
     }
 
+    /// Loads the icon from the pack root for Aperture or from the `shaders` directory otherwise.
     @Override
     public @Nullable <I> I loadIcon(ImageLoader<I> imageLoader, int requestedWidth, int requestedHeight, boolean preserveRatio, boolean smooth) {
         Path iconPath = switch (getShaderLoaderType()) {
             case APERTURE -> getFile().resolve("pack.png");
-            case OPTIFINE_IRIS -> getFile().resolve("shaders").resolve("pack.png");
+            case OPTIFINE_IRIS, OPTIFINE, IRIS -> getFile().resolve("shaders").resolve("pack.png");
         };
         if (!Files.isRegularFile(iconPath)) return null;
         try {

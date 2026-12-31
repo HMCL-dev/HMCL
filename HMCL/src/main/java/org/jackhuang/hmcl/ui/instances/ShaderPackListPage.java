@@ -440,10 +440,7 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
             content.getTags().clear();
             content.setTitle(file.getFileName());
             content.setSubtitle(file.getMeta().description() == null ? "" : file.getMeta().description());
-            content.addTag(switch (file.getShaderLoaderType()) {
-                case OPTIFINE_IRIS -> i18n("shaderpack.loader.optifine_iris");
-                case APERTURE -> i18n("shaderpack.loader.aperture");
-            });
+            content.addTag(I18n.translateLoaderType(file.getShaderLoaderType()));
             if (file.getMeta().version() != null)
                 content.addTag(file.getMeta().version());
 
@@ -472,10 +469,7 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
             title.getTitleLabel().setWrapText(true);
             title.setTitle(shaderPackFile.getFileName());
             title.setSubtitle(shaderPackFile.getFile().getFileName().toString());
-            title.addTag(switch (shaderPackFile.getShaderLoaderType()) {
-                case OPTIFINE_IRIS -> i18n("shaderpack.loader.optifine_iris");
-                case APERTURE -> i18n("shaderpack.loader.aperture");
-            });
+            title.addTag(I18n.translateLoaderType(shaderPackFile.getShaderLoaderType()));
 
             titleContainer.getChildren().setAll(imageContainer, title);
             setHeading(titleContainer);

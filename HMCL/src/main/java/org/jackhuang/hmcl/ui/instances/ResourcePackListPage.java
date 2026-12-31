@@ -98,7 +98,7 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
     /// @param instanceContext the parent page's instance property
     public ResourcePackListPage(ObservableValue<? extends HMCLGameInstance.Optional> instanceContext) {
         Objects.requireNonNull(instanceContext, "instanceContext");
-        FXUtils.applyDragListener(this, ResourcePackFile::isFileResourcePack, this::addFiles);
+        FXUtils.applyDragListener(this, ResourcePackFile::mightBeResourcePack, this::addFiles);
 
         listenerHolder.add(FXUtils.onWeakChangeAndOperate(instanceContext, current -> {
             if (current != null) {
@@ -290,6 +290,8 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
         }).start();
     }
 
+    /// Imports the selected candidates in the background, reports failed paths and refreshes the list.
+    /// Does nothing if no resource pack manager is available.
     public void addFiles(List<Path> files) {
         if (resourcePackManager == null) return;
 
@@ -316,11 +318,12 @@ public final class ResourcePackListPage extends ListPaneBase<ResourcePackListPag
 
     }
 
+    /// Opens the ZIP file chooser and imports the selected resource packs.
     private void onAddFiles() {
         FileChooser fileChooser = new FileChooser();
         fileChooser.setTitle(i18n("resourcepack.add"));
         fileChooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(i18n("extension.resourcepack"), "*.zip"));
-        List<Path> files = Controllers.showOpenMultipleDialog(fileChooser);
+        @Nullable List<Path> files = Controllers.showOpenMultipleDialog(fileChooser);
         if (files != null && !files.isEmpty()) {
             addFiles(files);
         }
