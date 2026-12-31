@@ -41,9 +41,11 @@ final class ETagIndex {
     /// Versions removed locally but not yet removed from disk.
     private final Map<WebURL, Entry> removed = new HashMap<>();
 
-    /// Loads the existing validators, falling back to an empty index on failure.
-    ETagIndex(Path file) {
+    /// Starts empty unless loading existing validators is requested and succeeds.
+    ETagIndex(Path file, boolean load) {
         this.file = file;
+        if (!load)
+            return;
         try {
             reload();
         } catch (Exception e) {
@@ -108,7 +110,7 @@ final class ETagIndex {
 
         @Nullable Snapshot snapshot;
         try {
-            snapshot = JsonUtils.fromJsonFile(file, Snapshot.class);
+            snapshot = CacheRepository.readIndexFile(file, Snapshot.class);
         } catch (JsonSyntaxException e) {
             LOG.warning("Unable to parse " + file, e);
             return;

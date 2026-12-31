@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.download;
 import com.google.common.jimfs.Configuration;
 import com.google.common.jimfs.Jimfs;
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.game.Artifact;
 import org.jackhuang.hmcl.game.Library;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.util.DigestUtils;
@@ -20,9 +21,12 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.http.HttpHeaders;
+import java.nio.charset.MalformedInputException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,9 +36,11 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 /// Verifies publication and reuse of cached download results.
 @NotNullByDefault
@@ -81,6 +87,49 @@ final class CacheRepositoryTest {
         assertTrue(cache.getLibrary(library).isEmpty());
         assertThrows(IOException.class, () -> cache.cacheLibrary(library, directory.resolve("file"), false));
         assertThrows(IOException.class, cache::saveETagIndex);
+    }
+
+    /// Opening or reselecting a cache must not interfere with concurrent index replacements.
+    @Test
+    void loadsIndexesDuringPublication(@TempDir Path directory) throws Exception {
+        var writer = new CacheRepository(directory);
+        assertFalse(Files.exists(directory.resolve("cache")));
+        var info = response("file");
+        writer.cacheText(info, "initial");
+        var reads = Schedulers.io().submit(() -> {
+            var reader = new CacheRepository();
+            for (int i = 0; i < 32; i++) {
+                assertFalse(new CacheRepository(directory).injectConnection(info.url()).isEmpty());
+                reader.changeDirectory(directory);
+                assertFalse(reader.injectConnection(info.url()).isEmpty());
+            }
+        });
+        for (int i = 0; i < 32; i++)
+            writer.cacheText(info, "revision-" + i);
+        reads.get(15, TimeUnit.SECONDS);
+    }
+
+    /// Existing validators remain readable when the lock file cannot be opened for writing.
+    @Test
+    void loadsIndexesWithoutWritableLock(@TempDir Path directory) throws IOException {
+        var info = response("file");
+        var cache = new CacheRepository(directory);
+        cache.cacheText(info, "original");
+        Path lock = directory.resolve("cache/etag.json.lock");
+        Files.delete(lock);
+        Files.createDirectory(lock);
+        assertEquals(cache.injectConnection(info.url()), new CacheRepository(directory).injectConnection(info.url()));
+    }
+
+    /// A decoding failure while Gson checks for trailing data must reach callers as an I/O error.
+    @Test
+    void reportsIndexReadFailure(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        Path index = Files.createDirectory(directory.resolve("cache")).resolve("etag.json");
+        // Keep the invalid UTF-8 beyond the reader's initial buffer.
+        Files.writeString(index, "{}" + " ".repeat(65536));
+        Files.write(index, new byte[]{(byte) 0xFF}, StandardOpenOption.APPEND);
+        assertThrows(MalformedInputException.class, cache::saveETagIndex);
     }
 
     /// A late response must not replace a newer version already committed by another writer.
@@ -166,6 +215,30 @@ final class CacheRepositoryTest {
         var reloaded = new CacheRepository(directory);
         assertEquals(cached, reloaded.getLibrary(library).orElseThrow());
         assertEquals("updated", Files.readString(reloaded.getCachedRemoteFile(info.url(), true)));
+    }
+
+    /// A failed index write must leave the same library eligible for a later scan.
+    @Test
+    void retriesLibraryAfterIndexWriteFailure(@TempDir Path directory) throws IOException {
+        Path source = Files.writeString(directory.resolve("library"), "contents");
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
+        var library = new Library(new Artifact("example", "library", "1"), null, null, List.of(hash),
+                null, null, null, null, null);
+        // Leave one block for the library itself and none for index.json.
+        var config = Configuration.unix().toBuilder().setBlockSize(4096).setMaxSize(8192).build();
+        try (var fs = Jimfs.newFileSystem(config)) {
+            Path root = fs.getPath("/");
+            Path blocker = Files.writeString(root.resolve("blocker"), "reserved");
+            var cache = new CacheRepository(root);
+            cache.tryCacheLibrary(library, source);
+            assertTrue(cache.checkExistentFile(null, CacheRepository.SHA1, hash).isPresent());
+            assertFalse(Files.exists(root.resolve("cache/index.json")));
+            assertTrue(cache.getLibrary(library).isEmpty());
+
+            Files.delete(blocker);
+            cache.tryCacheLibrary(library, source);
+            assertEquals("contents", Files.readString(new CacheRepository(root).getLibrary(library).orElseThrow()));
+        }
     }
 
     /// A verified local candidate remains available if it cannot be linked
@@ -340,6 +413,35 @@ final class CacheRepositoryTest {
         assertEquals("original", Files.readString(repository.getCachedRemoteFile(second.url(), true)));
     }
 
+    /// A download replaced between hashing and the first copy must leave neither content nor metadata.
+    @Test
+    void rejectsChangedSourceOnFirstCopy(@TempDir Path directory) throws IOException {
+        Path source = directory.resolve("source");
+        var replace = new AtomicBoolean();
+        // The first timestamp request for staging occurs after hashing the source on the host.
+        var config = Configuration.unix().toBuilder().setFileTimeSource(() -> {
+            if (replace.getAndSet(false))
+                assertDoesNotThrow(() -> Files.writeString(source, "changed"));
+            return FileTime.fromMillis(0);
+        }).build();
+        try (var fs = Jimfs.newFileSystem(config)) {
+            var cache = new CacheRepository(fs.getPath("/"));
+            var info = response("file");
+            var library = new Library("example", "library", "1");
+            Files.writeString(source, "original");
+            replace.set(true);
+            assertThrows(ChecksumMismatchException.class, () -> cache.cacheRemoteFile(info, source));
+            assertTrue(cache.injectConnection(info.url()).isEmpty());
+
+            Files.writeString(source, "original");
+            replace.set(true);
+            assertThrows(ChecksumMismatchException.class, () -> cache.cacheLibrary(library, source, true));
+            try (var files = Files.walk(fs.getPath("/cache"))) {
+                assertFalse(files.anyMatch(Files::isRegularFile));
+            }
+        }
+    }
+
     /// A concurrent download can replace the source path and reclaim the original hash.
     @Test
     void rejectsChangedSourceOnRetry(@TempDir Path directory) throws IOException {
@@ -369,6 +471,54 @@ final class CacheRepositoryTest {
         assertEquals("previous", Files.readString(destination));
         try (var children = Files.list(directory)) {
             assertEquals(List.of(destination), children.toList());
+        }
+    }
+
+    /// A read-only download must not prevent cache repair, reclamation or staging cleanup.
+    @Test
+    void cachesReadOnlySource(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var info = response("file");
+        Path source = Files.writeString(directory.resolve("source"), "original");
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, source);
+        assertTrue(source.toFile().setReadOnly());
+        try {
+            cache.tryCacheFile(source, CacheRepository.SHA1, hash);
+            Path cached = cache.cacheFile(source, CacheRepository.SHA1, hash);
+            Files.writeString(cached, "damaged");
+            assertEquals(cached, cache.cacheRemoteFile(info, source));
+            assertEquals("original", Files.readString(cached));
+            cache.cacheText(info, "replacement");
+            assertFalse(Files.exists(cached));
+
+            Files.writeString(Files.createDirectory(cached).resolve("blocker"), "occupied");
+            assertThrows(IOException.class, () -> cache.cacheFile(source, CacheRepository.SHA1, hash));
+            try (var paths = Files.walk(directory)) {
+                assertFalse(paths.anyMatch(path -> path.toString().endsWith(".tmp")));
+            }
+        } finally {
+            assertTrue(source.toFile().setWritable(true));
+        }
+    }
+
+    /// Replacing a link does not need write access to the linked file.
+    @Test
+    void replacesLinkToReadOnlyFile(@TempDir Path directory) throws IOException {
+        Path target = Files.writeString(directory.resolve("target"), "original");
+        Path link = directory.resolve("link");
+        try {
+            Files.createSymbolicLink(link, target);
+        } catch (IOException | UnsupportedOperationException e) {
+            abort("Symbolic links unavailable: " + e);
+        }
+        assertTrue(target.toFile().setReadOnly());
+        try {
+            FileUtils.replaceFile(link, staged -> Files.writeString(staged, "replacement"));
+            assertTrue(Files.isRegularFile(link, LinkOption.NOFOLLOW_LINKS));
+            assertEquals("replacement", Files.readString(link));
+            assertEquals("original", Files.readString(target));
+        } finally {
+            assertTrue(target.toFile().setWritable(true));
         }
     }
 

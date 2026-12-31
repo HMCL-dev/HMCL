@@ -31,9 +31,11 @@ final class LibraryIndex {
     /// Library variants available to local lookups.
     private final Set<Entry> entries = new HashSet<>();
 
-    /// Loads known library variants, logging failures without preventing other cache use.
-    LibraryIndex(Path file) {
+    /// Starts empty unless loading existing library variants is requested and succeeds.
+    LibraryIndex(Path file, boolean load) {
         this.file = file;
+        if (!load)
+            return;
         try {
             reload();
         } catch (Exception e) {
@@ -74,15 +76,26 @@ final class LibraryIndex {
             } catch (JsonSyntaxException e) {
                 LOG.warning("Rebuilding invalid library index " + file, e);
             }
-            entries.add(new Entry(name, hash, forge ? "forge" : "jar"));
+            write(new Entry(name, hash, forge ? "forge" : "jar"));
+            attributes = Files.readAttributes(file, BasicFileAttributes.class);
+        } catch (IOException e) {
+            LOG.warning("Unable to update " + file, e);
+        }
+    }
+
+    /// Rolls back a new mapping if the index cannot be replaced, so a later scan can retry.
+    private void write(Entry added) throws IOException {
+        boolean inserted = entries.add(added);
+        try {
             FileUtils.replaceFile(file, temp -> {
                 try (var writer = Files.newBufferedWriter(temp)) {
                     JsonUtils.GSON.toJson(new Snapshot(entries), writer);
                 }
             });
-            attributes = Files.readAttributes(file, BasicFileAttributes.class);
-        } catch (IOException e) {
-            LOG.warning("Unable to update " + file, e);
+        } catch (IOException | RuntimeException e) {
+            if (inserted)
+                entries.remove(added);
+            throw e;
         }
     }
 
@@ -97,7 +110,7 @@ final class LibraryIndex {
             return;
         }
 
-        @Nullable Snapshot snapshot = JsonUtils.fromJsonFile(file, Snapshot.class);
+        @Nullable Snapshot snapshot = CacheRepository.readIndexFile(file, Snapshot.class);
         entries.clear();
         if (snapshot != null && snapshot.libraries != null) {
             for (@Nullable Entry entry : snapshot.libraries) {

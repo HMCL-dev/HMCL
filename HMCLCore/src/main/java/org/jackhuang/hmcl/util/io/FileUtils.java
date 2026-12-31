@@ -492,7 +492,9 @@ public final class FileUtils {
     ///
     /// @throws IOException if staging, writing or installing the replacement fails
     public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
-        if (Files.exists(destination) && !Files.isWritable(destination))
+        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isSymbolicLink(destination)
+                && !Files.isWritable(destination))
             throw new AccessDeniedException(destination.toString());
         @Nullable Path parent = destination.toAbsolutePath().getParent();
         if (parent == null)
