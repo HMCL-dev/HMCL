@@ -280,11 +280,12 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             return source;
         }
 
-        private @Nullable Image getDefaultIcon() {
-            if (data.localAddonFile() instanceof LocalModFile localModFile) {
+        /// Returns the loader icon for mods and OptiFine/Iris shaders, or the generic pack icon otherwise.
+        private Image getDefaultIcon() {
+            if (data.localAddonFile() instanceof LocalModFile modFile) {
                 return GameInstanceIconType
-                    .getIconType(localModFile.getModLoaderType())
-                    .getIcon();
+                        .getIconType(modFile.getModLoaderType())
+                        .getIcon();
             }
 
             if (data.localAddonFile() instanceof ShaderPackFile shaderPackFile) {
@@ -297,11 +298,10 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             return FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");
         }
 
-        /// Loads the addon icon, falling back to the mod loader icon or null for other addons.
+        /// Loads the addon icon, using the default icon if it is absent or invalid.
         private Image loadIcon() {
-            Image icon = data.localAddonFile().loadIcon(ImageLoaders.DEFAULT, 80, 80, true, true);
-
-            return FXUtils.isValidIcon(icon) ? icon : this.getDefaultIcon();
+            @Nullable Image icon = data.localAddonFile().loadIcon(ImageLoaders.DEFAULT, 80, 80, true, true);
+            return FXUtils.isValidIcon(icon) ? icon : getDefaultIcon();
         }
     }
 

@@ -8,15 +8,16 @@ import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jetbrains.annotations.Nullable;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// A resource pack stored in a ZIP archive.
 final class ResourcePackZipFile extends ResourcePackFile {
 
+    /// Reads `pack.mcmeta` from the archive root, retaining the pack without metadata if loading fails.
     public static ResourcePackZipFile load(ResourcePackManager manager, Path path) {
-        PackMcMeta meta = null;
+        @Nullable PackMcMeta meta = null;
         try (var zipFileTree = CompressingUtils.openZipTree(path)) {
             meta = PackMcMeta.fromNonNullJson(zipFileTree.readTextEntry("/pack.mcmeta"));
         } catch (Exception e) {
@@ -26,28 +27,27 @@ final class ResourcePackZipFile extends ResourcePackFile {
         return new ResourcePackZipFile(manager, path, meta != null ? meta.pack() : null);
     }
 
-    private ResourcePackZipFile(ResourcePackManager manager, Path path, PackMcMeta.PackInfo info) {
+    /// Creates a pack backed by the given ZIP archive.
+    ///
+    /// @param info the parsed pack metadata, or `null` if unavailable
+    private ResourcePackZipFile(ResourcePackManager manager, Path path, PackMcMeta.@Nullable PackInfo info) {
         super(manager, path, info);
     }
 
+    /// Loads `pack.png` from the root of the resource pack archive.
     @Override
-    public @Nullable <I> I loadIcon(ImageLoader<I> imageLoader, int requestedWidth, int requestedHeight, boolean preserveRatio, boolean smooth) {
-        try (var fs = CompressingUtils.createReadOnlyZipFileSystem(getFile())) {
-            Path iconPath = fs.getPath("pack.png");
-            if (Files.isRegularFile(iconPath)) {
-                return imageLoader.load(iconPath, requestedWidth, requestedHeight, preserveRatio, smooth);
-            }
-        } catch (Exception e) {
-            LOG.warning("Failed to load resource pack icon", e);
-        }
-        return null;
+    public <I> @Nullable I loadIcon(ImageLoader<I> loader, int requestedWidth, int requestedHeight,
+                                    boolean preserveRatio, boolean smooth) {
+        return loadIconFromArchive("pack.png", loader, requestedWidth, requestedHeight, preserveRatio, smooth);
     }
 
+    /// Allows update checks without additional pack-specific restrictions.
     @Override
     protected AddonUpdateConditions getTargetVersionRestrictions() {
         return new AddonUpdateConditions();
     }
 
+    /// Updates references to the old archive name in the instance's resource pack options.
     @Override
     public void onUpdated(String newFileNameWithExt) {
         super.onUpdated(newFileNameWithExt);

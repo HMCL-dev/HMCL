@@ -6,6 +6,7 @@ import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -67,5 +68,12 @@ final class ShaderPackFolder extends ShaderPackFile {
             LOG.warning("Failed to load shader pack icon at " + iconPath, e);
         }
         return null;
+    }
+
+    /// Recursively deletes the shader pack directory if it exists.
+    /// A failure may leave some of its contents deleted.
+    @Override
+    public void delete() throws IOException {
+        FileUtils.forceDeleteIfExists(getFile());
     }
 }

@@ -10,18 +10,13 @@ import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.addon.update.AddonUpdateConditions;
 import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.StringUtils;
-import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.file.FileSystem;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
-
-import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /**
  *
@@ -91,6 +86,7 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
         return mod.getId();
     }
 
+    /// Returns the display name supplied when this mod file was loaded.
     @Override
     public String getName() {
         return name;
@@ -114,6 +110,16 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
 
     public String getUrl() {
         return url;
+    }
+
+    /// Loads the logo declared by the mod, or returns `null` if none is declared.
+    @Override
+    public <I> @Nullable I loadIcon(ImageLoader<I> loader, int requestedWidth, int requestedHeight,
+                                    boolean preserveRatio, boolean smooth) {
+        if (StringUtils.isBlank(logoPath))
+            return null;
+
+        return loadIconFromArchive(logoPath, loader, requestedWidth, requestedHeight, preserveRatio, smooth);
     }
 
     public ReadOnlyBooleanProperty activeProperty() {
@@ -164,23 +170,6 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
     @Override
     public void markDisabled() throws IOException {
         file = modManager.disableMod(file);
-    }
-
-    @Override
-    public @Nullable <I> I loadIcon(ImageLoader<I> imageLoader, int requestedWidth, int requestedHeight, boolean preserveRatio, boolean smooth) {
-        if (StringUtils.isBlank(logoPath))
-            return null;
-
-        try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(file)) {
-            Path iconPath = fs.getPath(logoPath);
-            if (Files.isRegularFile(iconPath)) {
-                return imageLoader.load(iconPath, requestedWidth, requestedHeight, preserveRatio, smooth);
-            }
-        } catch (Exception e) {
-            LOG.warning("Failed to load mod icons", e);
-        }
-
-        return null;
     }
 
     @Override

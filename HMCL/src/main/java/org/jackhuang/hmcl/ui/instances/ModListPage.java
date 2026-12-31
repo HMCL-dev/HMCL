@@ -560,7 +560,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
         /// Loads the icon, using the default icon if it is absent or invalid.
         private Image loadIcon() {
-            Image icon = localModFile.loadIcon(ImageLoaders.DEFAULT);
+            @Nullable Image icon = localModFile.loadIcon(ImageLoaders.DEFAULT, 80, 80, true, true);
             return FXUtils.isValidIcon(icon) ? icon : getDefaultIcon();
         }
     }

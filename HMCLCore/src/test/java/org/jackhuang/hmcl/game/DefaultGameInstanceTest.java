@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
+import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
@@ -9,6 +10,7 @@ import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameVerificationFixTask;
 import org.jackhuang.hmcl.download.game.LibraryDownloadTask;
+import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
@@ -242,6 +244,103 @@ public final class DefaultGameInstanceTest {
         assertNotSame(originalModManager, updated.getModManager());
         assertNotSame(originalResourcePackManager, updated.getResourcePackManager());
         assertEquals(GameVersionNumber.asGameVersion("1.21.1"), updated.getVersion());
+    }
+
+    /// Mod icons use the declared entry name and forward all scaling options to the decoder.
+    @Test
+    public void testLocalModIconAndDeletion(@TempDir Path tempDirectory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(tempDirectory).publish(id, new GameInstanceManifest(id));
+        Path jar = Files.createDirectories(instance.getModsDirectory()).resolve("example.jar");
+        try (var output = new ZipOutputStream(Files.newOutputStream(jar))) {
+            writeZipEntry(output, "fabric.mod.json", """
+                    {"id":"example","name":"Example Mod","version":"1.0","icon":"assets/example/logo.png"}
+                    """);
+            writeZipEntry(output, "assets/example/logo.png", "icon");
+        }
+
+        LocalAddonFile<?> mod = instance.getModManager().getLocalFiles().get(0);
+        assertEquals("Example Mod", mod.getName());
+        ImageLoader<String> loader = (input, fileName, width, height, preserveRatio, smooth) -> {
+            assertEquals("logo.png", fileName);
+            assertEquals(80, width);
+            assertEquals(40, height);
+            assertFalse(preserveRatio);
+            assertTrue(smooth);
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        };
+        assertEquals("icon", mod.loadIcon(loader, 80, 40, false, true));
+
+        mod.delete();
+        mod.delete();
+        assertFalse(Files.exists(jar));
+        Path unrelatedFile = Files.createFile(Files.createDirectory(jar).resolve("keep.txt"));
+        assertThrows(IOException.class, mod::delete);
+        assertTrue(Files.exists(unrelatedFile));
+    }
+
+    /// Both pack formats retain their source files and expose the same icon and deletion API.
+    @Test
+    public void testLocalResourcePackImportAndDeletion(@TempDir Path tempDirectory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(tempDirectory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        String metadata = """
+                {"pack":{"pack_format":15,"description":"Example"}}
+                """;
+        Path folder = Files.createDirectory(tempDirectory.resolve("folder"));
+        Files.writeString(folder.resolve("pack.mcmeta"), metadata);
+        Files.writeString(folder.resolve("pack.png"), "icon");
+        Path archive = tempDirectory.resolve("archive.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "pack.mcmeta", metadata);
+            writeZipEntry(output, "pack.png", "icon");
+        }
+
+        manager.importResourcePack(folder);
+        manager.importResourcePack(archive);
+        ImageLoader<String> loader = (input, fileName, width, height, preserveRatio, smooth) -> {
+            assertEquals("pack.png", fileName);
+            assertEquals(64, width);
+            assertEquals(64, height);
+            assertTrue(preserveRatio);
+            assertTrue(smooth);
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        };
+        assertEquals(2, manager.getLocalFiles().size());
+        for (LocalAddonFile<?> pack : manager.getLocalFiles()) {
+            assertEquals(instance.getResourcePackDirectory(), pack.getFile().getParent());
+            assertEquals(pack.getFileName(), pack.getName());
+            assertEquals("icon", pack.loadIcon(loader));
+            if (Files.isDirectory(pack.getFile())) {
+                Files.delete(pack.getFile().resolve("pack.png"));
+                assertNull(pack.loadIcon(loader));
+            }
+            pack.delete();
+            pack.delete();
+            assertFalse(Files.exists(pack.getFile()));
+        }
+        assertTrue(Files.exists(folder.resolve("pack.png")));
+        assertTrue(Files.exists(archive));
+    }
+
+    /// Removing an imported shader directory deletes the entire copy and leaves the source intact.
+    @Test
+    public void testShaderPackFolderRemoval(@TempDir Path tempDirectory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(tempDirectory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getShaderPackManager();
+        Path source = tempDirectory.resolve("example");
+        Path shaders = Files.createDirectories(source.resolve("shaders"));
+        Files.writeString(shaders.resolve("pack.json"), "{}");
+
+        manager.importShaderPack(source);
+        var pack = manager.getLocalFiles().get(0);
+        assertEquals(instance.getShadersDirectory().resolve("example"), pack.getFile());
+        manager.removeShaderPacks(List.of(pack));
+
+        assertFalse(Files.exists(pack.getFile()));
+        assertTrue(Files.exists(shaders.resolve("pack.json")));
     }
 
     /// Installing a legacy Forge JAR restores its missing cached copy.
