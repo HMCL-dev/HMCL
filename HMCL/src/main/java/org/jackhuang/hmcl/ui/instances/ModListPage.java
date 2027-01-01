@@ -426,9 +426,12 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 .filter(Objects::nonNull)
                 .map(ModInfoObject::getModInfo)
                 .toList();
-        if (mods.isEmpty())
-            return;
+        if (!mods.isEmpty())
+            setEnabled(mods, enabled);
+    }
 
+    /// Enables or disables the given mods, asking first when disabling a mod others require.
+    private void setEnabled(List<LocalModFile> mods, boolean enabled) {
         if (!enabled) {
             String dependents = dependentWarning(mods);
             if (dependents != null) {
@@ -462,10 +465,13 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     /// Returns a warning naming the mods that require the given files, or `null` when none does.
     ///
     /// The dependency snapshot only knows what the last scan found, so a file added after that scan
-    /// is not reported yet.
+    /// is not reported yet, and a scan still in flight makes the answer unknown rather than clean.
     private @Nullable String dependentWarning(Collection<LocalModFile> mods) {
         if (modManager == null || mods.isEmpty())
             return null;
+
+        if (!modManager.isRelationIndexReady())
+            return i18n("mods.dependents.unknown");
 
         Set<Path> files = mods.stream().map(LocalModFile::getFile).collect(Collectors.toCollection(HashSet::new));
         List<DependencyIssue> dependents = modManager.getRelationIndex().getDependents(files);
@@ -908,14 +914,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             activeSwitch.setDisableAnimation(true);
             updateActiveState(modInfo.isActive());
             activeSwitch.setOnAction(event -> {
-                try {
-                    modInfo.setActive(activeSwitch.isSelected());
-                } catch (IOException e) {
-                    LOG.warning("Unable to change state of mod file " + modInfo.getFile(), e);
-                    Controllers.showToast(i18n("mods.toggle.failed"));
-                } finally {
-                    activeSwitch.setSelected(modInfo.isActive());
-                }
+                boolean enabled = activeSwitch.isSelected();
+
+                // Reverted first: the guarded path below applies the change, and may ask first.
+                activeSwitch.setSelected(!enabled);
+                page.setEnabled(List.of(modInfo), enabled);
             });
             activeSwitch.setDisableAnimation(!AnimationUtils.isAnimationEnabled());
             restoreButton.setVisible(!modInfo.getMod().getOldFiles().isEmpty());

@@ -71,6 +71,8 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
     private long bundledScanToken;
     /// What the installed mods provide and require, as of the last finished scan.
     private volatile ModRelationIndex relationIndex = ModRelationIndex.empty();
+    /// Whether [#relationIndex] describes the files as they are now.
+    private volatile boolean relationIndexReady;
 
     /// Creates a mod manager for the given instance.
     ///
@@ -260,7 +262,9 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
     /// [#getRelationIndex()]. Results of a scan started before the newest one are discarded.
     private void startBundledScan() {
         long token = ++bundledScanToken;
-        relationIndex = ModRelationIndex.empty();
+        // The snapshot of the previous scan stays visible until the new one lands, and is reported
+        // as not ready meanwhile, so a caller never mistakes a scan in flight for a clean result.
+        relationIndexReady = false;
 
         String version = gameVersion;
         List<ScanItem> items = new ArrayList<>(localFiles.size());
@@ -321,6 +325,7 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
             }
 
             relationIndex = result.index();
+            relationIndexReady = true;
 
             // Mods such as Kilt and Connector only enable another loader once they are known, and
             // they may themselves be embedded in another file.
@@ -333,6 +338,14 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
     /// Returns what the installed mods provide and require, as of the last finished scan.
     public ModRelationIndex getRelationIndex() {
         return relationIndex;
+    }
+
+    /// Returns whether [#getRelationIndex()] describes the files as they are now.
+    ///
+    /// A scan in flight leaves the previous snapshot in place, so a caller that must not miss a
+    /// dependency should treat a not-ready answer as unknown rather than as an empty result.
+    public boolean isRelationIndexReady() {
+        return relationIndexReady;
     }
 
     /// Rescans the embedded jars after the files changed state, without reloading the list.

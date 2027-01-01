@@ -30,6 +30,11 @@ import java.util.zip.ZipException;
 final class JarTreeResolver {
     /// The manifest entry path.
     private static final String MANIFEST_PATH = "META-INF/MANIFEST.MF";
+    /// How many decompressed bytes of embedded jars may be held at once while walking one tree.
+    ///
+    /// Only the jars on the current path stay in memory, so this bounds the memory a chain of
+    /// nested jars can take, not the total size of a tree.
+    private static final long MAX_RETAINED_NESTED_BYTES = 512L * 1024 * 1024;
     /// The configured limits and readers.
     private final JarParserOptions options;
 
@@ -43,7 +48,7 @@ final class JarTreeResolver {
     JarNode resolve(Path file) throws IOException {
         long size = Files.size(file);
         try (JarArchive archive = ZipJarArchive.open(file)) {
-            return resolveJar(archive, file.toString(), size, Set.of(), null, 0);
+            return resolveJar(archive, file.toString(), size, Set.of(), null, 0, new Retention());
         }
     }
 
@@ -53,7 +58,8 @@ final class JarTreeResolver {
                                long size,
                                Set<JiJSource> sources,
                                @Nullable MavenArtifact artifact,
-                               int depth) {
+                               int depth,
+                               Retention retention) {
         List<JarProblem> problems = new ArrayList<>(0);
         Map<String, byte[]> contents = new HashMap<>(4);
 
@@ -71,7 +77,7 @@ final class JarTreeResolver {
         }
 
         List<JarNode> children = options.isScanNestedJars()
-                ? resolveNestedJars(archive, collector, depth, problems)
+                ? resolveNestedJars(archive, collector, depth, problems, retention)
                 : List.of();
 
         return new JarNode(path, size, sources, artifact, collector.getMods(), children, problems);
@@ -81,19 +87,21 @@ final class JarTreeResolver {
     private List<JarNode> resolveNestedJars(JarArchive archive,
                                             JarMetadataCollector collector,
                                             int depth,
-                                            List<JarProblem> problems) {
+                                            List<JarProblem> problems,
+                                            Retention retention) {
         List<JarNode> children = new ArrayList<>();
         Set<String> declared = new HashSet<>();
 
         for (JarMetadataCollector.NestedJar nested : collector.getNestedJars()) {
             declared.add(nested.path());
-            children.add(resolveNested(archive, nested.path(), nested.sources(), nested.artifact(), depth, problems));
+            children.add(resolveNested(archive, nested.path(), nested.sources(), nested.artifact(), depth, problems,
+                    retention));
         }
 
         if (options.isIncludeUndeclaredJars()) {
             for (String name : archive.entryNames()) {
                 if (name.endsWith(".jar") && !declared.contains(name))
-                    children.add(resolveNested(archive, name, Set.of(), null, depth, problems));
+                    children.add(resolveNested(archive, name, Set.of(), null, depth, problems, retention));
             }
         }
 
@@ -106,7 +114,8 @@ final class JarTreeResolver {
                                   Set<JiJSource> sources,
                                   @Nullable MavenArtifact artifact,
                                   int parentDepth,
-                                  List<JarProblem> problems) {
+                                  List<JarProblem> problems,
+                                  Retention retention) {
         if (!parent.hasEntry(entryPath)) {
             problems.add(new JarProblem(JarProblemKind.MISSING_ENTRY, entryPath, "The declared embedded jar is missing"));
             return new JarNode(entryPath, -1, sources, artifact, List.of(), List.of(), List.of());
@@ -121,6 +130,20 @@ final class JarTreeResolver {
         if (size > options.getMaxNestedJarSize()) {
             problems.add(new JarProblem(JarProblemKind.TOO_LARGE, entryPath,
                     "The embedded jar is larger than " + options.getMaxNestedJarSize() + " bytes"));
+            return new JarNode(entryPath, size, sources, artifact, List.of(), List.of(), List.of());
+        }
+
+        // The jars on the current path stay in memory, so a deep chain is bounded as a whole.
+        if (size > 0 && retention.bytes + size > MAX_RETAINED_NESTED_BYTES) {
+            problems.add(new JarProblem(JarProblemKind.TOO_LARGE, entryPath,
+                    "The jars embedded along this path exceed " + MAX_RETAINED_NESTED_BYTES + " bytes"));
+            return new JarNode(entryPath, size, sources, artifact, List.of(), List.of(), List.of());
+        }
+
+        // The jars on the current path stay in memory, so a deep chain is bounded as a whole.
+        if (size > 0 && retention.bytes + size > MAX_RETAINED_NESTED_BYTES) {
+            problems.add(new JarProblem(JarProblemKind.TOO_LARGE, entryPath,
+                    "The jars embedded along this path exceed " + MAX_RETAINED_NESTED_BYTES + " bytes"));
             return new JarNode(entryPath, size, sources, artifact, List.of(), List.of(), List.of());
         }
 
@@ -151,12 +174,22 @@ final class JarTreeResolver {
             return new JarNode(entryPath, size, sources, artifact, List.of(), List.of(), List.of(problem));
         }
 
+        retention.bytes += content.length;
         try (JarArchive nested = ZipJarArchive.open(content)) {
-            return resolveJar(nested, entryPath, size >= 0 ? size : content.length, sources, artifact, parentDepth + 1);
+            return resolveJar(nested, entryPath, size >= 0 ? size : content.length, sources, artifact, parentDepth + 1,
+                    retention);
         } catch (IOException e) {
             JarProblem problem = new JarProblem(JarProblemKind.CORRUPT, entryPath, message(e));
             return new JarNode(entryPath, size, sources, artifact, List.of(), List.of(), List.of(problem));
+        } finally {
+            retention.bytes -= content.length;
         }
+    }
+
+    /// How many decompressed bytes of embedded jars the current path holds.
+    private static final class Retention {
+        /// The summed length of the embedded jars on the path being walked.
+        private long bytes;
     }
 
     /// Returns the manifest `Implementation-Version`, or `null` when the jar declares none.

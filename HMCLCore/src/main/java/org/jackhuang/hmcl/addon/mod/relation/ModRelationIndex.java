@@ -122,7 +122,8 @@ public final class ModRelationIndex {
 
                         switch (dependency.kind()) {
                             case INCOMPATIBLE, DISCOURAGED -> addConflict(
-                                    conflicts, conflictIndices, file.getKey(), mod, dependency, superseded);
+                                    conflicts, conflictIndices, file.getKey(), mod, dependency, superseded,
+                                    ambiguous);
                             default -> issues.add(evaluate(file.getKey(), node, mod, dependency, superseded, ambiguous));
                         }
                     }
@@ -300,12 +301,13 @@ public final class ModRelationIndex {
 
     /// Records the conflict the dependency declares, if the target is installed and applies.
     private void addConflict(List<ModConflict> conflicts, Map<String, Integer> indices, Path file, ModInfo declaring,
-                             ModDependency dependency, Set<JarNode> superseded) {
+                             ModDependency dependency, Set<JarNode> superseded, Set<JarNode> ambiguous) {
         Provider target = null;
         for (Provider candidate : providers.providers(LoaderFamily.of(declaring.getLoader()), dependency.modId())) {
             if (candidate.mod() == declaring)
                 continue;
-            if (superseded.contains(candidate.node()))
+            // A copy that does not load, or whose selection is undecided, is not an installed mod.
+            if (superseded.contains(candidate.node()) || ambiguous.contains(candidate.node()))
                 continue;
             if (target == null || candidate.order() < target.order())
                 target = candidate;
