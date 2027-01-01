@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.util.i18n;
 import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.AddonLoaderType;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.download.ArtifactMalformedException;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.InstallStage;
@@ -158,6 +159,7 @@ public final class I18n {
         return MinecraftWiki.getWikiLink(locale, remoteVersion);
     }
 
+    /// Returns the localized label for a loader type, falling back to its default display name.
     public static String translateLoaderType(AddonLoaderType loaderType) {
         if (loaderType instanceof ModLoaderType modLoaderType) {
             return switch (modLoaderType) {
@@ -170,10 +172,17 @@ public final class I18n {
                 case LEGACY_FABRIC -> i18n("install.installer.legacyfabric");
                 default -> modLoaderType.displayName();
             };
+        } else if (loaderType instanceof ShaderLoaderType shaderLoaderType) {
+            return switch (shaderLoaderType) {
+                case OPTIFINE -> i18n("modrinth.category.optifine");
+                case IRIS -> i18n("modrinth.category.iris");
+                case APERTURE -> i18n("shaderpack.loader.aperture");
+            };
         }
         return loaderType.displayName();
     }
 
+    /// Returns the localized loader name or formats the original tag if its type is unknown.
     public static String translateLoaderName(AddonLoader loader) {
         if (loader.type() != null)
             return translateLoaderType(loader.type());

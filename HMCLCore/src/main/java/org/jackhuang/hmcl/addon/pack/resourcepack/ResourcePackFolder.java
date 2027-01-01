@@ -13,24 +13,25 @@ import java.nio.file.Path;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// A resource pack stored in a directory.
 final class ResourcePackFolder extends ResourcePackFile {
-    private final PackMcMeta.PackInfo info;
 
-    public ResourcePackFolder(ResourcePackManager manager, Path path) {
-        super(manager, path);
-
-        PackMcMeta meta = null;
+    /// Reads `pack.mcmeta` from the directory, retaining the pack without metadata if parsing fails.
+    static ResourcePackFolder load(ResourcePackManager manager, Path path) {
+        PackMcMeta.@Nullable PackInfo info = null;
         try {
-            meta = PackMcMeta.fromNonNullJsonFile(path.resolve("pack.mcmeta"));
-        } catch (Exception e) {
-            LOG.warning("Failed to parse resource pack meta", e);
+            info = PackMcMeta.fromNonNullJsonFile(path.resolve("pack.mcmeta")).pack();
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("Failed to read resource pack metadata from " + path, e);
         }
-        this.info = meta != null ? meta.pack() : null;
+        return new ResourcePackFolder(manager, path, info);
     }
 
-    @Override
-    public PackMcMeta.PackInfo getPackInfo() {
-        return info;
+    /// Creates a pack backed by the given directory.
+    ///
+    /// @param info the parsed pack metadata, or `null` if unavailable
+    private ResourcePackFolder(ResourcePackManager manager, Path path, PackMcMeta.@Nullable PackInfo info) {
+        super(manager, path, info);
     }
 
     /// Loads `pack.png` from the resource pack directory.
