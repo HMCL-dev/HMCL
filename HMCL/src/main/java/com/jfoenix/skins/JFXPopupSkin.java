@@ -26,7 +26,7 @@ import com.jfoenix.controls.JFXPopup.PopupHPosition;
 import com.jfoenix.controls.JFXPopup.PopupVPosition;
 import com.jfoenix.effects.JFXDepthManager;
 import com.sun.javafx.event.RedirectedEvent;
-import javafx.animation.Animation;
+import javafx.animation.*;
 import javafx.animation.Animation.Status;
 import javafx.event.EventDispatcher;
 import javafx.scene.Node;
@@ -35,7 +35,9 @@ import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.transform.Scale;
+import javafx.util.Duration;
 import org.jackhuang.hmcl.ui.animation.AnimationUtils;
+import org.jackhuang.hmcl.ui.animation.Motion;
 
 /// # Material Design Popup Skin
 /// TODO: REWORK
@@ -121,7 +123,16 @@ public class JFXPopupSkin implements Skin<JFXPopup> {
             return;
         }
 
-        closeAnimation = AnimationUtils.popupClosing(popupContent, scale, true);
+        Interpolator interpolator = Motion.EASE;
+        closeAnimation = new Timeline(
+                new KeyFrame(Duration.ZERO,
+                        new KeyValue(popupContent.opacityProperty(), popupContent.getOpacity(), interpolator),
+                        new KeyValue(scale.xProperty(), scale.getX(), interpolator),
+                        new KeyValue(scale.yProperty(), scale.getY(), interpolator)),
+                new KeyFrame(Motion.SHORT4,
+                        new KeyValue(popupContent.opacityProperty(), 0, interpolator),
+                        new KeyValue(scale.xProperty(), 0, interpolator),
+                        new KeyValue(scale.yProperty(), 0.01, interpolator)));
         closeAnimation.setOnFinished(event -> {
             closeAnimation = null;
             onFinished.run();
@@ -170,7 +181,23 @@ public class JFXPopupSkin implements Skin<JFXPopup> {
     }
 
     protected Animation getAnimation() {
-        return AnimationUtils.popupOpening(popupContent, scale, true);
+        Interpolator interpolator = Motion.EASE;
+        return new Timeline(
+                new KeyFrame(
+                        Duration.ZERO,
+                        new KeyValue(popupContent.opacityProperty(), 0, interpolator),
+                        new KeyValue(scale.xProperty(), 0, interpolator),
+                        new KeyValue(scale.yProperty(), 0, interpolator)
+                ),
+                new KeyFrame(Motion.SHORT4,
+                        new KeyValue(popupContent.opacityProperty(), 0, interpolator),
+                        new KeyValue(scale.xProperty(), 1, interpolator)
+                ),
+                new KeyFrame(Motion.MEDIUM2,
+                        new KeyValue(popupContent.opacityProperty(), 1, interpolator),
+                        new KeyValue(scale.yProperty(), 1, interpolator)
+                )
+        );
     }
 
     public void init() {

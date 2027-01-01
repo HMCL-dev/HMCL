@@ -6,8 +6,6 @@ import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
 import com.jfoenix.controls.JFXTextField;
-import javafx.animation.PauseTransition;
-import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
 import javafx.beans.value.ChangeListener;
@@ -33,8 +31,6 @@ import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
-import javafx.scene.transform.Scale;
-import javafx.util.Duration;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.AddonProjectInfo;
 import org.jackhuang.hmcl.addon.AddonProjectInfoRegistry;
@@ -49,7 +45,6 @@ import org.jackhuang.hmcl.setting.DownloadProviders;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
-import org.jackhuang.hmcl.ui.animation.AnimationUtils;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
 import org.jackhuang.hmcl.ui.download.DownloadPage;
@@ -373,7 +368,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
         private final DownloadListPage page;
         private final FilterPopup popup;
         private final JFXTextField query = new JFXTextField();
-        private final PauseTransition searchDelay = new PauseTransition(Duration.millis(350));
         private final FilterChip targetChip;
         private final FilterChip versionChip;
         private final FilterChip loaderChip;
@@ -411,15 +405,14 @@ public class DownloadListPage extends Control implements DecoratorPage {
             String prompt = i18n(page.supportChinese.get() ? "search.hint.chinese" : "search.hint.english");
             query.setPromptText(prompt);
             FXUtils.installFastTooltip(query, prompt);
-            searchDelay.setOnFinished(event -> {
-                if (!searchTerm.equals(query.getText().strip())) {
-                    applyFilters();
-                }
-            });
-            query.textProperty().addListener((observable, previous, value) -> searchDelay.playFromStart());
-            query.setOnAction(event -> applyFilters());
+            query.setOnAction(event -> submitSearch());
             query.setMinWidth(0);
             HBox.setHgrow(query, Priority.ALWAYS);
+
+            JFXButton searchButton = FXUtils.newRaisedButton(i18n("search"));
+            searchButton.setMinWidth(Region.USE_PREF_SIZE);
+            searchButton.setMaxHeight(Region.USE_PREF_SIZE);
+            searchButton.setOnAction(event -> submitSearch());
 
             targetChip = new FilterChip("addon.search.target", i18n("addon.search.target_prompt"));
             targetChip.button.setOnAction(event -> chooseTarget());
@@ -428,8 +421,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
             versionChip = new FilterChip("world.game_version", i18n("addon.search.version_prompt"));
             versionChip.button.setOnAction(event -> popup.showSearchable(versionChip,
-                    FXCollections.observableArrayList(GameVersionNumber.getDefaultGameVersions()), gameVersion,
-                    i18n("addon.search.version_hint"), this::setVersion));
+                    FXCollections.observableArrayList(GameVersionNumber.getDefaultGameVersions()), gameVersion, this::setVersion));
             versionChip.setClearAction(() -> setVersion(""));
 
             loaderChip = new FilterChip("addon.search.loader");
@@ -471,7 +463,13 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
             HBox searchRow = new HBox(16, name, query, actions);
             searchRow.setAlignment(Pos.CENTER_LEFT);
-            getChildren().setAll(searchRow, targetGroup, filters);
+
+            // Measure wrapped filters against the width left over after reserving room for the search button.
+            BorderPane filterRow = new BorderPane(filters);
+            filterRow.setRight(searchButton);
+            BorderPane.setAlignment(searchButton, Pos.BOTTOM_RIGHT);
+            BorderPane.setMargin(searchButton, new Insets(0, 0, 0, 16));
+            getChildren().setAll(searchRow, targetGroup, filterRow);
 
             page.downloadSource.addListener(sourceListener);
             updateTargetChip();
@@ -481,12 +479,11 @@ public class DownloadListPage extends Control implements DecoratorPage {
             loadCategories();
         }
 
+        /// Detaches the source listener, invalidates pending category requests, and closes the filter popup.
         private void dispose() {
             page.downloadSource.removeListener(sourceListener);
             categoryRequest++;
-            searchDelay.stop();
             popup.close();
-            popup.finishClosing();
         }
 
         private <T> void bindMultipleChoice(FilterChip chip, ObservableList<T> choices, T all, Function<T, String> label,
@@ -607,9 +604,12 @@ public class DownloadListPage extends Control implements DecoratorPage {
             return true;
         }
 
+        private void submitSearch() {
+            searchTerm = Objects.toString(query.getText(), "").strip();
+            applyFilters();
+        }
+
         private void applyFilters() {
-            searchDelay.stop();
-            searchTerm = query.getText().strip();
             page.pageOffset.set(0);
             search();
         }
@@ -713,18 +713,15 @@ public class DownloadListPage extends Control implements DecoratorPage {
         private final Pane overlay;
         private Button popupAnchor;
         private Runnable releasePopup;
-        private Timeline closing;
-        private VBox closingContent;
 
         private FilterPopup(Pane overlay) {
             this.overlay = overlay;
         }
 
-        private void showSearchable(FilterChip chip, ObservableList<String> versions, String selected,
-                                    String prompt, Consumer<String> select) {
+        private void showSearchable(FilterChip chip, ObservableList<String> versions, String selected, Consumer<String> select) {
             var matches = new FilteredList<>(versions);
             JFXTextField input = new JFXTextField(selected);
-            input.setPromptText(prompt);
+            FXUtils.installFastTooltip(input, i18n("search.enter"));
             input.setAccessibleText(chip.button.getAccessibleText());
             input.setOnAction(event -> {
                 close();
@@ -750,12 +747,13 @@ public class DownloadListPage extends Control implements DecoratorPage {
                     select, true, null);
         }
 
+        /// Opens the choices beside their filter, with an optional text input.
         private <T> void show(FilterChip chip, ObservableList<T> choices, Function<T, String> label,
-                              T selected, Predicate<T> checked, Consumer<T> select, boolean multiple, TextField input) {
+                              T selected, Predicate<T> checked, Consumer<T> select, boolean multiple, @Nullable TextField input) {
             Button anchor = chip.button;
             boolean sameAnchor = popupAnchor == anchor;
             close();
-            Scene scene = anchor.getScene();
+            @Nullable Scene scene = anchor.getScene();
             if (sameAnchor || scene == null) {
                 return;
             }
@@ -813,15 +811,13 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 return cell;
             });
             list.setOnKeyPressed(event -> {
-                T value = list.getSelectionModel().getSelectedItem();
+                @Nullable T value = list.getSelectionModel().getSelectedItem();
                 if ((event.getCode() == KeyCode.ENTER || multiple && event.getCode() == KeyCode.SPACE) && value != null) {
                     choose.accept(value);
                     event.consume();
                 }
             });
             VBox content = new VBox(4);
-            Scale reveal = new Scale(1, 1);
-            content.getTransforms().add(reveal);
             content.getStyleClass().add("addon-filter-popup");
             content.setPadding(new Insets(6));
             if (input != null) {
@@ -840,16 +836,13 @@ public class DownloadListPage extends Control implements DecoratorPage {
             content.getChildren().add(list);
             content.setManaged(false);
             overlay.getChildren().add(content);
-            if (!positionChoices(anchor, content, list, reveal, input != null)) {
+            if (!positionChoices(anchor, content, list, input != null)) {
                 overlay.getChildren().remove(content);
                 return;
             }
 
-            Timeline opening = AnimationUtils.isAnimationEnabled()
-                    ? AnimationUtils.popupOpening(content, reveal, false)
-                    : null;
             InvalidationListener reposition = observable -> {
-                if (!positionChoices(anchor, content, list, reveal, input != null)) {
+                if (!positionChoices(anchor, content, list, input != null)) {
                     close();
                 }
             };
@@ -875,11 +868,10 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 list.prefHeightProperty().removeListener(reposition);
                 scene.removeEventFilter(MouseEvent.MOUSE_PRESSED, outsideClick);
                 scene.removeEventFilter(KeyEvent.KEY_PRESSED, escape);
-                content.setMouseTransparent(true);
                 if (containsNode(content, scene.getFocusOwner())) {
                     anchor.requestFocus();
                 }
-                hide(content, reveal, opening);
+                overlay.getChildren().remove(content);
             };
             overlay.layoutBoundsProperty().addListener(reposition);
             anchor.localToSceneTransformProperty().addListener(reposition);
@@ -888,13 +880,8 @@ public class DownloadListPage extends Control implements DecoratorPage {
             scene.addEventFilter(MouseEvent.MOUSE_PRESSED, outsideClick);
             scene.addEventFilter(KeyEvent.KEY_PRESSED, escape);
 
-            if (opening != null) {
-                opening.playFromStart();
-                opening.jumpTo(Duration.ZERO);
-            }
-
             Platform.runLater(() -> {
-                if (content.getParent() == null || content.isMouseTransparent()) {
+                if (content.getParent() == null) {
                     return;
                 }
                 if (input != null) {
@@ -920,38 +907,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
             }
         }
 
-        private void hide(VBox content, Scale reveal, Timeline opening) {
-            finishClosing();
-            if (opening == null) {
-                overlay.getChildren().remove(content);
-                return;
-            }
-
-            double opacity = content.getOpacity();
-            double scale = reveal.getY();
-            opening.stop();
-            if (content.getScene() == null || opacity <= 0) {
-                overlay.getChildren().remove(content);
-                return;
-            }
-
-            content.setOpacity(opacity);
-            reveal.setY(scale);
-            closingContent = content;
-            closing = AnimationUtils.popupClosing(content, reveal, false);
-            closing.setOnFinished(event -> finishClosing());
-            closing.play();
-        }
-
-        private void finishClosing() {
-            if (closing != null) {
-                closing.stop();
-                overlay.getChildren().remove(closingContent);
-                closing = null;
-                closingContent = null;
-            }
-        }
-
         private static boolean containsNode(Node ancestor, Node node) {
             for (Node current = node; current != null; current = current.getParent()) {
                 if (current == ancestor) {
@@ -961,7 +916,8 @@ public class DownloadListPage extends Control implements DecoratorPage {
             return false;
         }
 
-        private boolean positionChoices(Button anchor, VBox content, ListView<?> list, Scale reveal, boolean hasInput) {
+        /// Positions the choices where they fit and returns whether there is room to display them.
+        private boolean positionChoices(Button anchor, VBox content, ListView<?> list, boolean hasInput) {
             if (anchor.getScene() == null || anchor.getScene() != overlay.getScene()) {
                 return false;
             }
@@ -987,7 +943,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
             double x = MathUtils.clamp(chipBounds.getMinX(), 10, overlay.getWidth() - 10 - width);
             double y = openAbove ? above - height : below;
             content.resizeRelocate(x, y, width, height);
-            reveal.setPivotY(openAbove ? height : 0);
             return true;
         }
 

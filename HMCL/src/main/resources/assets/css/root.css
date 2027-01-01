@@ -453,13 +453,13 @@
     -fx-min-width: 200px;
     -fx-border-width: 0 3px 0 0;
     -fx-border-color: linear-gradient(
-        to bottom, 
-        transparent 0%, 
-        transparent 20%, 
-        -monet-on-surface-variant 20%,
-        -monet-on-surface-variant 80%,
-        transparent 80%, 
-        transparent 100%
+            to bottom,
+            transparent 0%,
+            transparent 20%,
+            -monet-on-surface-variant 20%,
+            -monet-on-surface-variant 80%,
+            transparent 80%,
+            transparent 100%
     );
     -fx-background-radius: 4px 0 0 4px;
 }
@@ -2214,7 +2214,7 @@
 }
 
 .date-picker-popup .day-cell.selected,
-.date-picker-popup .day-cell.selected.hovered{
+.date-picker-popup .day-cell.selected.hovered {
     -fx-background-color: -monet-primary;
     -fx-text-fill: -monet-on-primary;
 }
@@ -2235,9 +2235,9 @@
 
 .addon-filter-chip {
     -fx-background-color: -monet-surface-container-highest;
-    -fx-background-radius: 14;
+    -fx-background-radius: 4;
     -fx-border-color: -monet-outline-variant;
-    -fx-border-radius: 14;
+    -fx-border-radius: 4;
 }
 
 .addon-filter-chip:active {
@@ -2247,7 +2247,7 @@
 
 .addon-filter-chip > .button {
     -fx-background-color: transparent;
-    -fx-background-radius: 14;
+    -fx-background-radius: 4;
     -fx-text-fill: -monet-on-surface;
     -fx-padding: 4 8;
     -fx-cursor: hand;
@@ -2283,7 +2283,7 @@
     -fx-graphic-text-gap: 2;
     -fx-padding: 4 5 4 7;
     -fx-border-color: transparent;
-    -fx-border-radius: 14;
+    -fx-border-radius: 4;
     -fx-border-insets: -1;
 }
 
