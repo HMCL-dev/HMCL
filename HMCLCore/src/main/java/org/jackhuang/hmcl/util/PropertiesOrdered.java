@@ -6,7 +6,6 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.*;
 
-/// Copied from Optifine
 public class PropertiesOrdered extends Properties {
     private final Set<Object> keysOrdered = new LinkedHashSet<>();
 
