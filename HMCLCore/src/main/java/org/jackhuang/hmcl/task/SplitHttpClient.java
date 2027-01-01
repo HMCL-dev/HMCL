@@ -27,14 +27,17 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Opens GET requests for one download target. Each request uses its own
 /// [HttpURLConnection]. The caller handles redirects, retries and decoding.
 @NotNullByDefault
 final class SplitHttpClient {
     /// Guards creation and cancellation of the shared cancellation timer task.
-    private static final Object MONITOR_LOCK = new Object();
+    private static final ReentrantLock MONITOR_LOCK = new ReentrantLock();
     /// Virtual-thread readers currently open across all downloads.
     private static final Set<ActiveReader> ACTIVE_READERS = ConcurrentHashMap.newKeySet();
     /// Daemon timer created on demand to observe cooperative cancellation for virtual-thread reads.
@@ -44,7 +47,8 @@ final class SplitHttpClient {
 
     /// Registers a virtual-thread reader with the shared cancellation monitor.
     private static void addMonitorReader(ActiveReader reader) {
-        synchronized (MONITOR_LOCK) {
+        MONITOR_LOCK.lock();
+        try {
             ACTIVE_READERS.add(reader);
             if (monitorTask == null) {
                 if (monitorTimer == null)
@@ -58,6 +62,8 @@ final class SplitHttpClient {
                 };
                 monitorTimer.schedule(monitorTask, 100, 100);
             }
+        } finally {
+            MONITOR_LOCK.unlock();
         }
     }
 
@@ -72,11 +78,14 @@ final class SplitHttpClient {
             if (reader.shouldInterrupt())
                 reader.interruptIfReading();
         }
-        synchronized (MONITOR_LOCK) {
+        MONITOR_LOCK.lock();
+        try {
             if (ACTIVE_READERS.isEmpty() && monitorTask != null) {
                 monitorTask.cancel();
                 monitorTask = null;
             }
+        } finally {
+            MONITOR_LOCK.unlock();
         }
     }
 
@@ -162,12 +171,13 @@ final class SplitHttpClient {
         connection.setConnectTimeout(connectTimeout);
         connection.setReadTimeout(readTimeout);
         headers.forEach(connection::setRequestProperty);
+        var disconnectLock = new ReentrantLock();
         var request = Schedulers.io().submit(() -> {
             // A platform thread can complete a SOCKS handshake after cancellation.
             // Check again before the URL handler sends the GET.
             connection.connect();
             if (Thread.currentThread().isInterrupted()) {
-                connection.disconnect();
+                disconnectQuietly(connection, disconnectLock);
                 throw new CancellationException("HTTP request cancelled while connecting");
             }
             return UrlResponseInfo.of(connection, snapshot);
@@ -181,11 +191,23 @@ final class SplitHttpClient {
             // A disconnect during TLS negotiation can itself block.
             request.cancel(true);
             try {
-                Schedulers.io().execute(connection::disconnect);
+                Schedulers.io().execute(() -> disconnectQuietly(connection, disconnectLock));
             } catch (RejectedExecutionException ignored) {
                 // Do not mask the original failure during shutdown.
             }
             throw failure;
+        }
+    }
+
+    /// Serializes and contains failures from concurrent disconnect attempts.
+    private static void disconnectQuietly(HttpURLConnection connection, ReentrantLock lock) {
+        lock.lock();
+        try {
+            connection.disconnect();
+        } catch (RuntimeException e) {
+            LOG.trace("Ignored failure while disconnecting HTTP connection", e);
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -325,14 +347,12 @@ final class SplitHttpClient {
             try {
                 return input.read(bytes, offset, length);
             } catch (InterruptedIOException e) {
-                boolean interruptedByUs = finishReading(reader);
+                finishReading(reader);
                 // SocketTimeoutException extends InterruptedIOException, so only remap actual cancellation/abort.
                 if (execution.isCancelled())
                     throw new CancellationException("Cancelled during HTTP request");
                 if (aborted)
                     throw new IOException("HTTP request no longer needed");
-                if (!interruptedByUs && Thread.currentThread().isInterrupted())
-                    throw new CancellationException("Interrupted during HTTP request");
                 throw e;
             } finally {
                 finishReading(reader);
@@ -364,17 +384,15 @@ final class SplitHttpClient {
         }
 
         /// Marks the read finished and clears any interrupt injected by this client.
-        private static boolean finishReading(ActiveReader reader) {
+        private static void finishReading(ActiveReader reader) {
             synchronized (reader) {
                 if (!reader.reading)
-                    return false;
+                    return;
                 reader.reading = false;
-                boolean wasInterrupted = reader.interrupted;
-                if (wasInterrupted) {
+                if (reader.interrupted) {
                     reader.interrupted = false;
                     Thread.interrupted();
                 }
-                return wasInterrupted;
             }
         }
 

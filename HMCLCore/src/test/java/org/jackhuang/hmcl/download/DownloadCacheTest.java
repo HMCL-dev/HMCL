@@ -164,6 +164,27 @@ final class DownloadCacheTest {
         assertNull(repository.cacheText(new UrlResponseInfo(200, url, extension), "extension"));
         assertNotNull(repository.cacheText(new UrlResponseInfo(200, url, fresh), "new"));
         assertEquals("new", Files.readString(cachedFile(repository, url)));
+
+        var duplicateSharedUrl = WebURL.parse("https://example.org/duplicate-shared");
+        var duplicateShared = HttpHeaders.of(Map.of(
+                "cache-control", List.of("s-maxage=0, s-maxage=3600"),
+                "etag", List.of("\"v1\"")), (name, value) -> true);
+        assertNotNull(repository.cacheText(new UrlResponseInfo(200, duplicateSharedUrl, duplicateShared), "stale"));
+        assertNull(repository.getCachedResponse(duplicateSharedUrl));
+
+        var bareSharedUrl = WebURL.parse("https://example.org/bare-shared");
+        var bareShared = HttpHeaders.of(Map.of(
+                "cache-control", List.of("s-maxage"),
+                "etag", List.of("\"v2\"")), (name, value) -> true);
+        assertNotNull(repository.cacheText(new UrlResponseInfo(200, bareSharedUrl, bareShared), "stale"));
+        assertNull(repository.getCachedResponse(bareSharedUrl));
+
+        var maxAgeOverrideUrl = WebURL.parse("https://example.org/max-age-override");
+        var maxAgeOverride = HttpHeaders.of(Map.of(
+                "cache-control", List.of("s-maxage=0, s-maxage=3600, max-age=3600"),
+                "etag", List.of("\"v3\"")), (name, value) -> true);
+        assertNotNull(repository.cacheText(new UrlResponseInfo(200, maxAgeOverrideUrl, maxAgeOverride), "fresh"));
+        assertEquals("fresh", Files.readString(cachedFile(repository, maxAgeOverrideUrl)));
     }
 
     /// If another writer reclaims shared bytes before a pending update acquires

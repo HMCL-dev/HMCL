@@ -54,7 +54,7 @@ final class FileDownloadContext<R extends @Nullable Object> extends FetchTask.Co
     /// Callback that validates and publishes the verified staging file.
     private final Publisher<R> publisher;
     /// Whether the downloader has switched to positional writes.
-    private boolean split;
+    private volatile boolean split;
     /// Whether the staging path was released by a successful move.
     private boolean moved;
 

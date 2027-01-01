@@ -15,11 +15,13 @@ import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /// Coordinates the disjoint ranges of one HTTP response. The original request owns
 /// the entire file until a second request proves it can supply a specific suffix.
-/// This object's monitor protects range ownership, progress and worker lifetimes.
-/// Network reads and positional writes take place outside the monitor.
+/// This object's lock protects range ownership, progress and worker lifetimes.
+/// Network reads and positional writes take place outside the lock.
 @NotNullByDefault
 final class HttpSplitDownload {
     /// Returns a coordinator for a fresh, seekable response with a reliable way to
@@ -48,7 +50,7 @@ final class HttpSplitDownload {
     @NotNullByDefault
     private static final class Segment {
         /// First byte not yet claimed for writing. The cancellation check reads this
-        /// without taking the monitor, which may be held by a progress listener.
+        /// without taking the lock, which may be held by a progress listener.
         private volatile long position;
         /// Exclusive upper bound, reduced only after a valid range response.
         private long end;
@@ -81,8 +83,12 @@ final class HttpSplitDownload {
     private final TaskExecutionContext execution;
     /// Progress reporter obtained on the file task's thread.
     private final TaskProgress progress;
-    /// Serializes progress listener callbacks outside this coordinator's monitor.
-    private final Object progressLock = new Object();
+    /// Serializes progress listener callbacks outside this coordinator's lock.
+    private final ReentrantLock progressLock = new ReentrantLock();
+    /// Guards range ownership, progress accounting, failure state and worker lifetime.
+    private final ReentrantLock lock = new ReentrantLock();
+    /// Signalled once every admitted request has finished and released its slot.
+    private final Condition requestsFinished = lock.newCondition();
     /// Highest cumulative byte count already delivered to [#progress].
     private long reportedWritten;
     /// Throughput measurements for this response.
@@ -127,7 +133,7 @@ final class HttpSplitDownload {
         return written;
     }
 
-    /// Counts confirmed intervals with bytes still to claim, under the monitor.
+    /// Counts confirmed intervals with bytes still to claim, under the lock.
     private int active() {
         int count = 0;
         for (Segment segment : segments) {
@@ -138,7 +144,7 @@ final class HttpSplitDownload {
     }
 
     /// Samples throughput even at capacity and offers the largest remaining intervals
-    /// to new writers. Must be called with the monitor held.
+    /// to new writers. Must be called with the lock held.
     private void expand() {
         if (pending != 0 || failure != null || execution.isCancelled())
             return;
@@ -183,7 +189,7 @@ final class HttpSplitDownload {
         if (--requests > 0)
             FetchTask.SCHEDULER.release();
         else
-            notifyAll();
+            requestsFinished.signalAll();
     }
 
     /// Closes the original input after its interval and waits for every admitted writer, including
@@ -200,16 +206,19 @@ final class HttpSplitDownload {
         }
 
         boolean interrupted = false;
-        synchronized (this) {
+        lock.lock();
+        try {
             releaseRequest();
             while (requests != 0) {
                 try {
-                    wait();
+                    requestsFinished.await();
                 } catch (InterruptedException e) {
                     interrupted = true;
                     fail(e);
                 }
             }
+        } finally {
+            lock.unlock();
         }
         if (interrupted)
             Thread.currentThread().interrupt();
@@ -226,10 +235,15 @@ final class HttpSplitDownload {
     }
 
     /// Stops sibling exchanges, including those waiting for a response header.
-    private synchronized void fail(Throwable cause) {
-        if (failure == null || cause instanceof Error)
-            failure = cause;
-        client.abort();
+    private void fail(Throwable cause) {
+        lock.lock();
+        try {
+            if (failure == null || cause instanceof Error)
+                failure = cause;
+            client.abort();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /// Resolves exactly one handshake, including stale proposals. A mixed round
@@ -246,9 +260,12 @@ final class HttpSplitDownload {
     private void runRange(Segment source, Segment suffix) {
         boolean accepted = false;
         try {
-            synchronized (this) {
+            lock.lock();
+            try {
                 if (failure != null || execution.isCancelled() || source.position >= suffix.position)
                     return;
+            } finally {
+                lock.unlock();
             }
 
             long start = suffix.position;
@@ -262,7 +279,8 @@ final class HttpSplitDownload {
             try (InputStream input = response.body()) {
                 boolean matches = response.info().headers().firstValue("x-bmclapi-hash").isEmpty()
                         && FetchTask.matchesRange(response.info(), start, suffix.end, total, tag);
-                synchronized (this) {
+                lock.lock();
+                try {
                     if (failure != null || execution.isCancelled() || source.position >= suffix.position)
                         return;
                     if (!matches) {
@@ -275,41 +293,52 @@ final class HttpSplitDownload {
                     segments.add(suffix);
                     accepted = true;
                     resolved(source, true);
+                } finally {
+                    lock.unlock();
                 }
                 copy(suffix, input);
             }
         } catch (Throwable e) {
             if (!accepted && e instanceof IOException) {
-                synchronized (this) {
+                lock.lock();
+                try {
                     if (failure == null && source.position < suffix.position)
                         controller.stop();
+                } finally {
+                    lock.unlock();
                 }
             } else {
                 fail(e);
             }
         } finally {
-            synchronized (this) {
+            lock.lock();
+            try {
                 if (accepted)
                     segments.remove(suffix);
                 else
                     resolved(source, false);
                 releaseRequest();
+            } finally {
+                lock.unlock();
             }
         }
     }
 
     /// Reads until the current boundary, which may move while a read is in progress.
-    /// Only bytes reserved under the monitor may reach the positional writer.
+    /// Only bytes reserved under the lock may reach the positional writer.
     private void copy(Segment segment, InputStream input) throws IOException, InterruptedException {
         byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
         while (true) {
             int requested;
-            synchronized (this) {
+            lock.lock();
+            try {
                 if (failure != null || segment.remaining() == 0)
                     return;
                 if (execution.isCancelled())
                     throw new InterruptedException();
                 requested = (int) Math.min(buffer.length, segment.remaining());
+            } finally {
+                lock.unlock();
             }
 
             int n = input.read(buffer, 0, requested);
@@ -318,7 +347,8 @@ final class HttpSplitDownload {
 
             long offset;
             boolean positional;
-            synchronized (this) {
+            lock.lock();
+            try {
                 if (failure != null || segment.remaining() == 0)
                     return;
                 if (n < 0)
@@ -329,6 +359,8 @@ final class HttpSplitDownload {
                 n = (int) Math.min(n, segment.remaining());
                 segment.position += n;
                 positional = file.isSplit();
+            } finally {
+                lock.unlock();
             }
             // A sequential write claimed before the first split still owns its
             // prefix even if the suffix starts writing before this call returns.
@@ -337,16 +369,22 @@ final class HttpSplitDownload {
             else
                 file.append(buffer, n);
             long currentWritten;
-            synchronized (this) {
+            lock.lock();
+            try {
                 written += n;
                 currentWritten = written;
                 expand();
+            } finally {
+                lock.unlock();
             }
-            synchronized (progressLock) {
+            progressLock.lock();
+            try {
                 if (currentWritten > reportedWritten) {
                     reportedWritten = currentWritten;
                     progress.update(currentWritten, total);
                 }
+            } finally {
+                progressLock.unlock();
             }
         }
     }

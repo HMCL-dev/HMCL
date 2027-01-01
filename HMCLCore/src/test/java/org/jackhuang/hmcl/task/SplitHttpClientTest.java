@@ -44,6 +44,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
@@ -217,6 +218,33 @@ final class SplitHttpClientTest {
             CookieHandler.setDefault(cookies);
             ProxySelector.setDefault(selector);
             server.stop(0);
+        }
+    }
+
+    /// Cancelling requests during header or connect waits must not leak uncaught
+    /// exceptions from concurrent disconnect cleanup.
+    @Test
+    void cancelsPendingRequestsWithoutUncaughtExceptions(@TempDir Path directory) throws Exception {
+        Thread.@Nullable UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> uncaught.add(error));
+        try (var server = new ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(5000);
+            var url = "http://127.0.0.1:" + server.getLocalPort() + "/file";
+            for (int i = 0; i < 32; i++) {
+                var task = download(url, directory.resolve("file-" + i));
+                var result = Schedulers.io().submit(task::run);
+                try (Socket socket = server.accept()) {
+                    socket.setSoTimeout(2000);
+                    socket.getInputStream().read();
+                    task.cancel();
+                    var failure = assertThrows(ExecutionException.class, () -> result.get(4, TimeUnit.SECONDS));
+                    assertInstanceOf(CancellationException.class, failure.getCause());
+                }
+            }
+            assertTrue(uncaught.isEmpty(), () -> "Unexpected uncaught exceptions: " + uncaught);
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
         }
     }
 }

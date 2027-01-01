@@ -150,6 +150,26 @@ class FetchTaskResultTest {
         }
     }
 
+    /// Range validation accepts duplicate identical Content-Length fields and rejects conflicts.
+    @Test
+    void matchesRangeContentLengthHeaders() {
+        var url = WebURL.parse("http://127.0.0.1/file");
+        var identical = HttpHeaders.of(Map.of(
+                "etag", List.of("\"v1\""),
+                "content-range", List.of("bytes 2-5/10"),
+                "content-length", List.of("4", " 4 ")), (k, v) -> true);
+        var conflicting = HttpHeaders.of(Map.of(
+                "etag", List.of("\"v1\""),
+                "content-range", List.of("bytes 2-5/10"),
+                "content-length", List.of("4", "5")), (k, v) -> true);
+        var missing = HttpHeaders.of(Map.of(
+                "etag", List.of("\"v1\""),
+                "content-range", List.of("bytes 2-5/10")), (k, v) -> true);
+        assertTrue(FetchTask.matchesRange(new UrlResponseInfo(206, url, identical), 2, 6, 10, "\"v1\""));
+        assertFalse(FetchTask.matchesRange(new UrlResponseInfo(206, url, conflicting), 2, 6, 10, "\"v1\""));
+        assertFalse(FetchTask.matchesRange(new UrlResponseInfo(206, url, missing), 2, 6, 10, "\"v1\""));
+    }
+
     /// A partial response to a full GET must never be published as an entire file.
     @Test
     void rejectsUnsolicitedPartialContent(@TempDir Path directory) throws Exception {

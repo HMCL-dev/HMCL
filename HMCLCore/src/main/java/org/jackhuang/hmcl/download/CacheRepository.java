@@ -698,6 +698,7 @@ public class CacheRepository {
         @Nullable Long stale = hasValidator ? 0L : null;
         @Nullable String maxAge = null;
         @Nullable String sharedAge = null;
+        boolean invalidSharedAge = false;
         boolean revalidate = false;
         // Parse all fields before deciding freshness. Quoted extension values may contain commas.
         for (var directive : NetworkUtils.parseHeaderParameters(Objects.requireNonNullElse(cacheControl, ""), ',')) {
@@ -711,10 +712,12 @@ public class CacheRepository {
                     revalidate = true;
                 maxAge = directive.value();
             } else if ("s-maxage".equalsIgnoreCase(name) && hasValidator) {
+                if (sharedAge != null || directive.value() == null)
+                    invalidSharedAge = true;
                 sharedAge = directive.value();
             }
         }
-        if (revalidate)
+        if (revalidate || (maxAge == null && invalidSharedAge))
             return stale;
 
         try {

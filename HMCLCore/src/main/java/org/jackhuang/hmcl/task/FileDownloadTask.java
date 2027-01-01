@@ -153,6 +153,15 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
     /// {@inheritDoc}
     @Override
+    protected boolean supportsHashLookup(String sha1) {
+        return integrityCheck == null
+                || integrityCheck.checksum().isEmpty()
+                || !CacheRepository.SHA1.equalsIgnoreCase(integrityCheck.algorithm())
+                || integrityCheck.checksum().equalsIgnoreCase(sha1);
+    }
+
+    /// {@inheritDoc}
+    @Override
     protected void beforeDownload(WebURL url) {
         LOG.trace("Downloading " + url + " to " + file);
     }

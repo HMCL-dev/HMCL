@@ -253,8 +253,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
             return false;
 
         @Nullable String range = singleHeader(response, "content-range");
-        @Nullable String length = singleHeader(response, "content-length");
-        if (range == null || length == null)
+        if (range == null)
             return false;
         Matcher matcher = CONTENT_RANGE_PATTERN.matcher(range);
         try {
@@ -262,7 +261,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     && Long.parseLong(matcher.group(1)) == start
                     && Long.parseLong(matcher.group(2)) == end - 1
                     && Long.parseLong(matcher.group(3)) == total
-                    && Long.parseLong(length) == end - start
+                    && parseContentLength(response) == end - start
                     && ContentEncoding.fromHeaders(response.headers()) == ContentEncoding.IDENTITY;
         } catch (IOException | NumberFormatException e) {
             return false;
@@ -527,7 +526,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                         long contentLength;
                         ContentEncoding contentEncoding;
-                        if (context != null && resumeRequested && responseCode != HttpURLConnection.HTTP_OK) {
+                        boolean resuming = context != null && resumeRequested && responseCode != HttpURLConnection.HTTP_OK;
+                        if (resuming) {
                             if (!resumeContext.canResume(responseInfo)) {
                                 // Discard the prefix and request a full response.
                                 resumeContext = null;
@@ -550,7 +550,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         }
 
                         try {
-                            @Nullable HttpSplitDownload split = resumeRequested ? null : HttpSplitDownload.create(
+                            @Nullable HttpSplitDownload split = resuming ? null : HttpSplitDownload.create(
                                     attemptPolicy, context, responseInfo, contentLength, contentEncoding, client, execution);
                             if (split == null) {
                                 download(execution, context, resumeContext, inputStream, contentLength, contentEncoding);

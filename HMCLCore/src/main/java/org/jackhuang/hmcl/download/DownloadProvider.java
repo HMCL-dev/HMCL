@@ -55,7 +55,7 @@ public class DownloadProvider {
         if (override != null && !override.isBlank()) {
             try {
                 WebURL parsed = WebURL.parseBrowserInput(override);
-                if (NetworkUtils.isHttpUri(parsed))
+                if (NetworkUtils.isHttpUri(parsed) && parsed.getRawQuery() == null && parsed.getRawFragment() == null)
                     return parsed;
                 LOG.warning("Invalid BMCLAPI override URL: " + override);
             } catch (IllegalArgumentException e) {
