@@ -121,8 +121,8 @@ public final class ModRelationIndex {
                             continue;
 
                         switch (dependency.kind()) {
-                            case INCOMPATIBLE, DISCOURAGED ->
-                                    addConflict(conflicts, conflictIndices, file.getKey(), mod, dependency, superseded);
+                            case INCOMPATIBLE, DISCOURAGED -> addConflict(
+                                    conflicts, conflictIndices, file.getKey(), mod, dependency, superseded);
                             default -> issues.add(evaluate(file.getKey(), node, mod, dependency, superseded, ambiguous));
                         }
                     }
@@ -218,12 +218,12 @@ public final class ModRelationIndex {
         String modId = dependency.modId();
 
         if (MINECRAFT.equalsIgnoreCase(modId)) {
-            Match match = VersionRangeMatcher.check(dependency.versionRange(), gameVersion);
-            return new Resolution(switch (match) {
+            DependencyStatus status = switch (VersionRangeMatcher.check(dependency.versionRange(), gameVersion)) {
                 case SATISFIED -> DependencyStatus.SATISFIED_BY_INSTALLED;
                 case NOT_SATISFIED -> DependencyStatus.VERSION_MISMATCH;
                 case UNKNOWN -> DependencyStatus.UNCHECKED;
-            }, null, gameVersion);
+            };
+            return new Resolution(status, null, gameVersion);
         }
 
         // Loader and runtime versions are not something the launcher can verify.
