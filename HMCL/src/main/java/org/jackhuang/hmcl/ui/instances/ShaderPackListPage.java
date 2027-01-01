@@ -15,7 +15,6 @@ import javafx.collections.transformation.FilteredList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.*;
-import javafx.scene.image.Image;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
@@ -27,11 +26,9 @@ import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
-import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
 import org.jackhuang.hmcl.addon.shader.ShaderPackManager;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
-import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.setting.DownloadProviders;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
@@ -42,18 +39,15 @@ import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
-import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
-import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.PatternSyntaxException;
 
@@ -338,18 +332,15 @@ public final class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.Sh
         });
     }
 
-    /// A local shader pack and its lazily loaded icon, shared by the row and details dialog.
+    /// A local shader pack with a common heading for its row and details dialog.
     @NotNullByDefault
     public static final class ShaderPackInfoObject {
         /// The pack captured by the scan that produced this item.
         private final ShaderPackFile file;
-        /// Loads the icon on demand and supplies a placeholder while it is loading.
-        private final ItemPropertyAsyncCache<Image, ShaderPackInfoObject> iconCache;
 
-        /// Creates an item without decoding its icon.
+        /// Creates a list item for the scanned pack.
         private ShaderPackInfoObject(ShaderPackFile file) {
             this.file = file;
-            this.iconCache = new ItemPropertyAsyncCache.Soft<>(this, this::loadIcon, this::getDefaultIcon);
         }
 
         /// Returns the local pack represented by this item.
@@ -366,24 +357,11 @@ public final class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.Sh
             if (StringUtils.isNotBlank(version))
                 title.addTag(version);
         }
-
-        /// Returns the default icon for the pack's inferred shader loaders.
-        private Image getDefaultIcon() {
-            return FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");
-        }
-
-        /// Loads the pack icon, falling back to the default for missing or invalid images.
-        private Image loadIcon() {
-            @Nullable Image icon = file.loadIcon(ImageLoaders.DEFAULT);
-            return FXUtils.isValidIcon(icon) ? icon : getDefaultIcon();
-        }
     }
 
     /// A reusable row with file and pack information actions.
     @NotNullByDefault
     private static final class ShaderPackListCell extends ItemCell<ShaderPackInfoObject> {
-        /// Displays the current pack's icon.
-        private final ImageContainer imageContainer = new ImageContainer(24);
         /// Displays the pack name, description and tags.
         private final TwoLineListItem content = new TwoLineListItem();
         /// Reveals the pack in the file manager.
@@ -400,9 +378,10 @@ public final class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.Sh
             root.setAlignment(Pos.CENTER_LEFT);
 
             HBox.setHgrow(content, Priority.ALWAYS);
+            HBox.setMargin(content, new Insets(0, 0, 0, 8));
             FXUtils.installFastTooltip(btnReveal, i18n("reveal.in_file_manager"));
 
-            root.getChildren().setAll(imageContainer, content, btnReveal, btnInfo);
+            root.getChildren().setAll(SVG.WB_SUNNY.createIcon(24), content, btnReveal, btnInfo);
 
             setSelectable();
             onRightClick(btnInfo::fire);
@@ -417,14 +396,13 @@ public final class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.Sh
             if (item == null) {
                 btnReveal.setOnAction(null);
                 btnInfo.setOnAction(null);
-                imageContainer.imageProperty().set(null);
                 return;
             }
 
             ShaderPackFile file = item.getFile();
-            item.iconCache.attachValue(imageContainer.imageProperty(), new WeakReference<>(itemProperty()));
             item.setHeading(content);
-            content.setSubtitle(Objects.requireNonNullElse(file.getMeta().description(), ""));
+            @Nullable String description = file.getMeta().description();
+            content.setSubtitle(StringUtils.isBlank(description) ? null : description);
             btnReveal.setOnAction(event -> FXUtils.showFileInExplorer(file.getFile()));
             btnInfo.setOnAction(event -> Controllers.dialog(new ShaderPackInfoDialog(item)));
         }
@@ -438,21 +416,17 @@ public final class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.Sh
         ShaderPackInfoDialog(ShaderPackInfoObject infoObject) {
             ShaderPackFile shaderPackFile = infoObject.getFile();
 
-            HBox titleContainer = new HBox();
-            titleContainer.setSpacing(8);
+            HBox titleContainer = new HBox(16);
             titleContainer.setPadding(new Insets(0, 0, 12, 0));
 
             maxWidthProperty().bind(Controllers.getDecorator().contentWidthProperty().multiply(0.7));
-
-            ImageContainer imageContainer = new ImageContainer(40);
-            infoObject.iconCache.attachValue(imageContainer.imageProperty(), null);
 
             TwoLineListItem title = new TwoLineListItem();
             title.getTitleLabel().setWrapText(true);
             infoObject.setHeading(title);
             title.setSubtitle(FileUtils.getName(shaderPackFile.getFile()));
 
-            titleContainer.getChildren().setAll(imageContainer, title);
+            titleContainer.getChildren().setAll(SVG.WB_SUNNY.createIcon(40), title);
             setHeading(titleContainer);
 
             Label description = new Label(Objects.requireNonNullElse(shaderPackFile.getMeta().description(), ""));
