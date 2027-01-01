@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.game;
 
 import org.jackhuang.hmcl.addon.LocalAddonFile;
+import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
 import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
@@ -32,6 +33,8 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -279,14 +282,14 @@ public final class DefaultGameInstanceTest {
         assertTrue(Files.exists(unrelatedFile));
     }
 
-    /// Both pack formats retain their source files and expose the same icon and deletion API.
+    /// Directory and ZIP imports both accept lenient metadata and leave the source intact on deletion.
     @Test
     public void testLocalResourcePackImportAndDeletion(@TempDir Path tempDirectory) throws IOException {
         var id = new GameInstanceID("instance");
         var instance = new TestRepository(tempDirectory.resolve("game")).publish(id, new GameInstanceManifest(id));
         var manager = instance.getResourcePackManager();
         String metadata = """
-                {"pack":{"pack_format":15,"description":"Example"}}
+                {"pack":{pack_format:15,description:'Example'}}
                 """;
         Path folder = Files.createDirectory(tempDirectory.resolve("folder"));
         Files.writeString(folder.resolve("pack.mcmeta"), metadata);
@@ -308,7 +311,8 @@ public final class DefaultGameInstanceTest {
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);
         };
         assertEquals(2, manager.getLocalFiles().size());
-        for (LocalAddonFile<?> pack : manager.getLocalFiles()) {
+        for (ResourcePackFile pack : manager.getLocalFiles()) {
+            assertEquals("Example", String.valueOf(pack.getDescription()));
             assertEquals(instance.getResourcePackDirectory(), pack.getFile().getParent());
             assertEquals(pack.getFileName(), pack.getName());
             assertEquals("icon", pack.loadIcon(loader));
@@ -322,6 +326,66 @@ public final class DefaultGameInstanceTest {
         }
         assertTrue(Files.exists(folder.resolve("pack.png")));
         assertTrue(Files.exists(archive));
+    }
+
+    /// Archives without a root metadata file must be rejected before copying and skipped on refresh.
+    @ParameterizedTest
+    @ValueSource(strings = {"shaders/example.fsh", "nested/pack.mcmeta", "pack.mcmeta/"})
+    void rejectsArchivesWithoutRootPackMetadata(String entry, @TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        Path archive = directory.resolve("other.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, entry, "");
+        }
+
+        assertFalse(ResourcePackFile.isFileResourcePack(archive));
+        assertThrows(IllegalArgumentException.class, () -> manager.importResourcePack(archive));
+        Path destination = manager.getDirectory().resolve("other.zip");
+        assertFalse(Files.exists(destination));
+
+        Files.createDirectories(manager.getDirectory());
+        Files.copy(archive, destination);
+        manager.refresh();
+        assertTrue(manager.getLocalFiles().isEmpty());
+    }
+
+    /// A ZIP suffix alone must not allow a damaged archive to be copied into the instance.
+    @Test
+    void rejectsUnreadableResourcePackArchive(@TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        Path archive = Files.writeString(directory.resolve("broken.zip"), "not a ZIP");
+
+        assertThrows(IllegalArgumentException.class, () -> manager.importResourcePack(archive));
+        assertFalse(Files.exists(manager.getDirectory().resolve("broken.zip")));
+    }
+
+    /// Unparseable metadata leaves both kinds of pack visible with a compatibility warning.
+    @Test
+    void retainsResourcePacksWithInvalidMetadata(@TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        Path folder = Files.createDirectory(directory.resolve("folder"));
+        Files.writeString(folder.resolve("pack.mcmeta"), "{");
+        Path archive = directory.resolve("archive.ZIP");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "pack.mcmeta", "{");
+        }
+
+        manager.importResourcePack(folder);
+        manager.importResourcePack(archive);
+        manager.refresh();
+        @Unmodifiable List<ResourcePackFile> packs = manager.getLocalFiles();
+        assertEquals(2, packs.size());
+        for (var pack : packs) {
+            assertNull(pack.getPackInfo());
+            assertNull(pack.getDescription());
+            assertEquals(ResourcePackFile.Compatibility.MISSING_PACK_META, pack.getCompatibility());
+        }
     }
 
     /// Installing a legacy Forge JAR restores its missing cached copy.
