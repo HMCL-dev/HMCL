@@ -9,10 +9,14 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.DosFileAttributeView;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -21,6 +25,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -32,6 +38,9 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// cache writes are outside the rollback boundary. Instances of this class are not thread-safe.
 @NotNullByDefault
 public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
+
+    /// Rollback directories currently owned by commit attempts in this process.
+    private static final Set<Path> ACTIVE_ROLLBACK_DIRECTORIES = ConcurrentHashMap.newKeySet();
 
     /// Repository whose published snapshot will be replaced on commit.
     private final DefaultGameRepository repository;
@@ -313,10 +322,13 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
             // cleanup rollback directory
             if (rollbackDirectory != null) {
+                Path normalizedRollbackDirectory = rollbackDirectory.toAbsolutePath().normalize();
                 try {
-                    FileUtils.deleteDirectory(rollbackDirectory);
-                } catch (IOException e1) {
+                    deleteRollbackDirectory(normalizedRollbackDirectory);
+                } catch (IOException | RuntimeException e1) {
                     e.addSuppressed(e1);
+                } finally {
+                    ACTIVE_ROLLBACK_DIRECTORIES.remove(normalizedRollbackDirectory);
                 }
             }
             throw e;
@@ -472,7 +484,87 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
                 .resolve(".hmcl")
                 .resolve("repository-drafts");
         Files.createDirectories(parent);
-        return Files.createTempDirectory(parent, "commit-");
+        Path directory = Files.createTempDirectory(parent, "commit-");
+        ACTIVE_ROLLBACK_DIRECTORIES.add(directory.toAbsolutePath().normalize());
+        return directory;
+    }
+
+    /// Removes orphaned commit rollback directories left behind by interrupted commits.
+    ///
+    /// Only `commit-*` directories directly below `.hmcl/repository-drafts` are removed.
+    /// Directories still owned by a commit in this process are kept, and missing storage is never
+    /// created. Failures are logged and never thrown, so cleanup cannot block startup, repository
+    /// refresh, or draft commits.
+    ///
+    /// @param baseDirectory the repository base directory
+    static void cleanupOrphanedRollbackDirectories(Path baseDirectory) {
+        Path storage = baseDirectory.toAbsolutePath().normalize()
+                .resolve(".hmcl")
+                .resolve("repository-drafts");
+        if (!Files.isDirectory(storage, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+
+        List<Path> children;
+        try (Stream<Path> stream = Files.list(storage)) {
+            children = stream.toList();
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("Failed to list commit rollback storage " + storage, e);
+            return;
+        }
+
+        for (Path child : children) {
+            if (!FileUtils.getName(child).startsWith("commit-")
+                    || !Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            Path directory = child.toAbsolutePath().normalize();
+            if (ACTIVE_ROLLBACK_DIRECTORIES.contains(directory)) {
+                continue;
+            }
+            try {
+                deleteRollbackDirectory(directory);
+            } catch (IOException | RuntimeException e) {
+                LOG.warning("Failed to remove orphaned commit rollback directory " + directory, e);
+            }
+        }
+    }
+
+    /// Deletes a rollback directory recursively, clearing the DOS read-only attribute on each entry
+    /// before deletion so read-only files do not prevent cleanup on Windows.
+    ///
+    /// @param directory the rollback directory to delete
+    /// @throws IOException if an entry or the directory cannot be deleted
+    private static void deleteRollbackDirectory(Path directory) throws IOException {
+        Files.walkFileTree(directory, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                clearDosReadOnly(file);
+                Files.delete(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path dir, @Nullable IOException exc) throws IOException {
+                if (exc != null) {
+                    throw exc;
+                }
+                clearDosReadOnly(dir);
+                Files.delete(dir);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    /// Clears the DOS read-only attribute when the file system supports DOS attributes.
+    ///
+    /// @param path the file or directory about to be deleted
+    /// @throws IOException if the attribute cannot be cleared
+    private static void clearDosReadOnly(Path path) throws IOException {
+        @Nullable DosFileAttributeView view = Files.getFileAttributeView(path, DosFileAttributeView.class);
+        if (view != null && view.readAttributes().isReadOnly()) {
+            view.setReadOnly(false);
+        }
     }
 
     /// Applies one instance directory rename.
@@ -681,10 +773,13 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         if (rollbackDirectory == null) {
             return;
         }
+        Path normalizedRollbackDirectory = rollbackDirectory.toAbsolutePath().normalize();
         try {
-            FileUtils.deleteDirectory(rollbackDirectory);
-        } catch (IOException e) {
+            deleteRollbackDirectory(normalizedRollbackDirectory);
+        } catch (IOException | RuntimeException e) {
             LOG.warning("Failed to remove commit rollback directory " + rollbackDirectory, e);
+        } finally {
+            ACTIVE_ROLLBACK_DIRECTORIES.remove(normalizedRollbackDirectory);
         }
     }
 

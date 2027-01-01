@@ -40,7 +40,9 @@ import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.DosFileAttributeView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +53,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -199,6 +202,95 @@ public final class DefaultGameRepositoryDraftTest {
                 GameInstanceManifest.class);
         assertEquals(id, stored.id());
         assertEquals("example.Main", stored.mainClass());
+    }
+
+    /// Refresh removes orphaned commit rollback directories and keeps unrelated entries.
+    @Test
+    public void testRefreshRemovesOrphanedRollbackDirectories(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
+        Path draftStorage = repository.getBaseDirectory().resolve(".hmcl").resolve("repository-drafts");
+        Path orphan = Files.createDirectories(
+                draftStorage.resolve("commit-orphan").resolve("removed").resolve("instance-1"));
+        Path readOnlyFile = Files.writeString(orphan.resolve("data.txt"), "content");
+        @Nullable DosFileAttributeView dosView = Files.getFileAttributeView(readOnlyFile, DosFileAttributeView.class);
+        if (dosView != null) {
+            dosView.setReadOnly(true);
+        }
+        Path unrelatedDirectory = Files.createDirectories(draftStorage.resolve("unrelated"));
+        Path nonDirectory = Files.writeString(draftStorage.resolve("commit-file"), "content");
+
+        repository.refresh();
+
+        assertFalse(Files.exists(draftStorage.resolve("commit-orphan")));
+        assertTrue(Files.isDirectory(unrelatedDirectory));
+        assertTrue(Files.isRegularFile(nonDirectory));
+    }
+
+    /// Opening a draft removes rollback directories left behind by an interrupted commit.
+    @Test
+    public void testOpenDraftRemovesOrphanedRollbackDirectories(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory);
+        Path orphan = Files.createDirectories(repository.getBaseDirectory()
+                .resolve(".hmcl").resolve("repository-drafts").resolve("commit-orphan"));
+        Files.writeString(orphan.resolve("backup.json"), "content");
+
+        try (DefaultGameRepositoryDraft ignored = repository.openDraft()) {
+            assertTrue(ignored.isOpen());
+        }
+
+        assertFalse(Files.exists(orphan));
+    }
+
+    /// Refresh does not create rollback storage when there is nothing to clean.
+    @Test
+    public void testRefreshDoesNotCreateRollbackStorage(@TempDir Path tempDirectory) throws IOException {
+        TestRepository repository = new TestRepository(tempDirectory);
+        Path draftStorage = repository.getBaseDirectory().resolve(".hmcl").resolve("repository-drafts");
+
+        repository.refresh();
+
+        assertFalse(Files.exists(draftStorage));
+    }
+
+    /// Cleanup keeps a rollback directory that is still owned by an in-progress commit.
+    @Test
+    public void testCleanupKeepsActiveRollbackDirectory(@TempDir Path tempDirectory) throws IOException {
+        AtomicInteger rollbackDirectoriesDuringCommit = new AtomicInteger();
+        TestRepository repository = new TestRepository(tempDirectory) {
+            /// Confirms cleanup leaves the active commit rollback directory in place.
+            @Override
+            protected boolean moveToTrash(Path directory) {
+                Path draftStorage = getBaseDirectory().resolve(".hmcl").resolve("repository-drafts");
+                rollbackDirectoriesDuringCommit.set(countCommitDirectories(draftStorage));
+                DefaultGameRepositoryDraft.cleanupOrphanedRollbackDirectories(getBaseDirectory());
+                assertEquals(rollbackDirectoriesDuringCommit.get(), countCommitDirectories(draftStorage));
+                return super.moveToTrash(directory);
+            }
+        };
+        GameInstanceID id = new GameInstanceID("instance");
+        repository.save(new GameInstanceManifest(id));
+
+        assertTrue(repository.removeInstanceFromDisk(id));
+
+        assertEquals(1, rollbackDirectoriesDuringCommit.get());
+        assertEquals(0, countCommitDirectories(
+                repository.getBaseDirectory().resolve(".hmcl").resolve("repository-drafts")));
+        assertFalse(Files.exists(repository.getLayout().getInstanceRoot(id)));
+    }
+
+    /// Counts `commit-*` directories directly below the given rollback storage.
+    private static int countCommitDirectories(Path draftStorage) {
+        if (!Files.isDirectory(draftStorage)) {
+            return 0;
+        }
+        try (Stream<Path> children = Files.list(draftStorage)) {
+            return (int) children
+                    .filter(child -> FileUtils.getName(child).startsWith("commit-"))
+                    .filter(child -> Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS))
+                    .count();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /// Materializes a completed client JAR only while committing the new instance.

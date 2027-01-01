@@ -206,6 +206,7 @@ public abstract class DefaultGameRepository implements GameRepository {
 
     /// Reloads and publishes repository state while the caller owns the direct-write session.
     private void refreshRepository() {
+        DefaultGameRepositoryDraft.cleanupOrphanedRollbackDirectories(getLayout().getBaseDirectory());
         DefaultGameRepositorySnapshot newSnapshot = createSnapshot(getSnapshot().getLayout());
         DefaultGameRepositoryLayout layout = newSnapshot.getLayout();
 
@@ -489,6 +490,7 @@ public abstract class DefaultGameRepository implements GameRepository {
         if (!activeDraft.compareAndSet(null, draft)) {
             throw new IllegalStateException("Another repository draft is already open");
         }
+        DefaultGameRepositoryDraft.cleanupOrphanedRollbackDirectories(getLayout().getBaseDirectory());
         return draft;
     }
 
