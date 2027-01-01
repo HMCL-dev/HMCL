@@ -195,21 +195,17 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         throw last;
     }
 
-    /// Matches an RFC 9110 strong entity-tag (`DQUOTE *etagc DQUOTE`).
-    private static final Pattern STRONG_ETAG_PATTERN = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
-
     /// Returns whether `eTag` is a strong entity-tag as defined by RFC 9110.
     @VisibleForTesting
     @Contract(value = "null -> false", pure = true)
     static boolean isStrongETag(@Nullable String eTag) {
-        return eTag != null && STRONG_ETAG_PATTERN.matcher(eTag).matches();
+        return UrlResponseInfo.isEntityTag(eTag) && !eTag.startsWith("W/");
     }
 
     /// Returns a single field value, or `null` if absent or repeated. A range
     /// must not be validated against just the first of several conflicting fields.
     static @Nullable String singleHeader(UrlResponseInfo response, String name) {
-        @Unmodifiable List<String> values = response.headers().allValues(name);
-        return values.size() == 1 ? values.get(0) : null;
+        return response.singleHeader(name);
     }
 
     /// Returns the unique nonnegative `Content-Length` value, or `-1` if absent.
@@ -377,16 +373,27 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
     /// Returns a valid content hash advertised by a BMCLAPI response.
     protected static @Nullable String bmclapiHash(UrlResponseInfo response) {
-        return response.headers().firstValue("x-bmclapi-hash").filter(DigestUtils::isSha1Digest).orElse(null);
+        return response.bmclapiHash();
     }
 
     /// Looks up a body identified by a conditional response or a BMCLAPI hash, including on redirects.
-    private @Nullable CacheRepository.CachedResponse findCachedResponse(UrlResponseInfo response) {
-        if (response.responseCode() == HttpURLConnection.HTTP_NOT_MODIFIED)
-            return repository.getRevalidatedResponse(response, this::checkCancellation);
+    private @Nullable CacheRepository.CachedResponse findCachedResponse(UrlResponseInfo response, @Nullable String redirectHash) {
+        int code = response.responseCode();
+        if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+            @Nullable var revalidated = repository.getRevalidatedResponse(response, this::checkCancellation);
+            if (revalidated != null)
+                return revalidated;
+        } else if (code != HttpURLConnection.HTTP_OK && !(code >= 300 && code <= 308 && code != 306)) {
+            return null;
+        }
 
         @Nullable String hash = bmclapiHash(response);
         if (hash == null || !supportsHashLookup(hash))
+            return null;
+        if (redirectHash != null && !redirectHash.equalsIgnoreCase(hash))
+            return null;
+        if (code == HttpURLConnection.HTTP_NOT_MODIFIED && response.cacheSnapshot() != null
+                && hash.equalsIgnoreCase(response.cacheSnapshot().hash()))
             return null;
         @Nullable Path file = repository.findCachedFile(CacheRepository.SHA1, hash, this::checkCancellation);
         return file == null ? null : new CacheRepository.CachedResponse(file, response.contentType(), CacheSnapshot.MISS);
@@ -396,15 +403,6 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     private T downloadHttp(TaskExecutionContext execution, WebURL url, int retry, Duration connectTimeout,
                            Duration readTimeout, DownloadSplitPolicy policy) throws DownloadException, InterruptedException {
         boolean checkETag = shouldCheckETag();
-        @Nullable var fresh = checkETag ? repository.getCachedResponse(url, this::checkCancellation) : null;
-        if (fresh != null) {
-            try {
-                return useRemoteCachedResult(url, fresh);
-            } catch (IOException e) {
-                LOG.warning("Unable to use cached file for " + NetworkUtils.dropQuery(url), e);
-            }
-        }
-
         @Nullable Context<T> context = null;
         @Nullable HttpResumeContext resumeContext = null;
 
@@ -419,15 +417,14 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 @Nullable List<WebURL> redirects = null;
                 DownloadSplitPolicy attemptPolicy = policy;
                 try {
-                    beforeDownload(url);
-                    execution.progress().update(0);
-
                     @Nullable InputStream inputStream;
                     SplitHttpClient client;
                     UrlResponseInfo responseInfo;
                     int responseCode;
 
+                    boolean started = false;
                     WebURL currentURI = url;
+                    @Nullable String redirectHash = null;
                     @Nullable CacheSnapshot retryWithoutValidators = null;
                     boolean resumeRequested;
                     do {
@@ -438,20 +435,36 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                 && resumeContext.url.equals(key);
                         @Nullable CacheSnapshot snapshot = retryWithoutValidators;
                         var headers = new LinkedHashMap<String, String>();
-                        boolean conditional = false;
+                        @Unmodifiable Map<String, String> validators = Map.of();
                         headers.put("accept-encoding", resumeRequested ? "identity" : "gzip");
                         if (resumeRequested) {
                             snapshot = resumeContext.cacheSnapshot;
                             headers.put("range", "bytes=" + resumeContext.countUncompressed + "-");
                             headers.put("if-range", resumeContext.ifRange());
                         } else if (checkETag && snapshot == null) {
-                            snapshot = repository.snapshot(key);
-                            // A 304 cannot fix a fresh body rejected by the caller.
-                            @Unmodifiable Map<String, String> validators = snapshot.validators();
-                            conditional = fresh == null && !validators.isEmpty();
-                            if (conditional)
-                                headers.putAll(validators);
+                            @Nullable var fresh = repository.getCachedResponse(key, this::checkCancellation);
+                            snapshot = fresh == null ? repository.snapshot(key) : fresh.snapshot();
+                            // A redirect can identify newer content than the target's URL entry.
+                            boolean matches = redirectHash == null || redirectHash.equalsIgnoreCase(snapshot.hash());
+                            if (matches && fresh != null) {
+                                try {
+                                    return useRemoteCachedResult(url, fresh);
+                                } catch (IOException e) {
+                                    // A 304 cannot fix a fresh body rejected by the caller.
+                                    LOG.warning("Unable to use cached file for " + NetworkUtils.dropQuery(currentURI), e);
+                                }
+                            } else if (matches) {
+                                validators = snapshot.validators();
+                            }
                         }
+
+                        if (!started) {
+                            beforeDownload(url);
+                            execution.progress().update(0);
+                            started = true;
+                        }
+
+                        headers.putAll(validators);
                         client = new SplitHttpClient(currentURI, connectTimeout, readTimeout, execution);
                         var response = client.get(headers, snapshot, () -> false);
                         inputStream = response.body();
@@ -459,22 +472,26 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         try {
                             responseInfo = response.info();
                             responseCode = responseInfo.responseCode();
-                            if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED && !conditional)
+                            if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED && validators.isEmpty())
                                 throw new ResponseCodeException(url, responseCode);
                             if (responseInfo.headers().firstValue("x-bmclapi-hash").isPresent())
                                 attemptPolicy = DownloadSplitPolicy.NEVER;
 
-                            @Nullable var cached = findCachedResponse(responseInfo);
+                            @Nullable var cached = findCachedResponse(responseInfo, redirectHash);
                             if (cached != null) {
                                 try {
-                                    return useRemoteCachedResult(url, cached);
+                                    T result = useRemoteCachedResult(url, cached);
+                                    // A 200 served by hash still replaces the observed URL's cache policy.
+                                    if (responseCode == HttpURLConnection.HTTP_OK && snapshot != null)
+                                        tryCache(() -> repository.cacheRemoteFile(response.info(), cached.file(), this::checkCancellation));
+                                    return result;
                                 } catch (IOException e) {
                                     LOG.warning("Unable to use cached file for " + NetworkUtils.dropQuery(url), e);
                                 }
                             }
                             if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED) {
-                                // Include our own 304 update, but never adopt a concurrent writer's snapshot.
-                                retryWithoutValidators = cached == null ? snapshot : cached.snapshot();
+                                // A rejected 304 may have evicted the entry. Never adopt a concurrent writer's snapshot.
+                                retryWithoutValidators = cached == null ? CacheSnapshot.MISS : cached.snapshot();
                                 continue;
                             }
                             retryWithoutValidators = null;
@@ -497,6 +514,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                     throw new IOException("Redirected to non-HTTP URL: " + target);
 
                                 attemptPolicy = attemptPolicy.restrict(DownloadSplitPolicy.forUrl(target));
+                                if (redirectHash == null)
+                                    redirectHash = bmclapiHash(responseInfo);
                                 currentURI = target;
                             } else {
                                 keepConnection = true;
