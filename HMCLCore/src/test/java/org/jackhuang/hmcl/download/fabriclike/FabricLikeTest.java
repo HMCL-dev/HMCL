@@ -3,10 +3,7 @@
 package org.jackhuang.hmcl.download.fabriclike;
 
 import org.jackhuang.hmcl.addon.RemoteAddon;
-import org.jackhuang.hmcl.download.ComponentRemoteVersion;
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
-import org.jackhuang.hmcl.download.DefaultDependencyManager;
-import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.download.*;
 import org.jackhuang.hmcl.download.fabric.FabricInstallTask;
 import org.jackhuang.hmcl.download.fabric.FabricRemoteVersion;
 import org.jackhuang.hmcl.download.legacyfabric.LegacyFabricInstallTask;
@@ -126,7 +123,7 @@ public final class FabricLikeTest {
         DefaultDependencyManager manager = new DefaultDependencyManager(
                 repository,
                 new DownloadProvider(),
-                new DefaultCacheRepository(tempDir.resolve("cache")));
+                new CacheRepository(tempDir.resolve("cache")));
         GameInstanceManifest manifest = new GameInstanceManifest(new GameInstanceID("test"))
                 .withMainClass(GameComponentAnalyzer.VANILLA_MAIN);
         GameVersionNumber mc = GameVersionNumber.asGameVersion("1.21.1");
