@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.ui.instances;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
+import com.jfoenix.controls.JFXTextField;
 import javafx.animation.PauseTransition;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
@@ -371,7 +372,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
         private final DownloadListPageSkin skin;
         private final DownloadListPage page;
         private final FilterPopup popup;
-        private final TextField query = new TextField();
+        private final JFXTextField query = new JFXTextField();
         private final PauseTransition searchDelay = new PauseTransition(Duration.millis(350));
         private final FilterChip targetChip;
         private final FilterChip versionChip;
@@ -402,20 +403,14 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 loadCategories();
                 applyFilters();
             };
-            getStyleClass().add("addon-search-panel");
+            getStyleClass().add("card");
 
-            String resource = i18n(switch (page.type) {
-                case MOD -> "mods";
-                case MODPACK -> "modpack";
-                case RESOURCE_PACK -> "resourcepack";
-                case SHADER_PACK -> "download.shader";
-                case WORLD -> "world";
-                case CUSTOMIZATION -> "download.content";
-            });
-            String prompt = i18n("addon.search.query", resource);
+            Label name = new Label(i18n("mods.name"));
+            name.setLabelFor(query);
+            name.setMinWidth(Region.USE_PREF_SIZE);
+            String prompt = i18n(page.supportChinese.get() ? "search.hint.chinese" : "search.hint.english");
             query.setPromptText(prompt);
-            query.setAccessibleText(prompt);
-            query.setAccessibleHelp(i18n(page.supportChinese.get() ? "search.hint.chinese" : "search.hint.english"));
+            FXUtils.installFastTooltip(query, prompt);
             searchDelay.setOnFinished(event -> {
                 if (!searchTerm.equals(query.getText().strip())) {
                     applyFilters();
@@ -423,19 +418,8 @@ public class DownloadListPage extends Control implements DecoratorPage {
             });
             query.textProperty().addListener((observable, previous, value) -> searchDelay.playFromStart());
             query.setOnAction(event -> applyFilters());
+            query.setMinWidth(0);
             HBox.setHgrow(query, Priority.ALWAYS);
-            Button clearQuery = new Button("", SVG.CLOSE.createIcon(16));
-            clearQuery.getStyleClass().add("addon-search-clear");
-            clearQuery.setAccessibleText(i18n("button.clear") + " " + i18n("search"));
-            clearQuery.visibleProperty().bind(query.textProperty().isNotEmpty());
-            clearQuery.managedProperty().bind(clearQuery.visibleProperty());
-            clearQuery.setOnAction(event -> {
-                query.clear();
-                applyFilters();
-            });
-            HBox searchField = new HBox(4, SVG.SEARCH.createIcon(20), query, clearQuery);
-            searchField.getStyleClass().add("addon-search-field");
-            searchField.setAlignment(Pos.CENTER_LEFT);
 
             targetChip = new FilterChip("addon.search.target", i18n("addon.search.target_prompt"));
             targetChip.button.setOnAction(event -> chooseTarget());
@@ -472,11 +456,10 @@ public class DownloadListPage extends Control implements DecoratorPage {
             HBox targetGroup = labelledFilter("addon.search.group.target", targetChip);
             targetGroup.visibleProperty().bind(targetChip.visibleProperty());
             targetGroup.managedProperty().bind(targetGroup.visibleProperty());
-            FlowPane.setMargin(targetGroup, new Insets(0, 10, 0, 0));
             HBox filterStart = labelledFilter("addon.search.group.filters", versionChip);
-            FlowPane filters = new FlowPane(8, 6, targetGroup, filterStart, categoryChip, sourceChip, sortChip);
+            FlowPane filters = new FlowPane(8, 6, filterStart, categoryChip, sourceChip, sortChip);
             if (page.type == RemoteAddon.Type.MOD || page.type == RemoteAddon.Type.MODPACK) {
-                filters.getChildren().add(2, loaderChip);
+                filters.getChildren().add(1, loaderChip);
             }
             filters.setAlignment(Pos.CENTER_LEFT);
             HBox actions = new HBox(8);
@@ -486,11 +469,9 @@ public class DownloadListPage extends Control implements DecoratorPage {
             actions.visibleProperty().bind(Bindings.isNotEmpty(page.actions));
             actions.managedProperty().bind(actions.visibleProperty());
 
-            searchField.setMinWidth(0);
-            HBox.setHgrow(searchField, Priority.ALWAYS);
-            HBox searchRow = new HBox(8, searchField, actions);
+            HBox searchRow = new HBox(16, name, query, actions);
             searchRow.setAlignment(Pos.CENTER_LEFT);
-            getChildren().setAll(searchRow, filters);
+            getChildren().setAll(searchRow, targetGroup, filters);
 
             page.downloadSource.addListener(sourceListener);
             updateTargetChip();
@@ -742,7 +723,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
         private void showSearchable(FilterChip chip, ObservableList<String> versions, String selected,
                                     String prompt, Consumer<String> select) {
             var matches = new FilteredList<>(versions);
-            TextField input = new TextField(selected);
+            JFXTextField input = new JFXTextField(selected);
             input.setPromptText(prompt);
             input.setAccessibleText(chip.button.getAccessibleText());
             input.setOnAction(event -> {

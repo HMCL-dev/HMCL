@@ -2229,58 +2229,12 @@
     -fx-font-size: 12px;
 }
 
-.addon-search-panel {
-    -fx-background-color: -monet-surface-container-low;
-    -fx-background-radius: 8;
-    -fx-padding: 12;
-}
-
-.addon-search-field {
-    -fx-background-color: -monet-surface-container-high;
-    -fx-background-radius: 6;
-    -fx-border-color: transparent;
-    -fx-border-radius: 6;
-    -fx-padding: 0 8 0 10;
-}
-
-.addon-search-field:focus-within {
-    -fx-border-color: -monet-primary;
-}
-
-.addon-search-field > .text-field {
-    -fx-background-color: transparent;
-    -fx-text-fill: -monet-on-surface;
-    -fx-prompt-text-fill: -monet-on-surface-variant;
-    -fx-padding: 7 4;
-}
-
-.addon-search-action {
-    -fx-background-color: -monet-primary-container;
-    -fx-background-radius: 6;
-    -fx-text-fill: -monet-on-primary-container;
-    -fx-min-height: 32;
-    -fx-padding: 6 12;
-}
-
-.addon-search-action .svg {
-    -fx-fill: -monet-on-primary-container;
-}
-
-.addon-search-action .jfx-rippler {
-    -jfx-rippler-fill: -monet-on-primary-container;
-}
-
-.addon-search-action:hover,
-.addon-search-action:focus-visible {
-    -fx-background-color: derive(-monet-primary-container, -10%);
-}
-
 .addon-filter-heading {
-    -fx-text-fill: -monet-on-surface-variant;
+    -fx-text-fill: -monet-on-surface;
 }
 
 .addon-filter-chip {
-    -fx-background-color: -monet-surface-container;
+    -fx-background-color: -monet-surface-container-highest;
     -fx-background-radius: 14;
     -fx-border-color: -monet-outline-variant;
     -fx-border-radius: 14;
@@ -2291,8 +2245,7 @@
     -fx-border-color: transparent;
 }
 
-.addon-filter-chip > .button,
-.addon-search-clear {
+.addon-filter-chip > .button {
     -fx-background-color: transparent;
     -fx-background-radius: 14;
     -fx-text-fill: -monet-on-surface;
@@ -2305,11 +2258,7 @@
     -fx-cursor: default;
 }
 
-.addon-filter-chip:placeholder > .button {
-    -fx-text-fill: -monet-on-surface-variant;
-}
-
-.addon-filter-chip:placeholder > .button .svg {
+.addon-filter-chip > .button .svg {
     -fx-fill: -monet-on-surface-variant;
 }
 
@@ -2326,18 +2275,8 @@
     -fx-border-color: -monet-outline;
 }
 
-.addon-filter-chip:expanded {
-    -fx-background-color: -monet-secondary-container;
-}
-
-.addon-filter-chip:active:expanded {
-    -fx-background-color: derive(-monet-secondary-container, -8%);
-}
-
-.addon-filter-chip > .addon-filter-clear:hover,
-.addon-search-clear:hover,
-.addon-search-clear:focused {
-    -fx-background-color: -monet-surface-container-high;
+.addon-filter-chip > .addon-filter-clear:hover {
+    -fx-background-color: -monet-secondary-container-transparent-50;
 }
 
 .addon-filter-chip > .button {
@@ -2357,16 +2296,9 @@
 }
 
 .addon-filter-popup {
-    -fx-background-color: -monet-surface-container-low;
+    -fx-background-color: -monet-surface-container;
     -fx-background-radius: 9;
     -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.27), 8, 0.08, 0, 2);
-}
-
-.addon-filter-popup > .text-field {
-    -fx-background-color: -monet-surface-container-high;
-    -fx-background-radius: 5;
-    -fx-text-fill: -monet-on-surface;
-    -fx-prompt-text-fill: -monet-on-surface-variant;
 }
 
 .addon-filter-options,
@@ -2393,7 +2325,7 @@
 
 .addon-filter-options .list-cell:filled:hover,
 .addon-filter-options:focus-visible .list-cell:filled:focused {
-    -fx-background-color: -monet-surface-container-high;
+    -fx-background-color: -monet-secondary-container-transparent-50;
 }
 
 .addon-filter-option .svg {
@@ -2417,7 +2349,10 @@
 }
 
 .addon-target-option:hover,
-.addon-target-option:focused,
+.addon-target-option:focused {
+    -fx-background-color: -monet-secondary-container-transparent-50;
+}
+
 .addon-target-selected {
     -fx-background-color: -monet-secondary-container;
 }
