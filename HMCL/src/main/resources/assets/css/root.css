@@ -2254,6 +2254,27 @@
     -fx-padding: 7 4;
 }
 
+.addon-search-action {
+    -fx-background-color: -monet-primary-container;
+    -fx-background-radius: 6;
+    -fx-text-fill: -monet-on-primary-container;
+    -fx-min-height: 32;
+    -fx-padding: 6 12;
+}
+
+.addon-search-action .svg {
+    -fx-fill: -monet-on-primary-container;
+}
+
+.addon-search-action .jfx-rippler {
+    -jfx-rippler-fill: -monet-on-primary-container;
+}
+
+.addon-search-action:hover,
+.addon-search-action:focus-visible {
+    -fx-background-color: derive(-monet-primary-container, -10%);
+}
+
 .addon-filter-heading {
     -fx-text-fill: -monet-on-surface-variant;
 }
@@ -2284,29 +2305,51 @@
     -fx-cursor: default;
 }
 
+.addon-filter-chip:placeholder > .button {
+    -fx-text-fill: -monet-on-surface-variant;
+}
+
+.addon-filter-chip:placeholder > .button .svg {
+    -fx-fill: -monet-on-surface-variant;
+}
+
 .addon-filter-chip:active > .button {
     -fx-text-fill: -monet-on-secondary-container;
 }
 
-.addon-filter-chip > .addon-filter-clear {
-    -fx-padding: 4 6;
+.addon-filter-chip:active > .button .svg {
+    -fx-fill: -monet-on-secondary-container;
 }
 
-.addon-filter-chip > .button:expanded,
-.addon-filter-chip > .addon-filter-clear:hover,
-.addon-search-clear:hover,
-.addon-search-clear:focused {
+.addon-filter-chip:interactive:hover,
+.addon-filter-chip:expanded {
+    -fx-border-color: -monet-outline;
+}
+
+.addon-filter-chip:expanded {
     -fx-background-color: -monet-secondary-container;
 }
 
-.addon-filter-chip:active > .button:expanded {
+.addon-filter-chip:active:expanded {
+    -fx-background-color: derive(-monet-secondary-container, -8%);
+}
+
+.addon-filter-chip > .addon-filter-clear:hover,
+.addon-search-clear:hover,
+.addon-search-clear:focused {
     -fx-background-color: -monet-surface-container-high;
 }
 
 .addon-filter-chip > .button {
+    -fx-graphic-text-gap: 2;
+    -fx-padding: 4 5 4 7;
     -fx-border-color: transparent;
     -fx-border-radius: 14;
     -fx-border-insets: -1;
+}
+
+.addon-filter-chip > .addon-filter-clear {
+    -fx-padding: 4 5;
 }
 
 .addon-filter-chip > .button:focus-visible {
@@ -2348,16 +2391,8 @@
     -fx-content-display: graphic-only;
 }
 
-.addon-filter-options .list-cell:selected {
-    -fx-background-color: -monet-secondary-container;
-}
-
-.addon-filter-multiple .list-cell:selected {
-    -fx-background-color: transparent;
-}
-
 .addon-filter-options .list-cell:filled:hover,
-.addon-filter-multiple:focused .list-cell:focused {
+.addon-filter-options:focus-visible .list-cell:filled:focused {
     -fx-background-color: -monet-surface-container-high;
 }
 

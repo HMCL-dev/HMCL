@@ -413,7 +413,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
             String prompt = i18n("addon.search.query", resource);
             query.setPromptText(prompt);
             query.setAccessibleText(prompt);
-            FXUtils.installFastTooltip(query, i18n(page.supportChinese.get() ? "search.hint.chinese" : "search.hint.english"));
+            query.setAccessibleHelp(i18n(page.supportChinese.get() ? "search.hint.chinese" : "search.hint.english"));
             searchDelay.setOnFinished(event -> {
                 if (!searchTerm.equals(query.getText().strip())) {
                     applyFilters();
@@ -435,14 +435,13 @@ public class DownloadListPage extends Control implements DecoratorPage {
             searchField.getStyleClass().add("addon-search-field");
             searchField.setAlignment(Pos.CENTER_LEFT);
 
-            targetChip = new FilterChip("addon.search.target");
+            targetChip = new FilterChip("addon.search.target", i18n("addon.search.target_prompt"));
             targetChip.button.setOnAction(event -> chooseTarget());
-            targetChip.button.setContentDisplay(ContentDisplay.LEFT);
             targetChip.button.setDisable(!page.instanceSelection);
             targetChip.setClearAction(() -> page.selectInstance(null));
 
-            versionChip = new FilterChip("world.game_version");
-            versionChip.button.setOnAction(event -> popup.showSearchable(versionChip.button,
+            versionChip = new FilterChip("world.game_version", i18n("addon.search.version_prompt"));
+            versionChip.button.setOnAction(event -> popup.showSearchable(versionChip,
                     FXCollections.observableArrayList(GameVersionNumber.getDefaultGameVersions()), gameVersion,
                     i18n("addon.search.version_hint"), this::setVersion));
             versionChip.setClearAction(() -> setVersion(""));
@@ -453,18 +452,18 @@ public class DownloadListPage extends Control implements DecoratorPage {
             bindMultipleChoice(loaderChip, loaderChoices, ModLoaderType.UNKNOWN, ModLoaderType::displayName,
                     selectedLoaders, count -> true);
 
-            categoryChip = new FilterChip("addon.category");
+            categoryChip = new FilterChip("addon.category", i18n("addon.search.category_prompt"));
             categoryChip.button.setMaxWidth(172);
             bindMultipleChoice(categoryChip, categories, CategoryIndented.ALL, page::getLocalizedCategoryIndent,
                     selectedCategories, this::canAddCategory);
 
             sourceChip = new FilterChip("settings.launcher.download_source");
             sourceChip.button.setDisable(page.downloadSources.size() <= 1);
-            sourceChip.button.setOnAction(event -> popup.showSingle(sourceChip.button, page.downloadSources,
+            sourceChip.button.setOnAction(event -> popup.showSingle(sourceChip, page.downloadSources,
                     I18n::i18n, page.downloadSource.get(), page.downloadSource::set));
 
             sortChip = new FilterChip("search.sort");
-            sortChip.button.setOnAction(event -> popup.showSingle(sortChip.button,
+            sortChip.button.setOnAction(event -> popup.showSingle(sortChip,
                     FXCollections.observableArrayList(RemoteAddonRepository.SortType.values()),
                     CatalogFilters::sortName, sort, this::setSort));
             sortChip.setClearAction(() -> setSort(RemoteAddonRepository.SortType.RELEVANCY));
@@ -479,11 +478,18 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 filters.getChildren().add(2, loaderChip);
             }
             filters.setAlignment(Pos.CENTER_LEFT);
-            FlowPane actions = new FlowPane(8, 6);
-            getChildren().setAll(searchField, filters, actions);
+            HBox actions = new HBox(8);
+            actions.setAlignment(Pos.CENTER_RIGHT);
+            actions.setMinWidth(Region.USE_PREF_SIZE);
             Bindings.bindContent(actions.getChildren(), page.actions);
             actions.visibleProperty().bind(Bindings.isNotEmpty(page.actions));
             actions.managedProperty().bind(actions.visibleProperty());
+
+            searchField.setMinWidth(0);
+            HBox.setHgrow(searchField, Priority.ALWAYS);
+            HBox searchRow = new HBox(8, searchField, actions);
+            searchRow.setAlignment(Pos.CENTER_LEFT);
+            getChildren().setAll(searchRow, filters);
 
             page.downloadSource.addListener(sourceListener);
             updateTargetChip();
@@ -515,7 +521,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 chip.setSelections(selected.stream().map(label).map(String::stripLeading).toList());
                 applyFilters();
             };
-            chip.button.setOnAction(event -> popup.showMultiple(chip.button, choices, all,
+            chip.button.setOnAction(event -> popup.showMultiple(chip, choices, all,
                     choice -> all.equals(choice) ? i18n("curse.category.0") : label.apply(choice), selected, toggle));
             chip.setClearAction(() -> toggle.accept(all));
         }
@@ -561,6 +567,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
             targetChip.setVisible(page.instanceSelection || target != null);
             targetChip.setManaged(targetChip.isVisible());
             targetChip.setValue(target != null ? target.getId().toString() : "", target != null && page.instanceSelection);
+            targetChip.button.setContentDisplay(target == null ? ContentDisplay.RIGHT : ContentDisplay.LEFT);
             if (target != null) {
                 ImageView icon = new ImageView(target.getIconImage());
                 icon.setFitWidth(16);
@@ -709,38 +716,39 @@ public class DownloadListPage extends Control implements DecoratorPage {
             this.overlay = overlay;
         }
 
-        private void showSearchable(Button anchor, ObservableList<String> versions, String selected,
+        private void showSearchable(FilterChip chip, ObservableList<String> versions, String selected,
                                     String prompt, Consumer<String> select) {
             var matches = new FilteredList<>(versions);
             TextField input = new TextField(selected);
             input.setPromptText(prompt);
-            input.setAccessibleText(anchor.getAccessibleText());
+            input.setAccessibleText(chip.button.getAccessibleText());
             input.setOnAction(event -> {
                 close();
-                anchor.requestFocus();
+                chip.button.requestFocus();
                 select.accept(input.getText());
             });
             input.textProperty().addListener((observable, oldValue, value) -> {
                 String fragment = value.strip().toLowerCase(Locale.ROOT);
                 matches.setPredicate(version -> version.toLowerCase(Locale.ROOT).contains(fragment));
             });
-            show(anchor, matches, Function.identity(), selected, selected::equals, select, false, input);
+            show(chip, matches, Function.identity(), selected, selected::equals, select, false, input);
         }
 
-        private <T> void showSingle(Button anchor, ObservableList<T> choices, Function<T, String> label,
+        private <T> void showSingle(FilterChip chip, ObservableList<T> choices, Function<T, String> label,
                                     T selected, Consumer<T> select) {
-            show(anchor, choices, label, selected, value -> Objects.equals(value, selected), select, false, null);
+            show(chip, choices, label, selected, value -> Objects.equals(value, selected), select, false, null);
         }
 
-        private <T> void showMultiple(Button anchor, ObservableList<T> choices, T all, Function<T, String> label,
+        private <T> void showMultiple(FilterChip chip, ObservableList<T> choices, T all, Function<T, String> label,
                                       Set<T> selected, Consumer<T> select) {
-            show(anchor, choices, label, selected.stream().findFirst().orElse(all),
+            show(chip, choices, label, selected.stream().findFirst().orElse(all),
                     value -> all.equals(value) ? selected.isEmpty() : selected.contains(value),
                     select, true, null);
         }
 
-        private <T> void show(Button anchor, ObservableList<T> choices, Function<T, String> label,
+        private <T> void show(FilterChip chip, ObservableList<T> choices, Function<T, String> label,
                               T selected, Predicate<T> checked, Consumer<T> select, boolean multiple, TextField input) {
+            Button anchor = chip.button;
             boolean sameAnchor = popupAnchor == anchor;
             close();
             Scene scene = anchor.getScene();
@@ -751,9 +759,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
             ListView<T> list = new ListView<>(choices);
             list.getStyleClass().addAll("addon-filter-options", "no-horizontal-scrollbar");
             list.setAccessibleText(anchor.getAccessibleText());
-            if (multiple) {
-                list.getStyleClass().add("addon-filter-multiple");
-            }
             list.setFixedCellSize(multiple ? 28 : 30);
             list.setMinHeight(0);
             list.prefHeightProperty().bind(Bindings.max(1, Bindings.size(choices)).multiply(list.getFixedCellSize()));
@@ -857,9 +862,9 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 }
             };
             popupAnchor = anchor;
-            anchor.pseudoClassStateChanged(EXPANDED, true);
+            chip.pseudoClassStateChanged(EXPANDED, true);
             releasePopup = () -> {
-                anchor.pseudoClassStateChanged(EXPANDED, false);
+                chip.pseudoClassStateChanged(EXPANDED, false);
                 overlay.layoutBoundsProperty().removeListener(reposition);
                 anchor.localToSceneTransformProperty().removeListener(reposition);
                 anchor.sceneProperty().removeListener(reposition);
@@ -985,14 +990,22 @@ public class DownloadListPage extends Control implements DecoratorPage {
     }
 
     private static final class FilterChip extends HBox {
+        private static final PseudoClass PLACEHOLDER = PseudoClass.getPseudoClass("placeholder");
+        private static final PseudoClass INTERACTIVE = PseudoClass.getPseudoClass("interactive");
         private final String label;
+        private final String prompt;
         private final Button button = new Button();
         private final Button clear = new Button("", SVG.CLOSE.createIcon(14));
         private final Label count = new Label();
-        private final HBox indicator = new HBox(3, count, SVG.ARROW_DROP_DOWN.createIcon(16));
+        private final HBox indicator = new HBox(2, count, SVG.ARROW_DROP_DOWN.createIcon(12));
 
         private FilterChip(String labelKey) {
+            this(labelKey, i18n(labelKey) + "…");
+        }
+
+        private FilterChip(String labelKey, String prompt) {
             label = i18n(labelKey);
+            this.prompt = prompt;
             getStyleClass().add("addon-filter-chip");
             setAlignment(Pos.CENTER_LEFT);
             button.setMaxWidth(200);
@@ -1026,13 +1039,16 @@ public class DownloadListPage extends Control implements DecoratorPage {
         }
 
         private void setValue(String value, String fullValue, boolean clearable, int hiddenCount) {
-            button.setText(value.isEmpty() ? label : value);
+            button.setText(value.isEmpty() ? prompt : value);
+            pseudoClassStateChanged(PLACEHOLDER, value.isEmpty());
             button.setAccessibleText(fullValue.isEmpty() ? label : label + " · " + fullValue);
             count.setText("+" + hiddenCount);
             count.setVisible(hiddenCount > 0);
-            button.setGraphic(button.isDisabled() ? null : indicator);
+            boolean interactive = !button.isDisabled();
+            button.setGraphic(interactive ? indicator : null);
             clear.setVisible(clearable);
-            pseudoClassStateChanged(PseudoClass.getPseudoClass("active"), !value.isEmpty() && !button.isDisabled());
+            pseudoClassStateChanged(INTERACTIVE, interactive);
+            pseudoClassStateChanged(PseudoClass.getPseudoClass("active"), !value.isEmpty() && interactive);
         }
     }
 
