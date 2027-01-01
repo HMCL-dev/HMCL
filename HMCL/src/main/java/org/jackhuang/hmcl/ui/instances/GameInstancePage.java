@@ -44,6 +44,8 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
     private final TabItem<SchematicsPage> schematicsTab;
     /// The installed resource packs tab bound to the current game instance.
     private final TabItem<ResourcePackListPage> resourcePackTab;
+    /// The installed shader packs tab bound to the current game instance.
+    private final TabItem<ShaderPackListPage> shaderPackTab;
     /// The screenshots tab bound to the current game instance.
     private final TabItem<ScreenshotsPage> screenshotsTab;
     /// The servers tab bound to the current game instance.
@@ -79,6 +81,7 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
         this.installerListTab = new TabItem<>(() -> new InstallerListPage(instance));
         this.modListTab = new TabItem<>(() -> new ModListPage(instance));
         this.resourcePackTab = new TabItem<>(() -> new ResourcePackListPage(instance));
+        this.shaderPackTab = new TabItem<>(() -> new ShaderPackListPage(instance));
         this.worldListTab = new TabItem<>(() -> new WorldListPage(instance));
         this.schematicsTab = new TabItem<>(() -> new SchematicsPage(instance));
         this.screenshotsTab = new TabItem<>(() -> new ScreenshotsPage(instance));
@@ -89,6 +92,7 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 installerListTab,
                 modListTab,
                 resourcePackTab,
+                shaderPackTab,
                 worldListTab,
                 schematicsTab,
                 screenshotsTab,
@@ -124,6 +128,7 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 .addNavigationDrawerTab(tabController, installerListTab, i18n("settings.tabs.installers"), SVG.DEPLOYED_CODE, SVG.DEPLOYED_CODE_FILL)
                 .addNavigationDrawerTab(tabController, modListTab, i18n("mods.manage"), SVG.EXTENSION, SVG.EXTENSION_FILL)
                 .addNavigationDrawerTab(tabController, resourcePackTab, i18n("resourcepack.manage"), SVG.TEXTURE)
+                .addNavigationDrawerTab(tabController, shaderPackTab, i18n("shaderpack.manage"), SVG.WB_SUNNY, SVG.WB_SUNNY_FILL)
                 .addNavigationDrawerTab(tabController, worldListTab, i18n("world.manage"), SVG.PUBLIC)
                 .addNavigationDrawerTab(tabController, schematicsTab, i18n("schematics.manage"), SVG.SCHEMA, SVG.SCHEMA_FILL);
 
@@ -135,9 +140,9 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 new MenuSeparator(),
                 new IconedMenuItem(SVG.EXTENSION, i18n("folder.mod"), () -> onBrowse("mods"), browsePopup),
                 new IconedMenuItem(SVG.TEXTURE, i18n("folder.resourcepacks"), () -> onBrowse("resourcepacks"), browsePopup),
+                new IconedMenuItem(SVG.WB_SUNNY, i18n("folder.shaderpacks"), () -> onBrowse("shaderpacks"), browsePopup),
                 new IconedMenuItem(SVG.PUBLIC, i18n("folder.saves"), () -> onBrowse("saves"), browsePopup),
                 new IconedMenuItem(SVG.SCHEMA, i18n("folder.schematics"), this::onBrowseSchematics, browsePopup),
-                new IconedMenuItem(SVG.WB_SUNNY, i18n("folder.shaderpacks"), () -> onBrowse("shaderpacks"), browsePopup),
                 new IconedMenuItem(SVG.SCREENSHOT_MONITOR, i18n("folder.screenshots"), () -> onBrowse("screenshots"), browsePopup),
                 new MenuSeparator(),
                 new IconedMenuItem(SVG.SCRIPT, i18n("folder.logs"), () -> onBrowse("logs"), browsePopup),
