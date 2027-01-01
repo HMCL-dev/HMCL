@@ -140,13 +140,6 @@ final class JarTreeResolver {
             return new JarNode(entryPath, size, sources, artifact, List.of(), List.of(), List.of());
         }
 
-        // The jars on the current path stay in memory, so a deep chain is bounded as a whole.
-        if (size > 0 && retention.bytes + size > MAX_RETAINED_NESTED_BYTES) {
-            problems.add(new JarProblem(JarProblemKind.TOO_LARGE, entryPath,
-                    "The jars embedded along this path exceed " + MAX_RETAINED_NESTED_BYTES + " bytes"));
-            return new JarNode(entryPath, size, sources, artifact, List.of(), List.of(), List.of());
-        }
-
         byte[] content;
         try (InputStream input = parent.openEntry(entryPath)) {
             if (input == null) {

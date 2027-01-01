@@ -431,6 +431,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     }
 
     /// Enables or disables the given mods, asking first when disabling a mod others require.
+    ///
+    /// @param mods the mods to change
+    /// @param enabled whether to load them
     private void setEnabled(List<LocalModFile> mods, boolean enabled) {
         if (!enabled) {
             String dependents = dependentWarning(mods);
@@ -444,6 +447,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     }
 
     /// Enables or disables the given mods, reporting the files that could not be changed.
+    ///
+    /// @param mods the mods to change
+    /// @param enabled whether to load them
     private void applyEnabled(List<LocalModFile> mods, boolean enabled) {
         List<String> failed = new ArrayList<>();
         for (LocalModFile mod : mods) {
@@ -466,6 +472,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     ///
     /// The dependency snapshot only knows what the last scan found, so a file added after that scan
     /// is not reported yet, and a scan still in flight makes the answer unknown rather than clean.
+    ///
+    /// @param mods the files about to be disabled or deleted
+    /// @return the warning naming the files that require them, or `null` when none does
     private @Nullable String dependentWarning(Collection<LocalModFile> mods) {
         if (modManager == null || mods.isEmpty())
             return null;
