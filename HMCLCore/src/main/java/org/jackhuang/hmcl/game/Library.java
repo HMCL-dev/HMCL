@@ -7,11 +7,11 @@ import org.jackhuang.hmcl.util.Constants;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.ToStringBuilder;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
-import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -234,6 +234,7 @@ public record Library(
     }
 
     /// Validates the legacy `checksums` list against the complete file or a Forge JAR's `checksums.sha1` index.
+    /// The library path identifies JARs even when the cached or staged file lacks a `.jar` extension.
     /// An absent or empty list skips validation without reading the file. I/O failures are logged and return `false`.
     /// This does not check the separate SHA-1 in [#getDownload()] or general archive integrity.
     public boolean validateChecksums(Path file) {
@@ -241,9 +242,10 @@ public record Library(
             return true;
         }
         try {
-            byte[] data = Files.readAllBytes(file);
-            return checksums.contains(DigestUtils.digestToString("SHA-1", data))
-                    || (FileUtils.getName(file).endsWith(".jar") && validateJarChecksums(data, checksums));
+            byte @Unmodifiable [] data = Files.readAllBytes(file);
+            String actual = DigestUtils.digestToString("SHA-1", data);
+            return checksums.stream().anyMatch(actual::equalsIgnoreCase)
+                    || (getPath().endsWith(".jar") && validateJarChecksums(data, checksums));
         } catch (IOException e) {
             LOG.warning("Failed to validate " + file, e);
             return false;
@@ -251,23 +253,26 @@ public record Library(
     }
 
     /// Verifies a trusted Forge checksum index and every file it names, preserving the legacy line format.
-    private static boolean validateJarChecksums(byte[] data, List<String> checksums) throws IOException {
+    private static boolean validateJarChecksums(byte @Unmodifiable [] data, List<String> checksums) throws IOException {
         Map<String, String> files = new HashMap<>();
-        String @Nullable [] hashes = null;
+        String @Nullable @Unmodifiable [] hashes = null;
         try (JarInputStream jar = new JarInputStream(new ByteArrayInputStream(data))) {
             @Nullable JarEntry entry;
             while ((entry = jar.getNextJarEntry()) != null) {
-                byte[] entryData = jar.readAllBytes();
+                if (entry.isDirectory())
+                    continue;
+                byte @Unmodifiable [] entryData = jar.readAllBytes();
+                String digest = DigestUtils.digestToString("SHA-1", entryData);
                 if (entry.getName().equals("checksums.sha1")) {
-                    hashes = new String(entryData, StandardCharsets.UTF_8).split("\n");
+                    if (checksums.stream().noneMatch(digest::equalsIgnoreCase))
+                        return false;
+                    hashes = new String(entryData, StandardCharsets.UTF_8).split("\\r?\\n");
                 }
-                if (!entry.isDirectory()) {
-                    files.put(entry.getName(), DigestUtils.digestToString("SHA-1", entryData));
-                }
+                files.put(entry.getName(), digest);
             }
         }
 
-        if (hashes == null || !checksums.contains(files.get("checksums.sha1"))) {
+        if (hashes == null) {
             return false;
         }
         for (String hash : hashes) {
@@ -282,7 +287,7 @@ public record Library(
             if (checksum == null) {
                 LOG.warning("    " + target + " : missing");
                 return false;
-            } else if (!checksum.equals(validChecksum)) {
+            } else if (!checksum.equalsIgnoreCase(validChecksum)) {
                 LOG.warning("    " + target + " : failed (" + checksum + ", " + validChecksum + ")");
                 return false;
             }

@@ -3,7 +3,7 @@
 package org.jackhuang.hmcl.download.game;
 
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.Library;
@@ -12,6 +12,7 @@ import org.jackhuang.hmcl.task.FileDownloadTask.IntegrityCheck;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -29,7 +30,7 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
     /// Destination for the cached or downloaded file.
     protected final Path jar;
     /// Cache used for lookup and storage.
-    protected final DefaultCacheRepository cacheRepository;
+    protected final CacheRepository cacheRepository;
     /// Supplies the cache and download provider.
     protected final AbstractDependencyManager dependencyManager;
     /// Artifact to download, with the universal classifier applied for Forge.
@@ -63,8 +64,15 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
     public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         Optional<Path> libPath = cacheRepository.getLibrary(originalLibrary);
         if (libPath.isPresent()) {
+            Path source = libPath.get();
             try {
-                FileUtils.copyFile(libPath.get(), jar);
+                FileUtils.copyVerifiedFile(source, jar, staged -> {
+                    @Nullable String hash = originalLibrary.getDownload().getSha1();
+                    if (hash != null)
+                        ChecksumMismatchException.verifyChecksum(staged, CacheRepository.SHA1, hash);
+                    verifyLibrary(staged, jar);
+                });
+                cacheRepository.tryCacheLibrary(originalLibrary, jar, source);
                 return null;
             } catch (IOException e) {
                 LOG.warning("Failed to copy file from cache", e);
@@ -79,7 +87,7 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
                 library.getDownload().getSha1() != null ? new IntegrityCheck("SHA-1", library.getDownload().getSha1()) : null);
         task.setCacheRepository(cacheRepository);
         task.setCaching(true);
-        task.addIntegrityCheckHandler(FileDownloadTask.ZIP_INTEGRITY_CHECK_HANDLER);
+        task.addIntegrityCheckHandler(this::verifyLibrary);
 
         try {
             context.run(task);
@@ -92,10 +100,19 @@ public class LibraryDownloadTask extends Task<@Nullable Void> {
         }
 
         try {
-            cacheRepository.cacheLibrary(library, jar, false);
+            boolean legacy = originalLibrary.getDownload().getSha1() == null
+                    && originalLibrary.checksums() != null && !originalLibrary.checksums().isEmpty();
+            cacheRepository.cacheLibrary(originalLibrary, jar, legacy);
         } catch (IOException e) {
             LOG.warning("Failed to cache downloaded library " + library, e);
         }
         return null;
+    }
+
+    /// Applies the same archive and legacy checksum checks to local and downloaded copies.
+    private void verifyLibrary(Path file, Path destination) throws IOException {
+        FileDownloadTask.ZIP_INTEGRITY_CHECK_HANDLER.checkIntegrity(file, destination);
+        if (!originalLibrary.validateChecksums(file))
+            throw new IOException("Invalid library checksum for " + originalLibrary);
     }
 }
