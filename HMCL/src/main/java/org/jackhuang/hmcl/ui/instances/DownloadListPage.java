@@ -380,6 +380,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
         private final FilterChip sourceChip;
         private final FilterChip sortChip;
         private final ObservableList<CategoryIndented> categories = FXCollections.observableArrayList();
+        private final ObservableList<ModLoaderType> loaderChoices = FXCollections.observableArrayList(ModLoaderType.UNKNOWN);
         private HMCLGameInstance target;
         private boolean targetInitialized;
         private String gameVersion = "";
@@ -397,6 +398,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
             popup = new FilterPopup(skin.filterOverlay);
             sourceListener = (observable, previous, source) -> {
                 popup.close();
+                updateLoaderChoices();
                 loadCategories();
                 applyFilters();
             };
@@ -447,7 +449,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
             versionChip.setClearAction(() -> setVersion(""));
 
             loaderChip = new FilterChip("addon.search.loader");
-            ObservableList<ModLoaderType> loaderChoices = FXCollections.observableArrayList(ModLoaderType.UNKNOWN);
             loaderChoices.addAll(LOADERS);
             bindMultipleChoice(loaderChip, loaderChoices, ModLoaderType.UNKNOWN, ModLoaderType::displayName,
                     selectedLoaders, count -> true);
@@ -494,7 +495,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
             page.downloadSource.addListener(sourceListener);
             updateTargetChip();
             versionChip.setValue(gameVersion, false);
-            loaderChip.setSelections(List.of());
+            updateLoaderChoices();
             sortChip.setValue(sortName(sort), false);
             loadCategories();
         }
@@ -552,15 +553,37 @@ public class DownloadListPage extends Control implements DecoratorPage {
             selectedLoaders.clear();
             if (selected != null && page.type == RemoteAddon.Type.MOD) {
                 var instanceLoaders = selected.getModLoaders();
-                LOADERS.stream().filter(instanceLoaders::contains).forEach(selectedLoaders::add);
+                loaderChoices.stream()
+                        .filter(loader -> loader != ModLoaderType.UNKNOWN && instanceLoaders.contains(loader))
+                        .forEach(selectedLoaders::add);
                 if (selectedLoaders.isEmpty() && instanceLoaders.contains(ModLoaderType.CLEANROOM)) {
                     selectedLoaders.add(ModLoaderType.FORGE);
                 }
             }
             updateTargetChip();
             versionChip.setValue(gameVersion, !gameVersion.isEmpty());
-            loaderChip.setSelections(selectedLoaders.stream().map(ModLoaderType::displayName).toList());
+            updateLoaderChip();
             applyFilters();
+        }
+
+        private void updateLoaderChoices() {
+            boolean supportsLegacyFabric = page.type == RemoteAddon.Type.MOD
+                    && (page.repository instanceof ModrinthRemoteAddonRepository || "addon.modrinth".equals(page.downloadSource.get()));
+            ModLoaderType legacyFabric = ModLoaderType.LEGACY_FABRIC;
+            if (supportsLegacyFabric && !loaderChoices.contains(legacyFabric)) {
+                loaderChoices.add(legacyFabric);
+                if (target != null && target.getModLoaders().contains(legacyFabric)) {
+                    selectedLoaders.add(legacyFabric);
+                }
+            } else if (!supportsLegacyFabric) {
+                loaderChoices.remove(legacyFabric);
+                selectedLoaders.remove(legacyFabric);
+            }
+            updateLoaderChip();
+        }
+
+        private void updateLoaderChip() {
+            loaderChip.setSelections(selectedLoaders.stream().map(ModLoaderType::displayName).toList());
         }
 
         private void updateTargetChip() {
