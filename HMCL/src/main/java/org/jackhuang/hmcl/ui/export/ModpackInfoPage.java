@@ -368,6 +368,7 @@ public final class ModpackInfoPage extends Control implements WizardPage {
                 }
             }
             if (needValidation) {
+                LineComponent.setMargin(textField, new Insets(12, 0, 12, LineComponent.SPACING));
                 FXUtils.setValidateWhileTextChanged(textField, true);
                 validatingFields.add(textField);
             }
