@@ -32,6 +32,7 @@ import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
+import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
 import org.jackhuang.hmcl.addon.shader.ShaderPackManager;
 import org.jackhuang.hmcl.addon.update.AddonCheckUpdatesTask;
@@ -58,6 +59,7 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.Pair.pair;
@@ -376,6 +378,23 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
         }
     }
 
+    /// Formats the inferred loader set into a localized tag label, or `null` if empty.
+    private static @Nullable String formatPossibleLoaders(Set<ShaderLoaderType> possibleLoaders) {
+        if (possibleLoaders.isEmpty()) {
+            return null;
+        }
+        if (possibleLoaders.size() == 1) {
+            return I18n.translateLoaderType(possibleLoaders.iterator().next());
+        }
+        if (possibleLoaders.equals(Set.of(ShaderLoaderType.OPTIFINE, ShaderLoaderType.IRIS))) {
+            return i18n("shaderpack.loader.optifine_iris");
+        }
+        return Arrays.stream(ShaderLoaderType.values())
+                .filter(possibleLoaders::contains)
+                .map(I18n::translateLoaderType)
+                .collect(Collectors.joining("/"));
+    }
+
     public static final class ShaderPackInfoObject {
         private final ShaderPackFile file;
 
@@ -391,11 +410,13 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
             return file;
         }
 
+        /// Returns the default icon for the pack's inferred shader loaders.
         private Image getDefaultIcon() {
-            return switch (file.getShaderLoaderType()) {
-                case OPTIFINE_IRIS -> FXUtils.newBuiltinImage("/assets/img/opti-iris.png");
-                default -> FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");
-            };
+            Set<ShaderLoaderType> loaders = file.getPossibleLoaders();
+            if (loaders.contains(ShaderLoaderType.OPTIFINE) || loaders.contains(ShaderLoaderType.IRIS)) {
+                return FXUtils.newBuiltinImage("/assets/img/opti-iris.png");
+            }
+            return FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");
         }
 
         private Image loadIcon() {
@@ -440,7 +461,10 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
             content.getTags().clear();
             content.setTitle(file.getFileName());
             content.setSubtitle(file.getMeta().description() == null ? "" : file.getMeta().description());
-            content.addTag(I18n.translateLoaderType(file.getShaderLoaderType()));
+            @Nullable String loaderTag = formatPossibleLoaders(file.getPossibleLoaders());
+            if (loaderTag != null) {
+                content.addTag(loaderTag);
+            }
             if (file.getMeta().version() != null)
                 content.addTag(file.getMeta().version());
 
@@ -469,7 +493,10 @@ public class ShaderPackListPage extends ListPaneBase<ShaderPackListPage.ShaderPa
             title.getTitleLabel().setWrapText(true);
             title.setTitle(shaderPackFile.getFileName());
             title.setSubtitle(shaderPackFile.getFile().getFileName().toString());
-            title.addTag(I18n.translateLoaderType(shaderPackFile.getShaderLoaderType()));
+            @Nullable String loaderTag = formatPossibleLoaders(shaderPackFile.getPossibleLoaders());
+            if (loaderTag != null) {
+                title.addTag(loaderTag);
+            }
 
             titleContainer.getChildren().setAll(imageContainer, title);
             setHeading(titleContainer);

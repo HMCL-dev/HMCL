@@ -6,6 +6,8 @@ import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
+import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
+import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
 import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
@@ -239,17 +241,20 @@ public final class DefaultGameInstanceTest {
         assertEquals(GameVersionNumber.asGameVersion("1.20.1"), original.getVersion());
         var originalModManager = original.getModManager();
         var originalResourcePackManager = original.getResourcePackManager();
+        var originalShaderPackManager = original.getShaderPackManager();
 
         TestGameInstance sameManifestCopy = original.withNewSnapshot(repository.newSnapshot());
         assertSame(original.cachedVersion(), sameManifestCopy.cachedVersion());
         assertNotSame(originalModManager, sameManifestCopy.getModManager());
         assertNotSame(originalResourcePackManager, sameManifestCopy.getResourcePackManager());
+        assertNotSame(originalShaderPackManager, sameManifestCopy.getShaderPackManager());
 
         GameInstanceManifest newManifest = oldManifest.withJar(newJarId);
         TestGameInstance updated = original.withManifest(repository.newSnapshot(), newManifest);
         assertNull(updated.cachedVersion());
         assertNotSame(originalModManager, updated.getModManager());
         assertNotSame(originalResourcePackManager, updated.getResourcePackManager());
+        assertNotSame(originalShaderPackManager, updated.getShaderPackManager());
         assertEquals(GameVersionNumber.asGameVersion("1.21.1"), updated.getVersion());
     }
 
@@ -407,8 +412,55 @@ public final class DefaultGameInstanceTest {
         assertEquals(instance.getShadersDirectory().resolve("example"), pack.getFile());
         manager.removeShaderPacks(List.of(pack));
 
+        assertTrue(manager.getLocalFiles().isEmpty());
         assertFalse(Files.exists(pack.getFile()));
         assertTrue(Files.exists(shaders.resolve("pack.json")));
+    }
+
+    /// An Aperture archive is identified by its root metadata and source directory.
+    @Test
+    void importsApertureShaderArchive(@TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getShaderPackManager();
+        Path archive = directory.resolve("example.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "pack.json", """
+                    {"name":"Example Pack","api":"1.0"}
+                    """);
+            writeZipEntry(output, "src/example.glsl", "");
+        }
+
+        assertTrue(ShaderPackFile.isFileShaderPack(archive));
+        manager.importShaderPack(archive);
+        var pack = manager.getLocalFiles().get(0);
+        assertEquals(Set.of(ShaderLoaderType.APERTURE), pack.getPossibleLoaders());
+        assertEquals("Example Pack", pack.getName());
+        assertEquals("1.0", pack.getMeta().apertureApiVersion());
+    }
+
+    /// A nested shader directory leaves both loaders possible when metadata is missing or invalid.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void loadsNestedShadersWithoutValidMetadata(boolean malformed, @TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getShaderPackManager();
+        Path archive = directory.resolve("example.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "nested/shaders/example.fsh", "");
+            writeZipEntry(output, "nested/shaders/pack.png", "icon");
+            if (malformed)
+                writeZipEntry(output, "nested/shaders/pack.json", "{");
+        }
+
+        manager.importShaderPack(archive);
+        var pack = manager.getLocalFiles().get(0);
+        assertEquals(Set.of(ShaderLoaderType.OPTIFINE, ShaderLoaderType.IRIS), pack.getPossibleLoaders());
+        assertEquals("example", pack.getName());
+        ImageLoader<String> loader = (input, fileName, width, height, preserveRatio, smooth) ->
+                new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals("icon", pack.loadIcon(loader));
     }
 
     /// A shared OptiFine/Iris archive accepts either tag but skips newer Aperture releases.

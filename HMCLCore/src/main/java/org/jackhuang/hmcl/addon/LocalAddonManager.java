@@ -117,7 +117,7 @@ public abstract class LocalAddonManager<T extends LocalAddonFile<T>> {
         }
     }
 
-    public static Path backupFile(Path file) throws IOException {
+    private Path backupFile(Path file) throws IOException {
         Path newPath = file.resolveSibling(
                 StringUtils.addSuffix(
                         StringUtils.removeSuffix(FileUtils.getName(file), DISABLED_EXTENSION),
@@ -130,7 +130,7 @@ public abstract class LocalAddonManager<T extends LocalAddonFile<T>> {
         return newPath;
     }
 
-    public static Path restoreFile(Path file) throws IOException {
+    private Path restoreFile(Path file) throws IOException {
         Path newPath = file.resolveSibling(
                 StringUtils.removeSuffix(FileUtils.getName(file), OLD_EXTENSION)
         );

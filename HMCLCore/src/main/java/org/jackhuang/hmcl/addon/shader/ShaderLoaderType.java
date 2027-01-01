@@ -4,18 +4,13 @@ package org.jackhuang.hmcl.addon.shader;
 
 import org.jackhuang.hmcl.addon.AddonLoaderType;
 import org.jetbrains.annotations.NotNullByDefault;
-import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.Set;
 
-/// Identifies a shader loader reported by a repository or inferred from a local pack.
+/// Identifies shader loaders named in addon repository metadata.
 @NotNullByDefault
 public enum ShaderLoaderType implements AddonLoaderType {
-    /// A local pack whose directory layout does not distinguish OptiFine from Iris.
-    /// Repository names resolve to [#OPTIFINE] and [#IRIS] separately.
-    OPTIFINE_IRIS("OptiFine/Iris"),
-
     /// The OptiFine shader loader.
     OPTIFINE("OptiFine", "optifine"),
 
@@ -35,12 +30,6 @@ public enum ShaderLoaderType implements AddonLoaderType {
     ShaderLoaderType(String displayName, String... names) {
         this.displayName = displayName;
         this.names = Set.of(names);
-    }
-
-    /// Tests whether a repository loader matches this local pack type.
-    /// [#OPTIFINE_IRIS] accepts either loader. Unknown tags never match.
-    boolean matches(@Nullable AddonLoaderType type) {
-        return this == type || this == OPTIFINE_IRIS && (type == OPTIFINE || type == IRIS);
     }
 
     /// {@inheritDoc}

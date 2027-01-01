@@ -20,6 +20,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
 import org.jackhuang.hmcl.addon.update.AddonUpdate;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
@@ -289,10 +290,11 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             }
 
             if (data.localAddonFile() instanceof ShaderPackFile shaderPackFile) {
-                return switch (shaderPackFile.getShaderLoaderType()) {
-                    case OPTIFINE_IRIS -> FXUtils.newBuiltinImage("/assets/img/opti-iris.png");
-                    default -> FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");
-                };
+                Set<ShaderLoaderType> loaders = shaderPackFile.getPossibleLoaders();
+                if (loaders.contains(ShaderLoaderType.OPTIFINE) || loaders.contains(ShaderLoaderType.IRIS)) {
+                    return FXUtils.newBuiltinImage("/assets/img/opti-iris.png");
+                }
+                return FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");
             }
 
             return FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");

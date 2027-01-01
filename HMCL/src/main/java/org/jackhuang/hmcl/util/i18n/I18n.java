@@ -173,7 +173,6 @@ public final class I18n {
             };
         } else if (loaderType instanceof ShaderLoaderType shaderLoaderType) {
             return switch (shaderLoaderType) {
-                case OPTIFINE_IRIS -> i18n("shaderpack.loader.optifine_iris");
                 case OPTIFINE -> i18n("modrinth.category.optifine");
                 case IRIS -> i18n("modrinth.category.iris");
                 case APERTURE -> i18n("shaderpack.loader.aperture");
