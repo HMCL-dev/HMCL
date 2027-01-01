@@ -10,14 +10,18 @@ import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.*;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -197,8 +201,8 @@ public final class FileUtils {
             if (Character.isWhitespace(lastChar))
                 return false;
 
-            // on windows, filename suffixes are not relevant to name validity
-            String basename = StringUtils.substringBeforeLast(name, '.');
+            // Windows recognizes device names before the first dot, even in names like NUL.tar.gz.
+            String basename = StringUtils.substringBefore(name, '.');
             if (INVALID_WINDOWS_RESOURCE_BASE_NAMES.contains(basename.toLowerCase(Locale.ROOT)))
                 return false;
         }
@@ -471,6 +475,19 @@ public final class FileUtils {
             Files.delete(file);
     }
 
+    /// Deletes a file or recursively deletes a directory, ignoring a missing path.
+    /// Symbolic links are deleted without deleting their targets.
+    /// If deletion fails, some entries may already have been removed.
+    ///
+    /// @param file the path to delete
+    /// @throws IOException if a file or directory cannot be deleted
+    public static void forceDeleteIfExists(Path file) throws IOException {
+        if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS))
+            deleteDirectory(file);
+        else
+            Files.deleteIfExists(file);
+    }
+
     public static void copyFile(Path srcFile, Path destFile)
             throws IOException {
         Objects.requireNonNull(srcFile, "Source must not be null");
@@ -484,6 +501,102 @@ public final class FileUtils {
             throw new IOException("Destination '" + destFile + "' exists but is read-only");
 
         Files.copy(srcFile, destFile, StandardCopyOption.COPY_ATTRIBUTES, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /// Copies a file or directory into a destination directory under its original name.
+    /// Creates missing directories, replaces matching files and retains unrelated entries
+    /// in existing directories. A failed copy may leave partial results at the destination.
+    ///
+    /// @param src the source path, which must have a file name
+    /// @param destDir the destination directory, which must be outside the source tree
+    /// @return the path of the copy in the destination directory
+    /// @throws IOException if the source cannot be read or the copy cannot be completed
+    /// @throws NullPointerException if the source path has no file name
+    public static Path copyTo(Path src, Path destDir) throws IOException {
+        Path dest = destDir.resolve(Objects.requireNonNull(src.getFileName(), "Source must have a file name"));
+        if (Files.isDirectory(src))
+            copyDirectory(src, dest);
+        else
+            copyFile(src, dest);
+        return dest;
+    }
+
+    /// Verifies a private copy before replacing the destination. If both paths are
+    /// equal, verifies the file in place.
+    public static void copyVerifiedFile(Path source, Path destination, ExceptionalConsumer<Path, IOException> verify) throws IOException {
+        if (source.equals(destination)) {
+            verify.accept(source);
+            return;
+        }
+        replacePrivateFile(destination, temp -> {
+            try (var output = Files.newOutputStream(temp)) {
+                Files.copy(source, output);
+            }
+            verify.accept(temp);
+        });
+    }
+
+    /// Access to staged data is restricted to the owner on POSIX file systems.
+    private static final FileAttribute<@Unmodifiable Set<PosixFilePermission>> PRIVATE_FILE_PERMISSIONS =
+            PosixFilePermissions.asFileAttribute(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+
+    /// Like [#replacePrivateFile], but preserves the POSIX group and permissions of an existing regular file.
+    public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        replacePrivateFile(destination, temp -> {
+            writer.accept(temp);
+            @Nullable var view = Files.getFileAttributeView(temp, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view != null && Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS)) {
+                var original = Files.readAttributes(destination, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!view.readAttributes().group().equals(original.group()))
+                    view.setGroup(original.group());
+                view.setPermissions(original.permissions());
+            }
+        });
+    }
+
+    /// Creates a private temporary file in the destination directory, creating its parents if needed.
+    public static Path createTempSibling(Path destination) throws IOException {
+        @Nullable Path parent = destination.toAbsolutePath().getParent();
+        if (parent == null)
+            throw new IOException("Missing parent directory for " + destination);
+
+        Files.createDirectories(parent);
+        return parent.getFileSystem().supportedFileAttributeViews().contains("posix")
+                ? Files.createTempFile(parent, "hmcl-download-", ".tmp", PRIVATE_FILE_PERMISSIONS)
+                : Files.createTempFile(parent, "hmcl-download-", ".tmp");
+    }
+
+    /// Moves a completed sibling into place, using atomic replacement when supported.
+    public static void moveReplacing(Path source, Path destination) throws IOException {
+        try {
+            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException | FileAlreadyExistsException e) {
+            Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /// Writes to an owner-only temporary sibling on POSIX and replaces the destination
+    /// atomically where supported. The writer must close its output without replacing
+    /// the temporary file. If writing fails, the destination is left unchanged.
+    ///
+    /// @throws IOException if staging, writing or installing the replacement fails
+    public static void replacePrivateFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isSymbolicLink(destination)
+                && !Files.isWritable(destination))
+            throw new AccessDeniedException(destination.toString());
+        Path temp = createTempSibling(destination);
+        try {
+            writer.accept(temp);
+            moveReplacing(temp, destination);
+        } catch (Throwable failure) {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
     }
 
     public static List<Path> listFilesByExtension(Path file, String extension) {

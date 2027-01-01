@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
-package org.jackhuang.hmcl.addon.meta;
+package org.jackhuang.hmcl.addon.pack;
 
 import com.google.gson.*;
 import com.google.gson.annotations.JsonAdapter;
@@ -12,37 +12,42 @@ import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.gson.Validation;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Metadata read from a Minecraft `pack.mcmeta` document.
+///
+/// @param pack the contents of the `pack` section, required by [#validate()]
 @JsonSerializable
 public record PackMcMeta(@SerializedName("pack") PackInfo pack) implements Validation {
 
-    private static final Gson LENIENT_GSON = JsonUtils.defaultGsonBuilder().setStrictness(Strictness.LENIENT).create();
-
+    /// Parses a pack metadata document using [JsonUtils#LENIENT_GSON].
+    ///
+    /// @throws JsonParseException if the input is empty, represents `null`, lacks a
+    ///         non-null `pack` section or cannot be parsed as pack metadata
     public static PackMcMeta fromNonNullJson(String jsonString) throws JsonParseException {
-        PackMcMeta parsed = LENIENT_GSON.fromJson(jsonString, PackMcMeta.class);
+        return JsonUtils.fromNonNullJson(JsonUtils.LENIENT_GSON, jsonString, PackMcMeta.class);
+    }
+
+    /// Reads UTF-8 pack metadata using the same syntax as [#fromNonNullJson(String)].
+    ///
+    /// @throws JsonParseException if the document cannot be parsed as non-null pack metadata
+    /// @throws IOException if opening or closing the file fails
+    public static PackMcMeta fromNonNullJsonFile(Path jsonFile) throws JsonParseException, IOException {
+        @Nullable PackMcMeta parsed = JsonUtils.fromJsonFile(JsonUtils.LENIENT_GSON, jsonFile, PackMcMeta.class);
         if (parsed == null)
             throw new JsonParseException("Json object cannot be null.");
         return parsed;
     }
 
-    public static PackMcMeta fromNonNullJsonFile(Path jsonFile) throws JsonParseException, IOException {
-        try (var reader = Files.newBufferedReader(jsonFile)) {
-            PackMcMeta parsed = LENIENT_GSON.fromJson(reader, PackMcMeta.class);
-            if (parsed == null)
-                throw new JsonParseException("Json object cannot be null.");
-            return parsed;
-        }
-    }
-
+    /// Rejects metadata without a `pack` section.
     @Override
     public void validate() throws JsonParseException {
         if (pack == null)

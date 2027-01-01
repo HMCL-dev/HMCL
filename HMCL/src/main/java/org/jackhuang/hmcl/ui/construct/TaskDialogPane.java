@@ -117,6 +117,7 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
         this.setBottom(bottom);
         {
             lblProgress = new Label();
+            lblProgress.setPadding(new Insets(0, 8, 0, 8));
             Region spacer = new Region();
             HBox.setHgrow(spacer, Priority.ALWAYS);
             btnCancel = new JFXButton(i18n("button.cancel"));

@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.download.game;
 
 import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.*;
@@ -13,7 +14,6 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.task.TaskStage;
-import org.jackhuang.hmcl.util.CacheRepository;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -78,6 +78,7 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
             throw new GameAssetIndexDownloadTask.GameAssetIndexMalformedException();
         }
 
+        CacheRepository cache = dependencyManager.getCacheRepository();
         TaskProgress progress = context.progress();
         int completed = 0;
         for (AssetObject assetObject : index.getObjects().values()) {
@@ -97,13 +98,18 @@ public final class GameAssetDownloadTask extends Task<@Nullable Void> {
                 DownloadCandidates candidates = dependencyManager.getDownloadProvider().getAssetObjectCandidates(assetObject);
                 var task = new FileDownloadTask(candidates, file, new FileDownloadTask.IntegrityCheck("SHA-1", assetObject.hash()));
                 task.setName(assetObject.hash());
-                task.setCandidate(dependencyManager.getCacheRepository().getCommonDirectory()
-                        .resolve("assets").resolve("objects").resolve(assetObject.getLocation()));
-                task.setCacheRepository(dependencyManager.getCacheRepository());
+                @Nullable Path commonDirectory = cache.getCommonDirectory();
+                if (commonDirectory != null)
+                    task.setCandidate(commonDirectory.resolve("assets").resolve("objects").resolve(assetObject.getLocation()));
+                task.setCacheRepository(cache);
                 task.setCaching(true);
                 dependencies.add(task.withCounter());
-            } else {
-                dependencyManager.getCacheRepository().tryCacheFile(file, CacheRepository.SHA1, assetObject.hash());
+            } else if (cache.getCacheDirectory() != null) {
+                try {
+                    cache.tryCacheFile(file, CacheRepository.SHA1, assetObject.hash());
+                } catch (IOException e) {
+                    LOG.warning("Unable to cache asset " + file, e);
+                }
             }
 
             progress.update(++completed, index.getObjects().size());
