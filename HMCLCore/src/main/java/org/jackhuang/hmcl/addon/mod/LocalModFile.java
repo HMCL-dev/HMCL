@@ -4,6 +4,8 @@ package org.jackhuang.hmcl.addon.mod;
 
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanWrapper;
+import javafx.beans.property.ReadOnlyIntegerProperty;
+import javafx.beans.property.ReadOnlyIntegerWrapper;
 import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
@@ -36,6 +38,7 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
     private final String fileName;
     private final String logoPath;
     private final ReadOnlyBooleanWrapper activeProperty;
+    private final ReadOnlyIntegerWrapper bundledJarCount;
 
     public LocalModFile(ModManager modManager, LocalMod mod, Path file, String name, Description description) {
         this(modManager, mod, file, name, description, "", "", "", "", "");
@@ -55,6 +58,7 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
         this.logoPath = logoPath;
 
         activeProperty = new ReadOnlyBooleanWrapper(this, "active", !modManager.isDisabled(file));
+        bundledJarCount = new ReadOnlyIntegerWrapper(this, "bundledJarCount");
 
         fileName = FileUtils.getNameWithoutExtension(LocalAddonManager.getLocalAddonName(file));
 
@@ -124,6 +128,23 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
 
     public ReadOnlyBooleanProperty activeProperty() {
         return activeProperty.getReadOnlyProperty();
+    }
+
+    /// Returns the number of jars this file embeds at any depth.
+    ///
+    /// The count stays zero until the background scan of the mod directory has read the file.
+    public int getBundledJarCount() {
+        return bundledJarCount.get();
+    }
+
+    /// Returns the property that reports [#getBundledJarCount()] once the scan has read the file.
+    public ReadOnlyIntegerProperty bundledJarCountProperty() {
+        return bundledJarCount.getReadOnlyProperty();
+    }
+
+    /// Records the number of jars this file embeds. Called by the manager after a scan.
+    void setBundledJarCount(int count) {
+        bundledJarCount.set(count);
     }
 
     public boolean isActive() {

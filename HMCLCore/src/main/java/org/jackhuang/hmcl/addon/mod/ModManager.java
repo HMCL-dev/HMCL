@@ -6,20 +6,29 @@ import com.google.gson.JsonParseException;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.addon.mod.meta.*;
+import org.jackhuang.hmcl.addon.mod.parse.JarNode;
+import org.jackhuang.hmcl.addon.mod.parse.JarParseResult;
+import org.jackhuang.hmcl.addon.mod.parse.JarParser;
+import org.jackhuang.hmcl.addon.mod.parse.ModInfo;
+import org.jackhuang.hmcl.addon.mod.relation.ModRelationIndex;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.game.GameComponentAnalyzer;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.game.NoSuchGameInstanceException;
+import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.tree.ZipFileTree;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 
 import static org.jackhuang.hmcl.util.Pair.pair;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -57,6 +66,11 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
     private GameComponentAnalyzer analyzer;
 
     private boolean loaded = false;
+
+    /// The token of the newest background scan; results carrying an older token are discarded.
+    private long bundledScanToken;
+    /// What the installed mods provide and require, as of the last finished scan.
+    private volatile ModRelationIndex relationIndex = ModRelationIndex.empty();
 
     /// Creates a mod manager for the given instance.
     ///
@@ -232,9 +246,133 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
             updateSupportedLoaders();
 
             loaded = true;
+
+            startBundledScan();
         } finally {
             lock.unlock();
         }
+    }
+
+    /// Starts reading the jars embedded in the loaded files on the I/O executor.
+    ///
+    /// Reading every jar a mod file embeds is slow enough to keep a mod list waiting, so the scan
+    /// runs in the background and reports through [LocalModFile#bundledJarCountProperty()] and
+    /// [#getRelationIndex()]. Results of a scan started before the newest one are discarded.
+    private void startBundledScan() {
+        long token = ++bundledScanToken;
+        relationIndex = ModRelationIndex.empty();
+
+        String version = gameVersion;
+        List<ScanItem> items = new ArrayList<>(localFiles.size());
+        for (LocalModFile file : localFiles) {
+            items.add(new ScanItem(file.getFile(), file, file.isActive()));
+        }
+
+        CompletableFuture
+                .supplyAsync(() -> scanBundled(items, version), Schedulers.io())
+                .handleAsync((result, throwable) -> {
+                    if (throwable != null) {
+                        LOG.warning("Failed to scan the jars embedded in the mod files", throwable);
+                    } else {
+                        applyBundledScan(token, result);
+                    }
+                    return null;
+                }, Schedulers.javafx());
+    }
+
+    /// Reads the given files off the JavaFX thread.
+    private static ScanResult scanBundled(List<ScanItem> items, @Nullable String gameVersion) {
+        List<JarParseResult> parsed = JarParser.DEFAULT.parseAll(items.stream().map(ScanItem::file).toList());
+        ModRelationIndex.Builder index = ModRelationIndex.builder(gameVersion);
+        List<ScannedFile> files = new ArrayList<>(items.size());
+
+        for (int i = 0; i < items.size(); i++) {
+            ScanItem item = items.get(i);
+            JarNode jar = parsed.get(i).jar();
+            index.file(item.file(), item.active(), jar);
+
+            List<JarNode> embedded = jar == null ? List.of() : jar.descendants();
+            List<ModInfo> mods = new ArrayList<>(0);
+            for (JarNode node : embedded) {
+                mods.addAll(node.getMods());
+            }
+            files.add(new ScannedFile(item.modFile(), embedded.size(), mods));
+        }
+
+        return new ScanResult(files, index.build());
+    }
+
+    /// Records the result of a finished scan on the JavaFX thread.
+    private void applyBundledScan(long token, ScanResult result) {
+        lock.lock();
+        try {
+            if (token != bundledScanToken)
+                return;
+
+            for (ScannedFile file : result.files()) {
+                file.modFile().setBundledJarCount(file.bundledJarCount());
+
+                // An embedded jar is a mod the loader loads too, so it answers to the same questions.
+                for (ModInfo mod : file.embeddedMods()) {
+                    String id = mod.getId();
+                    if (id != null && !id.isBlank())
+                        getLocalMod(id, mod.getLoader());
+                }
+            }
+
+            relationIndex = result.index();
+
+            // Mods such as Kilt and Connector only enable another loader once they are known, and
+            // they may themselves be embedded in another file.
+            updateSupportedLoaders();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /// Returns what the installed mods provide and require, as of the last finished scan.
+    public ModRelationIndex getRelationIndex() {
+        return relationIndex;
+    }
+
+    /// Rescans the embedded jars after the files changed state, without reloading the list.
+    ///
+    /// The dependency snapshot of [#getRelationIndex()] describes the state of the last scan, so
+    /// enabling or disabling a file makes it stale until this method runs again.
+    public void rescanBundledJars() {
+        lock.lock();
+        try {
+            if (loaded)
+                startBundledScan();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /// A file to read in the background.
+    ///
+    /// @param file the file on disk
+    /// @param modFile the loaded file the result belongs to
+    /// @param active whether the loader loads it
+    @NotNullByDefault
+    private record ScanItem(Path file, LocalModFile modFile, boolean active) {
+    }
+
+    /// What reading one file found.
+    ///
+    /// @param modFile the loaded file
+    /// @param bundledJarCount the number of jars embedded in it at any depth
+    /// @param embeddedMods the mods those jars declare
+    @NotNullByDefault
+    private record ScannedFile(LocalModFile modFile, int bundledJarCount, List<ModInfo> embeddedMods) {
+    }
+
+    /// The outcome of one background scan.
+    ///
+    /// @param files what was found per file, in scan order
+    /// @param index what the installed mods provide and require
+    @NotNullByDefault
+    private record ScanResult(List<ScannedFile> files, ModRelationIndex index) {
     }
 
     @Override
@@ -269,6 +407,8 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
             FileUtils.copyFile(file, newFile);
 
             addModInfo(newFile);
+
+            startBundledScan();
         } finally {
             lock.unlock();
         }

@@ -10,6 +10,7 @@ import javafx.beans.WeakInvalidationListener;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.ReadOnlyIntegerProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.value.ObservableValue;
 import javafx.collections.FXCollections;
@@ -40,6 +41,7 @@ import org.jackhuang.hmcl.addon.mod.LocalModFile;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.addon.mod.ModManager;
 import org.jackhuang.hmcl.addon.mod.ModProjectInfo;
+import org.jackhuang.hmcl.addon.mod.relation.DependencyIssue;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.update.AddonCheckUpdatesTask;
@@ -75,6 +77,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.Lang.mapOf;
@@ -231,6 +234,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                         String message = modNames.size() == 1
                             ? i18n("mods.delete.confirm", modNames.get(0))
                             : i18n("mods.delete.confirm.multiple", modNames.size(), String.join("\n", modNames));
+
+                        String dependents = dependentWarning(selectedMods.stream().map(ModInfoObject::getModInfo).toList());
+                        if (dependents != null) {
+                            message = message + "\n\n" + dependents;
+                        }
 
                         Controllers.confirmPlainText(message, i18n("button.remove"), () -> {
                             removeSelected(selectedMods);
@@ -414,20 +422,67 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     }
 
     void setSelectedEnabled(ObservableList<ModInfoObject> selectedItems, boolean enabled) {
-        List<String> failed = new ArrayList<>();
-        selectedItems.stream()
+        List<LocalModFile> mods = selectedItems.stream()
                 .filter(Objects::nonNull)
                 .map(ModInfoObject::getModInfo)
-                .forEach(info -> {
-                    try {
-                        info.setActive(enabled);
-                    } catch (IOException e) {
-                        failed.add(info.getFile().toString());
-                    }
-                });
+                .toList();
+        if (mods.isEmpty())
+            return;
+
+        if (!enabled) {
+            String dependents = dependentWarning(mods);
+            if (dependents != null) {
+                Controllers.confirmPlainText(dependents, i18n("mods.disable"), () -> applyEnabled(mods, false), null);
+                return;
+            }
+        }
+
+        applyEnabled(mods, enabled);
+    }
+
+    /// Enables or disables the given mods, reporting the files that could not be changed.
+    private void applyEnabled(List<LocalModFile> mods, boolean enabled) {
+        List<String> failed = new ArrayList<>();
+        for (LocalModFile mod : mods) {
+            try {
+                mod.setActive(enabled);
+            } catch (IOException e) {
+                failed.add(mod.getFile().toString());
+            }
+        }
+
+        // The dependency snapshot describes the old state now, so refresh it in the background.
+        modManager.rescanBundledJars();
+
         if (!failed.isEmpty())
             Controllers.dialog(i18n("mods.toggle.failed") + "\n" + String.join(",\n", failed),
                     i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+    }
+
+    /// Returns a warning naming the mods that require the given files, or `null` when none does.
+    ///
+    /// The dependency snapshot only knows what the last scan found, so a file added after that scan
+    /// is not reported yet.
+    private @Nullable String dependentWarning(Collection<LocalModFile> mods) {
+        if (modManager == null || mods.isEmpty())
+            return null;
+
+        Set<Path> files = mods.stream().map(LocalModFile::getFile).collect(Collectors.toCollection(HashSet::new));
+        List<DependencyIssue> dependents = modManager.getRelationIndex().getDependents(files);
+        if (dependents.isEmpty())
+            return null;
+
+        String names = dependents.stream()
+                .map(DependencyIssue::declaringMod)
+                .map(mod -> {
+                    String name = mod.getName();
+                    return StringUtils.normalizeWhitespaces(name != null ? name : Objects.toString(mod.getId(), ""));
+                })
+                .filter(name -> !name.isEmpty())
+                .distinct()
+                .sorted()
+                .collect(Collectors.joining("\n"));
+        return names.isEmpty() ? null : i18n("mods.dependents", names);
     }
 
     public void openModFolder() {
@@ -731,6 +786,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         private final WeakInvalidationListener weakActiveListener = new WeakInvalidationListener(activeListener);
         private @Nullable ReadOnlyBooleanProperty observedActiveProperty;
 
+        /// Redraws the row once the background scan reports how many jars the file embeds.
+        private final InvalidationListener bundledListener = obs -> updateListItem(getItem());
+        private final WeakInvalidationListener weakBundledListener = new WeakInvalidationListener(bundledListener);
+        private @Nullable ReadOnlyIntegerProperty observedBundledProperty;
+
         private Tooltip warningTooltip;
 
         /// Creates a selectable mod row with file actions for the supplied page.
@@ -778,6 +838,10 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             if (observedActiveProperty != null) {
                 observedActiveProperty.removeListener(weakActiveListener);
                 observedActiveProperty = null;
+            }
+            if (observedBundledProperty != null) {
+                observedBundledProperty.removeListener(weakBundledListener);
+                observedBundledProperty = null;
             }
 
             pseudoClassStateChanged(WARNING, false);
@@ -831,6 +895,12 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             if (StringUtils.isNotBlank(modVersion) && !"${version}".equals(modVersion)) {
                 tags.add(new Tag(modVersion));
             }
+
+            int bundledJarCount = modInfo.getBundledJarCount();
+            if (bundledJarCount > 0) {
+                tags.add(new Tag(i18n("mods.bundled", bundledJarCount)));
+            }
+            (observedBundledProperty = modInfo.bundledJarCountProperty()).addListener(weakBundledListener);
 
             content.getTags().setAll(tags);
 

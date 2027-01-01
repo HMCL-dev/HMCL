@@ -6,6 +6,7 @@ import com.jfoenix.controls.JFXButton;
 import javafx.application.Platform;
 import javafx.stage.FileChooser;
 import org.jackhuang.hmcl.addon.RemoteAddon;
+import org.jackhuang.hmcl.addon.mod.ModListReport;
 import org.jackhuang.hmcl.auth.Account;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorAccount;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
@@ -42,6 +43,7 @@ import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CancellationException;
@@ -289,6 +291,37 @@ public final class Instances {
         } catch (IOException e) {
             LOG.warning("Unable to clean game directory", e);
         }
+    }
+
+    /// Asks where to save the mod list of the instance, then writes it there.
+    ///
+    /// The report lists every installed file with the jars it embeds, followed by the requirements
+    /// nothing satisfies and the conflicts between installed mods. The crash archive carries the
+    /// same report, so both places describe the directory in the same words.
+    public static void exportModList(HMCLGameInstance gameInstance) {
+        Path runDirectory = gameInstance.getRunDirectory();
+        FileChooser chooser = new FileChooser();
+        if (Files.isDirectory(runDirectory))
+            chooser.setInitialDirectory(runDirectory.toFile());
+        chooser.setTitle(i18n("instance.manage.export_mods"));
+        chooser.setInitialFileName(gameInstance.getId() + "-mods.txt");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("TXT", "*.txt"));
+
+        Path file = Controllers.showSaveDialog(chooser);
+        if (file == null)
+            return;
+
+        Controllers.taskDialog(Task.runAsync(() ->
+                        Files.writeString(file, ModListReport.describe(gameInstance.getModManager()), StandardCharsets.UTF_8))
+                .whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
+                    if (exception == null) {
+                        FXUtils.showFileInExplorer(file);
+                    } else if (!(exception instanceof CancellationException)) {
+                        LOG.warning("Unable to export the mod list to " + file, exception);
+                        Controllers.dialog(i18n("instance.manage.export_mods.failed", FileUtils.getName(file)),
+                                i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                    }
+                }), i18n("instance.manage.export_mods"), TaskCancellationAction.NORMAL);
     }
 
     @SafeVarargs

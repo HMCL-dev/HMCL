@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
+import org.jackhuang.hmcl.addon.mod.ModListReport;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jackhuang.hmcl.util.io.Zipper;
@@ -63,6 +64,7 @@ public final class LogExporter {
 
                 zipper.putTextFile(LOG.getLogs(), "hmcl.log");
                 zipper.putTextFile(logs, "minecraft.log");
+                zipper.putLines(describeMods(instance).lines().map(Logger::filterForbiddenToken), "mods.txt");
                 zipper.putTextFile(Logger.filterForbiddenToken(launchScript), SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS ? "launch.bat" : "launch.sh");
 
                 for (GameInstanceID id : instances) {
@@ -77,6 +79,19 @@ public final class LogExporter {
                 throw new UncheckedIOException(e);
             }
         });
+    }
+
+    /// Lists the installed mods and what they require, so a report explains the mod directory.
+    ///
+    /// An unreadable mod directory becomes a note in the export rather than a failed export, since
+    /// the logs are what a crash report is about.
+    private static String describeMods(DefaultGameInstance instance) {
+        try {
+            return ModListReport.describe(instance.getModManager());
+        } catch (IOException e) {
+            LOG.warning("Failed to read the mod directory", e);
+            return "Failed to read the mod directory: " + e + '\n';
+        }
     }
 
     private static void processLogs(Path directory, String fileExtension, String logDirectory, Zipper zipper, PathMatcher logMatcher) {
