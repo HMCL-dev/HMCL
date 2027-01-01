@@ -3,29 +3,43 @@
 package org.jackhuang.hmcl.ui.instances;
 
 import com.jfoenix.controls.JFXButton;
-import com.jfoenix.controls.JFXComboBox;
+import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
-import com.jfoenix.controls.JFXTextField;
+import javafx.animation.PauseTransition;
+import javafx.animation.Timeline;
+import javafx.application.Platform;
+import javafx.beans.InvalidationListener;
+import javafx.beans.value.ChangeListener;
 import javafx.beans.binding.Bindings;
-import javafx.beans.binding.ObjectBinding;
+import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.*;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
-import javafx.event.ActionEvent;
+import javafx.collections.transformation.FilteredList;
+import javafx.css.PseudoClass;
 import javafx.event.EventHandler;
+import javafx.geometry.Bounds;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Cursor;
 import javafx.scene.Node;
+import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.image.Image;
+import javafx.scene.image.ImageView;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
+import javafx.scene.transform.Scale;
+import javafx.util.Duration;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.AddonProjectInfo;
 import org.jackhuang.hmcl.addon.AddonProjectInfoRegistry;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
+import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
@@ -33,46 +47,46 @@ import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.setting.DownloadProviders;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
-import org.jackhuang.hmcl.ui.Controllers;
-import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.ui.WeakListenerHolder;
+import org.jackhuang.hmcl.ui.*;
+import org.jackhuang.hmcl.ui.animation.AnimationUtils;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
 import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.i18n.I18n;
-import org.jackhuang.hmcl.util.javafx.BindingMapping;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.util.*;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.IntPredicate;
+import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.ui.FXUtils.ignoreEvent;
-import static org.jackhuang.hmcl.ui.FXUtils.stringConverter;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
-import static org.jackhuang.hmcl.util.javafx.ExtendedProperties.selectedItemPropertyFor;
 
 public class DownloadListPage extends Control implements DecoratorPage {
     protected final ReadOnlyObjectWrapper<State> state = new ReadOnlyObjectWrapper<>();
     private final BooleanProperty loading = new SimpleBooleanProperty(false);
     private final BooleanProperty failed = new SimpleBooleanProperty(false);
     private final boolean instanceSelection;
-    private final ObjectProperty<HMCLGameInstance.Optional> instanceReference = new SimpleObjectProperty<>();
+    private HMCLGameInstance.Optional instanceReference;
     private final IntegerProperty pageOffset = new SimpleIntegerProperty(0);
     private final IntegerProperty pageCount = new SimpleIntegerProperty(-1);
-    private final ListProperty<RemoteAddon> items = new SimpleListProperty<>(this, "items", FXCollections.observableArrayList());
-    private final ObservableList<GameInstanceID> instances = FXCollections.observableArrayList();
-    private final ObjectProperty<GameInstanceID> selectedInstance = new SimpleObjectProperty<>();
+    private final ObservableList<RemoteAddon> items = FXCollections.observableArrayList();
+    private GameInstanceID selectedInstance;
     /// Handles installations opened from this list, including dependencies of a different type.
     private final DownloadPage.DownloadCallback callback;
-    private boolean searchInitialized = false;
+    private boolean targetChosen;
     protected final BooleanProperty supportChinese = new SimpleBooleanProperty();
     private final ObservableList<Node> actions = FXCollections.observableArrayList();
     protected final ListProperty<String> downloadSources = new SimpleListProperty<>(this, "downloadSources", FXCollections.observableArrayList());
     protected final StringProperty downloadSource = new SimpleStringProperty();
-    private final WeakListenerHolder listenerHolder = new WeakListenerHolder();
     private int searchID = 0;
     protected final RemoteAddonRepository repository;
     protected final @NotNull RemoteAddon.Type type;
@@ -99,24 +113,22 @@ public class DownloadListPage extends Control implements DecoratorPage {
     }
 
     public void loadInstance(HMCLGameInstance.Optional instance) {
-        this.instanceReference.set(instance);
-
-        setLoading(false);
-        setFailed(false);
-
-        if (!searchInitialized) {
-            searchInitialized = true;
-            search("", null, 0, "", RemoteAddonRepository.SortType.RELEVANCY);
-        }
+        HMCLGameInstance.Optional previous = instanceReference;
+        instanceReference = instance;
 
         if (instanceSelection) {
             HMCLGameRepository repository = instance.repository();
-            instances.setAll(repository.getDisplayInstances()
-                    .map(DefaultGameInstance::getId)
-                    .toList());
-            @Nullable HMCLGameInstance repositorySelection = repository.getSelectedInstance();
-            selectedInstance.set(repositorySelection != null ? repositorySelection.getId() : null);
+            if (previous == null || previous.repository() != repository) {
+                targetChosen = false;
+            }
+            if (!targetChosen) {
+                var repositorySelection = repository.getSelectedInstance();
+                selectedInstance = repositorySelection != null ? repositorySelection.getId() : null;
+            } else if (selectedInstance != null && repository.findInstance(selectedInstance) == null) {
+                selectedInstance = null;
+            }
         }
+        refreshTarget();
     }
 
     public boolean isFailed() {
@@ -144,7 +156,17 @@ public class DownloadListPage extends Control implements DecoratorPage {
     }
 
     public void selectInstance(GameInstanceID instanceId) {
-        FXUtils.runInFX(() -> selectedInstance.set(instanceId));
+        FXUtils.runInFX(() -> {
+            targetChosen = true;
+            selectedInstance = instanceId;
+            refreshTarget();
+        });
+    }
+
+    private void refreshTarget() {
+        if (getSkin() instanceof DownloadListPageSkin skin) {
+            skin.filters.refreshTarget();
+        }
     }
 
     /// Returns the installation callback shared by this catalog and its project pages.
@@ -152,23 +174,15 @@ public class DownloadListPage extends Control implements DecoratorPage {
         return callback;
     }
 
-    private void search(String userGameVersion, RemoteAddonRepository.Category category, int pageOffset, String searchFilter, RemoteAddonRepository.SortType sort) {
+    private void search(String gameVersion, Set<ModLoaderType> loaders, List<RemoteAddonRepository.Category> categories, int pageOffset,
+                        String searchFilter, RemoteAddonRepository.SortType sort) {
         retrySearch = null;
         setLoading(true);
         setFailed(false);
 
-        int currentSearchID = searchID = searchID + 1;
-        Task.supplyAsync(() -> {
-            HMCLGameInstance.Optional instanceReference = this.instanceReference.get();
-            @Nullable HMCLGameInstance instance = instanceReference.instance();
-            if (instance == null) {
-                return userGameVersion;
-            } else {
-                GameVersionNumber version = instance.getVersion();
-                return version != GameVersionNumber.unknown() ? version.toString() : "";
-            }
-        }).thenApplyAsync(
-                gameVersion -> repository.search(downloadProvider, type, gameVersion, category, pageOffset, 50, searchFilter, sort, RemoteAddonRepository.SortOrder.DESC)
+        int currentSearchID = ++searchID;
+        Task.supplyAsync(
+                () -> repository.search(downloadProvider, type, gameVersion, loaders, categories, pageOffset, 50, searchFilter, sort, RemoteAddonRepository.SortOrder.DESC)
         ).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (searchID != currentSearchID) {
                 return;
@@ -176,13 +190,17 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
             setLoading(false);
             if (exception == null) {
-                items.setAll(result.results().collect(Collectors.toList()));
-                pageCount.set(result.totalPages());
+                items.setAll(result.results().toList());
+                int totalPages = result.totalPages();
+                if (totalPages >= 0 && pageOffset >= totalPages) {
+                    this.pageOffset.set(Math.max(0, totalPages - 1));
+                }
+                pageCount.set(totalPages);
                 failed.set(false);
             } else {
                 failed.set(true);
                 pageCount.set(-1);
-                retrySearch = () -> search(userGameVersion, category, pageOffset, searchFilter, sort);
+                retrySearch = () -> search(gameVersion, loaders, categories, pageOffset, searchFilter, sort);
             }
         }).start();
     }
@@ -197,7 +215,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
         return !"minecraft".equals(category);
     }
 
-    private String getLocalizedCategoryIndent(ModDownloadListPageSkin.CategoryIndented category) {
+    private String getLocalizedCategoryIndent(CategoryIndented category) {
         return StringUtils.repeats(' ', category.indent * 4) +
                 (category.category() == null
                         ? i18n("curse.category.0")
@@ -214,10 +232,9 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
     protected HMCLGameInstance.Optional getInstanceOptional() {
         if (instanceSelection) {
-            @Nullable GameInstanceID instanceId = selectedInstance.get();
-            return HMCLGameInstance.Optional.of(instanceReference.get().repository(), instanceId);
+            return HMCLGameInstance.Optional.of(instanceReference.repository(), selectedInstance);
         } else {
-            return instanceReference.get();
+            return instanceReference;
         }
     }
 
@@ -228,14 +245,16 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
     @Override
     protected Skin<?> createDefaultSkin() {
-        return new ModDownloadListPageSkin(this);
+        return new DownloadListPageSkin(this);
     }
 
-    private static class ModDownloadListPageSkin extends SkinBase<DownloadListPage> {
+    private static class DownloadListPageSkin extends SkinBase<DownloadListPage> {
         private final JFXListView<RemoteAddon> listView = new JFXListView<>();
         private final RemoteImageLoader iconLoader;
+        private final CatalogFilters filters;
+        private final Pane filterOverlay = new Pane();
 
-        protected ModDownloadListPageSkin(DownloadListPage control) {
+        protected DownloadListPageSkin(DownloadListPage control) {
             super(control);
 
             listView.getStyleClass().add("no-horizontal-scrollbar");
@@ -249,280 +268,33 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
             BorderPane pane = new BorderPane();
 
-            GridPane searchPane = new GridPane();
-            pane.setTop(searchPane);
-            searchPane.getStyleClass().addAll("card");
-            BorderPane.setMargin(searchPane, new Insets(10, 10, 0, 10));
-
-            ColumnConstraints nameColumn = new ColumnConstraints();
-            nameColumn.setMinWidth(USE_PREF_SIZE);
-            ColumnConstraints column1 = new ColumnConstraints();
-            column1.setHgrow(Priority.ALWAYS);
-            ColumnConstraints column2 = new ColumnConstraints();
-            column2.setHgrow(Priority.ALWAYS);
-            searchPane.getColumnConstraints().setAll(nameColumn, column1, nameColumn, column2);
-
-            searchPane.setHgap(16);
-            searchPane.setVgap(10);
-
-            {
-                int rowIndex = 0;
-
-                if (control.instanceSelection || !control.downloadSources.isEmpty()) {
-                    searchPane.addRow(rowIndex);
-                    int columns = 0;
-                    Node lastNode = null;
-                    if (control.instanceSelection) {
-                        JFXComboBox<GameInstanceID> instancesComboBox = new JFXComboBox<>();
-                        instancesComboBox.setMaxWidth(Double.MAX_VALUE);
-                        Bindings.bindContent(instancesComboBox.getItems(), control.instances);
-                        selectedItemPropertyFor(instancesComboBox).bindBidirectional(control.selectedInstance);
-
-                        searchPane.add(new Label(i18n("instance")), columns++, rowIndex);
-                        searchPane.add(lastNode = instancesComboBox, columns++, rowIndex);
-                    }
-
-                    if (control.downloadSources.getSize() > 1) {
-                        JFXComboBox<String> downloadSourceComboBox = new JFXComboBox<>();
-                        downloadSourceComboBox.setMaxWidth(Double.MAX_VALUE);
-                        downloadSourceComboBox.getItems().setAll(control.downloadSources.get());
-                        downloadSourceComboBox.setConverter(stringConverter(I18n::i18n));
-                        selectedItemPropertyFor(downloadSourceComboBox).bindBidirectional(control.downloadSource);
-
-                        searchPane.add(new Label(i18n("settings.launcher.download_source")), columns++, rowIndex);
-                        searchPane.add(lastNode = downloadSourceComboBox, columns++, rowIndex);
-                    }
-
-                    if (columns == 2) {
-                        GridPane.setColumnSpan(lastNode, 3);
-                    }
-
-                    rowIndex++;
-                }
-
-                JFXTextField nameField = new JFXTextField();
-                nameField.setPromptText(getSkinnable().supportChinese.get() ? i18n("search.hint.chinese") : i18n("search.hint.english"));
-                if (getSkinnable().supportChinese.get()) {
-                    FXUtils.installFastTooltip(nameField, i18n("search.hint.chinese"));
-                } else {
-                    FXUtils.installFastTooltip(nameField, i18n("search.hint.english"));
-                }
-
-                JFXComboBox<String> gameVersionField = new JFXComboBox<>();
-                gameVersionField.setMaxWidth(Double.MAX_VALUE);
-                gameVersionField.setEditable(true);
-                gameVersionField.getItems().setAll(GameVersionNumber.getDefaultGameVersions());
-                Label lblGameVersion = new Label(i18n("world.game_version"));
-                searchPane.addRow(rowIndex++, new Label(i18n("mods.name")), nameField, lblGameVersion, gameVersionField);
-
-                ObjectBinding<Boolean> hasVersion = BindingMapping.of(getSkinnable().instanceReference)
-                        .map(instanceReference -> instanceReference.instanceId() == null);
-                lblGameVersion.managedProperty().bind(hasVersion);
-                lblGameVersion.visibleProperty().bind(hasVersion);
-                gameVersionField.managedProperty().bind(hasVersion);
-                gameVersionField.visibleProperty().bind(hasVersion);
-                FXUtils.installFastTooltip(gameVersionField, i18n("search.enter"));
-
-                FXUtils.onChangeAndOperate(getSkinnable().instanceReference, instanceReference -> {
-                    if (instanceReference.instanceId() != null) {
-                        GridPane.setColumnSpan(nameField, 3);
-                    } else {
-                        GridPane.setColumnSpan(nameField, 1);
-                    }
-                });
-
-                StackPane categoryStackPane = new StackPane();
-                JFXComboBox<CategoryIndented> categoryComboBox = new JFXComboBox<>();
-                categoryComboBox.getItems().setAll(CategoryIndented.ALL);
-                categoryStackPane.getChildren().setAll(categoryComboBox);
-                categoryComboBox.prefWidthProperty().bind(categoryStackPane.widthProperty());
-                categoryComboBox.getStyleClass().add("fit-width");
-                categoryComboBox.setPromptText(i18n("addon.category"));
-                categoryComboBox.getSelectionModel().select(0);
-                categoryComboBox.setConverter(stringConverter(getSkinnable()::getLocalizedCategoryIndent));
-                FXUtils.onChangeAndOperate(getSkinnable().downloadSource, downloadSource -> {
-                    categoryComboBox.getItems().setAll(CategoryIndented.ALL);
-                    categoryComboBox.getSelectionModel().select(0);
-
-                    Task.supplyAsync(() -> getSkinnable().repository.getCategories(getSkinnable().type))
-                            .thenAcceptAsync(Schedulers.javafx(), categories -> {
-                                if (!Objects.equals(getSkinnable().downloadSource.get(), downloadSource)) {
-                                    return;
-                                }
-
-                                List<CategoryIndented> result = new ArrayList<>();
-                                result.add(CategoryIndented.ALL);
-                                for (RemoteAddonRepository.Category category : Lang.toIterable(categories)) {
-                                    resolveCategory(category, 0, result);
-                                }
-                                categoryComboBox.getItems().setAll(result);
-                                categoryComboBox.getSelectionModel().select(0);
-                            }).start();
-                });
-
-                StackPane sortStackPane = new StackPane();
-                JFXComboBox<RemoteAddonRepository.SortType> sortComboBox = new JFXComboBox<>();
-                sortStackPane.getChildren().setAll(sortComboBox);
-                sortComboBox.prefWidthProperty().bind(sortStackPane.widthProperty());
-                sortComboBox.getStyleClass().add("fit-width");
-                sortComboBox.setConverter(stringConverter(sortType -> i18n("addon.sort." + sortType.name().toLowerCase(Locale.ROOT))));
-                sortComboBox.getItems().setAll(RemoteAddonRepository.SortType.values());
-                sortComboBox.getSelectionModel().select(0);
-                searchPane.addRow(rowIndex++, new Label(i18n("addon.category")), categoryStackPane, new Label(i18n("search.sort")), sortStackPane);
-
-                IntegerProperty filterID = new SimpleIntegerProperty(this, "Filter ID", 0);
-                IntegerProperty currentFilterID = new SimpleIntegerProperty(this, "Current Filter ID", -1);
-                EventHandler<ActionEvent> searchAction = e -> {
-                    iconLoader.clearInvalidCache();
-                    if (currentFilterID.get() != -1 && currentFilterID.get() != filterID.get()) {
-                        control.pageOffset.set(0);
-                    }
-                    currentFilterID.set(filterID.get());
-
-                    int pageOffset = control.pageOffset.get();
-                    getSkinnable().search(gameVersionField.getSelectionModel().getSelectedItem(),
-                            Optional.ofNullable(categoryComboBox.getSelectionModel().getSelectedItem())
-                                    .map(CategoryIndented::category)
-                                    .orElse(null),
-                            pageOffset == -1 ? 0 : pageOffset,
-                            nameField.getText(),
-                            sortComboBox.getSelectionModel().getSelectedItem());
-                };
-
-                control.listenerHolder.add(FXUtils.observeWeak(
-                        () -> filterID.set(filterID.get() + 1),
-
-                        control.downloadSource,
-                        gameVersionField.getSelectionModel().selectedItemProperty(),
-                        categoryComboBox.getSelectionModel().selectedItemProperty(),
-                        nameField.textProperty(),
-                        sortComboBox.getSelectionModel().selectedItemProperty()
-                ));
-
-                HBox actionsBox = new HBox(8);
-                GridPane.setColumnSpan(actionsBox, 4);
-                actionsBox.setAlignment(Pos.CENTER);
-                {
-                    AggregatedObservableList<Node> actions = new AggregatedObservableList<>();
-
-                    Holder<Runnable> changeButton = new Holder<>();
-
-                    JFXButton firstPageButton = FXUtils.newBorderButton(i18n("search.first_page"));
-                    firstPageButton.setOnAction(event -> {
-                        control.pageOffset.set(0);
-                        searchAction.handle(event);
-                        changeButton.value.run();
-                    });
-
-                    JFXButton previousPageButton = FXUtils.newBorderButton(i18n("search.previous_page"));
-                    previousPageButton.setOnAction(event -> {
-                        int pageOffset = control.pageOffset.get();
-                        if (pageOffset > 0) {
-                            control.pageOffset.set(pageOffset - 1);
-                            searchAction.handle(event);
-                            changeButton.value.run();
-                        }
-                    });
-
-                    Label pageDescription = new Label();
-                    pageDescription.textProperty().bind(Bindings.createStringBinding(() -> {
-                        int pageCount = control.pageCount.get();
-                        return i18n("search.page_n", control.pageOffset.get() + 1, pageCount == -1 ? "-" : String.valueOf(pageCount));
-                    }, control.pageOffset, control.pageCount));
-
-                    JFXButton nextPageButton = FXUtils.newBorderButton(i18n("search.next_page"));
-                    nextPageButton.setOnAction(event -> {
-                        int nv = control.pageOffset.get() + 1;
-                        if (nv < control.pageCount.get()) {
-                            control.pageOffset.set(nv);
-                            searchAction.handle(event);
-                            changeButton.value.run();
-                        }
-                    });
-
-                    JFXButton lastPageButton = FXUtils.newBorderButton(i18n("search.last_page"));
-                    lastPageButton.setOnAction(event -> {
-                        control.pageOffset.set(control.pageCount.get() - 1);
-                        searchAction.handle(event);
-                        changeButton.value.run();
-                    });
-
-                    firstPageButton.setDisable(true);
-                    previousPageButton.setDisable(true);
-                    lastPageButton.setDisable(true);
-                    nextPageButton.setDisable(true);
-
-                    changeButton.value = () -> {
-                        int pageOffset = control.pageOffset.get();
-                        int pageCount = control.pageCount.get();
-
-                        boolean disableAll = pageCount >= -1 && pageCount <= 1;
-
-                        boolean disablePrevious = disableAll || pageOffset == 0;
-                        firstPageButton.setDisable(disablePrevious);
-                        previousPageButton.setDisable(disablePrevious);
-
-                        boolean disableNext = disableAll || pageOffset == pageCount - 1;
-                        nextPageButton.setDisable(disableNext);
-                        lastPageButton.setDisable(disableNext);
-
-                        listView.scrollTo(0);
-                    };
-
-                    FXUtils.onChange(control.pageCount, pageCountN -> {
-                        int pageCount = pageCountN.intValue();
-
-                        if (pageCount != -1) {
-                            if (control.pageOffset.get() + 1 >= pageCount) {
-                                control.pageOffset.set(pageCount - 1);
-                            }
-                        }
-
-                        changeButton.value.run();
-                    });
-
-                    FXUtils.onChange(control.pageOffset, pageOffsetN -> {
-                        changeButton.value.run();
-                    });
-
-                    Pane placeholder = new Pane();
-                    HBox.setHgrow(placeholder, Priority.SOMETIMES);
-
-                    JFXButton searchButton = FXUtils.newRaisedButton(i18n("search"));
-                    searchButton.setOnAction(searchAction);
-
-                    actions.appendList(FXCollections.observableArrayList(firstPageButton, previousPageButton, pageDescription, nextPageButton, lastPageButton, placeholder, searchButton));
-                    actions.appendList(control.actions);
-                    Bindings.bindContent(actionsBox.getChildren(), actions.getAggregatedList());
-                }
-
-                searchPane.addRow(rowIndex++, actionsBox);
-
-                FXUtils.onChange(control.downloadSource, v -> searchAction.handle(null));
-                nameField.setOnAction(searchAction);
-                gameVersionField.setOnAction(searchAction);
-                categoryComboBox.setOnAction(searchAction);
-                sortComboBox.setOnAction(searchAction);
-            }
+            filters = new CatalogFilters(this);
+            pane.setTop(filters);
+            BorderPane.setMargin(filters, new Insets(10, 10, 0, 10));
+            HBox pagination = createPagination(filters::search);
+            pagination.setAlignment(Pos.CENTER);
+            BorderPane.setMargin(pagination, new Insets(0, 10, 8, 10));
+            pane.setBottom(pagination);
+            filters.refreshTarget();
 
             SpinnerPane spinnerPane = new SpinnerPane();
             pane.setCenter(spinnerPane);
             {
                 spinnerPane.loadingProperty().bind(getSkinnable().loadingProperty());
                 spinnerPane.failedReasonProperty().bind(
-                    Bindings.createStringBinding(() -> {
-                        if (getSkinnable().isFailed()) {
-                            return i18n("download.failed.refresh");
-                        } else if (!getSkinnable().isLoading() && getSkinnable().pageCount.get() >= 0 && getSkinnable().items.isEmpty()) {
-                            return i18n("search.no_results_found");
-                        } else {
-                            return null;
-                        }
-                    },
-                    getSkinnable().failedProperty(),
-                    getSkinnable().loadingProperty(),
-                    getSkinnable().pageCount,
-                    getSkinnable().items)
+                        Bindings.createStringBinding(() -> {
+                                    if (getSkinnable().isFailed()) {
+                                        return i18n("download.failed.refresh");
+                                    } else if (!getSkinnable().isLoading() && getSkinnable().pageCount.get() >= 0 && getSkinnable().items.isEmpty()) {
+                                        return i18n("search.no_results_found");
+                                    } else {
+                                        return null;
+                                    }
+                                },
+                                getSkinnable().failedProperty(),
+                                getSkinnable().loadingProperty(),
+                                getSkinnable().pageCount,
+                                getSkinnable().items)
                 );
                 spinnerPane.setOnFailedAction(e -> {
                     if (getSkinnable().isFailed() && getSkinnable().retrySearch != null) {
@@ -538,18 +310,729 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 listView.setCellFactory(x -> new DownloadListCell(getSkinnable(), listView, iconLoader));
             }
 
-            this.getChildren().setAll(pane);
+            filterOverlay.setPickOnBounds(false);
+            this.getChildren().setAll(new StackPane(pane, filterOverlay));
         }
 
-        private record CategoryIndented(int indent, RemoteAddonRepository.Category category) {
-            private static final CategoryIndented ALL = new CategoryIndented(0, null);
+        @Override
+        public void dispose() {
+            filters.dispose();
+            super.dispose();
         }
 
-        private static void resolveCategory(RemoteAddonRepository.Category category, int indent, List<CategoryIndented> result) {
-            result.add(new CategoryIndented(indent, category));
-            for (RemoteAddonRepository.Category subcategory : category.subcategories()) {
-                resolveCategory(subcategory, indent + 1, result);
+        private HBox createPagination(Runnable searchAction) {
+            DownloadListPage page = getSkinnable();
+            BooleanBinding unavailable = page.loading.or(page.pageCount.lessThanOrEqualTo(1));
+            BooleanBinding atStart = unavailable.or(page.pageOffset.lessThanOrEqualTo(0));
+            BooleanBinding atEnd = unavailable.or(page.pageOffset.greaterThanOrEqualTo(page.pageCount.subtract(1)));
+
+            Label pageDescription = new Label();
+            pageDescription.textProperty().bind(Bindings.createStringBinding(() -> {
+                int pageCount = page.pageCount.get();
+                return i18n("search.page_n", page.pageOffset.get() + 1, pageCount == -1 ? "-" : String.valueOf(pageCount));
+            }, page.pageOffset, page.pageCount));
+
+            return new HBox(8,
+                    pageButton("search.first_page", atStart, () -> 0, searchAction),
+                    pageButton("search.previous_page", atStart, () -> page.pageOffset.get() - 1, searchAction),
+                    pageDescription,
+                    pageButton("search.next_page", atEnd, () -> page.pageOffset.get() + 1, searchAction),
+                    pageButton("search.last_page", atEnd, () -> page.pageCount.get() - 1, searchAction));
+        }
+
+        private JFXButton pageButton(String key, BooleanBinding disabled, IntSupplier offset, Runnable searchAction) {
+            JFXButton button = FXUtils.newBorderButton(i18n(key));
+            button.disableProperty().bind(disabled);
+            button.setOnAction(event -> {
+                getSkinnable().pageOffset.set(offset.getAsInt());
+                searchAction.run();
+            });
+            return button;
+        }
+    }
+
+    private record CategoryIndented(int indent, RemoteAddonRepository.Category category) {
+        private static final CategoryIndented ALL = new CategoryIndented(0, null);
+    }
+
+    private static void resolveCategory(RemoteAddonRepository.Category category, int indent, List<CategoryIndented> result) {
+        result.add(new CategoryIndented(indent, category));
+        for (RemoteAddonRepository.Category subcategory : category.subcategories()) {
+            resolveCategory(subcategory, indent + 1, result);
+        }
+    }
+
+    private static final class CatalogFilters extends VBox {
+        private static final @Unmodifiable List<ModLoaderType> LOADERS = List.of(
+                ModLoaderType.FORGE, ModLoaderType.NEO_FORGE, ModLoaderType.FABRIC,
+                ModLoaderType.QUILT, ModLoaderType.LITE_LOADER
+        );
+
+        private final DownloadListPageSkin skin;
+        private final DownloadListPage page;
+        private final FilterPopup popup;
+        private final TextField query = new TextField();
+        private final PauseTransition searchDelay = new PauseTransition(Duration.millis(350));
+        private final FilterChip targetChip;
+        private final FilterChip versionChip;
+        private final FilterChip loaderChip;
+        private final FilterChip categoryChip;
+        private final FilterChip sourceChip;
+        private final FilterChip sortChip;
+        private final ObservableList<CategoryIndented> categories = FXCollections.observableArrayList();
+        private HMCLGameInstance target;
+        private boolean targetInitialized;
+        private String gameVersion = "";
+        private String searchTerm = "";
+        private final Set<ModLoaderType> selectedLoaders = new LinkedHashSet<>();
+        private final Set<CategoryIndented> selectedCategories = new LinkedHashSet<>();
+        private final ChangeListener<String> sourceListener;
+        private RemoteAddonRepository.SortType sort = RemoteAddonRepository.SortType.RELEVANCY;
+        private int categoryRequest;
+
+        private CatalogFilters(DownloadListPageSkin skin) {
+            super(10);
+            this.skin = skin;
+            this.page = skin.getSkinnable();
+            popup = new FilterPopup(skin.filterOverlay);
+            sourceListener = (observable, previous, source) -> {
+                popup.close();
+                loadCategories();
+                applyFilters();
+            };
+            getStyleClass().add("addon-search-panel");
+
+            String resource = i18n(switch (page.type) {
+                case MOD -> "mods";
+                case MODPACK -> "modpack";
+                case RESOURCE_PACK -> "resourcepack";
+                case SHADER_PACK -> "download.shader";
+                case WORLD -> "world";
+                case CUSTOMIZATION -> "download.content";
+            });
+            String prompt = i18n("addon.search.query", resource);
+            query.setPromptText(prompt);
+            query.setAccessibleText(prompt);
+            FXUtils.installFastTooltip(query, i18n(page.supportChinese.get() ? "search.hint.chinese" : "search.hint.english"));
+            searchDelay.setOnFinished(event -> {
+                if (!searchTerm.equals(query.getText().strip())) {
+                    applyFilters();
+                }
+            });
+            query.textProperty().addListener((observable, previous, value) -> searchDelay.playFromStart());
+            query.setOnAction(event -> applyFilters());
+            HBox.setHgrow(query, Priority.ALWAYS);
+            Button clearQuery = new Button("", SVG.CLOSE.createIcon(16));
+            clearQuery.getStyleClass().add("addon-search-clear");
+            clearQuery.setAccessibleText(i18n("button.clear") + " " + i18n("search"));
+            clearQuery.visibleProperty().bind(query.textProperty().isNotEmpty());
+            clearQuery.managedProperty().bind(clearQuery.visibleProperty());
+            clearQuery.setOnAction(event -> {
+                query.clear();
+                applyFilters();
+            });
+            HBox searchField = new HBox(4, SVG.SEARCH.createIcon(20), query, clearQuery);
+            searchField.getStyleClass().add("addon-search-field");
+            searchField.setAlignment(Pos.CENTER_LEFT);
+
+            targetChip = new FilterChip("addon.search.target");
+            targetChip.button.setOnAction(event -> chooseTarget());
+            targetChip.button.setContentDisplay(ContentDisplay.LEFT);
+            targetChip.button.setDisable(!page.instanceSelection);
+            targetChip.setClearAction(() -> page.selectInstance(null));
+
+            versionChip = new FilterChip("world.game_version");
+            versionChip.button.setOnAction(event -> popup.showSearchable(versionChip.button,
+                    FXCollections.observableArrayList(GameVersionNumber.getDefaultGameVersions()), gameVersion,
+                    i18n("addon.search.version_hint"), this::setVersion));
+            versionChip.setClearAction(() -> setVersion(""));
+
+            loaderChip = new FilterChip("addon.search.loader");
+            ObservableList<ModLoaderType> loaderChoices = FXCollections.observableArrayList(ModLoaderType.UNKNOWN);
+            loaderChoices.addAll(LOADERS);
+            bindMultipleChoice(loaderChip, loaderChoices, ModLoaderType.UNKNOWN, ModLoaderType::displayName,
+                    selectedLoaders, count -> true);
+
+            categoryChip = new FilterChip("addon.category");
+            categoryChip.button.setMaxWidth(172);
+            bindMultipleChoice(categoryChip, categories, CategoryIndented.ALL, page::getLocalizedCategoryIndent,
+                    selectedCategories, this::canAddCategory);
+
+            sourceChip = new FilterChip("settings.launcher.download_source");
+            sourceChip.button.setDisable(page.downloadSources.size() <= 1);
+            sourceChip.button.setOnAction(event -> popup.showSingle(sourceChip.button, page.downloadSources,
+                    I18n::i18n, page.downloadSource.get(), page.downloadSource::set));
+
+            sortChip = new FilterChip("search.sort");
+            sortChip.button.setOnAction(event -> popup.showSingle(sortChip.button,
+                    FXCollections.observableArrayList(RemoteAddonRepository.SortType.values()),
+                    CatalogFilters::sortName, sort, this::setSort));
+            sortChip.setClearAction(() -> setSort(RemoteAddonRepository.SortType.RELEVANCY));
+
+            HBox targetGroup = labelledFilter("addon.search.group.target", targetChip);
+            targetGroup.visibleProperty().bind(targetChip.visibleProperty());
+            targetGroup.managedProperty().bind(targetGroup.visibleProperty());
+            FlowPane.setMargin(targetGroup, new Insets(0, 10, 0, 0));
+            HBox filterStart = labelledFilter("addon.search.group.filters", versionChip);
+            FlowPane filters = new FlowPane(8, 6, targetGroup, filterStart, categoryChip, sourceChip, sortChip);
+            if (page.type == RemoteAddon.Type.MOD || page.type == RemoteAddon.Type.MODPACK) {
+                filters.getChildren().add(2, loaderChip);
             }
+            filters.setAlignment(Pos.CENTER_LEFT);
+            FlowPane actions = new FlowPane(8, 6);
+            getChildren().setAll(searchField, filters, actions);
+            Bindings.bindContent(actions.getChildren(), page.actions);
+            actions.visibleProperty().bind(Bindings.isNotEmpty(page.actions));
+            actions.managedProperty().bind(actions.visibleProperty());
+
+            page.downloadSource.addListener(sourceListener);
+            updateTargetChip();
+            versionChip.setValue(gameVersion, false);
+            loaderChip.setSelections(List.of());
+            sortChip.setValue(sortName(sort), false);
+            loadCategories();
+        }
+
+        private void dispose() {
+            page.downloadSource.removeListener(sourceListener);
+            categoryRequest++;
+            searchDelay.stop();
+            popup.close();
+            popup.finishClosing();
+        }
+
+        private <T> void bindMultipleChoice(FilterChip chip, ObservableList<T> choices, T all, Function<T, String> label,
+                                            Set<T> selected, IntPredicate canAdd) {
+            Consumer<T> toggle = choice -> {
+                if (all.equals(choice)) {
+                    selected.clear();
+                } else if (!selected.remove(choice)) {
+                    if (!canAdd.test(selected.size())) {
+                        return;
+                    }
+                    selected.add(choice);
+                }
+                chip.setSelections(selected.stream().map(label).map(String::stripLeading).toList());
+                applyFilters();
+            };
+            chip.button.setOnAction(event -> popup.showMultiple(chip.button, choices, all,
+                    choice -> all.equals(choice) ? i18n("curse.category.0") : label.apply(choice), selected, toggle));
+            chip.setClearAction(() -> toggle.accept(all));
+        }
+
+        private static HBox labelledFilter(String key, FilterChip chip) {
+            Label label = new Label(i18n(key));
+            label.getStyleClass().add("addon-filter-heading");
+            label.setLabelFor(chip.button);
+            HBox group = new HBox(8, label, chip);
+            group.setAlignment(Pos.CENTER_LEFT);
+            return group;
+        }
+
+        private void refreshTarget() {
+            if (page.instanceReference == null) {
+                return;
+            }
+
+            HMCLGameInstance selected = page.getInstanceOptional().instance();
+            if (targetInitialized && target == selected) {
+                return;
+            }
+
+            target = selected;
+            targetInitialized = true;
+            gameVersion = selected != null && !GameVersionNumber.unknown().equals(selected.getVersion())
+                    ? selected.getVersion().toString() : "";
+            selectedLoaders.clear();
+            if (selected != null && page.type == RemoteAddon.Type.MOD) {
+                var instanceLoaders = selected.getModLoaders();
+                LOADERS.stream().filter(instanceLoaders::contains).forEach(selectedLoaders::add);
+                if (selectedLoaders.isEmpty() && instanceLoaders.contains(ModLoaderType.CLEANROOM)) {
+                    selectedLoaders.add(ModLoaderType.FORGE);
+                }
+            }
+            updateTargetChip();
+            versionChip.setValue(gameVersion, !gameVersion.isEmpty());
+            loaderChip.setSelections(selectedLoaders.stream().map(ModLoaderType::displayName).toList());
+            applyFilters();
+        }
+
+        private void updateTargetChip() {
+            targetChip.setVisible(page.instanceSelection || target != null);
+            targetChip.setManaged(targetChip.isVisible());
+            targetChip.setValue(target != null ? target.getId().toString() : "", target != null && page.instanceSelection);
+            if (target != null) {
+                ImageView icon = new ImageView(target.getIconImage());
+                icon.setFitWidth(16);
+                icon.setFitHeight(16);
+                icon.setPreserveRatio(true);
+                targetChip.button.setGraphic(icon);
+            }
+        }
+
+        private static String sortName(RemoteAddonRepository.SortType sort) {
+            return i18n("addon.sort." + sort.name().toLowerCase(Locale.ROOT));
+        }
+
+        private void setVersion(String value) {
+            gameVersion = value.strip();
+            versionChip.setValue(gameVersion, !gameVersion.isEmpty());
+            applyFilters();
+        }
+
+        private void setSort(RemoteAddonRepository.SortType value) {
+            sort = value;
+            sortChip.setValue(sortName(sort), sort != RemoteAddonRepository.SortType.RELEVANCY);
+            applyFilters();
+        }
+
+        private boolean canAddCategory(int count) {
+            boolean curseForge = page.repository instanceof CurseForgeRemoteAddonRepository
+                    || "addon.curseforge".equals(page.downloadSource.get());
+            if (curseForge && count >= CurseForgeRemoteAddonRepository.MAX_SEARCH_CATEGORIES) {
+                Controllers.showToast(i18n("addon.search.category_limit", CurseForgeRemoteAddonRepository.MAX_SEARCH_CATEGORIES));
+                return false;
+            }
+            return true;
+        }
+
+        private void applyFilters() {
+            searchDelay.stop();
+            searchTerm = query.getText().strip();
+            page.pageOffset.set(0);
+            search();
+        }
+
+        private void search() {
+            if (page.instanceReference != null) {
+                skin.iconLoader.clearInvalidCache();
+                skin.listView.scrollTo(0);
+                var categories = selectedCategories.stream().map(CategoryIndented::category).toList();
+                page.search(gameVersion, Set.copyOf(selectedLoaders), categories, page.pageOffset.get(), searchTerm, sort);
+            }
+        }
+
+        private void loadCategories() {
+            int request = ++categoryRequest;
+            selectedCategories.clear();
+            categories.setAll(CategoryIndented.ALL);
+            categoryChip.button.setDisable(true);
+            categoryChip.setSelections(List.of());
+            sourceChip.setValue(page.getLocalizedOfficialPage(), false);
+            Task.supplyAsync(() -> {
+                List<CategoryIndented> result = new ArrayList<>();
+                result.add(CategoryIndented.ALL);
+                try (var stream = page.repository.getCategories(page.type)) {
+                    stream.forEach(item -> resolveCategory(item, 0, result));
+                }
+                return result;
+            }).whenCompleteAsync(Schedulers.javafx(), (result, failure) -> {
+                if (request == categoryRequest) {
+                    if (failure == null) {
+                        categories.setAll(result);
+                    }
+                    categoryChip.button.setDisable(false);
+                    categoryChip.setSelections(List.of());
+                }
+            }).start();
+        }
+
+        private void chooseTarget() {
+            if (page.instanceReference == null) {
+                return;
+            }
+
+            HMCLGameRepository repository = page.instanceReference.repository();
+            JFXDialogLayout dialog = new JFXDialogLayout();
+            dialog.setHeading(new Label(i18n("addon.search.target")));
+            VBox rows = new VBox(4);
+            repository.getDisplayInstances().forEach(instance -> {
+                String loaders = instance.getModLoaders().stream()
+                        .map(ModLoaderType::displayName)
+                        .collect(Collectors.joining(", "));
+                TwoLineListItem item = new TwoLineListItem();
+                item.setTitle(instance.getId().toString());
+                item.setSubtitle(loaders.isEmpty() ? instance.getVersion().toString() : instance.getVersion() + " · " + loaders);
+                ImageView icon = new ImageView(instance.getIconImage());
+                icon.setFitWidth(32);
+                icon.setFitHeight(32);
+                icon.setPreserveRatio(true);
+                item.setLeading(icon);
+                TwoLineListItem.setMargin(icon, new Insets(0, 10, 0, 0));
+                Button row = new Button();
+                row.getStyleClass().add("addon-target-option");
+                if (instance == target) {
+                    row.getStyleClass().add("addon-target-selected");
+                }
+                row.setGraphic(item);
+                row.setAccessibleText(item.getTitleLabel().getText() + ", " + item.getSubtitleLabel().getText());
+                row.setMaxWidth(Double.MAX_VALUE);
+                item.prefWidthProperty().bind(row.widthProperty().subtract(20));
+                row.setOnAction(event -> {
+                    dialog.fireEvent(new DialogCloseEvent());
+                    if (repository == page.instanceReference.repository()) {
+                        page.selectInstance(instance.getId());
+                    }
+                });
+                rows.getChildren().add(row);
+            });
+            if (rows.getChildren().isEmpty()) {
+                rows.getChildren().add(new Label(i18n("addon.search.no_targets")));
+            }
+            ScrollPane scroll = new ScrollPane(rows);
+            scroll.getStyleClass().add("addon-target-list");
+            scroll.setFitToWidth(true);
+            scroll.setPrefViewportWidth(360);
+            scroll.setPrefViewportHeight(Math.min(320, rows.getChildren().size() * 56));
+            scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+            ScrollUtils.installSmoothScrolling(scroll);
+            dialog.setBody(scroll);
+
+            JFXButton cancel = new JFXButton(i18n("button.cancel"));
+            cancel.getStyleClass().add("dialog-cancel");
+            cancel.setOnAction(event -> dialog.fireEvent(new DialogCloseEvent()));
+            FXUtils.onEscPressed(dialog, cancel::fire);
+            dialog.setActions(cancel);
+            Controllers.dialog(dialog);
+        }
+    }
+
+    private static final class FilterPopup {
+        private static final PseudoClass EXPANDED = PseudoClass.getPseudoClass("expanded");
+        private final Pane overlay;
+        private Button popupAnchor;
+        private Runnable releasePopup;
+        private Timeline closing;
+        private VBox closingContent;
+
+        private FilterPopup(Pane overlay) {
+            this.overlay = overlay;
+        }
+
+        private void showSearchable(Button anchor, ObservableList<String> versions, String selected,
+                                    String prompt, Consumer<String> select) {
+            var matches = new FilteredList<>(versions);
+            TextField input = new TextField(selected);
+            input.setPromptText(prompt);
+            input.setAccessibleText(anchor.getAccessibleText());
+            input.setOnAction(event -> {
+                close();
+                anchor.requestFocus();
+                select.accept(input.getText());
+            });
+            input.textProperty().addListener((observable, oldValue, value) -> {
+                String fragment = value.strip().toLowerCase(Locale.ROOT);
+                matches.setPredicate(version -> version.toLowerCase(Locale.ROOT).contains(fragment));
+            });
+            show(anchor, matches, Function.identity(), selected, selected::equals, select, false, input);
+        }
+
+        private <T> void showSingle(Button anchor, ObservableList<T> choices, Function<T, String> label,
+                                    T selected, Consumer<T> select) {
+            show(anchor, choices, label, selected, value -> Objects.equals(value, selected), select, false, null);
+        }
+
+        private <T> void showMultiple(Button anchor, ObservableList<T> choices, T all, Function<T, String> label,
+                                      Set<T> selected, Consumer<T> select) {
+            show(anchor, choices, label, selected.stream().findFirst().orElse(all),
+                    value -> all.equals(value) ? selected.isEmpty() : selected.contains(value),
+                    select, true, null);
+        }
+
+        private <T> void show(Button anchor, ObservableList<T> choices, Function<T, String> label,
+                              T selected, Predicate<T> checked, Consumer<T> select, boolean multiple, TextField input) {
+            boolean sameAnchor = popupAnchor == anchor;
+            close();
+            Scene scene = anchor.getScene();
+            if (sameAnchor || scene == null) {
+                return;
+            }
+
+            ListView<T> list = new ListView<>(choices);
+            list.getStyleClass().addAll("addon-filter-options", "no-horizontal-scrollbar");
+            list.setAccessibleText(anchor.getAccessibleText());
+            if (multiple) {
+                list.getStyleClass().add("addon-filter-multiple");
+            }
+            list.setFixedCellSize(multiple ? 28 : 30);
+            list.setMinHeight(0);
+            list.prefHeightProperty().bind(Bindings.max(1, Bindings.size(choices)).multiply(list.getFixedCellSize()));
+            list.setPlaceholder(new Label(i18n("search.no_results_found")));
+            Consumer<T> choose = value -> {
+                if (!multiple) {
+                    close();
+                    anchor.requestFocus();
+                }
+                select.accept(value);
+                if (multiple) {
+                    list.refresh();
+                }
+            };
+            list.setCellFactory(view -> {
+                ListCell<T> cell = new ListCell<>() {
+                    private final Label name = new Label();
+                    private final Node check = SVG.CHECK.createIcon(15);
+                    private final HBox row = new HBox(7, name, check);
+
+                    {
+                        row.getStyleClass().add("addon-filter-option");
+                        row.setAlignment(Pos.CENTER_LEFT);
+                        row.setMouseTransparent(true);
+                        row.prefWidthProperty().bind(widthProperty()
+                                .subtract(Bindings.createDoubleBinding(() -> getInsets().getLeft() + getInsets().getRight(), insetsProperty())));
+                        name.setMinWidth(0);
+                        name.setMaxWidth(Double.MAX_VALUE);
+                        name.setTextOverrun(OverrunStyle.ELLIPSIS);
+                        HBox.setHgrow(name, Priority.ALWAYS);
+                    }
+
+                    @Override
+                    protected void updateItem(T item, boolean empty) {
+                        super.updateItem(item, empty);
+                        String text = empty ? null : label.apply(item);
+                        name.setText(text);
+                        setAccessibleText(text);
+                        check.setVisible(!empty && checked.test(item));
+                        setGraphic(empty ? null : row);
+                    }
+                };
+                cell.setOnMouseClicked(event -> {
+                    if (event.getButton() == MouseButton.PRIMARY && !cell.isEmpty()) {
+                        choose.accept(cell.getItem());
+                    }
+                });
+                return cell;
+            });
+            list.setOnKeyPressed(event -> {
+                T value = list.getSelectionModel().getSelectedItem();
+                if ((event.getCode() == KeyCode.ENTER || multiple && event.getCode() == KeyCode.SPACE) && value != null) {
+                    choose.accept(value);
+                    event.consume();
+                }
+            });
+            VBox content = new VBox(4);
+            Scale reveal = new Scale(1, 1);
+            content.getTransforms().add(reveal);
+            content.getStyleClass().add("addon-filter-popup");
+            content.setPadding(new Insets(6));
+            if (input != null) {
+                input.setPrefHeight(32);
+                input.setMinHeight(32);
+                input.setMaxHeight(32);
+                content.getChildren().add(input);
+                input.setOnKeyPressed(event -> {
+                    if (event.getCode() == KeyCode.DOWN && !choices.isEmpty()) {
+                        list.requestFocus();
+                        list.getSelectionModel().selectFirst();
+                        event.consume();
+                    }
+                });
+            }
+            content.getChildren().add(list);
+            content.setManaged(false);
+            overlay.getChildren().add(content);
+            if (!positionChoices(anchor, content, list, reveal, input != null)) {
+                overlay.getChildren().remove(content);
+                return;
+            }
+
+            Timeline opening = AnimationUtils.isAnimationEnabled()
+                    ? AnimationUtils.popupOpening(content, reveal, false)
+                    : null;
+            InvalidationListener reposition = observable -> {
+                if (!positionChoices(anchor, content, list, reveal, input != null)) {
+                    close();
+                }
+            };
+            EventHandler<MouseEvent> outsideClick = event -> {
+                if (event.getTarget() instanceof Node node && !containsNode(content, node) && !containsNode(anchor, node)) {
+                    close();
+                }
+            };
+            EventHandler<KeyEvent> escape = event -> {
+                if (event.getCode() == KeyCode.ESCAPE) {
+                    close();
+                    anchor.requestFocus();
+                    event.consume();
+                }
+            };
+            popupAnchor = anchor;
+            anchor.pseudoClassStateChanged(EXPANDED, true);
+            releasePopup = () -> {
+                anchor.pseudoClassStateChanged(EXPANDED, false);
+                overlay.layoutBoundsProperty().removeListener(reposition);
+                anchor.localToSceneTransformProperty().removeListener(reposition);
+                anchor.sceneProperty().removeListener(reposition);
+                list.prefHeightProperty().removeListener(reposition);
+                scene.removeEventFilter(MouseEvent.MOUSE_PRESSED, outsideClick);
+                scene.removeEventFilter(KeyEvent.KEY_PRESSED, escape);
+                content.setMouseTransparent(true);
+                if (containsNode(content, scene.getFocusOwner())) {
+                    anchor.requestFocus();
+                }
+                hide(content, reveal, opening);
+            };
+            overlay.layoutBoundsProperty().addListener(reposition);
+            anchor.localToSceneTransformProperty().addListener(reposition);
+            anchor.sceneProperty().addListener(reposition);
+            list.prefHeightProperty().addListener(reposition);
+            scene.addEventFilter(MouseEvent.MOUSE_PRESSED, outsideClick);
+            scene.addEventFilter(KeyEvent.KEY_PRESSED, escape);
+
+            if (opening != null) {
+                opening.playFromStart();
+                opening.jumpTo(Duration.ZERO);
+            }
+
+            Platform.runLater(() -> {
+                if (content.getParent() == null || content.isMouseTransparent()) {
+                    return;
+                }
+                if (input != null) {
+                    input.requestFocus();
+                    input.selectAll();
+                } else {
+                    int index = choices.indexOf(selected);
+                    if (index >= 0) {
+                        list.getSelectionModel().select(index);
+                        list.scrollTo(Math.max(0, index - 2));
+                    }
+                    list.requestFocus();
+                }
+            });
+        }
+
+        private void close() {
+            if (releasePopup != null) {
+                Runnable release = releasePopup;
+                releasePopup = null;
+                popupAnchor = null;
+                release.run();
+            }
+        }
+
+        private void hide(VBox content, Scale reveal, Timeline opening) {
+            finishClosing();
+            if (opening == null) {
+                overlay.getChildren().remove(content);
+                return;
+            }
+
+            double opacity = content.getOpacity();
+            double scale = reveal.getY();
+            opening.stop();
+            if (content.getScene() == null || opacity <= 0) {
+                overlay.getChildren().remove(content);
+                return;
+            }
+
+            content.setOpacity(opacity);
+            reveal.setY(scale);
+            closingContent = content;
+            closing = AnimationUtils.popupClosing(content, reveal, false);
+            closing.setOnFinished(event -> finishClosing());
+            closing.play();
+        }
+
+        private void finishClosing() {
+            if (closing != null) {
+                closing.stop();
+                overlay.getChildren().remove(closingContent);
+                closing = null;
+                closingContent = null;
+            }
+        }
+
+        private static boolean containsNode(Node ancestor, Node node) {
+            for (Node current = node; current != null; current = current.getParent()) {
+                if (current == ancestor) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean positionChoices(Button anchor, VBox content, ListView<?> list, Scale reveal, boolean hasInput) {
+            if (anchor.getScene() == null || anchor.getScene() != overlay.getScene()) {
+                return false;
+            }
+
+            Bounds chipBounds = overlay.sceneToLocal(anchor.localToScene(anchor.getLayoutBounds()));
+            double below = chipBounds.getMaxY() + 4;
+            double above = chipBounds.getMinY() - 4;
+            double chromeHeight = hasInput ? 48 : 12;
+            double preferredListHeight = Math.min(8 * list.getFixedCellSize(), list.getPrefHeight());
+            double preferredHeight = preferredListHeight + chromeHeight;
+            double roomBelow = overlay.getHeight() - 8 - below;
+            double roomAbove = above - 8;
+            boolean openAbove = roomBelow < preferredHeight && roomAbove > roomBelow;
+            double availableHeight = openAbove ? roomAbove : roomBelow;
+            double width = Math.min(overlay.getWidth() - 20, hasInput || list.getItems().size() > 8 ? 192 : 164);
+            if (width <= 0 || availableHeight <= chromeHeight) {
+                return false;
+            }
+
+            double listHeight = Math.min(preferredListHeight, availableHeight - chromeHeight);
+            double height = listHeight + chromeHeight;
+            list.setMaxHeight(listHeight);
+            double x = MathUtils.clamp(chipBounds.getMinX(), 10, overlay.getWidth() - 10 - width);
+            double y = openAbove ? above - height : below;
+            content.resizeRelocate(x, y, width, height);
+            reveal.setPivotY(openAbove ? height : 0);
+            return true;
+        }
+
+    }
+
+    private static final class FilterChip extends HBox {
+        private final String label;
+        private final Button button = new Button();
+        private final Button clear = new Button("", SVG.CLOSE.createIcon(14));
+        private final Label count = new Label();
+        private final HBox indicator = new HBox(3, count, SVG.ARROW_DROP_DOWN.createIcon(16));
+
+        private FilterChip(String labelKey) {
+            label = i18n(labelKey);
+            getStyleClass().add("addon-filter-chip");
+            setAlignment(Pos.CENTER_LEFT);
+            button.setMaxWidth(200);
+            button.setMinWidth(0);
+            button.setTextOverrun(OverrunStyle.ELLIPSIS);
+            Tooltip tooltip = new Tooltip();
+            tooltip.textProperty().bind(button.accessibleTextProperty());
+            button.setTooltip(tooltip);
+            button.setContentDisplay(ContentDisplay.RIGHT);
+            count.getStyleClass().add("addon-filter-count");
+            count.managedProperty().bind(count.visibleProperty());
+            indicator.setAlignment(Pos.CENTER);
+            clear.getStyleClass().add("addon-filter-clear");
+            clear.setAccessibleText(i18n("button.clear") + " " + label);
+            clear.managedProperty().bind(clear.visibleProperty());
+            getChildren().addAll(button, clear);
+        }
+
+        private void setClearAction(Runnable action) {
+            clear.setOnAction(event -> action.run());
+        }
+
+        private void setSelections(List<String> names) {
+            int visibleCount = Math.min(2, names.size());
+            setValue(String.join(" / ", names.subList(0, visibleCount)),
+                    String.join(" / ", names), !names.isEmpty(), names.size() - visibleCount);
+        }
+
+        private void setValue(String value, boolean clearable) {
+            setValue(value, value, clearable, 0);
+        }
+
+        private void setValue(String value, String fullValue, boolean clearable, int hiddenCount) {
+            button.setText(value.isEmpty() ? label : value);
+            button.setAccessibleText(fullValue.isEmpty() ? label : label + " · " + fullValue);
+            count.setText("+" + hiddenCount);
+            count.setVisible(hiddenCount > 0);
+            button.setGraphic(button.isDisabled() ? null : indicator);
+            clear.setVisible(clearable);
+            pseudoClassStateChanged(PseudoClass.getPseudoClass("active"), !value.isEmpty() && !button.isDisabled());
         }
     }
 
@@ -613,9 +1096,9 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 setGraphic(null);
             } else {
                 setPadding(
-                    getIndex() == listView.getItems().size() - 1
-                        ? LAST_PADDING
-                        : PADDING
+                        getIndex() == listView.getItems().size() - 1
+                                ? LAST_PADDING
+                                : PADDING
                 );
 
                 @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(page.type);

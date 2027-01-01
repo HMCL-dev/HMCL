@@ -2228,3 +2228,161 @@
     -fx-text-fill: -monet-on-surface-variant;
     -fx-font-size: 12px;
 }
+
+.addon-search-panel {
+    -fx-background-color: -monet-surface-container-low;
+    -fx-background-radius: 8;
+    -fx-padding: 12;
+}
+
+.addon-search-field {
+    -fx-background-color: -monet-surface-container-high;
+    -fx-background-radius: 6;
+    -fx-border-color: transparent;
+    -fx-border-radius: 6;
+    -fx-padding: 0 8 0 10;
+}
+
+.addon-search-field:focus-within {
+    -fx-border-color: -monet-primary;
+}
+
+.addon-search-field > .text-field {
+    -fx-background-color: transparent;
+    -fx-text-fill: -monet-on-surface;
+    -fx-prompt-text-fill: -monet-on-surface-variant;
+    -fx-padding: 7 4;
+}
+
+.addon-filter-heading {
+    -fx-text-fill: -monet-on-surface-variant;
+}
+
+.addon-filter-chip {
+    -fx-background-color: -monet-surface-container;
+    -fx-background-radius: 14;
+    -fx-border-color: -monet-outline-variant;
+    -fx-border-radius: 14;
+}
+
+.addon-filter-chip:active {
+    -fx-background-color: -monet-secondary-container;
+    -fx-border-color: transparent;
+}
+
+.addon-filter-chip > .button,
+.addon-search-clear {
+    -fx-background-color: transparent;
+    -fx-background-radius: 14;
+    -fx-text-fill: -monet-on-surface;
+    -fx-padding: 4 8;
+    -fx-cursor: hand;
+}
+
+.addon-filter-chip > .button:disabled {
+    -fx-opacity: 1;
+    -fx-cursor: default;
+}
+
+.addon-filter-chip:active > .button {
+    -fx-text-fill: -monet-on-secondary-container;
+}
+
+.addon-filter-chip > .addon-filter-clear {
+    -fx-padding: 4 6;
+}
+
+.addon-filter-chip > .button:expanded,
+.addon-filter-chip > .addon-filter-clear:hover,
+.addon-search-clear:hover,
+.addon-search-clear:focused {
+    -fx-background-color: -monet-secondary-container;
+}
+
+.addon-filter-chip:active > .button:expanded {
+    -fx-background-color: -monet-surface-container-high;
+}
+
+.addon-filter-chip > .button {
+    -fx-border-color: transparent;
+    -fx-border-radius: 14;
+    -fx-border-insets: -1;
+}
+
+.addon-filter-chip > .button:focus-visible {
+    -fx-border-color: -monet-primary;
+}
+
+.addon-filter-popup {
+    -fx-background-color: -monet-surface-container-low;
+    -fx-background-radius: 9;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.27), 8, 0.08, 0, 2);
+}
+
+.addon-filter-popup > .text-field {
+    -fx-background-color: -monet-surface-container-high;
+    -fx-background-radius: 5;
+    -fx-text-fill: -monet-on-surface;
+    -fx-prompt-text-fill: -monet-on-surface-variant;
+}
+
+.addon-filter-options,
+.addon-target-list,
+.addon-target-list > .viewport {
+    -fx-background-color: transparent;
+}
+
+.addon-filter-options {
+    -fx-padding: 0;
+}
+
+.addon-filter-count {
+    -fx-text-fill: -monet-on-surface-variant;
+    -fx-font-size: 0.9em;
+}
+
+.addon-filter-options .list-cell {
+    -fx-background-color: transparent;
+    -fx-background-radius: 5;
+    -fx-padding: 0 14 0 9;
+    -fx-content-display: graphic-only;
+}
+
+.addon-filter-options .list-cell:selected {
+    -fx-background-color: -monet-secondary-container;
+}
+
+.addon-filter-multiple .list-cell:selected {
+    -fx-background-color: transparent;
+}
+
+.addon-filter-options .list-cell:filled:hover,
+.addon-filter-multiple:focused .list-cell:focused {
+    -fx-background-color: -monet-surface-container-high;
+}
+
+.addon-filter-option .svg {
+    -fx-fill: -monet-primary;
+}
+
+.addon-filter-options .scroll-bar {
+    -fx-skin: "org.jackhuang.hmcl.ui.construct.FloatScrollBarSkin";
+}
+
+.addon-filter-options .scroll-bar .track {
+    -fx-fill: transparent;
+}
+
+.addon-target-option {
+    -fx-background-color: transparent;
+    -fx-background-radius: 6;
+    -fx-alignment: center-left;
+    -fx-cursor: hand;
+    -fx-padding: 6 10;
+}
+
+.addon-target-option:hover,
+.addon-target-option:focused,
+.addon-target-selected {
+    -fx-background-color: -monet-secondary-container;
+}

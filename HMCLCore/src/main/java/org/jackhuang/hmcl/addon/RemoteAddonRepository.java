@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon;
 
+import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -10,6 +11,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 public interface RemoteAddonRepository {
@@ -18,7 +20,18 @@ public interface RemoteAddonRepository {
 
     String getBaseUrl();
 
-    SearchResult search(DownloadProvider downloadProvider, RemoteAddon.Type type, String gameVersion, @Nullable Category category, int pageOffset, int pageSize, String searchFilter, SortType sortType, SortOrder sortOrder)
+    default SearchResult search(DownloadProvider downloadProvider, RemoteAddon.Type type, String gameVersion, @Nullable Category category, int pageOffset, int pageSize, String searchFilter, SortType sortType, SortOrder sortOrder)
+            throws IOException {
+        return search(downloadProvider, type, gameVersion, ModLoaderType.UNKNOWN, category == null ? List.of() : List.of(category), pageOffset, pageSize, searchFilter, sortType, sortOrder);
+    }
+
+    default SearchResult search(DownloadProvider downloadProvider, RemoteAddon.Type type, String gameVersion, ModLoaderType loader, List<Category> categories, int pageOffset, int pageSize, String searchFilter, SortType sortType, SortOrder sortOrder)
+            throws IOException {
+        return search(downloadProvider, type, gameVersion, loader == ModLoaderType.UNKNOWN ? Set.of() : Set.of(loader),
+                categories, pageOffset, pageSize, searchFilter, sortType, sortOrder);
+    }
+
+    SearchResult search(DownloadProvider downloadProvider, RemoteAddon.Type type, String gameVersion, Set<ModLoaderType> loaders, List<Category> categories, int pageOffset, int pageSize, String searchFilter, SortType sortType, SortOrder sortOrder)
             throws IOException;
 
     Optional<RemoteAddon.Version> getRemoteVersionByLocalFile(Path file) throws IOException;
