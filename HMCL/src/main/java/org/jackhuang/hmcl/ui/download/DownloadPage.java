@@ -134,7 +134,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                 .startCategory(i18n("download.content").toUpperCase(Locale.ROOT))
                 .addNavigationDrawerTab(tabController, modTab, i18n("mods"), SVG.EXTENSION, SVG.EXTENSION_FILL)
                 .addNavigationDrawerTab(tabController, resourcePackTab, i18n("resourcepack"), SVG.TEXTURE)
-                .addNavigationDrawerTab(tabController, shaderTab, i18n("download.shader"), SVG.WB_SUNNY, SVG.WB_SUNNY_FILL)
+                .addNavigationDrawerTab(tabController, shaderTab, i18n("shaderpack"), SVG.WB_SUNNY, SVG.WB_SUNNY_FILL)
                 .addNavigationDrawerTab(tabController, worldTab, i18n("world"), SVG.PUBLIC);
 
         setContent(transitionPane);
@@ -262,14 +262,19 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         tabController.selectTab(modpackTab, false);
     }
 
+    public DownloadListPage showModDownloads() {
+        tabController.selectTab(modTab, false);
+        return modTab.getNode();
+    }
+
     public DownloadListPage showResourcePackDownloads() {
         tabController.selectTab(resourcePackTab, false);
         return resourcePackTab.getNode();
     }
 
-    public DownloadListPage showModDownloads() {
-        tabController.selectTab(modTab, false);
-        return modTab.getNode();
+    public DownloadListPage showShaderDownloads() {
+        tabController.selectTab(shaderTab, false);
+        return shaderTab.getNode();
     }
 
     public void showWorldDownloads() {

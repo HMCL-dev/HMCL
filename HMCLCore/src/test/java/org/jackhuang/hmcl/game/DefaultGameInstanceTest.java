@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
+import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
+import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
 import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
@@ -42,6 +44,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -49,6 +52,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -457,6 +461,35 @@ public final class DefaultGameInstanceTest {
         ImageLoader<String> loader = (input, fileName, width, height, preserveRatio, smooth) ->
                 new String(input.readAllBytes(), StandardCharsets.UTF_8);
         assertEquals("icon", pack.loadIcon(loader));
+    }
+
+    /// A shared OptiFine/Iris archive accepts either tag but skips newer Aperture releases.
+    @ParameterizedTest
+    @ValueSource(strings = {"OptiFine", "Iris"})
+    void matchesShaderPackUpdatesByLoader(String loader, @TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        Path archive = Files.createDirectories(instance.getShadersDirectory()).resolve("example.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "shaders/example.fsh", "");
+        }
+        var pack = instance.getShaderPackManager().getLocalFiles().get(0);
+        var current = shaderVersion(1, loader);
+        var compatible = shaderVersion(2, loader);
+        var provider = new TestDownloadProvider(new CacheRepository(directory.resolve("cache")));
+        @Nullable var updates = pack.checkUpdates(provider, "1.21.1", RemoteAddon.Source.CURSEFORGE,
+                Map.of(archive, Optional.of(current)), query -> Stream.of(compatible, shaderVersion(3, "Aperture")));
+
+        assertNotNull(updates);
+        assertEquals(compatible, updates.key().targetVersion());
+    }
+
+    /// Creates a release with one repository loader tag, published in version order.
+    private static RemoteAddon.Version shaderVersion(int number, String loader) {
+        String version = Integer.toString(number);
+        return new RemoteAddon.Version(RemoteAddon.Source.CURSEFORGE, version, "1", "Example", version,
+                Instant.ofEpochSecond(number), RemoteAddon.VersionType.Release,
+                new RemoteAddon.File(Map.of(), "", "example.zip"), List.of(), List.of("1.21.1"), List.of(AddonLoader.of(loader)));
     }
 
     /// Installing a legacy Forge JAR restores its missing cached copy.

@@ -113,6 +113,8 @@ public sealed abstract class ShaderPackFile extends LocalAddonFile<ShaderPackFil
     private Path file;
     /// The original directory name or ZIP file name without its extension.
     private final String fileName;
+    /// The original file name with its extension, excluding any later backup suffix.
+    private final String fileNameWithExtension;
     /// The layout and metadata identified at load time.
     final Layout layout;
 
@@ -121,6 +123,7 @@ public sealed abstract class ShaderPackFile extends LocalAddonFile<ShaderPackFil
         this.manager = manager;
         this.file = file;
         this.fileName = FileUtils.getNameWithoutExtension(file);
+        this.fileNameWithExtension = FileUtils.getName(file);
         this.layout = layout;
     }
 
@@ -134,6 +137,11 @@ public sealed abstract class ShaderPackFile extends LocalAddonFile<ShaderPackFil
     @Override
     public String getFileName() {
         return fileName;
+    }
+
+    /// Returns the original file name with its extension, excluding any later backup suffix.
+    public String getFileNameWithExtension() {
+        return fileNameWithExtension;
     }
 
     /// Returns the unmodifiable set of candidate loaders inferred from the pack layout.
@@ -185,5 +193,12 @@ public sealed abstract class ShaderPackFile extends LocalAddonFile<ShaderPackFil
     @Override
     public int compareTo(ShaderPackFile other) {
         return fileName.compareTo(other.fileName);
+    }
+
+    /// Updates shader pack configuration references after this pack is replaced.
+    @Override
+    public void onUpdated(String newFileNameWithExt) {
+        super.onUpdated(newFileNameWithExt);
+        manager.updateConfig(this, newFileNameWithExt);
     }
 }

@@ -125,16 +125,30 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
         return null;
     }
 
-    /// @return A pair of addon update info, the first for all versions and the second for release versions only (might be null).
+    /// Checks the source for updates compatible with the target game version.
+    ///
+    /// @return the newest matching update and the newest matching release (or `null` if none),
+    ///         or `null` if no update is available
+    /// @throws IOException if a local file or remote lookup fails with an I/O error
     @Nullable
     public Pair<AddonUpdate, @Nullable AddonUpdate> checkUpdates(DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source) throws IOException {
         return checkUpdates(downloadProvider, gameVersion, source, Map.of(), FileListQuery::fetch);
     }
 
-    public Pair<AddonUpdate, AddonUpdate> checkUpdates(DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source,
-                                                       Map<Path, Optional<RemoteAddon.Version>> currentVersions,
-                                                       ExceptionalFunction<FileListQuery, Stream<RemoteAddon.Version>, IOException> curseForgeFiles) throws IOException {
-        var restrictions = getTargetVersionRestrictions();
+    /// Checks for updates using previously identified files and a supplied CurseForge file lookup.
+    /// If the installed version supports the target game version, only later publications qualify.
+    ///
+    /// @param currentVersions installed versions for this source, with an empty optional for a known
+    ///        non-match. A missing path triggers a lookup when the addon supports updates.
+    /// @param curseForgeFiles supplies candidate versions for CurseForge queries only
+    /// @return the newest matching update and the newest matching release (or `null` if none),
+    ///         or `null` if the addon cannot be updated, is unidentified, or has no matching update
+    /// @throws IOException if a local file or remote lookup fails with an I/O error
+    public @Nullable Pair<AddonUpdate, @Nullable AddonUpdate> checkUpdates(
+            DownloadProvider downloadProvider, String gameVersion, RemoteAddon.Source source,
+            Map<Path, Optional<RemoteAddon.Version>> currentVersions,
+            ExceptionalFunction<FileListQuery, Stream<RemoteAddon.Version>, IOException> curseForgeFiles) throws IOException {
+        @Nullable AddonUpdateConditions restrictions = getTargetVersionRestrictions();
         if (restrictions == null) return null;
 
         RemoteAddonRepository repo = source.getRepository();
@@ -153,9 +167,9 @@ public abstract class LocalAddonFile<T extends LocalAddonFile<T>> implements Com
         for (var p : restrictions.restrictions())
             stream = stream.filter(p);
 
-        List<RemoteAddon.Version> remoteVersions = stream.sorted(Comparator.comparing(RemoteAddon.Version::datePublished).reversed()).toList();
+        @Unmodifiable List<RemoteAddon.Version> remoteVersions = stream.sorted(Comparator.comparing(RemoteAddon.Version::datePublished).reversed()).toList();
         if (remoteVersions.isEmpty()) return null;
-        var release = remoteVersions.stream()
+        RemoteAddon.@Nullable Version release = remoteVersions.stream()
                 .filter(v -> v.versionType() == RemoteAddon.VersionType.Release)
                 .findFirst().orElse(null);
 

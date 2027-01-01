@@ -20,6 +20,8 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
+import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
 import org.jackhuang.hmcl.addon.update.AddonUpdate;
 import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.RemoteAddon;
@@ -44,10 +46,10 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.TaskCancellationAction;
 import org.jackhuang.hmcl.util.io.CSVTable;
 import org.jackhuang.hmcl.util.javafx.ItemPropertyAsyncCache;
+import org.jackhuang.hmcl.util.javafx.Subscription;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.ref.WeakReference;
-import org.jackhuang.hmcl.util.javafx.Subscription;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -279,12 +281,20 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             return source;
         }
 
-        /// Returns the mod loader icon for mods and the generic pack icon for other addons.
+        /// Returns the loader icon for mods and OptiFine/Iris shaders, or the generic pack icon otherwise.
         private Image getDefaultIcon() {
             if (data.localAddonFile() instanceof LocalModFile modFile) {
                 return GameInstanceIconType
                         .getIconType(modFile.getModLoaderType())
                         .getIcon();
+            }
+
+            if (data.localAddonFile() instanceof ShaderPackFile shaderPackFile) {
+                Set<ShaderLoaderType> loaders = shaderPackFile.getPossibleLoaders();
+                if (loaders.contains(ShaderLoaderType.OPTIFINE) || loaders.contains(ShaderLoaderType.IRIS)) {
+                    return FXUtils.newBuiltinImage("/assets/img/opti-iris.png");
+                }
+                return FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");
             }
 
             return FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");

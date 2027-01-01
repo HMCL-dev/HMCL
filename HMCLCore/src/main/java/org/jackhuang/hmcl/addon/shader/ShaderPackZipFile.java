@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon.shader;
 
+import org.jackhuang.hmcl.addon.update.AddonUpdateConditions;
 import org.jackhuang.hmcl.image.ImageLoader;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -22,5 +23,13 @@ final class ShaderPackZipFile extends ShaderPackFile {
     public <I> @Nullable I loadIcon(ImageLoader<I> loader, int requestedWidth, int requestedHeight,
                                     boolean preserveRatio, boolean smooth) {
         return loadIconFromArchive(layout.iconPath(), loader, requestedWidth, requestedHeight, preserveRatio, smooth);
+    }
+
+    /// Requires a repository tag matching one of the loaders inferred from the archive.
+    @Override
+    protected AddonUpdateConditions getTargetVersionRestrictions() {
+        return new AddonUpdateConditions(version -> version.loaders().stream()
+                .anyMatch(loader -> loader.type() instanceof ShaderLoaderType type
+                        && getPossibleLoaders().contains(type)));
     }
 }

@@ -2,24 +2,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.addon.shader;
 
+import kala.encdet.EncodingDetector;
 import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
+import org.jackhuang.hmcl.util.PropertiesOrdered;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.io.Writer;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Properties;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Manages the shader packs in one game instance's `shaderpacks` directory.
 @NotNullByDefault
 public final class ShaderPackManager extends LocalAddonManager<ShaderPackFile> {
+
+    /// Comment written when saving Iris configuration files.
+    private static final String IRIS_COMMENT =
+            "This file stores configuration options for Iris, such as the currently active shaderpack";
 
     /// Whether the next list request can reuse the loaded packs.
     private boolean loaded;
@@ -117,6 +132,92 @@ public final class ShaderPackManager extends LocalAddonManager<ShaderPackFile> {
                 if (file.manager == this) {
                     loaded = false;
                     file.delete();
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /// Renames a shader pack's sibling configuration file and updates Iris and OptiFine
+    /// references when the pack is replaced under a different file name.
+    ///
+    /// @param pack the updated shader pack whose original file name is being replaced
+    /// @param newFileNameWithExt the replacement file name with extension
+    public void updateConfig(ShaderPackFile pack, String newFileNameWithExt) {
+        String oldFileNameWithExt = pack.getFileNameWithExtension();
+        if (oldFileNameWithExt.equals(newFileNameWithExt))
+            return;
+
+        lock.lock();
+        try {
+            Path shaderConfigPath = pack.getFile().resolveSibling(oldFileNameWithExt + ".txt");
+            if (Files.isRegularFile(shaderConfigPath)) {
+                Path newConfigPath = pack.getFile().resolveSibling(newFileNameWithExt + ".txt");
+                try {
+                    Files.move(shaderConfigPath, newConfigPath);
+                } catch (IOException e) {
+                    LOG.warning("Failed to rename shader config file " + shaderConfigPath, e);
+                }
+            }
+
+            iris:
+            {
+                Path irisConf = instance.getRunDirectory().resolve("config").resolve("iris.properties");
+                if (!Files.isRegularFile(irisConf)) break iris;
+
+                var prop = new Properties();
+                try (InputStream in = Files.newInputStream(irisConf)) {
+                    prop.load(in);
+                } catch (IOException e) {
+                    LOG.warning("Failed to load Iris config from " + irisConf, e);
+                    break iris;
+                }
+
+                if (oldFileNameWithExt.equals(prop.getProperty("shaderPack"))) {
+                    prop.setProperty("shaderPack", newFileNameWithExt);
+                    try (OutputStream out = Files.newOutputStream(irisConf)) {
+                        prop.store(out, IRIS_COMMENT);
+                    } catch (IOException e) {
+                        LOG.warning("Failed to save Iris config to " + irisConf, e);
+                    }
+                }
+            }
+
+            optifine:
+            {
+                Path optifineConf = instance.getRunDirectory().resolve("optionsshaders.txt");
+                if (!Files.isRegularFile(optifineConf)) break optifine;
+
+                byte[] bytes;
+                try {
+                    bytes = Files.readAllBytes(optifineConf);
+                } catch (IOException | UncheckedIOException e) {
+                    LOG.warning("Failed to read OptiFine shaders options from " + optifineConf, e);
+                    break optifine;
+                }
+
+                EncodingDetector.@Nullable Encoding bestEncoding = EncodingDetector.MODERN_WEB.detect(bytes).bestEncoding();
+                if (bestEncoding == EncodingDetector.Encoding.ASCII)
+                    bestEncoding = EncodingDetector.Encoding.UTF_8;
+                @Nullable Charset approximate = bestEncoding != null ? bestEncoding.approximateCharset() : null;
+                Charset encoding = approximate != null ? approximate : StandardCharsets.UTF_8;
+
+                var prop = new PropertiesOrdered();
+                try (var reader = new InputStreamReader(new ByteArrayInputStream(bytes), encoding)) {
+                    prop.load(reader);
+                } catch (IOException e) {
+                    LOG.warning("Failed to read OptiFine shaders options from " + optifineConf, e);
+                    break optifine;
+                }
+
+                if (oldFileNameWithExt.equals(prop.getProperty("shaderPack"))) {
+                    prop.setProperty("shaderPack", newFileNameWithExt);
+                    try (Writer writer = Files.newBufferedWriter(optifineConf, encoding)) {
+                        prop.store(writer, null);
+                    } catch (IOException e) {
+                        LOG.warning("Failed to save OptiFine config to " + optifineConf, e);
+                    }
                 }
             }
         } finally {
