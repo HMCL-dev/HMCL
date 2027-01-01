@@ -191,6 +191,95 @@ class FetchTaskSplitTest {
         }
     }
 
+    /// A temporary redirect to a non-splittable host that fails must not disable
+    /// splitting on the next retry against the original splittable URL.
+    @Test
+    void resetsRedirectSplitPolicyOnRetry(@TempDir Path directory) throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        var entryAttempts = new AtomicInteger();
+        var ranges = new AtomicInteger();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        server.setExecutor(executor);
+        server.createContext("/fail", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(503, -1);
+            }
+        });
+        server.createContext("/entry", exchange -> {
+            try (exchange) {
+                @Nullable String range = exchange.getRequestHeaders().getFirst("Range");
+                if (range == null) {
+                    if (entryAttempts.incrementAndGet() == 1) {
+                        exchange.getResponseHeaders().set("Location", "/fail");
+                        exchange.sendResponseHeaders(302, -1);
+                        return;
+                    }
+                    exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
+                    exchange.getResponseHeaders().set("ETag", "\"original\"");
+                    exchange.sendResponseHeaders(200, BODY.length);
+                    var output = exchange.getResponseBody();
+                    output.write(BODY, 0, 1024);
+                    output.flush();
+                    if (!started.await(5, TimeUnit.SECONDS))
+                        return;
+                    Thread.sleep(1100);
+                    output.write(BODY, 1024, 1024);
+                    output.flush();
+                    if (!release.await(5, TimeUnit.SECONDS))
+                        return;
+                    output.write(BODY, 2048, BODY.length - 2049);
+                    output.write(BODY[BODY.length - 1] ^ 1);
+                } else {
+                    ranges.incrementAndGet();
+                    var matcher = Pattern.compile("bytes=([0-9]+)-([0-9]+)").matcher(range);
+                    if (!matcher.matches()) {
+                        exchange.sendResponseHeaders(400, -1);
+                        release.countDown();
+                        return;
+                    }
+                    int start = Integer.parseInt(matcher.group(1));
+                    int end = Integer.parseInt(matcher.group(2));
+                    exchange.getResponseHeaders().set("ETag", "\"original\"");
+                    exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + BODY.length);
+                    exchange.sendResponseHeaders(206, end - start + 1);
+                    exchange.getResponseBody().write(BODY, start, end - start + 1);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        try {
+            WebURL url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/entry");
+            var candidate = new DownloadCandidate(url, null, 1, null, null, new DownloadSplitPolicy(2, 4096L));
+            Path file = directory.resolve("artifact");
+            var task = new FileDownloadTask(DownloadCandidates.of(candidate), file,
+                    new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, SHA1));
+            task.setCacheRepository(repository);
+            task.addTaskListener(new TaskListener() {
+                /// Coordinates primary slow-down and tail release with actual client progress.
+                @Override
+                public void onTaskProgress(Task<?> task, double fraction) {
+                    if (fraction > 0)
+                        started.countDown();
+                    if (fraction >= 0.125)
+                        release.countDown();
+                }
+            });
+            task.run();
+            assertArrayEquals(BODY, Files.readAllBytes(file));
+            assertEquals(2, entryAttempts.get());
+            assertEquals(1, ranges.get());
+        } finally {
+            server.stop(0);
+            executor.shutdownNow();
+        }
+    }
+
     /// A BMCLAPI response and a global limit of one independently prevent splitting.
     @ParameterizedTest
     @ValueSource(booleans = {true, false})

@@ -20,8 +20,9 @@ public record DownloadSplitPolicy(int maxConnections, long minSplitSize) {
     /// Allows up to four requests with at least 2 MiB per part.
     public static final DownloadSplitPolicy NORMAL = new DownloadSplitPolicy(4, 2L * 1024 * 1024);
 
-    /// Allows up to 32 requests with at least 128 KiB per part.
-    public static final DownloadSplitPolicy AGGRESSIVE = new DownloadSplitPolicy(32, 128L * 1024);
+    /// Allows up to 32 requests with at least 512 KiB per part.
+    /// Splitting therefore requires a response larger than the JDK keep-alive drain threshold.
+    public static final DownloadSplitPolicy AGGRESSIVE = new DownloadSplitPolicy(32, 512L * 1024);
 
     /// Creates a set of per-download limits.
     ///
@@ -70,7 +71,11 @@ public record DownloadSplitPolicy(int maxConnections, long minSplitSize) {
     static boolean matchesRoot(WebURL url, WebURL root) {
         if (!hostname(url).equals(hostname(root)) || url.getPort() != root.getPort())
             return false;
-        String path = StringUtils.removeSuffix(root.getPath(), "/");
+        String path = root.getPath();
+        int end = path.length();
+        while (end > 0 && path.charAt(end - 1) == '/')
+            end--;
+        path = path.substring(0, end);
         return path.isEmpty() || url.getPath().equals(path) || url.getPath().startsWith(path + "/");
     }
 

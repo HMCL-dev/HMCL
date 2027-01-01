@@ -79,6 +79,32 @@ final class DownloadSchedulingTest {
         assertEquals(4, controller.target(5 * SECOND, 360, 10_000, 2, 4));
     }
 
+    /// Partial expansion scales the required gain to the number of added connections
+    /// while genuinely flat throughput still caps further probes at the verified level.
+    @Test
+    void scalesThresholdForPartialExpansion() {
+        var controller = new DownloadSplitController(0);
+        assertEquals(2, controller.target(SECOND, 100, 100_000, 1, 16));
+        controller.expanded(SECOND, 100, 2);
+        assertEquals(4, controller.target(2 * SECOND, 300, 100_000, 2, 16));
+        controller.expanded(2 * SECOND, 300, 4);
+        assertEquals(8, controller.target(3 * SECOND, 700, 100_000, 4, 16));
+        controller.expanded(3 * SECOND, 700, 8);
+        assertEquals(16, controller.target(4 * SECOND, 1500, 100_000, 8, 16));
+
+        // Only one spare slot was granted (8 -> 9); +11.25% exceeds the scaled 2.5% requirement.
+        controller.expanded(4 * SECOND, 1500, 9);
+        assertEquals(16, controller.target(5 * SECOND, 2390, 100_000, 9, 16));
+
+        // Flat throughput across two windows at 10 connections caps the ceiling at verified = 9.
+        controller.expanded(5 * SECOND, 2390, 10);
+        assertEquals(10, controller.target(6 * SECOND, 3280, 100_000, 10, 16));
+        assertEquals(10, controller.target(7 * SECOND, 4170, 100_000, 10, 16));
+        assertEquals(1, controller.target(8 * SECOND, 4180, 100_000, 1, 16));
+        assertEquals(2, controller.target(9 * SECOND, 4190, 100_000, 1, 16));
+        assertEquals(9, controller.target(10 * SECOND, 4200, 100_000, 9, 16));
+    }
+
     /// Even replacement requests are disabled when the server rejects ranges.
     @Test
     void rejectionDisablesReplacements() {

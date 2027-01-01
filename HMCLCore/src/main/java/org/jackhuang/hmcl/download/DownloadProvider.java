@@ -24,6 +24,7 @@ import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
+import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -53,7 +54,10 @@ public class DownloadProvider {
         @Nullable String override = System.getProperty("hmcl.bmclapi.override");
         if (override != null && !override.isBlank()) {
             try {
-                return WebURL.parseBrowserInput(override);
+                WebURL parsed = WebURL.parseBrowserInput(override);
+                if (NetworkUtils.isHttpUri(parsed))
+                    return parsed;
+                LOG.warning("Invalid BMCLAPI override URL: " + override);
             } catch (IllegalArgumentException e) {
                 LOG.warning("Invalid BMCLAPI override URL: " + override, e);
             }

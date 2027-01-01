@@ -54,8 +54,13 @@ public final class GetTask extends FetchTask<String> {
     @Override
     protected Context<String> getContext(@Nullable UrlResponseInfo response) {
         long length = -1;
-        if (response != null)
-            length = response.headers().firstValueAsLong("content-length").orElse(-1L);
+        if (response != null) {
+            try {
+                length = response.headers().firstValueAsLong("content-length").orElse(-1L);
+            } catch (NumberFormatException ignored) {
+                // Only used as an initial buffer size hint.
+            }
+        }
         // A declared length is a hint, even if the response stops after a few bytes.
         final var baos = new ByteArrayOutputStream(length <= 0 ? 8192 : (int) Math.min(length, 65536));
 

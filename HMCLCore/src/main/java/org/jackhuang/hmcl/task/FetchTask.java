@@ -212,6 +212,33 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         return values.size() == 1 ? values.get(0) : null;
     }
 
+    /// Returns the unique nonnegative `Content-Length` value, or `-1` if absent.
+    ///
+    /// @throws IOException if multiple conflicting values or a malformed value are present
+    static long parseContentLength(UrlResponseInfo response) throws IOException {
+        @Unmodifiable List<String> values = response.headers().allValues("content-length");
+        if (values.isEmpty())
+            return -1L;
+
+        @Nullable String unique = null;
+        for (String raw : values) {
+            String trimmed = raw.trim();
+            if (unique == null)
+                unique = trimmed;
+            else if (!unique.equals(trimmed))
+                throw new IOException("Conflicting Content-Length headers: " + values);
+        }
+
+        try {
+            long length = Long.parseLong(Objects.requireNonNull(unique));
+            if (length < 0)
+                throw new IOException("Invalid Content-Length header: " + unique);
+            return length;
+        } catch (NumberFormatException e) {
+            throw new IOException("Invalid Content-Length header: " + unique, e);
+        }
+    }
+
     /// Single inclusive byte range with a known complete length.
     private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)",
             Pattern.CASE_INSENSITIVE);
@@ -391,6 +418,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 }
 
                 @Nullable List<WebURL> redirects = null;
+                DownloadSplitPolicy attemptPolicy = policy;
                 try {
                     beforeDownload(url);
                     execution.progress().update(0);
@@ -435,7 +463,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             if (responseCode == HttpURLConnection.HTTP_NOT_MODIFIED && !conditional)
                                 throw new ResponseCodeException(url, responseCode);
                             if (responseInfo.headers().firstValue("x-bmclapi-hash").isPresent())
-                                policy = DownloadSplitPolicy.NEVER;
+                                attemptPolicy = DownloadSplitPolicy.NEVER;
 
                             @Nullable var cached = findCachedResponse(responseInfo);
                             if (cached != null) {
@@ -469,7 +497,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                 if (!NetworkUtils.isHttpUri(target))
                                     throw new IOException("Redirected to non-HTTP URL: " + target);
 
-                                policy = policy.restrict(DownloadSplitPolicy.forUrl(target));
+                                attemptPolicy = attemptPolicy.restrict(DownloadSplitPolicy.forUrl(target));
                                 currentURI = target;
                             } else {
                                 keepConnection = true;
@@ -515,7 +543,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             IOUtils.closeQuietly(context);
                             context = null;
                             resumeContext = null;
-                            contentLength = responseInfo.headers().firstValueAsLong("content-length").orElse(-1L);
+                            contentLength = parseContentLength(responseInfo);
                             contentEncoding = ContentEncoding.fromHeaders(responseInfo.headers());
                             context = getContext(responseInfo);
                             resumeContext = HttpResumeContext.of(responseInfo, contentLength, contentEncoding);
@@ -523,7 +551,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
                         try {
                             @Nullable HttpSplitDownload split = resumeRequested ? null : HttpSplitDownload.create(
-                                    policy, context, responseInfo, contentLength, contentEncoding, client, execution);
+                                    attemptPolicy, context, responseInfo, contentLength, contentEncoding, client, execution);
                             if (split == null) {
                                 download(execution, context, resumeContext, inputStream, contentLength, contentEncoding);
                             } else {

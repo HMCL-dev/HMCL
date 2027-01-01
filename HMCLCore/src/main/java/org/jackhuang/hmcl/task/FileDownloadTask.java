@@ -5,7 +5,6 @@ package org.jackhuang.hmcl.task;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidates;
-import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -16,7 +15,6 @@ import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -189,33 +187,16 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
     protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response) throws IOException {
         @Nullable IntegrityCheck check = integrityCheck != null || response == null
                 ? integrityCheck : IntegrityCheck.of(CacheRepository.SHA1, bmclapiHash(response));
-        @Nullable MessageDigest digest = check != null && !check.checksum().isEmpty()
-                ? DigestUtils.getDigest(check.algorithm()) : null;
-        return new FileDownloadContext<>(file, integrityCheck != null && !integrityCheck.checksum().isEmpty()) {
-            /// Tracks the checksum of sequential writes until a split requires reading the assembled file.
-            @Override
-            public void write(byte[] buffer, int offset, int len) throws IOException {
-                super.write(buffer, offset, len);
-                if (digest != null)
-                    digest.update(buffer, offset, len);
-            }
-
-            /// Caches the checked staging file while it is still private to this transfer.
-            @Override
-            @Nullable Void publish(Runnable checkCancellation) throws IOException {
-                if (check != null && !check.checksum().isEmpty())
-                    verifyChecksum(check.algorithm(), check.checksum(), digest, checkCancellation);
-                checkIntegrity(temp);
-                checkCancellation.run();
-                if (caching && check != null && !check.checksum().isEmpty())
-                    tryCache(() -> repository.cacheFile(temp, check.algorithm(), check.checksum()));
-                if (response != null && response.cacheSnapshot() != null)
-                    tryCache(() -> repository.cacheRemoteFile(response, temp, checkCancellation));
-                checkCancellation.run();
-                moveTo(file);
-                return null;
-            }
-        };
+        return new FileDownloadContext<>(file, check, integrityCheck != null && !integrityCheck.checksum().isEmpty(),
+                (temp, checkCancellation) -> {
+                    checkIntegrity(temp);
+                    checkCancellation.run();
+                    if (caching && check != null && !check.checksum().isEmpty())
+                        tryCache(() -> repository.cacheFile(temp, check.algorithm(), check.checksum()));
+                    if (response != null && response.cacheSnapshot() != null)
+                        tryCache(() -> repository.cacheRemoteFile(response, temp, checkCancellation));
+                    return null;
+                });
     }
 
     /// Verifies a local file before it is installed.

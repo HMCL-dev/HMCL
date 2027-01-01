@@ -39,6 +39,7 @@ final class DownloadSplitPolicyTest {
         WebURL mirror = WebURL.parse("https://bmclapi2.bangbang93.com./assets/aa/file");
         assertEquals(NEVER, new DownloadCandidate(mirror, null, 0, null, null, AGGRESSIVE).splitPolicy());
         assertEquals(NEVER, forUrl(DownloadProvider.BMCLAPI_ROOT));
+        assertEquals(512L * 1024, AGGRESSIVE.minSplitSize());
     }
 
     /// An override on a shared host is restricted to the given port and path.
@@ -50,6 +51,7 @@ final class DownloadSplitPolicyTest {
         assertTrue(matchesRoot(root.resolve("assets/aa/file"), dotted));
         assertTrue(matchesRoot(root.resolve("assets/aa/file?key=value"), root));
         assertTrue(matchesRoot(root.resolve("/bmcl"), root));
+        assertTrue(matchesRoot(root.resolve("assets/aa/file"), WebURL.parse("https://cdn.modrinth.com:9876/bmcl///")));
         assertFalse(matchesRoot(root.resolve("/bmcl-alt/file"), root));
         assertFalse(matchesRoot(WebURL.parse("https://cdn.modrinth.com/bmcl/file"), root));
         assertFalse(matchesRoot(WebURL.parse("https://another.example.org:9876/bmcl/file"), root));

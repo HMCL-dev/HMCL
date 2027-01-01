@@ -15,8 +15,8 @@ final class DownloadSplitController {
     private static final long WINDOW = TimeUnit.SECONDS.toNanos(1);
     /// Estimated seconds of work needed to justify another request.
     private static final int MIN_REMAINING_SECONDS = 5;
-    /// Minimum ratio of new throughput to throughput before adding requests.
-    private static final double REQUIRED_GAIN = 1.2;
+    /// Minimum marginal throughput gain per added connection (0.2 requires 1.2x when doubling).
+    private static final double MIN_EFFICIENCY = 0.2;
 
     /// Start of the current sampling interval.
     private long start;
@@ -28,6 +28,8 @@ final class DownloadSplitController {
     private double speed;
     /// Throughput before the latest probe, or zero when no comparison is pending.
     private double baseline;
+    /// Active range count when [#baseline] was captured.
+    private int baselineActive = 1;
     /// Whether the first full sample after a probe fell short of the required gain.
     private boolean missedGain;
     /// Highest parallelism that has demonstrated sufficient throughput gain.
@@ -66,7 +68,8 @@ final class DownloadSplitController {
         initialBytes = written;
         start = now;
         if (baseline > 0) {
-            if (speed < baseline * REQUIRED_GAIN) {
+            double requiredGain = 1.0 + MIN_EFFICIENCY * (active - baselineActive) / baselineActive;
+            if (speed < baseline * requiredGain) {
                 if (missedGain)
                     ceiling = verified;
                 missedGain = true;
@@ -89,13 +92,14 @@ final class DownloadSplitController {
         if (ceiling == 1)
             return;
         baseline = speed;
+        baselineActive = sampleActive;
         restart(now, written, active);
     }
 
     /// Discards mixed samples and keeps a pending comparison only while the
-    /// active range count still exceeds the previously verified level.
+    /// active range count still exceeds both the verified and baseline levels.
     private void restart(long now, long written, int active) {
-        if (active <= verified)
+        if (active <= verified || active <= baselineActive)
             baseline = 0;
         missedGain = false;
         sampleActive = active;

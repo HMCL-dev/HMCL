@@ -11,14 +11,20 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
@@ -27,6 +33,86 @@ import java.util.function.BooleanSupplier;
 /// [HttpURLConnection]. The caller handles redirects, retries and decoding.
 @NotNullByDefault
 final class SplitHttpClient {
+    /// Guards creation and cancellation of the shared cancellation timer task.
+    private static final Object MONITOR_LOCK = new Object();
+    /// Virtual-thread readers currently open across all downloads.
+    private static final Set<ActiveReader> ACTIVE_READERS = ConcurrentHashMap.newKeySet();
+    /// Daemon timer created on demand to observe cooperative cancellation for virtual-thread reads.
+    private static @Nullable Timer monitorTimer;
+    /// Scheduled polling task, present only while virtual-thread readers are active.
+    private static @Nullable TimerTask monitorTask;
+
+    /// Registers a virtual-thread reader with the shared cancellation monitor.
+    private static void addMonitorReader(ActiveReader reader) {
+        synchronized (MONITOR_LOCK) {
+            ACTIVE_READERS.add(reader);
+            if (monitorTask == null) {
+                if (monitorTimer == null)
+                    monitorTimer = new Timer("HttpCancellationMonitor", true);
+                monitorTask = new TimerTask() {
+                    /// Interrupts virtual-thread readers whose downloads have been cancelled or aborted.
+                    @Override
+                    public void run() {
+                        pollActiveReaders();
+                    }
+                };
+                monitorTimer.schedule(monitorTask, 100, 100);
+            }
+        }
+    }
+
+    /// Removes a reader from the shared cancellation monitor.
+    private static void removeMonitorReader(ActiveReader reader) {
+        ACTIVE_READERS.remove(reader);
+    }
+
+    /// Polls all registered virtual-thread readers and stops the timer task once idle.
+    private static void pollActiveReaders() {
+        for (ActiveReader reader : ACTIVE_READERS) {
+            if (reader.shouldInterrupt())
+                reader.interruptIfReading();
+        }
+        synchronized (MONITOR_LOCK) {
+            if (ACTIVE_READERS.isEmpty() && monitorTask != null) {
+                monitorTask.cancel();
+                monitorTask = null;
+            }
+        }
+    }
+
+    /// Tracks one virtual thread reading from a response body so cancellation or abort
+    /// interrupts only the socket read and never leaks the interrupt status afterward.
+    @NotNullByDefault
+    private static final class ActiveReader {
+        /// Owning client providing cancellation and abort state.
+        private final SplitHttpClient client;
+        /// Virtual thread performing reads on the owning body.
+        private final Thread thread;
+        /// Whether `thread` is currently inside a blocking stream read.
+        private boolean reading;
+        /// Whether this monitor or [#abort()] interrupted `thread` for the current read.
+        private boolean interrupted;
+
+        /// Creates a tracker for `thread` on behalf of `client`.
+        private ActiveReader(SplitHttpClient client, Thread thread) {
+            this.client = client;
+            this.thread = thread;
+        }
+
+        /// Returns whether the owning download has been cancelled or aborted.
+        private boolean shouldInterrupt() {
+            return client.aborted || client.execution.isCancelled();
+        }
+
+        /// Interrupts the thread once if it is currently blocked inside a read.
+        private synchronized void interruptIfReading() {
+            if (reading && !interrupted) {
+                interrupted = true;
+                thread.interrupt();
+            }
+        }
+    }
+
     /// Target of the initial request and all its ranges.
     private final WebURL url;
     /// Connection timeout in milliseconds, or zero for no timeout.
@@ -35,6 +121,8 @@ final class SplitHttpClient {
     private final int readTimeout;
     /// Source of cancellation for the download.
     private final TaskExecutionContext execution;
+    /// Virtual-thread readers owned by this client for immediate interruption on [#abort()].
+    private final Set<ActiveReader> readers = ConcurrentHashMap.newKeySet();
     /// Set when a failed range invalidates its siblings.
     private volatile boolean aborted;
 
@@ -46,9 +134,12 @@ final class SplitHttpClient {
         this.execution = execution;
     }
 
-    /// Stops pending requests on the next cancellation check.
+    /// Stops pending requests and interrupts any active virtual-thread reads immediately.
     void abort() {
         aborted = true;
+        for (ActiveReader reader : readers) {
+            reader.interruptIfReading();
+        }
     }
 
     /// A response whose body owns the connection until closed.
@@ -89,7 +180,11 @@ final class SplitHttpClient {
         } catch (Throwable failure) {
             // A disconnect during TLS negotiation can itself block.
             request.cancel(true);
-            Schedulers.io().execute(connection::disconnect);
+            try {
+                Schedulers.io().execute(connection::disconnect);
+            } catch (RejectedExecutionException ignored) {
+                // Do not mask the original failure during shutdown.
+            }
             throw failure;
         }
     }
@@ -151,15 +246,17 @@ final class SplitHttpClient {
         }
     }
 
-    /// Reads available bytes directly. A potentially blocking read runs on an
-    /// I/O worker with a private buffer, so cancellation can release the caller
-    /// even when the URL handler cannot interrupt a platform thread's socket read.
+    /// Reads directly on virtual threads using interruptible socket polling.
+    /// On platform threads, reads available bytes directly and dispatches blocking
+    /// reads to an I/O worker with a private buffer so cancellation never waits for the socket.
     @NotNullByDefault
     private final class Body extends InputStream {
-        /// Response stream released on close or by the cancelled read.
+        /// Response stream released on close or by a cancelled platform-thread read.
         private final InputStream input;
-        /// Reused only after the previous worker has returned.
-        private final byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
+        /// Private buffer allocated lazily only for blocking platform-thread reads.
+        private byte @Nullable [] platformBuffer;
+        /// Active virtual-thread registration, cleared when closed.
+        private @Nullable ActiveReader activeReader;
         /// Prevents reuse after cancellation or explicit closure.
         private boolean closed;
 
@@ -177,10 +274,11 @@ final class SplitHttpClient {
         /// Reads one byte while observing cancellation.
         @Override
         public int read() throws IOException {
-            return read(buffer, 0, 1) < 0 ? -1 : buffer[0] & 0xff;
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
         }
 
-        /// Reads at most one block. A cancelled worker cannot modify the caller's buffer.
+        /// Reads at most `length` bytes while observing cancellation and abort requests.
         @Override
         public int read(byte[] bytes, int offset, int length) throws IOException {
             Objects.checkFromIndexSize(offset, length, bytes.length);
@@ -188,11 +286,19 @@ final class SplitHttpClient {
                 throw new IOException("Stream closed");
             if (length == 0)
                 return 0;
+            if (Thread.currentThread().isVirtual())
+                return readVirtual(bytes, offset, length);
+
             checkRequest(() -> false);
             int available = input.available();
             if (available > 0)
                 return input.read(bytes, offset, Math.min(available, length));
 
+            byte[] buffer = platformBuffer;
+            if (buffer == null) {
+                buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
+                platformBuffer = buffer;
+            }
             var read = new PendingRead(input, buffer, length);
             Schedulers.io().execute(read);
             int count;
@@ -209,12 +315,79 @@ final class SplitHttpClient {
             return count;
         }
 
-        /// Releases the response to the URL handler once.
+        /// Reads directly on the calling virtual thread without per-read task dispatch.
+        private int readVirtual(byte[] bytes, int offset, int length) throws IOException {
+            ActiveReader reader = registerReader(Thread.currentThread());
+            synchronized (reader) {
+                checkRequest(() -> false);
+                reader.reading = true;
+            }
+            try {
+                return input.read(bytes, offset, length);
+            } catch (InterruptedIOException e) {
+                boolean interruptedByUs = finishReading(reader);
+                // SocketTimeoutException extends InterruptedIOException, so only remap actual cancellation/abort.
+                if (execution.isCancelled())
+                    throw new CancellationException("Cancelled during HTTP request");
+                if (aborted)
+                    throw new IOException("HTTP request no longer needed");
+                if (!interruptedByUs && Thread.currentThread().isInterrupted())
+                    throw new CancellationException("Interrupted during HTTP request");
+                throw e;
+            } finally {
+                finishReading(reader);
+            }
+        }
+
+        /// Registers the calling virtual thread if needed and returns its tracker.
+        private ActiveReader registerReader(Thread thread) {
+            @Nullable ActiveReader current = activeReader;
+            if (current != null && current.thread == thread)
+                return current;
+            if (current != null)
+                unregisterReader();
+            var reader = new ActiveReader(SplitHttpClient.this, thread);
+            activeReader = reader;
+            readers.add(reader);
+            addMonitorReader(reader);
+            return reader;
+        }
+
+        /// Removes the current virtual-thread registration from both the client and global monitor.
+        private void unregisterReader() {
+            @Nullable ActiveReader current = activeReader;
+            if (current != null) {
+                activeReader = null;
+                readers.remove(current);
+                removeMonitorReader(current);
+            }
+        }
+
+        /// Marks the read finished and clears any interrupt injected by this client.
+        private static boolean finishReading(ActiveReader reader) {
+            synchronized (reader) {
+                if (!reader.reading)
+                    return false;
+                reader.reading = false;
+                boolean wasInterrupted = reader.interrupted;
+                if (wasInterrupted) {
+                    reader.interrupted = false;
+                    Thread.interrupted();
+                }
+                return wasInterrupted;
+            }
+        }
+
+        /// Unregisters any active reader and releases the response to the URL handler once.
         @Override
         public void close() throws IOException {
             if (!closed) {
                 closed = true;
-                input.close();
+                try {
+                    unregisterReader();
+                } finally {
+                    input.close();
+                }
             }
         }
     }

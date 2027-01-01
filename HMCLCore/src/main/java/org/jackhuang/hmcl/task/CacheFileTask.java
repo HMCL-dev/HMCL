@@ -14,7 +14,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -135,26 +134,9 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         if (expectedSha1 == null && response == null)
             throw new IOException("Remote response metadata is unavailable");
 
-        @Nullable MessageDigest digest = expectedSha1 == null ? null : DigestUtils.getDigest(CacheRepository.SHA1);
-        return new FileDownloadContext<>(null, expectedSha1 != null) {
-            /// Updates the SHA-1 digest after each successful sequential write.
-            @Override
-            public void write(byte[] buffer, int offset, int len) throws IOException {
-                super.write(buffer, offset, len);
-                if (digest != null)
-                    digest.update(buffer, offset, len);
-            }
-
-            /// Caches the verified file by SHA-1 or applies the remote cache policy.
-            @Override
-            @Nullable Path publish(Runnable checkCancellation) throws IOException {
-                if (expectedSha1 != null) {
-                    verifyChecksum(CacheRepository.SHA1, expectedSha1, digest, checkCancellation);
-                    return repository.cacheFile(temp, CacheRepository.SHA1, expectedSha1);
-                } else {
-                    return repository.cacheRemoteFile(Objects.requireNonNull(response), temp, checkCancellation);
-                }
-            }
-        };
+        return new FileDownloadContext<>(null, FileDownloadTask.IntegrityCheck.of(CacheRepository.SHA1, expectedSha1),
+                expectedSha1 != null, (temp, checkCancellation) -> expectedSha1 != null
+                        ? repository.cacheFile(temp, CacheRepository.SHA1, expectedSha1)
+                        : repository.cacheRemoteFile(Objects.requireNonNull(response), temp, checkCancellation));
     }
 }

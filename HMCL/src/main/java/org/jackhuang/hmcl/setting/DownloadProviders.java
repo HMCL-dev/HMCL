@@ -7,7 +7,6 @@ import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.HMCLDownloadProvider;
 import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.util.StringUtils;
 
 import static org.jackhuang.hmcl.setting.SettingsManager.settings;
 import static org.jackhuang.hmcl.task.FetchTask.DEFAULT_CONCURRENCY;
@@ -19,8 +18,16 @@ public final class DownloadProviders {
     }
 
     /// Launcher download provider, including any BMCLAPI address override.
-    private static final HMCLDownloadProvider PROVIDER =
-            new HMCLDownloadProvider(StringUtils.removeSuffix(DownloadProvider.BMCLAPI_ROOT.href(), "/"));
+    private static final HMCLDownloadProvider PROVIDER = createProvider();
+
+    /// Builds the launcher provider with trailing slashes removed from the BMCLAPI root.
+    private static HMCLDownloadProvider createProvider() {
+        String root = DownloadProvider.BMCLAPI_ROOT.href();
+        int end = root.length();
+        while (end > 0 && root.charAt(end - 1) == '/')
+            end--;
+        return new HMCLDownloadProvider(root.substring(0, end));
+    }
 
     /// Initializes download provider settings and synchronizes download thread settings.
     public static void init() {

@@ -81,6 +81,10 @@ final class HttpSplitDownload {
     private final TaskExecutionContext execution;
     /// Progress reporter obtained on the file task's thread.
     private final TaskProgress progress;
+    /// Serializes progress listener callbacks outside this coordinator's monitor.
+    private final Object progressLock = new Object();
+    /// Highest cumulative byte count already delivered to [#progress].
+    private long reportedWritten;
     /// Throughput measurements for this response.
     private final DownloadSplitController controller = new DownloadSplitController(System.nanoTime());
     /// Interval served by the original connection.
@@ -332,10 +336,17 @@ final class HttpSplitDownload {
                 file.writeAt(offset, buffer, 0, n);
             else
                 file.append(buffer, n);
+            long currentWritten;
             synchronized (this) {
                 written += n;
-                progress.update(written, total);
+                currentWritten = written;
                 expand();
+            }
+            synchronized (progressLock) {
+                if (currentWritten > reportedWritten) {
+                    reportedWritten = currentWritten;
+                    progress.update(currentWritten, total);
+                }
             }
         }
     }

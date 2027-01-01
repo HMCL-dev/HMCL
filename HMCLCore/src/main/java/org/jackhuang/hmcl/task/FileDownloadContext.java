@@ -25,13 +25,34 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 ///
 /// @param <R> the result of publishing the completed file
 @NotNullByDefault
-abstract class FileDownloadContext<R extends @Nullable Object> extends FetchTask.Context<R> {
+final class FileDownloadContext<R extends @Nullable Object> extends FetchTask.Context<R> {
+    /// Validates and publishes the completed staging file before any final move.
+    ///
+    /// @param <R> the result returned by publication
+    @NotNullByDefault
+    @FunctionalInterface
+    interface Publisher<R extends @Nullable Object> {
+        /// Runs post-checksum validation and optional cache writes against `temp`.
+        ///
+        /// @throws java.util.concurrent.CancellationException if cancellation is detected
+        /// @throws IOException if validation or publication fails
+        R publish(Path temp, Runnable checkCancellation) throws IOException;
+    }
+
     /// Staging file owned by this context until moved or deleted.
     final Path temp;
+    /// Final destination to replace after publication, or `null` for cache-only downloads.
+    private final @Nullable Path destination;
     /// Channel shared by the range writers.
     private final FileChannel output;
+    /// Optional checksum verified after the staging channel closes.
+    private final FileDownloadTask.@Nullable IntegrityCheck check;
+    /// Incremental digest updated by sequential writes, or `null` when no checksum is configured.
+    private final @Nullable MessageDigest digest;
     /// Whether publication requires a checksum supplied by the caller.
     private final boolean expectedChecksum;
+    /// Callback that validates and publishes the verified staging file.
+    private final Publisher<R> publisher;
     /// Whether the downloader has switched to positional writes.
     private boolean split;
     /// Whether the staging path was released by a successful move.
@@ -39,12 +60,20 @@ abstract class FileDownloadContext<R extends @Nullable Object> extends FetchTask
 
     /// Creates an empty staging file and opens it for writing.
     ///
-    /// @param destination path whose parent should contain the staging file, or
-    ///        `null` to use the system temporary directory for a cache-only download
-    /// @param expectedChecksum whether the subclass verifies a caller-supplied checksum
+    /// @param destination path whose parent should contain the staging file and which
+    ///        is replaced on success, or `null` for a cache-only download in the system temp directory
+    /// @param check optional checksum to verify before calling `publisher`
+    /// @param expectedChecksum whether the caller supplied an independent checksum
+    /// @param publisher callback run after closing the channel and verifying `check`
     /// @throws IOException if the temporary file cannot be created or opened
-    FileDownloadContext(@Nullable Path destination, boolean expectedChecksum) throws IOException {
+    FileDownloadContext(@Nullable Path destination, FileDownloadTask.@Nullable IntegrityCheck check,
+                        boolean expectedChecksum, Publisher<R> publisher) throws IOException {
+        this.destination = destination;
+        this.check = check;
         this.expectedChecksum = expectedChecksum;
+        this.publisher = publisher;
+        this.digest = check != null && !check.checksum().isEmpty()
+                ? DigestUtils.getDigest(check.algorithm()) : null;
         temp = destination == null ? Files.createTempFile("hmcl-download-", null) : FileUtils.createTempSibling(destination);
         try {
             output = FileChannel.open(temp, StandardOpenOption.WRITE);
@@ -55,18 +84,18 @@ abstract class FileDownloadContext<R extends @Nullable Object> extends FetchTask
     }
 
     /// Returns whether publication requires a checksum independent of the HTTP response.
-    final boolean hasExpectedChecksum() {
+    boolean hasExpectedChecksum() {
         return expectedChecksum;
     }
 
     /// Switches new writes to positional mode. A sequential prefix write already
     /// reserved by the downloader may still finish concurrently.
-    final void beginSplit() {
+    void beginSplit() {
         split = true;
     }
 
     /// Returns whether positional writes may have contributed to the staged file.
-    final boolean isSplit() {
+    boolean isSplit() {
         return split;
     }
 
@@ -77,6 +106,8 @@ abstract class FileDownloadContext<R extends @Nullable Object> extends FetchTask
         while (bytes.hasRemaining()) {
             output.write(bytes);
         }
+        if (digest != null && !split)
+            digest.update(buffer, offset, len);
     }
 
     /// Writes `len` bytes from `buffer` starting at `offset` to the absolute byte
@@ -84,7 +115,7 @@ abstract class FileDownloadContext<R extends @Nullable Object> extends FetchTask
     /// The caller may reuse the buffer on return.
     ///
     /// @throws IOException if a write fails, possibly after writing part of the range
-    final void writeAt(long position, byte[] buffer, int offset, int len) throws IOException {
+    void writeAt(long position, byte[] buffer, int offset, int len) throws IOException {
         ByteBuffer bytes = ByteBuffer.wrap(buffer, offset, len);
         while (bytes.hasRemaining()) {
             position += output.write(bytes, position);
@@ -93,58 +124,36 @@ abstract class FileDownloadContext<R extends @Nullable Object> extends FetchTask
 
     /// Closes the channel and publishes the response without checking for task cancellation.
     @Override
-    public final R finish() throws IOException {
+    public R finish() throws IOException {
         return finish(() -> {});
     }
 
-    /// Closes the channel before checking for cancellation and validating the staged file.
+    /// Closes the channel, verifies any configured checksum, publishes [#temp],
+    /// and replaces the destination when one was supplied.
     @Override
-    final R finish(Runnable checkCancellation) throws IOException {
+    R finish(Runnable checkCancellation) throws IOException {
         output.close();
         checkCancellation.run();
-        return publish(checkCancellation);
-    }
-
-    /// Verifies the staged file using the digest of sequential writes, if available.
-    /// After a split or in the absence of an incremental digest, reads the file in
-    /// byte order and checks for cancellation between reads.
-    ///
-    /// @param algorithm digest algorithm used for both sequential and split downloads
-    /// @param expected hexadecimal checksum, compared without regard to case
-    /// @param sequentialDigest digest updated by sequential writes, or `null` to read
-    ///        the file from disk. Finishing a sequential digest resets it.
-    /// @param checkCancellation check that throws on cancellation
-    /// @throws java.util.concurrent.CancellationException if cancellation is detected during verification
-    /// @throws ChecksumMismatchException if the computed checksum differs from the expected one
-    /// @throws IOException if the staged file cannot be read
-    final void verifyChecksum(String algorithm, String expected, @Nullable MessageDigest sequentialDigest,
-                              Runnable checkCancellation) throws IOException {
-        String actual = split || sequentialDigest == null
-                ? DigestUtils.digestToString(algorithm, temp, checkCancellation)
-                : HexFormat.of().formatHex(sequentialDigest.digest());
-        checkCancellation.run();
-        if (!expected.equalsIgnoreCase(actual))
-            throw new ChecksumMismatchException(algorithm, expected, actual);
-    }
-
-    /// Validates and publishes [#temp] after the channel has closed.
-    ///
-    /// @param checkCancellation check to run before committing the file
-    /// @throws java.util.concurrent.CancellationException if cancellation is detected before publication
-    /// @throws IOException if validation or publication fails
-    abstract R publish(Runnable checkCancellation) throws IOException;
-
-    /// Replaces the destination with the staging file and relinquishes its original path.
-    ///
-    /// @throws IOException if the move fails
-    final void moveTo(Path destination) throws IOException {
-        FileUtils.moveReplacing(temp, destination);
-        moved = true;
+        if (check != null && !check.checksum().isEmpty()) {
+            String actual = split || digest == null
+                    ? DigestUtils.digestToString(check.algorithm(), temp, checkCancellation)
+                    : HexFormat.of().formatHex(digest.digest());
+            checkCancellation.run();
+            if (!check.checksum().equalsIgnoreCase(actual))
+                throw new ChecksumMismatchException(check.algorithm(), check.checksum(), actual);
+        }
+        R result = publisher.publish(temp, checkCancellation);
+        if (destination != null) {
+            checkCancellation.run();
+            FileUtils.moveReplacing(temp, destination);
+            moved = true;
+        }
+        return result;
     }
 
     /// Closes the channel and attempts to delete any remaining temporary file.
     @Override
-    public final void close() throws IOException {
+    public void close() throws IOException {
         try {
             output.close();
         } finally {

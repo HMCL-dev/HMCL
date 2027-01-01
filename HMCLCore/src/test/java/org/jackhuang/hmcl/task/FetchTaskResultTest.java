@@ -19,8 +19,13 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -105,6 +110,43 @@ class FetchTaskResultTest {
             assertEquals(1, requests.get());
         } finally {
             server.stop(0);
+        }
+    }
+
+    /// Conflicting or malformed Content-Length headers fail with an IOException
+    /// without throwing NumberFormatException or replacing the destination file.
+    @ParameterizedTest
+    @ValueSource(strings = {"conflicting", "malformed"})
+    void rejectsInvalidContentLength(String mode, @TempDir Path directory) throws Exception {
+        try (var server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(5000);
+            var responder = Schedulers.io().submit(() -> {
+                try (Socket socket = server.accept()) {
+                    var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                    while (true) {
+                        @Nullable String line = reader.readLine();
+                        if (line == null || line.isEmpty())
+                            break;
+                    }
+                    String headers = mode.equals("conflicting")
+                            ? "Content-Length: 10\r\nContent-Length: 20\r\n"
+                            : "Content-Length: abc\r\n";
+                    String response = "HTTP/1.1 200 OK\r\n" + headers + "Connection: close\r\n\r\n0123456789";
+                    socket.getOutputStream().write(response.getBytes(StandardCharsets.US_ASCII));
+                    socket.getOutputStream().flush();
+                }
+                return null;
+            });
+            var repository = new CacheRepository(directory);
+            var url = WebURL.parse("http://127.0.0.1:" + server.getLocalPort() + "/file");
+            var candidate = new DownloadCandidate(url, null, 0, null, null);
+            Path destination = Files.writeString(directory.resolve("destination"), "previous");
+            var task = new FileDownloadTask(DownloadCandidates.of(candidate), destination);
+            var failure = assertThrows(DownloadException.class, () -> runWithCache(task, repository));
+            assertInstanceOf(IOException.class, failure.getCause());
+            assertFalse(failure.getCause() instanceof NumberFormatException);
+            assertEquals("previous", Files.readString(destination));
+            responder.get();
         }
     }
 
