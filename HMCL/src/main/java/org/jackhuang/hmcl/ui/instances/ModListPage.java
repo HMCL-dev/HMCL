@@ -117,6 +117,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
 
     private long modLoadRequestId;
 
+    /// Refreshes the loaders advertised for the mods once a background scan finishes.
+    private final Runnable bundledScanListener = () -> Platform.runLater(this::refreshSupportedLoaders);
+
     /// Creates a mod list that reloads when `instanceContext` changes.
     ///
     /// @param instanceContext the parent page's instance property
@@ -332,9 +335,15 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         setLoading(true);
 
         if (this.modManager != modManager) {
+            if (this.modManager != null) {
+                this.modManager.removeBundledScanListener(bundledScanListener);
+            }
             sourceItems.clear();
         }
         this.modManager = modManager;
+        if (modManager != null) {
+            modManager.addBundledScanListener(bundledScanListener);
+        }
 
         CompletableFuture.supplyAsync(() -> {
             lock.lock();
@@ -352,8 +361,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             }
 
             try {
-                supportedLoaders.clear();
-                supportedLoaders.addAll(modManager.getSupportedLoaders());
+                refreshSupportedLoaders();
 
                 if (exception == null) {
                     sourceItems.setAll(list);
@@ -365,6 +373,15 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 setLoading(false);
             }
         }, Schedulers.javafx());
+    }
+
+    /// Updates the loaders the rows read, as a finished scan may change the supported loaders.
+    private void refreshSupportedLoaders() {
+        supportedLoaders.clear();
+        if (modManager != null) {
+            supportedLoaders.addAll(modManager.getSupportedLoaders());
+        }
+        getListView().refresh();
     }
 
     public void add() {
@@ -471,7 +488,8 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     /// Returns a warning naming the mods that require the given files, or `null` when none does.
     ///
     /// The dependency snapshot only knows what the last scan found, so a file added after that scan
-    /// is not reported yet, and a scan still in flight makes the answer unknown rather than clean.
+    /// is not reported yet, and a scan still in flight or one that could not read every file makes
+    /// the answer unknown rather than clean.
     ///
     /// @param mods the files about to be disabled or deleted
     /// @return the warning naming the files that require them, or `null` when none does
@@ -479,7 +497,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         if (modManager == null || mods.isEmpty())
             return null;
 
-        if (!modManager.isRelationIndexReady())
+        if (!modManager.isRelationIndexReady() || !modManager.getRelationIndex().isComplete())
             return i18n("mods.dependents.unknown");
 
         Set<Path> files = mods.stream().map(LocalModFile::getFile).collect(Collectors.toCollection(HashSet::new));

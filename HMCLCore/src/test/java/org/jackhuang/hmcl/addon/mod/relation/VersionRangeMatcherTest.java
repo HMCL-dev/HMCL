@@ -54,6 +54,20 @@ final class VersionRangeMatcherTest {
         assertEquals(Match.NOT_SATISFIED, check("[1.0,2.0),[3.0,4.0)", "2.5"));
     }
 
+    /// Fabric and Quilt separate alternatives with `||`, and any satisfied one accepts the version.
+    @Test
+    void readsAlternatives() {
+        assertEquals(Match.SATISFIED, check("1.20.1 || 1.20.2", "1.20.2"));
+        assertEquals(Match.SATISFIED, check(">=1.19 <1.20 || >=1.21", "1.21.5"));
+        assertEquals(Match.NOT_SATISFIED, check("1.20.1 || 1.20.2", "1.20.3"));
+        assertEquals(Match.SATISFIED, check("[1.0,2.0) || >=3.0", "3.5"));
+        assertEquals(Match.SATISFIED, check("1.20.1 || *", "1.21"));
+        assertEquals(Match.SATISFIED, check(">=1.19 <1.20 || latest", "1.19.5"));
+        // An unreadable declaration beside a rejecting one stays undecided instead of a false alarm.
+        assertEquals(Match.UNKNOWN, check(">=1.19 <1.20 || latest", "1.18"));
+        assertEquals(Match.UNKNOWN, check("1.20.1 || ", "1.20.3"));
+    }
+
     /// A Forge build number after a dash orders above the plain version, as Maven orders it.
     @Test
     void readsForgeBuildNumbers() {

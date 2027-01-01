@@ -69,6 +69,8 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
 
     /// The token of the newest background scan; results carrying an older token are discarded.
     private long bundledScanToken;
+    /// What is told after a finished scan updates the bundled jars and supported loaders.
+    private final List<Runnable> bundledScanListeners = new ArrayList<>(0);
     /// What the installed mods provide and require, as of the last finished scan.
     private volatile ModRelationIndex relationIndex = ModRelationIndex.empty();
     /// Whether [#relationIndex] describes the files as they are now.
@@ -315,12 +317,22 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
 
             for (ScannedFile file : result.files()) {
                 file.modFile().setBundledJarCount(file.bundledJarCount());
+            }
 
-                // An embedded jar is a mod the loader loads too, so it answers to the same questions.
-                for (ModInfo mod : file.embeddedMods()) {
-                    String id = mod.getId();
+            // An embedded jar is a mod the loader loads too, so it is answered for by id as well.
+            // The ids are rebuilt from the scan: a jar that is no longer embedded is dropped, and
+            // only files the loader actually loads register their embedded ids.
+            localMods.clear();
+            for (LocalModFile file : localFiles) {
+                getLocalMod(file.getId(), file.getModLoaderType()).getFiles().add(file);
+            }
+            for (ScannedFile file : result.files()) {
+                if (!file.modFile().isActive())
+                    continue;
+                for (ModInfo info : file.embeddedMods()) {
+                    String id = info.getId();
                     if (id != null && !id.isBlank())
-                        getLocalMod(id, mod.getLoader());
+                        getLocalMod(id, info.getLoader());
                 }
             }
 
@@ -332,6 +344,10 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
             updateSupportedLoaders();
         } finally {
             lock.unlock();
+        }
+
+        for (Runnable listener : List.copyOf(bundledScanListeners)) {
+            listener.run();
         }
     }
 
@@ -357,6 +373,33 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
         try {
             if (loaded)
                 startBundledScan();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /// Adds the listener told after a scan changes the embedded jars or the supported loaders.
+    ///
+    /// The listener runs on the JavaFX thread, so a page can refresh what it derived from the
+    /// manager without polling it.
+    ///
+    /// @param listener the listener to add
+    public void addBundledScanListener(Runnable listener) {
+        lock.lock();
+        try {
+            bundledScanListeners.add(Objects.requireNonNull(listener));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /// Removes a listener added with [#addBundledScanListener(Runnable)].
+    ///
+    /// @param listener the listener to remove
+    public void removeBundledScanListener(Runnable listener) {
+        lock.lock();
+        try {
+            bundledScanListeners.remove(listener);
         } finally {
             lock.unlock();
         }

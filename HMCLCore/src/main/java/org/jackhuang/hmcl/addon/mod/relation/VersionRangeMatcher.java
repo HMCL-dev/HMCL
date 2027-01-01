@@ -35,14 +35,39 @@ final class VersionRangeMatcher {
 
     /// Checks the version against the range.
     ///
+    /// `||` separates alternatives, as Fabric and Quilt declare them: the version satisfies the
+    /// range when it satisfies any alternative.
+    ///
     /// A missing or wildcard range accepts every version; a missing version cannot be judged.
     static Match check(@Nullable String range, @Nullable String version) {
         if (isAny(range))
             return Match.SATISFIED;
         if (version == null || version.isBlank())
             return Match.UNKNOWN;
+        if (range.indexOf('|') < 0)
+            return checkAlternative(range.trim(), version);
 
-        String text = range.trim();
+        // An empty alternative declares nothing, so the version cannot be judged from it.
+        Match result = Match.NOT_SATISFIED;
+        for (String alternative : range.split("\\|\\|", -1)) {
+            String text = alternative.trim();
+            if (text.isEmpty())
+                return Match.UNKNOWN;
+
+            Match match = checkAlternative(text, version);
+            if (match == Match.SATISFIED)
+                return Match.SATISFIED;
+            if (match == Match.UNKNOWN)
+                result = Match.UNKNOWN;
+        }
+        return result;
+    }
+
+    /// Checks the version against one alternative of a range.
+    private static Match checkAlternative(String text, String version) {
+        if (isAny(text))
+            return Match.SATISFIED;
+
         boolean mavenSyntax = text.charAt(0) == '[' || text.charAt(0) == '(';
         Match result = mavenSyntax ? maven(text, version) : semverPredicates(text, version);
         if (result == Match.UNKNOWN)
