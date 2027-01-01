@@ -128,7 +128,6 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 .addNavigationDrawerTab(tabController, installerListTab, i18n("settings.tabs.installers"), SVG.DEPLOYED_CODE, SVG.DEPLOYED_CODE_FILL)
                 .addNavigationDrawerTab(tabController, modListTab, i18n("mods.manage"), SVG.EXTENSION, SVG.EXTENSION_FILL)
                 .addNavigationDrawerTab(tabController, resourcePackTab, i18n("resourcepack.manage"), SVG.TEXTURE)
-                .addNavigationDrawerTab(tabController, shaderPackTab, i18n("shaderpack.manage"), SVG.WB_SUNNY, SVG.WB_SUNNY_FILL)
                 .addNavigationDrawerTab(tabController, worldListTab, i18n("world.manage"), SVG.PUBLIC)
                 .addNavigationDrawerTab(tabController, schematicsTab, i18n("schematics.manage"), SVG.SCHEMA, SVG.SCHEMA_FILL);
 
@@ -162,6 +161,7 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 new MenuSeparator(),
                 // Due to the sidebar height limit, we temporarily place the entries for these tabs
                 // in the management menu; they will be moved back to the sidebar after a future UI refactor.
+                new IconedMenuItem(SVG.WB_SUNNY, i18n("shaderpack.manage"), () -> tabController.selectTab(shaderPackTab), managementPopup),
                 new IconedMenuItem(SVG.SCREENSHOT_MONITOR, i18n("screenshots.manage"), () -> tabController.selectTab(screenshotsTab), managementPopup),
                 new IconedMenuItem(SVG.DRESSER, i18n("server.manage"), () -> tabController.selectTab(serversTab), managementPopup),
                 new MenuSeparator(),
