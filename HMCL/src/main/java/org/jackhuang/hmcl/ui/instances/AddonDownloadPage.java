@@ -340,8 +340,9 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                             if (addonVersions != null && !addonVersions.isEmpty()) {
                                 Set<ModLoaderType> targetLoaders = instance.getModLoaders();
 
-                                if (getSkinnable().type == RemoteAddon.Type.MODPACK && control.currentModpackVersion != null) {
-                                    @Nullable RemoteAddon.Version recommendedVersion = findRecommendedModpackVersion(addonVersions, control.currentModpackVersion);
+                                @Nullable String currentModpackVersion = control.currentModpackVersion;
+                                if (getSkinnable().type == RemoteAddon.Type.MODPACK && currentModpackVersion != null) {
+                                    @Nullable RemoteAddon.Version recommendedVersion = findRecommendedModpackVersion(addonVersions, currentModpackVersion);
                                     if (recommendedVersion != null) {
                                         list.getContent().addAll(
                                                 ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
