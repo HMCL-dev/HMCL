@@ -18,6 +18,7 @@ import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.task.TaskStage;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -25,9 +26,14 @@ import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,7 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.junit.jupiter.api.Assertions.*;
 
-/// Checks the progress rows rendered for nested task stages.
+/// Checks the progress rows rendered for nested task stages and collapsible stage details.
 @NotNullByDefault
 @EnabledIf("org.jackhuang.hmcl.JavaFXLauncher#isStarted")
 final class TaskListPaneTest {
@@ -158,6 +164,118 @@ final class TaskListPaneTest {
             return true;
         });
         assertEquals(0, onFxThread(additions::get));
+    }
+
+    /// A collapsed download stage materializes its detail rows only when expanded.
+    @Test
+    void downloadStageDetailsAreMaterializedOnlyWhenExpanded() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(1);
+
+        Task<?> task = Task.runAsync(() -> {
+                    running.countDown();
+                    release.await(10, TimeUnit.SECONDS);
+                })
+                .setSignificance(Task.Significance.MAJOR)
+                .withStage(InstallStage.LIBRARIES);
+        task.addTaskListener(new TaskListener() {
+            /// Signals when the root execution completed.
+            @Override
+            public void onExecutionFinished(Task<?> root, boolean success) {
+                finished.countDown();
+            }
+        });
+
+        TaskListPane pane = onFxThread(() -> {
+            TaskListPane view = new TaskListPane();
+            view.setTask(task);
+            return view;
+        });
+
+        assertTrue(task.start());
+        try {
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            drainFxQueue();
+
+            assertEquals(1, itemCount(pane));
+            @Nullable Object stage = stageNode(pane, InstallStage.LIBRARIES);
+            assertNotNull(stage);
+
+            onFxThread(() -> {
+                invokeToggleStage(pane, stage);
+                return null;
+            });
+            assertEquals(2, itemCount(pane));
+
+            onFxThread(() -> {
+                invokeToggleStage(pane, stage);
+                return null;
+            });
+            assertEquals(1, itemCount(pane));
+        } finally {
+            release.countDown();
+            assertTrue(finished.await(10, TimeUnit.SECONDS));
+            drainFxQueue();
+        }
+
+        assertEquals(1, itemCount(pane));
+    }
+
+    /// A failure in a collapsed stage is retained and materialized when the stage expands.
+    @Test
+    void failedTaskRowIsMaterializedWhenCollapsedStageExpands() throws Exception {
+        Task<?> task = Task.runAsync(() -> {
+                    throw new IOException("boom");
+                })
+                .setSignificance(Task.Significance.MAJOR)
+                .withStage(InstallStage.LIBRARIES);
+
+        TaskListPane pane = onFxThread(() -> {
+            TaskListPane view = new TaskListPane();
+            view.setTask(task);
+            return view;
+        });
+
+        assertFalse(task.test());
+        drainFxQueue();
+        assertEquals(1, itemCount(pane));
+
+        @Nullable Object stage = stageNode(pane, InstallStage.LIBRARIES);
+        assertNotNull(stage);
+        onFxThread(() -> {
+            invokeToggleStage(pane, stage);
+            return null;
+        });
+        assertEquals(2, itemCount(pane));
+    }
+
+    /// Returns the number of rows currently attached to the task list.
+    private static int itemCount(TaskListPane pane) throws Exception {
+        Field field = TaskListPane.class.getDeclaredField("listView");
+        field.setAccessible(true);
+        ListView<?> listView = (ListView<?>) field.get(pane);
+        return listView.getItems().size();
+    }
+
+    /// Returns the stage node registered under the supplied stage.
+    private static @Nullable Object stageNode(TaskListPane pane, TaskStage stage) throws Exception {
+        Field field = TaskListPane.class.getDeclaredField("stageNodes");
+        field.setAccessible(true);
+        Map<?, ?> stageNodes = (Map<?, ?>) field.get(pane);
+        return stageNodes.get(stage);
+    }
+
+    /// Invokes the pane's stage toggle without requiring a rendered list cell.
+    private static void invokeToggleStage(TaskListPane pane, Object stageNode) throws Exception {
+        Method method = TaskListPane.class.getDeclaredMethod("toggleStage", stageNode.getClass());
+        method.setAccessible(true);
+        method.invoke(pane, stageNode);
+    }
+
+    /// Waits for all JavaFX updates queued before this call to complete.
+    private static void drainFxQueue() throws Exception {
+        onFxThread(() -> null);
     }
 
     /// Waits for the requested action and any earlier progress updates on the JavaFX thread.
