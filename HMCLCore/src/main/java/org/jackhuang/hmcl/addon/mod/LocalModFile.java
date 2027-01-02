@@ -189,7 +189,7 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
         return Objects.hash(normalizedBasePath);
     }
 
-    /// Normalizes a mod path without its `.disabled` or `.old` suffixes so toggling or backing up preserves identity.
+    // Normalizes a mod path without its `.disabled` or `.old` suffixes so toggling or backing up preserves identity.
     private static Path normalizeBasePath(Path file) {
         Path normalized = file.toAbsolutePath().normalize();
         return normalized.resolveSibling(LocalAddonManager.getLocalAddonName(normalized));
