@@ -272,20 +272,27 @@ public final class MultiFileItem<T> extends VBox {
             return this;
         }
 
+        // Sets validators on the underlying path selector.
+        public FileOption<T> setValidators(ValidatorBase... validators) {
+            selector.setValidators(validators);
+            return this;
+        }
+
         @Override
         protected Node createItem(ToggleGroup group) {
             BorderPane pane = new BorderPane();
             pane.setPadding(new Insets(3));
-            FXUtils.setLimitHeight(pane, 30);
+            pane.setMinHeight(30);
 
             left.setText(title);
-            BorderPane.setAlignment(left, Pos.CENTER_LEFT);
+            left.setMinHeight(30);
+            BorderPane.setAlignment(left, Pos.TOP_LEFT);
             left.setToggleGroup(group);
             left.setUserData(data);
             pane.setLeft(left);
 
             selector.disableProperty().bind(left.selectedProperty().not());
-            BorderPane.setAlignment(selector, Pos.CENTER_RIGHT);
+            BorderPane.setAlignment(selector, Pos.TOP_RIGHT);
             pane.setRight(selector);
             return pane;
         }

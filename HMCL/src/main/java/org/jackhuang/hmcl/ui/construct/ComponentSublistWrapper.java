@@ -5,11 +5,9 @@ package org.jackhuang.hmcl.ui.construct;
 import javafx.animation.*;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
-import javafx.beans.WeakInvalidationListener;
 import javafx.css.PseudoClass;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
-import javafx.scene.Parent;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Region;
@@ -24,19 +22,11 @@ import org.jackhuang.hmcl.ui.animation.Motion;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.IdentityHashMap;
-import java.util.Map;
-
 /// @author Glavo
 final class ComponentSublistWrapper extends VBox implements NoPaddingComponent {
     private VBox container;
-    private final Map<Node, InvalidationListener> contentLayoutListeners = new IdentityHashMap<>();
-    private final Map<Node, WeakInvalidationListener> weakContentLayoutListeners = new IdentityHashMap<>();
-
     private Animation expandAnimation;
     private boolean expanded = false;
-    private boolean heightTransitionPending = false;
-    private boolean contentHeightUpdateScheduled = false;
 
     /// Creates an expandable row whose background corners also clip its header and expanded content.
     ComponentSublistWrapper(ComponentSublist sublist) {
@@ -64,7 +54,6 @@ final class ComponentSublistWrapper extends VBox implements NoPaddingComponent {
 
             boolean expanded = !this.expanded;
             this.expanded = expanded;
-            heightTransitionPending = true;
             if (expanded) {
                 sublist.doLazyInit();
 
@@ -101,7 +90,7 @@ final class ComponentSublistWrapper extends VBox implements NoPaddingComponent {
 
             Platform.runLater(() -> {
                 double targetRotate = expanded ? -180 : 0;
-                if (!expanded && container != null) {
+                if (container != null && (!expanded || container.getMinHeight() == Region.USE_COMPUTED_SIZE)) {
                     double currentHeight = container.getHeight() > 0 ? container.getHeight() : computeContentHeight(sublist);
                     setContentHeight(currentHeight);
                 }
@@ -120,21 +109,19 @@ final class ComponentSublistWrapper extends VBox implements NoPaddingComponent {
                                     new KeyValue(expandIcon.rotateProperty(), targetRotate, interpolator))
                     );
                     expandAnimation.setOnFinished(e -> {
-                        heightTransitionPending = false;
                         if (this.expanded) {
-                            setContentHeight(computeContentHeight(sublist));
+                            releaseContentHeight();
                         }
                     });
 
                     expandAnimation.play();
                 } else {
                     if (expanded) {
-                        setContentHeight(computeContentHeight(sublist));
+                        releaseContentHeight();
                     } else {
                         setContentHeight(0);
                     }
                     expandIcon.setRotate(targetRotate);
-                    heightTransitionPending = false;
                 }
             });
         });
@@ -176,13 +163,6 @@ final class ComponentSublistWrapper extends VBox implements NoPaddingComponent {
         sublist.trailingProperty().addListener(updateTrailing);
         updateTrailing.invalidated(null);
 
-        InvalidationListener updateContentHeight = observable -> {
-            updateObservedContentNodes(sublist);
-            updateExpandedContentHeight(sublist);
-        };
-        sublist.getContent().addListener(updateContentHeight);
-        updateObservedContentNodes(sublist);
-
         this.getChildren().add(header);
     }
 
@@ -192,62 +172,6 @@ final class ComponentSublistWrapper extends VBox implements NoPaddingComponent {
         super.resize(width, height);
         if (getClip() instanceof Region clip)
             clip.resize(width, height);
-    }
-
-    /// Keeps dynamic child layout changes reflected in the expanded container height.
-    private void updateObservedContentNodes(ComponentSublist sublist) {
-        contentLayoutListeners.entrySet().removeIf(entry -> {
-            Node node = entry.getKey();
-            if (sublist.getContent().contains(node)) {
-                return false;
-            }
-
-            WeakInvalidationListener weakListener = weakContentLayoutListeners.remove(node);
-            if (weakListener != null) {
-                node.layoutBoundsProperty().removeListener(weakListener);
-                if (node instanceof Parent parent) {
-                    parent.needsLayoutProperty().removeListener(weakListener);
-                }
-            }
-            return true;
-        });
-
-        for (Node node : sublist.getContent()) {
-            if (contentLayoutListeners.containsKey(node)) {
-                continue;
-            }
-
-            InvalidationListener listener = observable -> updateExpandedContentHeight(sublist);
-            WeakInvalidationListener weakListener = new WeakInvalidationListener(listener);
-            node.layoutBoundsProperty().addListener(weakListener);
-            if (node instanceof Parent parent) {
-                parent.needsLayoutProperty().addListener(weakListener);
-            }
-            contentLayoutListeners.put(node, listener);
-            weakContentLayoutListeners.put(node, weakListener);
-        }
-    }
-
-    /// Uses the sublist's computed height while expanded so dynamic content can resize naturally.
-    private void updateExpandedContentHeight(ComponentSublist sublist) {
-        if (!expanded || container == null || heightTransitionPending || contentHeightUpdateScheduled) {
-            return;
-        }
-
-        // Many rows can change at once, so only one update is scheduled at a time
-        contentHeightUpdateScheduled = true;
-        Platform.runLater(() -> {
-            contentHeightUpdateScheduled = false;
-            if (!expanded || container == null || heightTransitionPending) {
-                return;
-            }
-
-            if (expandAnimation != null && expandAnimation.getStatus() == Animation.Status.RUNNING) {
-                return;
-            }
-
-            setContentHeight(computeContentHeight(sublist));
-        });
     }
 
     /// Returns the preferred height for the current sublist content.
@@ -273,5 +197,16 @@ final class ComponentSublistWrapper extends VBox implements NoPaddingComponent {
         container.setMinHeight(height);
         container.setPrefHeight(height);
         container.setMaxHeight(height);
+    }
+
+    // Restores natural height sizing while expanded so nested content can grow or shrink without clipping.
+    private void releaseContentHeight() {
+        if (container == null) {
+            return;
+        }
+
+        container.setMinHeight(Region.USE_COMPUTED_SIZE);
+        container.setPrefHeight(Region.USE_COMPUTED_SIZE);
+        container.setMaxHeight(Region.USE_COMPUTED_SIZE);
     }
 }

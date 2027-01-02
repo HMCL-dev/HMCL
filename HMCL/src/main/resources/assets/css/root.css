@@ -1949,6 +1949,21 @@
     -fx-font-size: 1.0em;
 }
 
+.file-selector .jfx-text-field .error-label,
+.file-selector .jfx-text-field .error-icon {
+    visibility: hidden;
+}
+
+.file-selector .jfx-text-field:disabled .input-line {
+    visibility: hidden;
+}
+
+.options-list-item .file-selector-error-label,
+.file-selector-error-label {
+    -fx-text-fill: -monet-error;
+    -fx-font-size: 1em;
+}
+
 .fit-width {
     -fx-pref-width: 100%;
 }
