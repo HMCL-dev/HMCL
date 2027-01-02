@@ -38,10 +38,16 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 @NotNullByDefault
 public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
+    /// Number of retries for candidates without an explicit retry count.
     protected static final int DEFAULT_RETRY = 5;
 
+    /// Candidate sources in attempt order.
     protected final DownloadCandidates candidates;
+    /// Repository used for cache lookups and publication.
     protected CacheRepository repository = CacheRepository.getInstance();
+    /// Execution supplying cancellation to synchronous cache hooks. Cleared on exit
+    /// so a retained child task cannot keep its execution tree alive.
+    private @Nullable TaskExecutionContext activeExecution;
 
     /// Creates a download task that tries the supplied candidates in order.
     public FetchTask(DownloadCandidates candidates) {
@@ -81,10 +87,22 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
     /// Reads or installs a cached response and returns the task result.
+    ///
+    /// @param cachedFile the cached file or local candidate
+    /// @param contentType the stored Content-Type, or an empty string when unavailable
+    /// @throws IOException if the file cannot be used and a download should be attempted
     protected abstract T useCachedResult(Path cachedFile, String contentType) throws IOException;
+
+    /// Checks for cancellation from a synchronous download hook, including when
+    /// this task is running as a child. Has no effect outside the task body.
+    final void checkCancellation() {
+        if (activeExecution != null)
+            activeExecution.checkCancellation();
+    }
 
     /// Consumes a cache entry selected by a URL, ETag, or BMCLAPI hash.
     private T useRemoteCachedResult(WebURL url, CacheRepository.CachedResponse cache) throws IOException {
+        checkCancellation();
         T result = useCachedResult(cache.file(), cache.contentType());
         LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
         return result;
@@ -120,9 +138,21 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     ///         sink signals cancellation, in which case no further attempts are made
     @Override
     public T execute(TaskExecutionContext execution) throws Exception {
+        activeExecution = execution;
+        try {
+            return fetch(execution);
+        } finally {
+            activeExecution = null;
+        }
+    }
+
+    /// Tries the local cache before downloading from the candidate sources.
+    private T fetch(TaskExecutionContext execution) throws Exception {
+        execution.checkCancellation();
         @Nullable Path cached = findCachedFile();
         if (cached != null) {
             try {
+                execution.checkCancellation();
                 return useCachedResult(cached, "");
             } catch (IOException e) {
                 LOG.warning("Failed to use cached file " + cached, e);
@@ -263,7 +293,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 if (execution.isCancelled()) break;
 
                 int len = input.read(buffer);
-                if (len == -1) break;
+                if (len == -1 || execution.isCancelled()) break;
 
                 try {
                     context.write(buffer, 0, len);
@@ -301,7 +331,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     private @Nullable CacheRepository.CachedResponse findCachedResponse(UrlResponseInfo response, @Nullable String redirectHash) {
         int code = response.responseCode();
         if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
-            @Nullable var revalidated = repository.getRevalidatedResponse(response);
+            @Nullable var revalidated = repository.getRevalidatedResponse(response, this::checkCancellation);
             if (revalidated != null)
                 return revalidated;
         } else if (code != HttpURLConnection.HTTP_OK && !(code >= 300 && code <= 308 && code != 306)) {
@@ -316,7 +346,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         if (code == HttpURLConnection.HTTP_NOT_MODIFIED && response.cacheSnapshot() != null
                 && hash.equalsIgnoreCase(response.cacheSnapshot().hash()))
             return null;
-        @Nullable Path file = repository.findCachedFile(CacheRepository.SHA1, hash);
+        @Nullable Path file = repository.findCachedFile(CacheRepository.SHA1, hash, this::checkCancellation);
         return file == null ? null : new CacheRepository.CachedResponse(file, response.contentType(), CacheSnapshot.MISS);
     }
 
@@ -349,7 +379,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         if (resumeRequested) {
                             snapshot = resume.cacheSnapshot;
                         } else if (checkETag && snapshot == null) {
-                            @Nullable var fresh = repository.getCachedResponse(key);
+                            @Nullable var fresh = repository.getCachedResponse(key, this::checkCancellation);
                             snapshot = fresh == null ? repository.snapshot(key) : fresh.snapshot();
                             // A redirect can identify newer content than the target's URL entry.
                             boolean matches = redirectHash == null || redirectHash.equalsIgnoreCase(snapshot.hash());
@@ -394,7 +424,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                                     T result = useRemoteCachedResult(url, cached);
                                     // A 200 served by hash still replaces the observed URL's cache policy.
                                     if (code == HttpURLConnection.HTTP_OK && snapshot != null)
-                                        tryCache(() -> repository.cacheRemoteFile(response, cached.file()));
+                                        tryCache(() -> repository.cacheRemoteFile(response, cached.file(), this::checkCancellation));
                                     return result;
                                 } catch (IOException e) {
                                     LOG.warning("Unable to use cached file for " + NetworkUtils.dropQuery(url), e);
@@ -458,7 +488,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                             consumed = true;
                             try (Context<T> completed = context) {
                                 context = null;
-                                return completed.finish();
+                                return completed.finish(execution::checkCancellation);
                             }
                         } finally {
                             if (!consumed)
@@ -527,7 +557,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                     long length = conn.getContentLengthLong();
                     var encoding = ContentEncoding.fromConnection(conn);
                     download(execution, context, conn.getInputStream(), length, encoding);
-                    return context.finish();
+                    return context.finish(execution::checkCancellation);
                 }
             } catch (InterruptedException | CancellationException e) {
                 throw e;
@@ -630,7 +660,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     }
 
     /// Receives the decoded bytes of a response, possibly across multiple requests.
-    /// The downloader calls [#finish()] at most once, only after reading the entire body.
+    /// The downloader calls [#finish(Runnable)] at most once, only after reading the entire body.
     /// It closes the sink on success, failure, or abandonment, including when `finish` throws.
     ///
     /// @param <R> the result produced by a completed response
@@ -648,6 +678,16 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
         ///
         /// @throws IOException if validation or publication fails
         public abstract R finish() throws IOException;
+
+        /// Checks for cancellation before committing the response. Sinks with long-running
+        /// validation may repeat the check until publication starts.
+        ///
+        /// @throws CancellationException if the check detects cancellation
+        /// @throws IOException if validation or publication fails
+        R finish(Runnable checkCancellation) throws IOException {
+            checkCancellation.run();
+            return finish();
+        }
 
         /// Releases temporary resources without committing the response.
         ///

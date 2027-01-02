@@ -54,6 +54,9 @@ public class CacheRepository {
     /// Shared repository retained by download tasks across directory changes.
     private static final CacheRepository INSTANCE = new CacheRepository();
 
+    /// Used when the caller does not supply a cancellation check.
+    private static final Runnable NO_CANCELLATION = () -> {};
+
     /// Prevents overlapping JVM file locks when repositories share a directory.
     private static final Object INDEX_WRITE_LOCK = new Object();
 
@@ -90,12 +93,12 @@ public class CacheRepository {
         }
 
         /// Returns null for a missing or corrupt body. Other read failures leave the entry intact.
-        @Nullable Path verify(ETagIndex.Entry item) throws IOException {
+        @Nullable Path verify(ETagIndex.Entry item, Runnable checkCancellation) throws IOException {
             Path file = resolveFile(cacheDirectory, SHA1, item.hash());
             try {
                 if (!Files.readAttributes(file, BasicFileAttributes.class).isRegularFile())
                     return null;
-                ChecksumMismatchException.verifyChecksum(file, SHA1, item.hash());
+                ChecksumMismatchException.verifyChecksum(file, SHA1, item.hash(), checkCancellation);
                 return file;
             } catch (NoSuchFileException | ChecksumMismatchException e) {
                 return null;
@@ -217,19 +220,21 @@ public class CacheRepository {
     }
 
     /// Returns a verified file in the captured directory, or `null` on a cache miss.
-    private static @Nullable Path findVerifiedFile(Path cacheDirectory, String algorithm, @Nullable String hash) {
+    private static @Nullable Path findVerifiedFile(Path cacheDirectory, String algorithm, @Nullable String hash,
+                                                   Runnable checkCancellation) {
         if (hash == null || !DigestUtils.isSha1Digest(hash))
             return null;
         Path file = resolveFile(cacheDirectory, algorithm, hash);
-        return matchesFile(file, algorithm, hash) ? file : null;
+        return matchesFile(file, algorithm, hash, checkCancellation) ? file : null;
     }
 
     /// Checks the digest of a regular file, treating read failures as cache misses.
-    private static boolean matchesFile(Path file, String algorithm, String hash, LinkOption... options) {
+    private static boolean matchesFile(Path file, String algorithm, String hash, Runnable checkCancellation,
+                                       LinkOption... options) {
         if (!Files.isRegularFile(file, options))
             return false;
         try {
-            return DigestUtils.digestToString(algorithm, file).equalsIgnoreCase(hash);
+            return DigestUtils.digestToString(algorithm, file, checkCancellation).equalsIgnoreCase(hash);
         } catch (IOException e) {
             return false;
         }
@@ -248,7 +253,7 @@ public class CacheRepository {
     /// @throws IOException if publication fails and no matching copy can be reused
     private static void store(Path target, String algorithm, String hash, ExceptionalSupplier<InputStream, IOException> source) throws IOException {
         for (int attempt = 0; attempt < 2; attempt++) {
-            if (matchesFile(target, algorithm, hash, LinkOption.NOFOLLOW_LINKS))
+            if (matchesFile(target, algorithm, hash, NO_CANCELLATION, LinkOption.NOFOLLOW_LINKS))
                 return;
             try {
                 FileUtils.replacePrivateFile(target, staged -> copyAndVerify(source, staged, algorithm, hash));
@@ -259,7 +264,7 @@ public class CacheRepository {
                     throw e;
             } catch (AccessDeniedException | FileAlreadyExistsException e) {
                 // Windows can deny replacement while a reader has the winning copy open.
-                if (!matchesFile(target, algorithm, hash, LinkOption.NOFOLLOW_LINKS))
+                if (!matchesFile(target, algorithm, hash, NO_CANCELLATION, LinkOption.NOFOLLOW_LINKS))
                     throw e;
                 return;
             }
@@ -301,8 +306,16 @@ public class CacheRepository {
 
     /// Returns the verified content-addressed file, or `null` on a cache miss.
     public @Nullable Path findCachedFile(String algorithm, String hash) {
+        return findCachedFile(algorithm, hash, NO_CANCELLATION);
+    }
+
+    /// Returns the verified file as in [#findCachedFile(String, String)], checking
+    /// for cancellation while hashing its contents.
+    ///
+    /// @throws java.util.concurrent.CancellationException if the check signals cancellation
+    public @Nullable Path findCachedFile(String algorithm, String hash, Runnable checkCancellation) {
         @Nullable State current = state;
-        return current == null ? null : findVerifiedFile(current.cacheDirectory, algorithm, hash);
+        return current == null ? null : findVerifiedFile(current.cacheDirectory, algorithm, hash, checkCancellation);
     }
 
     /// Lets the group of a shared index acquire the same lock even under a restrictive umask.
@@ -468,13 +481,13 @@ public class CacheRepository {
         var info = library.getDownload();
         @Nullable String hash = info.getSha1();
         if (hash != null) {
-            @Nullable Path cached = findVerifiedFile(current.cacheDirectory, SHA1, hash);
+            @Nullable Path cached = findVerifiedFile(current.cacheDirectory, SHA1, hash, NO_CANCELLATION);
             if (cached != null)
                 return Optional.of(cached);
         } else {
             refresh(current.libraries);
             for (String candidate : current.libraries.forgeHashes(library.name())) {
-                @Nullable Path file = findVerifiedFile(current.cacheDirectory, SHA1, candidate);
+                @Nullable Path file = findVerifiedFile(current.cacheDirectory, SHA1, candidate, NO_CANCELLATION);
                 if (file != null && library.validateChecksums(file))
                     return Optional.of(file);
             }
@@ -483,7 +496,8 @@ public class CacheRepository {
         Path jar = current.librariesDirectory.resolve(info.getPath());
         if (!Files.isRegularFile(jar))
             return Optional.empty();
-        return Optional.of(jar).filter(hash == null ? library::validateChecksums : file -> matchesFile(file, SHA1, hash));
+        return Optional.of(jar).filter(hash == null ? library::validateChecksums
+                : file -> matchesFile(file, SHA1, hash, NO_CANCELLATION));
     }
 
     /// Stores a verified library and records its checksum in the library index.
@@ -517,7 +531,15 @@ public class CacheRepository {
 
     /// Returns a verified fresh response, or `null` when the request must go to the server.
     public @Nullable CachedResponse getCachedResponse(WebURL url) {
-        return getCachedResponse(url, null);
+        return getCachedResponse(url, NO_CANCELLATION);
+    }
+
+    /// Returns a fresh response as in [#getCachedResponse(WebURL)], checking
+    /// for cancellation while verifying the body. Stale bodies are not read.
+    ///
+    /// @throws java.util.concurrent.CancellationException if the check signals cancellation
+    public @Nullable CachedResponse getCachedResponse(WebURL url, Runnable checkCancellation) {
+        return getCachedResponse(url, null, checkCancellation);
     }
 
     /// Returns the verified body for a conditional request that received a 304 response.
@@ -527,14 +549,23 @@ public class CacheRepository {
     /// @param response the 304 response with the snapshot used to select its request validators
     /// @return the cached response, or `null` if the snapshot, validators or body cannot be used
     public @Nullable CachedResponse getRevalidatedResponse(UrlResponseInfo response) {
+        return getRevalidatedResponse(response, NO_CANCELLATION);
+    }
+
+    /// Revalidates the cached response as in [#getRevalidatedResponse(UrlResponseInfo)],
+    /// checking for cancellation while verifying the body.
+    ///
+    /// @throws java.util.concurrent.CancellationException if the check signals cancellation during verification
+    public @Nullable CachedResponse getRevalidatedResponse(UrlResponseInfo response, Runnable checkCancellation) {
         @Nullable CacheSnapshot snapshot = response.cacheSnapshot();
         if (snapshot == null || snapshot.validators().isEmpty())
             return null;
-        return getCachedResponse(response.url(), response);
+        return getCachedResponse(response.url(), response, checkCancellation);
     }
 
     /// Accepts either a fresh entry or the exact entry revalidated by the server.
-    private @Nullable CachedResponse getCachedResponse(WebURL url, @Nullable UrlResponseInfo revalidated) {
+    private @Nullable CachedResponse getCachedResponse(WebURL url, @Nullable UrlResponseInfo revalidated,
+                                                       Runnable checkCancellation) {
         @Nullable State current = state;
         if (current == null)
             return null;
@@ -551,7 +582,7 @@ public class CacheRepository {
         @Nullable Path file = null;
         if (!conflict) {
             try {
-                file = current.verify(item);
+                file = current.verify(item, checkCancellation);
             } catch (IOException e) {
                 LOG.trace("Unable to access cached response", e);
                 return null;
@@ -577,7 +608,7 @@ public class CacheRepository {
                 boolean checkRepair = !conflict && file == null;
                 boolean applied = withIndexLock(current.cacheDirectory, () -> {
                     // A checksum download can repair the body without changing the URL entry.
-                    if (checkRepair && current.verify(item) != null)
+                    if (checkRepair && current.verify(item, checkCancellation) != null)
                         return false;
                     return stateForUpdate(current).remote.replace(key, item, updated);
                 });
@@ -668,7 +699,18 @@ public class CacheRepository {
     /// @return the cached path, or `null` if the response does not qualify for caching
     /// @throws IOException if reading the file or storing the cache entry fails
     public @Nullable Path cacheRemoteFile(UrlResponseInfo info, Path downloaded) throws IOException {
-        return cacheData(info, downloaded, () -> Files.newInputStream(downloaded));
+        return cacheRemoteFile(info, downloaded, NO_CANCELLATION);
+    }
+
+    /// Caches a response as in [#cacheRemoteFile(UrlResponseInfo, Path)], checking
+    /// for cancellation while computing the downloaded file's digest before publication.
+    ///
+    /// @return the cached path, or `null` if the response does not qualify for caching
+    /// @throws java.util.concurrent.CancellationException if the check signals cancellation
+    /// @throws IOException if reading the file or storing the cache entry fails
+    public @Nullable Path cacheRemoteFile(UrlResponseInfo info, Path downloaded, Runnable checkCancellation) throws IOException {
+        return cacheData(info, downloaded, () -> DigestUtils.digestToString(SHA1, downloaded, checkCancellation),
+                () -> Files.newInputStream(downloaded));
     }
 
     /// Encodes text in the response charset, defaulting to UTF-8, and caches it as in [#cacheBytes].
@@ -685,7 +727,7 @@ public class CacheRepository {
     /// @return the cached path, or `null` if the response does not qualify for caching
     /// @throws IOException if writing the data or cache metadata fails
     public @Nullable Path cacheBytes(UrlResponseInfo info, byte[] bytes) throws IOException {
-        return cacheData(info, null, () -> new ByteArrayInputStream(bytes));
+        return cacheData(info, null, () -> DigestUtils.digestToString(SHA1, bytes), () -> new ByteArrayInputStream(bytes));
     }
 
     /// Removes the fragment while retaining the query as part of the resource identity.
@@ -713,28 +755,18 @@ public class CacheRepository {
     static CachePolicy parseCachePolicy(UrlResponseInfo info, String cacheControl, @Nullable String expiresHeader) {
         boolean noCache = false;
         @Nullable String maxAge = null;
-        for (int start = 0, end; start < cacheControl.length(); start = end + 1) {
-            end = nextDirectiveEnd(cacheControl, start);
-            String directive = cacheControl.substring(start, end).trim();
-            int separator = directive.indexOf('=');
-            String name = separator < 0 ? directive : directive.substring(0, separator).trim();
-            switch (name.toLowerCase(Locale.ROOT)) {
+        for (var directive : NetworkUtils.parseHeaderParameters(cacheControl, ',')) {
+            switch (directive.key().toLowerCase(Locale.ROOT)) {
                 case "no-store" -> {
                     return new CachePolicy(true, false, 0L);
                 }
                 case "no-cache" -> noCache = true;
                 case "max-age" -> {
-                    if (separator < 0) {
+                    @Nullable String value = directive.value();
+                    if (value == null || (maxAge != null && !maxAge.equals(value)))
                         noCache = true;
-                    } else {
-                        String value = directive.substring(separator + 1).trim();
-                        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\""))
-                            value = value.substring(1, value.length() - 1);
-                        if (maxAge == null)
-                            maxAge = value;
-                        else if (!maxAge.equals(value))
-                            noCache = true;
-                    }
+                    else
+                        maxAge = value;
                 }
             }
         }
@@ -744,21 +776,6 @@ public class CacheRepository {
         if (maxAge != null && seconds <= 0L)
             return new CachePolicy(false, false, 0L);
         return new CachePolicy(false, seconds > 0L, expirationTime(info, seconds, expiresHeader));
-    }
-
-    /// Returns the index of the next unquoted comma in a Cache-Control field, or the field length.
-    private static int nextDirectiveEnd(String field, int start) {
-        boolean quoted = false;
-        for (int i = start; i < field.length(); i++) {
-            char c = field.charAt(i);
-            if (c == '"')
-                quoted = !quoted;
-            else if (quoted && c == '\\')
-                i++;
-            else if (!quoted && c == ',')
-                return i;
-        }
-        return field.length();
     }
 
     /// Returns whether Vary prevents direct reuse, retaining any restriction a 304 omits.
@@ -850,6 +867,7 @@ public class CacheRepository {
 
     /// Checks the cache policy before hashing or staging a response from a file or in-memory bytes.
     private @Nullable Path cacheData(UrlResponseInfo info, @Nullable Path sourceFile,
+                                     ExceptionalSupplier<String, IOException> digest,
                                      ExceptionalSupplier<InputStream, IOException> source) throws IOException {
         @Nullable State current = state;
         if (current == null)
@@ -874,9 +892,7 @@ public class CacheRepository {
         if (advertised != null && resolveFile(current.cacheDirectory, SHA1, advertised).equals(sourceFile)) {
             hash = advertised.toLowerCase(Locale.ROOT);
         } else {
-            try (InputStream in = source.get()) {
-                hash = DigestUtils.digestToString(SHA1, in);
-            }
+            hash = digest.get();
         }
         return publish(current, hash, source, cached -> {
             State selected = stateForUpdate(current);
@@ -884,7 +900,7 @@ public class CacheRepository {
             var item = new ETagIndex.Entry(url.toString(), eTag, hash, modified, lastModified, policy.expires(),
                     info.contentType(), control, expiresHeader, requiresVaryValidation(headers, false));
             @Nullable String replaced = selected.remote.put(url, item, info.cacheSnapshot(),
-                    oldHash -> findVerifiedFile(selected.cacheDirectory, SHA1, oldHash) != null);
+                    oldHash -> findVerifiedFile(selected.cacheDirectory, SHA1, oldHash, NO_CANCELLATION) != null);
             if (replaced != null)
                 selected.discard(replaced);
         });

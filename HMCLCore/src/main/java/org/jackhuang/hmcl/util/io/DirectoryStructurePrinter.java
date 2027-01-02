@@ -8,6 +8,8 @@ import java.nio.file.FileVisitor;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayDeque;
+import java.util.Deque;
 
 final class DirectoryStructurePrinter {
     private DirectoryStructurePrinter() {
@@ -33,13 +35,16 @@ final class DirectoryStructurePrinter {
         }
         if (Files.isDirectory(path)) {
             Files.walkFileTree(path, new FileVisitor<Path>() {
-                private boolean isFolderEmpty;
+                private final Deque<Boolean> emptyFlags = new ArrayDeque<>();
 
                 private int depth = 1;
 
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    isFolderEmpty = true;
+                    if (!emptyFlags.isEmpty()) {
+                        emptyFlags.pop();
+                        emptyFlags.push(false);
+                    }
 
                     pushFile(output, dir, depth);
                     if (depth == maxDepth) {
@@ -47,13 +52,17 @@ final class DirectoryStructurePrinter {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
 
+                    emptyFlags.push(true);
                     depth++;
                     return FileVisitResult.CONTINUE;
                 }
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    isFolderEmpty = false;
+                    if (!emptyFlags.isEmpty()) {
+                        emptyFlags.pop();
+                        emptyFlags.push(false);
+                    }
 
                     pushFile(output, file, depth);
                     return FileVisitResult.CONTINUE;
@@ -69,6 +78,7 @@ final class DirectoryStructurePrinter {
 
                 @Override
                 public FileVisitResult postVisitDirectory(Path dir, IOException exc) {
+                    boolean isFolderEmpty = !emptyFlags.isEmpty() && emptyFlags.pop();
                     if (isFolderEmpty) {
                         pushMessage(output, "empty directory", depth);
                     }

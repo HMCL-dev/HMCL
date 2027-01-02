@@ -3,12 +3,23 @@
 package org.jackhuang.hmcl.util.io;
 
 import org.glavo.url.WebURL;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URLConnection;
+import java.net.http.HttpHeaders;
 import java.util.List;
 import java.util.Map;
+
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.jackhuang.hmcl.util.Pair.pair;
 import static org.jackhuang.hmcl.util.io.NetworkUtils.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -82,6 +93,21 @@ public class NetworkUtilsTest {
         assertEquals("https://www.example.com/%EF%BF%BDtest", encodeLocation("https://www.example.com/\uDE07test"));
     }
 
+    /// Escaped quotes and separators belong to the value, and each escape is decoded once.
+    @Test
+    void quotedHeaderParameters() {
+        assertEquals(List.of(pair("hint", "a\";b\\c"), pair("next", "ok")),
+                parseHeaderParameters("hint=\"a\\\";b\\\\c\"; next=ok", ';'));
+    }
+
+    /// Only a single, complete quoted string can be unquoted.
+    @ParameterizedTest
+    @ValueSource(strings = {"\"bar\\\"", "\"a\" \"b\"", "\"trailing\\", "\"a\"tail"})
+    void preservesMalformedHeaderValues(String value) {
+        assertEquals(List.of(pair("hint", value)), parseHeaderParameters("hint=" + value, ';'));
+    }
+
+    /// Only an actual charset parameter can select the decoder.
     @Test
     public void testGetEncodingFromUrl() {
         assertEquals(UTF_8, getCharsetFromContentType(null));
@@ -89,5 +115,64 @@ public class NetworkUtilsTest {
         assertEquals(UTF_8, getCharsetFromContentType("text/html"));
         assertEquals(UTF_8, getCharsetFromContentType("text/html; charset=utf-8"));
         assertEquals(US_ASCII, getCharsetFromContentType("text/html; charset=ascii"));
+        assertEquals(US_ASCII, getCharsetFromContentType("text/plain; hint=\"a\\\"; charset=UTF-8; b\"; Charset = \"ascii\""));
+        assertEquals(UTF_8, getCharsetFromContentType("text/plain; x-charset=ascii"));
+        assertEquals(ISO_8859_1, getCharsetFromContentType("text/plain; charset=\"ISO\\-8859\\-1\""));
+        assertEquals(US_ASCII, getCharsetFromContentType("text/plain; charset=' ascii '"));
+        assertEquals(US_ASCII, getCharsetFromContentType("text/plain; charset=; charset=\"\"; charset=ascii"));
+    }
+
+    /// Empty list elements do not count as content codings, even across fields.
+    @Test
+    public void testContentEncodingHeaders() throws IOException {
+        var identity = HttpHeaders.of(Map.of("Content-Encoding", List.of("Identity")), (k, v) -> true);
+        var empty = HttpHeaders.of(Map.of("Content-Encoding", List.of("", " ,\t,")), (k, v) -> true);
+        var gzip = HttpHeaders.of(Map.of("Content-Encoding", List.of("", ",\tGZip , ")), (k, v) -> true);
+        var repeated = HttpHeaders.of(Map.of("Content-Encoding", List.of("identity", "gzip")), (k, v) -> true);
+        assertEquals(ContentEncoding.IDENTITY, ContentEncoding.fromHeaders(identity));
+        assertEquals(ContentEncoding.IDENTITY, ContentEncoding.fromHeaders(empty));
+        assertEquals(ContentEncoding.GZIP, ContentEncoding.fromHeaders(gzip));
+        assertThrows(IOException.class, () -> ContentEncoding.fromHeaders(repeated));
+    }
+
+    /// A second coding is unsupported even when it repeats the first.
+    @ParameterizedTest
+    @ValueSource(strings = {"br", "gzip, gzip", "identity, , gzip"})
+    void rejectsUnsupportedContentEncodings(String value) {
+        var headers = HttpHeaders.of(Map.of("Content-Encoding", List.of(value)), (k, v) -> true);
+        assertThrows(IOException.class, () -> ContentEncoding.fromHeaders(headers));
+    }
+
+    /// Creates a connection with explicit fields and a gzip fallback for the single-value accessor.
+    private static URLConnection connection(@Unmodifiable Map<String, @Unmodifiable List<String>> fields)
+            throws MalformedURLException {
+        return new URLConnection(URI.create("file:/test").toURL()) {
+            /// No I/O is needed to read these fields.
+            @Override
+            public void connect() {
+            }
+
+            /// Returns the supplied fields with their original capitalization.
+            @Override
+            public @Unmodifiable Map<String, @Unmodifiable List<String>> getHeaderFields() {
+                return fields;
+            }
+
+            /// Supplies a coding independently of the header map.
+            @Override
+            public String getContentEncoding() {
+                return "gzip";
+            }
+        };
+    }
+
+    /// The connection accessor is a fallback only when no Content-Encoding field is available.
+    @Test
+    void connectionContentEncoding() throws IOException {
+        assertEquals(ContentEncoding.GZIP, ContentEncoding.fromConnection(connection(Map.of())));
+        assertEquals(ContentEncoding.IDENTITY, ContentEncoding.fromConnection(
+                connection(Map.of("Content-Encoding", List.of(" , Identity, ")))));
+        var repeated = connection(Map.of("Content-Encoding", List.of("gzip"), "content-encoding", List.of("identity")));
+        assertThrows(IOException.class, () -> ContentEncoding.fromConnection(repeated));
     }
 }

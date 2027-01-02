@@ -5,8 +5,6 @@ package org.jackhuang.hmcl.task;
 import org.glavo.url.WebURL;
 import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidates;
-import org.jackhuang.hmcl.util.DigestUtils;
-import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -14,14 +12,10 @@ import org.jackhuang.hmcl.util.io.UrlResponseInfo;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 
@@ -29,13 +23,18 @@ import static java.util.Objects.requireNonNull;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Downloads a file to the destination after applying the configured integrity checks.
-/// Stages the download beside its destination before attempting optional cache writes.
-/// Cache I/O failures are logged without retrying or failing the download.
+/// Stages downloaded bytes beside the destination and performs optional cache
+/// writes before replacing it. Cache I/O failures are logged and do not prevent
+/// installation. A cache entry may remain if installation fails or the task
+/// is cancelled before the move.
 ///
 /// @author huangyuhui
 public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
     /// Digest algorithm and expected checksum for a downloaded file.
+    ///
+    /// @param algorithm digest algorithm name
+    /// @param checksum hexadecimal digest, or an empty string to skip the checksum comparison
     public record IntegrityCheck(String algorithm, String checksum) {
         /// Requires both parts of a checksum.
         public IntegrityCheck {
@@ -49,12 +48,15 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         }
     }
 
+    /// Destination of the completed download.
     private final Path file;
     /// Optional expected checksum for downloaded and cached content.
     private final @Nullable IntegrityCheck integrityCheck;
+    /// Whether to look up and store files by checksum.
     private boolean caching;
     /// Optional local file to check when the cache lacks a matching entry.
     private @Nullable Path candidate;
+    /// Additional checks run in registration order before installation.
     private final ArrayList<IntegrityCheckHandler> integrityCheckHandlers = new ArrayList<>();
 
     /// Creates a download task for an absolute URL string.
@@ -95,10 +97,12 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         setName(path.getFileName().toString());
     }
 
+    /// Downloads from the supplied candidates without a caller-supplied checksum.
     public FileDownloadTask(DownloadCandidates candidates, Path file) {
         this(candidates, file, null);
     }
 
+    /// Downloads from the supplied candidates with an optional checksum requirement.
     public FileDownloadTask(DownloadCandidates candidates, Path path, @Nullable IntegrityCheck integrityCheck) {
         super(candidates);
         this.file = path;
@@ -107,19 +111,25 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         setName(path.getFileName().toString());
     }
 
+    /// Returns the destination path.
     public Path getPath() {
         return file;
     }
 
+    /// Enables or disables checksum-based caching.
     public void setCaching(boolean caching) {
         this.caching = caching;
     }
 
-    public FileDownloadTask setCandidate(Path candidate) {
+    /// Sets a local file to try on a checksum cache miss, or `null` to clear it.
+    ///
+    /// @return this task
+    public FileDownloadTask setCandidate(@Nullable Path candidate) {
         this.candidate = candidate;
         return this;
     }
 
+    /// Registers an additional check for cached and downloaded files.
     public void addIntegrityCheckHandler(IntegrityCheckHandler handler) {
         integrityCheckHandlers.add(requireNonNull(handler));
     }
@@ -129,7 +139,8 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
     protected @Nullable Path findCachedFile() {
         if (integrityCheck == null || !caching || integrityCheck.checksum().isEmpty())
             return null;
-        @Nullable Path cached = repository.findCachedFile(integrityCheck.algorithm(), integrityCheck.checksum());
+        @Nullable Path cached = repository.findCachedFile(integrityCheck.algorithm(), integrityCheck.checksum(),
+                this::checkCancellation);
         if (cached != null)
             return cached;
         return candidate != null && Files.isRegularFile(candidate) ? candidate : null;
@@ -141,6 +152,16 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         return integrityCheck == null || !caching;
     }
 
+    /// {@inheritDoc}
+    @Override
+    protected boolean supportsHashLookup(String sha1) {
+        return integrityCheck == null
+                || integrityCheck.checksum().isEmpty()
+                || !CacheRepository.SHA1.equalsIgnoreCase(integrityCheck.algorithm())
+                || integrityCheck.checksum().equalsIgnoreCase(sha1);
+    }
+
+    /// {@inheritDoc}
     @Override
     protected void beforeDownload(WebURL url) {
         LOG.trace("Downloading " + url + " to " + file);
@@ -150,9 +171,11 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
     @Override
     protected @Nullable Void useCachedResult(Path cache, String contentType) throws IOException {
         FileUtils.copyVerifiedFile(cache, file, staged -> {
-            checkIntegrity(staged);
+            checkIntegrity(staged, this::checkCancellation);
             if (integrityCheck != null && !integrityCheck.checksum().isEmpty())
-                ChecksumMismatchException.verifyChecksum(staged, integrityCheck.algorithm(), integrityCheck.checksum());
+                ChecksumMismatchException.verifyChecksum(staged, integrityCheck.algorithm(), integrityCheck.checksum(),
+                        this::checkCancellation);
+            checkCancellation();
         });
         if (caching && integrityCheck != null && cache.equals(candidate))
             tryCache(() -> repository.cacheFile(file, integrityCheck.algorithm(), integrityCheck.checksum()));
@@ -160,11 +183,13 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         return null;
     }
 
-    /// Runs the registered checks before the source file can replace the destination.
-    private void checkIntegrity(Path source) throws IOException {
+    /// Runs the integrity handlers in order, checking for cancellation before each one and before returning.
+    private void checkIntegrity(Path source, Runnable checkCancellation) throws IOException {
         for (IntegrityCheckHandler handler : integrityCheckHandlers) {
+            checkCancellation.run();
             handler.checkIntegrity(source, file);
         }
+        checkCancellation.run();
     }
 
     /// {@inheritDoc}
@@ -172,72 +197,18 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
     protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response) throws IOException {
         @Nullable IntegrityCheck check = integrityCheck != null || response == null
                 ? integrityCheck : IntegrityCheck.of(CacheRepository.SHA1, bmclapiHash(response));
-        return fileContext(FileUtils.createTempSibling(file), check, temp -> {
-            checkIntegrity(temp);
-            // Cache the verified bytes before another download can replace the destination.
-            if (caching && check != null)
-                tryCache(() -> repository.cacheFile(temp, check.algorithm(), check.checksum()));
-            if (response != null && response.cacheSnapshot() != null)
-                tryCache(() -> repository.cacheRemoteFile(response, temp));
-            FileUtils.moveReplacing(temp, file);
-            return null;
-        });
+        return new FileDownloadContext<>(file, check, integrityCheck != null && !integrityCheck.checksum().isEmpty(),
+                (temp, checkCancellation) -> {
+                    checkIntegrity(temp, checkCancellation);
+                    if (caching && check != null && !check.checksum().isEmpty())
+                        tryCache(() -> repository.cacheFile(temp, check.algorithm(), check.checksum()));
+                    if (response != null && response.cacheSnapshot() != null)
+                        tryCache(() -> repository.cacheRemoteFile(response, temp, checkCancellation));
+                    return null;
+                });
     }
 
-    /// Owns the temporary file across range requests and publishes it only after checksum verification.
-    static <T extends @Nullable Object> Context<T> fileContext(Path temp, @Nullable IntegrityCheck check,
-                                                              ExceptionalFunction<Path, T, IOException> publish) throws IOException {
-        @Nullable MessageDigest digest;
-        OutputStream output;
-        try {
-            digest = check != null && !check.checksum().isEmpty() ? DigestUtils.getDigest(check.algorithm()) : null;
-            output = Files.newOutputStream(temp, StandardOpenOption.WRITE);
-        } catch (IOException | RuntimeException e) {
-            deleteTempFile(temp);
-            throw e;
-        }
-        return new Context<>() {
-            /// {@inheritDoc}
-            @Override
-            public void write(byte[] buffer, int offset, int len) throws IOException {
-                output.write(buffer, offset, len);
-                if (digest != null)
-                    digest.update(buffer, offset, len);
-            }
-
-            /// {@inheritDoc}
-            @Override
-            public T finish() throws IOException {
-                output.close();
-                if (digest != null) {
-                    String actual = HexFormat.of().formatHex(digest.digest());
-                    if (!check.checksum().equalsIgnoreCase(actual))
-                        throw new ChecksumMismatchException(check.algorithm(), check.checksum(), actual);
-                }
-                return publish.apply(temp);
-            }
-
-            /// {@inheritDoc}
-            @Override
-            public void close() throws IOException {
-                try {
-                    output.close();
-                } finally {
-                    deleteTempFile(temp);
-                }
-            }
-        };
-    }
-
-    /// Removes an unpublished file, logging any cleanup failure.
-    private static void deleteTempFile(Path temp) {
-        try {
-            Files.deleteIfExists(temp);
-        } catch (IOException e) {
-            LOG.warning("Failed to delete file: " + temp, e);
-        }
-    }
-
+    /// Verifies a local file before it is installed.
     public interface IntegrityCheckHandler {
         /// Check whether the file is corrupted or not.
         ///
@@ -247,6 +218,7 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         void checkIntegrity(Path filePath, Path destinationPath) throws IOException;
     }
 
+    /// Checks that files with a ZIP or JAR destination can be opened as ZIP archives.
     public static final IntegrityCheckHandler ZIP_INTEGRITY_CHECK_HANDLER = (filePath, destinationPath) -> {
         String ext = FileUtils.getExtension(destinationPath).toLowerCase(Locale.ROOT);
         if (ext.equals("zip") || ext.equals("jar")) {
