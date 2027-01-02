@@ -73,6 +73,41 @@ public final class LocaleUtils {
         return Map.copyOf(result);
     }
 
+    private static boolean isAlpha(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    }
+
+    private static boolean isAlphaString(String s) {
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
+            if (!isAlpha(s.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isNumeric(char c) {
+        return (c >= '0' && c <= '9');
+    }
+
+    private static boolean isNumericString(String s) {
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
+            if (!isNumeric(s.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isRegion(String s) {
+        // region        = 2ALPHA              ; ISO 3166-1 code
+        //               / 3DIGIT              ; UN M.49 code
+        return ((s.length() == 2) && LocaleUtils.isAlphaString(s))
+                || ((s.length() == 3) && LocaleUtils.isNumericString(s));
+    }
+
     private static Locale getInstance(String language, String script, String region,
                                       String variant) {
         Locale.Builder builder = new Locale.Builder();
@@ -187,7 +222,10 @@ public final class LocaleUtils {
     private static List<Locale> createCandidateLocaleList(Locale locale) {
         String language = getPreferredLanguage(locale.getLanguage());
         String script = getScript(locale);
-        String region = locale.getCountry();
+
+        // On Haiku OS, Java may unexpectedly set the region to "HANS" or "HANT", causing setRegion to throw an exception
+        String region = isRegion(locale.getCountry()) ? locale.getCountry() : "";
+
         List<String> variants = locale.getVariant().isEmpty()
                 ? List.of()
                 : List.of(locale.getVariant().split("[_\\-]"));

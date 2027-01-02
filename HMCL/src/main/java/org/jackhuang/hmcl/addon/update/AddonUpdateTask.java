@@ -37,6 +37,8 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
 
     /// Prepares updates in the target directory, preserving each addon's disabled state.
     public AddonUpdateTask(DownloadProvider downloadProvider, Path addonDirectory, List<AddonUpdate> addons) {
+        setSignificance(Task.Significance.MODERATE);
+
         for (AddonUpdate addon : addons) {
             LocalAddonFile<?> local = addon.localAddonFile();
             RemoteAddon.Version remote = addon.targetVersion();
@@ -50,7 +52,8 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
             dependents.add(Task
                     .supplyAsync(Schedulers.io(), () -> Files.createTempFile("hmcl-addon-update-", ".tmp"))
                     .thenComposeAsync(tempFile ->
-                            new FileDownloadTask(downloadProvider.getDownloadCandidates(remote.file().url()), tempFile)
+                            new FileDownloadTask(downloadProvider.getDownloadCandidates(remote.file().url()),
+                                    tempFile, remote.file().getIntegrityCheck())
                                     .setName(remote.name())
                                     .thenRunAsync(Schedulers.javafx(), () -> local.setOld(true))
                                     .thenRunAsync(Schedulers.io(), () -> Files.move(tempFile, targetFile))

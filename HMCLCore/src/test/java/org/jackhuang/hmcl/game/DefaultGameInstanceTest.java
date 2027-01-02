@@ -2,12 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
+import org.jackhuang.hmcl.addon.LocalAddonFile;
+import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
+import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
+import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DefaultGameBuilder;
 import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
 import org.jackhuang.hmcl.download.game.GameVerificationFixTask;
+import org.jackhuang.hmcl.download.game.LibraryDownloadTask;
+import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.modpack.Modpack;
 import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
@@ -29,12 +35,15 @@ import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -109,7 +118,7 @@ public final class DefaultGameInstanceTest {
     @Test
     public void testPatchCompletionUsesStoredOptiFineVersion(@TempDir Path tempDirectory) throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         CapturingDependencyManager dependencyManager = new CapturingDependencyManager(repository, cacheRepository);
         GameInstanceID instanceId = new GameInstanceID("instance");
         String gameVersion = "1.21.1";
@@ -228,18 +237,253 @@ public final class DefaultGameInstanceTest {
         assertEquals(GameVersionNumber.asGameVersion("1.20.1"), original.getVersion());
         var originalModManager = original.getModManager();
         var originalResourcePackManager = original.getResourcePackManager();
+        var originalShaderPackManager = original.getShaderPackManager();
 
         TestGameInstance sameManifestCopy = original.withNewSnapshot(repository.newSnapshot());
         assertSame(original.cachedVersion(), sameManifestCopy.cachedVersion());
         assertNotSame(originalModManager, sameManifestCopy.getModManager());
         assertNotSame(originalResourcePackManager, sameManifestCopy.getResourcePackManager());
+        assertNotSame(originalShaderPackManager, sameManifestCopy.getShaderPackManager());
 
         GameInstanceManifest newManifest = oldManifest.withJar(newJarId);
         TestGameInstance updated = original.withManifest(repository.newSnapshot(), newManifest);
         assertNull(updated.cachedVersion());
         assertNotSame(originalModManager, updated.getModManager());
         assertNotSame(originalResourcePackManager, updated.getResourcePackManager());
+        assertNotSame(originalShaderPackManager, updated.getShaderPackManager());
         assertEquals(GameVersionNumber.asGameVersion("1.21.1"), updated.getVersion());
+    }
+
+    /// Mod icons use the declared entry name and forward all scaling options to the decoder.
+    @Test
+    public void testLocalModIconAndDeletion(@TempDir Path tempDirectory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(tempDirectory).publish(id, new GameInstanceManifest(id));
+        Path jar = Files.createDirectories(instance.getModsDirectory()).resolve("example.jar");
+        try (var output = new ZipOutputStream(Files.newOutputStream(jar))) {
+            writeZipEntry(output, "fabric.mod.json", """
+                    {"id":"example","name":"Example Mod","version":"1.0","icon":"assets/example/logo.png"}
+                    """);
+            writeZipEntry(output, "assets/example/logo.png", "icon");
+        }
+
+        LocalAddonFile<?> mod = instance.getModManager().getLocalFiles().get(0);
+        assertEquals("Example Mod", mod.getName());
+        ImageLoader<String> loader = (input, fileName, width, height, preserveRatio, smooth) -> {
+            assertEquals("logo.png", fileName);
+            assertEquals(80, width);
+            assertEquals(40, height);
+            assertFalse(preserveRatio);
+            assertTrue(smooth);
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        };
+        assertEquals("icon", mod.loadIcon(loader, 80, 40, false, true));
+
+        mod.delete();
+        mod.delete();
+        assertFalse(Files.exists(jar));
+        Path unrelatedFile = Files.createFile(Files.createDirectory(jar).resolve("keep.txt"));
+        assertThrows(IOException.class, mod::delete);
+        assertTrue(Files.exists(unrelatedFile));
+    }
+
+    /// Directory and ZIP imports both accept lenient metadata and leave the source intact on deletion.
+    @Test
+    public void testLocalResourcePackImportAndDeletion(@TempDir Path tempDirectory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(tempDirectory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        String metadata = """
+                {"pack":{pack_format:15,description:'Example'}}
+                """;
+        Path folder = Files.createDirectory(tempDirectory.resolve("folder"));
+        Files.writeString(folder.resolve("pack.mcmeta"), metadata);
+        Files.writeString(folder.resolve("pack.png"), "icon");
+        Path archive = tempDirectory.resolve("archive.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "pack.mcmeta", metadata);
+            writeZipEntry(output, "pack.png", "icon");
+        }
+
+        manager.importResourcePack(folder);
+        manager.importResourcePack(archive);
+        ImageLoader<String> loader = (input, fileName, width, height, preserveRatio, smooth) -> {
+            assertEquals("pack.png", fileName);
+            assertEquals(64, width);
+            assertEquals(64, height);
+            assertTrue(preserveRatio);
+            assertTrue(smooth);
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        };
+        assertEquals(2, manager.getLocalFiles().size());
+        for (ResourcePackFile pack : manager.getLocalFiles()) {
+            assertEquals("Example", String.valueOf(pack.getDescription()));
+            assertEquals(instance.getResourcePackDirectory(), pack.getFile().getParent());
+            assertEquals(pack.getFileName(), pack.getName());
+            assertEquals("icon", pack.loadIcon(loader));
+            if (Files.isDirectory(pack.getFile())) {
+                Files.delete(pack.getFile().resolve("pack.png"));
+                assertNull(pack.loadIcon(loader));
+            }
+            pack.delete();
+            pack.delete();
+            assertFalse(Files.exists(pack.getFile()));
+        }
+        assertTrue(Files.exists(folder.resolve("pack.png")));
+        assertTrue(Files.exists(archive));
+    }
+
+    /// Archives without a root metadata file must be rejected before copying and skipped on refresh.
+    @ParameterizedTest
+    @ValueSource(strings = {"shaders/example.fsh", "nested/pack.mcmeta", "pack.mcmeta/"})
+    void rejectsArchivesWithoutRootPackMetadata(String entry, @TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        Path archive = directory.resolve("other.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, entry, "");
+        }
+
+        assertFalse(ResourcePackFile.isFileResourcePack(archive));
+        assertThrows(IllegalArgumentException.class, () -> manager.importResourcePack(archive));
+        Path destination = manager.getDirectory().resolve("other.zip");
+        assertFalse(Files.exists(destination));
+
+        Files.createDirectories(manager.getDirectory());
+        Files.copy(archive, destination);
+        manager.refresh();
+        assertTrue(manager.getLocalFiles().isEmpty());
+    }
+
+    /// A ZIP suffix alone must not allow a damaged archive to be copied into the instance.
+    @Test
+    void rejectsUnreadableResourcePackArchive(@TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        Path archive = Files.writeString(directory.resolve("broken.zip"), "not a ZIP");
+
+        assertThrows(IllegalArgumentException.class, () -> manager.importResourcePack(archive));
+        assertFalse(Files.exists(manager.getDirectory().resolve("broken.zip")));
+    }
+
+    /// Unparseable metadata leaves both kinds of pack visible with a compatibility warning.
+    @Test
+    void retainsResourcePacksWithInvalidMetadata(@TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getResourcePackManager();
+        Path folder = Files.createDirectory(directory.resolve("folder"));
+        Files.writeString(folder.resolve("pack.mcmeta"), "{");
+        Path archive = directory.resolve("archive.ZIP");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "pack.mcmeta", "{");
+        }
+
+        manager.importResourcePack(folder);
+        manager.importResourcePack(archive);
+        manager.refresh();
+        @Unmodifiable List<ResourcePackFile> packs = manager.getLocalFiles();
+        assertEquals(2, packs.size());
+        for (var pack : packs) {
+            assertNull(pack.getPackInfo());
+            assertNull(pack.getDescription());
+            assertEquals(ResourcePackFile.Compatibility.MISSING_PACK_META, pack.getCompatibility());
+        }
+    }
+
+    /// Removing an imported shader directory deletes the entire copy and leaves the source intact.
+    @Test
+    public void testShaderPackFolderRemoval(@TempDir Path tempDirectory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(tempDirectory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getShaderPackManager();
+        Path source = tempDirectory.resolve("example");
+        Path shaders = Files.createDirectories(source.resolve("shaders"));
+        Files.writeString(shaders.resolve("pack.json"), "{}");
+
+        manager.importShaderPack(source);
+        var pack = manager.getLocalFiles().get(0);
+        assertEquals(instance.getShadersDirectory().resolve("example"), pack.getFile());
+        manager.removeShaderPacks(List.of(pack));
+
+        assertTrue(manager.getLocalFiles().isEmpty());
+        assertFalse(Files.exists(pack.getFile()));
+        assertTrue(Files.exists(shaders.resolve("pack.json")));
+    }
+
+    /// An Aperture archive is identified by its root metadata and source directory.
+    @Test
+    void importsApertureShaderArchive(@TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getShaderPackManager();
+        Path archive = directory.resolve("example.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "pack.json", """
+                    {"name":"Example Pack","api":"1.0"}
+                    """);
+            writeZipEntry(output, "src/example.glsl", "");
+        }
+
+        assertTrue(ShaderPackFile.isFileShaderPack(archive));
+        manager.importShaderPack(archive);
+        var pack = manager.getLocalFiles().get(0);
+        assertEquals(Set.of(ShaderLoaderType.APERTURE), pack.getPossibleLoaders());
+        assertEquals("Example Pack", pack.getName());
+        assertEquals("1.0", pack.getMeta().apertureApiVersion());
+    }
+
+    /// A nested shader directory leaves both loaders possible when metadata is missing or invalid.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void loadsNestedShadersWithoutValidMetadata(boolean malformed, @TempDir Path directory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var instance = new TestRepository(directory.resolve("game")).publish(id, new GameInstanceManifest(id));
+        var manager = instance.getShaderPackManager();
+        Path archive = directory.resolve("example.zip");
+        try (var output = new ZipOutputStream(Files.newOutputStream(archive))) {
+            writeZipEntry(output, "nested/shaders/example.fsh", "");
+            writeZipEntry(output, "nested/shaders/pack.png", "icon");
+            if (malformed)
+                writeZipEntry(output, "nested/shaders/pack.json", "{");
+        }
+
+        manager.importShaderPack(archive);
+        var pack = manager.getLocalFiles().get(0);
+        assertEquals(Set.of(ShaderLoaderType.OPTIFINE, ShaderLoaderType.IRIS), pack.getPossibleLoaders());
+        assertEquals("example", pack.getName());
+        ImageLoader<String> loader = (input, fileName, width, height, preserveRatio, smooth) ->
+                new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals("icon", pack.loadIcon(loader));
+    }
+
+    /// Installing a legacy Forge JAR restores its missing cached copy.
+    @Test
+    void restoresLegacyLibrary(@TempDir Path directory) throws Exception {
+        var cache = new CacheRepository(directory);
+        var manager = new DefaultDependencyManager(new TestRepository(directory.resolve("game")), new TestDownloadProvider(cache), cache);
+        var artifact = new Artifact("example", "library", "1");
+        Path source = directory.resolve("libraries").resolve(artifact.getPath());
+        Files.createDirectories(source.getParent());
+        String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, "data".getBytes(StandardCharsets.UTF_8));
+        String checksums = sha1.toUpperCase(Locale.ROOT) + " file.txt\r\n";
+        try (var out = new ZipOutputStream(Files.newOutputStream(source))) {
+            writeZipEntry(out, "file.txt", "data");
+            writeZipEntry(out, "checksums.sha1", checksums);
+        }
+        String hash = DigestUtils.digestToString(CacheRepository.SHA1, checksums.getBytes(StandardCharsets.UTF_8));
+        var library = new Library(artifact, directory.toUri().toString(), null, List.of(hash.toUpperCase(Locale.ROOT)),
+                null, null, null, null, null);
+        Path cached = cache.cacheLibrary(library, source, true);
+        Files.delete(cached);
+
+        Path installed = directory.resolve("game/library.jar");
+        new LibraryDownloadTask(manager, installed, library).run();
+        assertEquals(-1L, Files.mismatch(source, installed));
+        Files.delete(source);
+        assertEquals(cached, new CacheRepository(directory).getLibrary(library).orElseThrow());
     }
 
     /// A cached game download can be materialized at an explicit destination.
@@ -247,8 +491,8 @@ public final class DefaultGameInstanceTest {
     public void testGameDownloadMaterializesExplicitDestination(@TempDir Path tempDirectory)
             throws Exception {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository =
-                new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository =
+                new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -277,7 +521,7 @@ public final class DefaultGameInstanceTest {
             throws Exception {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         Path cacheDirectory = tempDirectory.resolve("cache");
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(cacheDirectory);
+        CacheRepository cacheRepository = new CacheRepository(cacheDirectory);
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -319,7 +563,7 @@ public final class DefaultGameInstanceTest {
                 markerSha1);
 
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("download-cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("download-cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -351,7 +595,7 @@ public final class DefaultGameInstanceTest {
                 "0000000000000000000000000000000000000000");
 
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("download-cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("download-cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -403,7 +647,7 @@ public final class DefaultGameInstanceTest {
         TestGameInstance instance = instanceRepository.publish(
                 new GameInstanceID("instance"),
                 new GameInstanceManifest(new GameInstanceID("instance")));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 managerRepository,
                 new TestDownloadProvider(cacheRepository),
@@ -424,7 +668,7 @@ public final class DefaultGameInstanceTest {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
         GameInstanceID instanceId = new GameInstanceID("instance");
         repository.publish(instanceId, new GameInstanceManifest(instanceId));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -449,7 +693,7 @@ public final class DefaultGameInstanceTest {
         TestGameInstance instance = repository.publish(
                 instanceId,
                 new GameInstanceManifest(instanceId));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -476,7 +720,7 @@ public final class DefaultGameInstanceTest {
                 instanceId,
                 new GameInstanceManifest(instanceId));
         repository.publish(instanceId, new GameInstanceManifest(instanceId));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -497,7 +741,7 @@ public final class DefaultGameInstanceTest {
     public void testGameBuilderCloseAbortsReservedDraft(@TempDir Path tempDirectory)
             throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -522,7 +766,7 @@ public final class DefaultGameInstanceTest {
     public void testGameBuilderBuildFailureAbortsReservedDraft(@TempDir Path tempDirectory)
             throws IOException {
         TestRepository repository = new TestRepository(tempDirectory.resolve("game"));
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -611,7 +855,7 @@ public final class DefaultGameInstanceTest {
         Path marker = instance.getInstanceRoot().resolve("marker.txt");
         Files.createDirectories(marker.getParent());
         Files.writeString(marker, "existing");
-        DefaultCacheRepository cacheRepository = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cacheRepository = new CacheRepository(tempDirectory.resolve("cache"));
         DefaultDependencyManager dependencyManager = new DefaultDependencyManager(
                 repository,
                 new TestDownloadProvider(cacheRepository),
@@ -871,7 +1115,7 @@ public final class DefaultGameInstanceTest {
         /// @param cacheRepository the test download cache
         private CapturingDependencyManager(
                 DefaultGameRepository repository,
-                DefaultCacheRepository cacheRepository) {
+                CacheRepository cacheRepository) {
             super(repository, new TestDownloadProvider(cacheRepository), cacheRepository);
         }
 

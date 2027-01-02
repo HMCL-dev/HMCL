@@ -3,25 +3,97 @@
 package org.jackhuang.hmcl.util.io;
 
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.util.DigestUtils;
+import org.jetbrains.annotations.Contract;
+import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.net.*;
 import java.net.http.HttpHeaders;
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
 
-/// Captures the status, URL, and headers of an HTTP response.
+/// Captures request timing and the status, URL, and headers of an HTTP response.
 ///
 /// @param responseCode the HTTP response status code
 /// @param url the response URL
 /// @param headers the response headers
+/// @param requestTimeMillis the estimated request start time in milliseconds since the Unix epoch
+/// @param cacheSnapshot the entry observed before the request, or `null` if unknown
 /// @author Glavo
-public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers) {
+@NotNullByDefault
+public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers, long requestTimeMillis,
+                              @Nullable CacheSnapshot cacheSnapshot) {
+    /// The immutable cache entry observed before connecting, including its freshness policy.
+    @NotNullByDefault
+    public interface CacheSnapshot {
+        /// A lookup that found no cached response.
+        CacheSnapshot MISS = () -> null;
+
+        /// Returns the body hash, or null for a miss.
+        @Nullable String hash();
+
+        /// Returns the conditional headers for this request, empty when no validator is available.
+        default @Unmodifiable Map<String, String> validators() {
+            return Map.of();
+        }
+    }
+
+    /// Creates response metadata without a request snapshot.
+    public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers) {
+        this(responseCode, url, headers, System.currentTimeMillis(), null);
+    }
+
+    /// Creates response metadata for a request with a known start time and no cache snapshot.
+    public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers, long requestTimeMillis) {
+        this(responseCode, url, headers, requestTimeMillis, null);
+    }
+
+    /// Associates a response with a cache snapshot when the request start time is unknown.
+    public UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers, @Nullable CacheSnapshot cacheSnapshot) {
+        this(responseCode, url, headers, System.currentTimeMillis(), cacheSnapshot);
+    }
+
+    /// Matches one strong or weak entity-tag (RFC 9110 §8.8.3).
+    private static final Pattern ENTITY_TAG = Pattern.compile("(?:W/)?\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
+
+    /// Returns whether the value is a single entity-tag, excluding wildcards and tag lists.
+    @Contract(value = "null -> false", pure = true)
+    public static boolean isEntityTag(@Nullable String value) {
+        return value != null && ENTITY_TAG.matcher(value).matches();
+    }
+
+    /// Returns the only value of the named field, or `null` if the field is absent or repeated.
+    public @Nullable String singleHeader(String name) {
+        @Unmodifiable List<String> values = headers.allValues(name);
+        return values.size() == 1 ? values.get(0) : null;
+    }
+
+    /// Returns the advertised SHA-1 digest, or `null` if missing, ambiguous, or malformed.
+    public @Nullable String bmclapiHash() {
+        @Nullable String hash = singleHeader("x-bmclapi-hash");
+        return DigestUtils.isSha1Digest(hash) ? hash : null;
+    }
+
+    /// Returns the declared Content-Type or an empty string when absent.
+    public String contentType() {
+        return headers.firstValue("content-type").orElse("");
+    }
+
     /// Creates response metadata from a URL connection.
     public static UrlResponseInfo of(HttpURLConnection connection) throws IOException {
-        return new UrlResponseInfo(connection.getResponseCode(), toWebURL(connection.getURL()), headers(connection));
+        return of(connection, null);
+    }
+
+    /// Captures the start time before requesting the response code and retains the request's cache snapshot.
+    public static UrlResponseInfo of(HttpURLConnection connection, @Nullable CacheSnapshot cacheSnapshot) throws IOException {
+        long requestTime = System.currentTimeMillis();
+        return new UrlResponseInfo(connection.getResponseCode(), toWebURL(connection.getURL()), headers(connection), requestTime, cacheSnapshot);
     }
 
     /// Parses a response URL, reporting invalid response addresses as I/O failures.
@@ -33,19 +105,20 @@ public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers)
         }
     }
 
-    /// Copies named header fields from a URL connection.
-    private static HttpHeaders headers(URLConnection connection) {
+    /// Copies named response fields, combining values from differently capitalized names.
+    static HttpHeaders headers(URLConnection connection) {
         @Nullable Map<@Nullable String, @Nullable List<String>> headerFields = connection.getHeaderFields();
         if (headerFields == null || headerFields.isEmpty()) {
             return HttpHeaders.of(Map.of(), (k, v) -> true);
         }
 
-        LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>();
+        // URLConnection can expose different spellings of the same field as separate keys.
+        Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         for (Map.Entry<@Nullable String, @Nullable List<String>> entry : headerFields.entrySet()) {
             @Nullable String name = entry.getKey();
             @Nullable List<String> values = entry.getValue();
             if (name != null && values != null) {
-                headers.put(name, List.copyOf(values));
+                headers.computeIfAbsent(name, ignored -> new ArrayList<>()).addAll(values);
             }
         }
         return HttpHeaders.of(headers, (name, value) -> true);

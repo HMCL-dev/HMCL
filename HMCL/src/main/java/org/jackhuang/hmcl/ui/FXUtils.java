@@ -1033,7 +1033,7 @@ public final class FXUtils {
         node.setOnDragOver(event -> {
             if (event.getGestureSource() != node && event.getDragboard().hasFiles()) {
                 if (event.getDragboard().getFiles().stream().map(File::toPath).anyMatch(filter::matches))
-                    event.acceptTransferModes(TransferMode.COPY_OR_MOVE);
+                    event.acceptTransferModes(TransferMode.COPY);
             }
             event.consume();
         });
@@ -1508,10 +1508,6 @@ public final class FXUtils {
             }
             setBody(body);
 
-            JFXButton cancelButton = new JFXButton(i18n("button.cancel"));
-            cancelButton.getStyleClass().add("dialog-cancel");
-            cancelButton.setOnAction(e -> fireEvent(new DialogCloseEvent()));
-
             JFXButton okButton = new JFXButton(i18n("button.ok"));
             okButton.getStyleClass().add("dialog-accept");
             okButton.setOnAction(e -> {
@@ -1519,7 +1515,11 @@ public final class FXUtils {
                 fireEvent(new DialogCloseEvent());
             });
 
-            setActions(cancelButton, okButton);
+            JFXButton cancelButton = new JFXButton(i18n("button.cancel"));
+            cancelButton.getStyleClass().add("dialog-cancel");
+            cancelButton.setOnAction(e -> fireEvent(new DialogCloseEvent()));
+
+            setActions(okButton, cancelButton);
             onEscPressed(this, cancelButton::fire);
         }
 

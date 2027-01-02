@@ -30,6 +30,9 @@ public final class Metadata {
 
     public static final String TITLE = NAME + " " + VERSION;
 
+    /// The end year of the project's copyright range from build metadata.
+    public static final String COPYRIGHT_YEAR = JarUtils.getAttribute("hmcl.copyright.year", "@copyrightYear@");
+
     /// Whether the build metadata identifies this launcher as an official build.
     public static final boolean OFFICIAL_BUILD = Boolean.parseBoolean(JarUtils.getAttribute("hmcl.official", "false"));
 
