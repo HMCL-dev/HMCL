@@ -7,6 +7,7 @@ import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -17,7 +18,6 @@ import java.nio.charset.Charset;
 import java.time.Duration;
 import java.util.*;
 import java.util.Map.Entry;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -435,20 +435,51 @@ public final class NetworkUtils {
         return readFullyAsString(con);
     }
 
-    static final Pattern CHARSET_REGEX = Pattern.compile("\\s*(charset)\\s*=\\s*['|\"]?(?<charset>[^\"^';,]+)['|\"]?");
+    /// Splits a header into ordered name-value pairs, preserving duplicates and
+    /// ignoring separators inside double-quoted strings. A bare name has a null
+    /// value. Surrounding whitespace and outer double quotes are removed.
+    public static @Unmodifiable List<Pair<String, @Nullable String>> parseHeaderParameters(String header, char separator) {
+        var parameters = new ArrayList<Pair<String, @Nullable String>>();
+        boolean quoted = false;
+        int start = 0;
+        for (int i = 0; i <= header.length(); i++) {
+            if (i == header.length() || (!quoted && header.charAt(i) == separator)) {
+                String part = header.substring(start, i).trim();
+                start = i + 1;
+                if (!part.isEmpty()) {
+                    int equals = part.indexOf('=');
+                    if (equals < 0)
+                        parameters.add(pair(part, null));
+                    else
+                        parameters.add(pair(part.substring(0, equals).trim(), removeSurrounding(part.substring(equals + 1).trim(), "\"")));
+                }
+            } else if (header.charAt(i) == '"') {
+                quoted = !quoted;
+            } else if (quoted && header.charAt(i) == '\\' && i + 1 < header.length()) {
+                i++;
+            }
+        }
+        return List.copyOf(parameters);
+    }
 
-    public static Charset getCharsetFromContentType(String contentType) {
+    /// Returns the charset named by the media type's `charset` parameter, or
+    /// UTF-8 if the header is absent or has no supported charset.
+    public static Charset getCharsetFromContentType(@Nullable String contentType) {
         if (contentType == null || contentType.isBlank())
             return UTF_8;
 
-        Matcher matcher = CHARSET_REGEX.matcher(contentType);
-        if (matcher.find()) {
-            String charsetName = matcher.group("charset");
+        int separator = contentType.indexOf(';');
+        if (separator < 0)
+            return UTF_8;
+        for (var parameter : parseHeaderParameters(contentType.substring(separator + 1), ';')) {
+            if (!parameter.key().equalsIgnoreCase("charset") || parameter.value() == null)
+                continue;
+            String charsetName = removeSurrounding(parameter.value().trim(), "'");
             try {
                 return Charset.forName(charsetName);
-            } catch (Throwable e) {
-                // Ignore invalid charset
+            } catch (IllegalArgumentException e) {
                 LOG.warning("Bad charset name: " + charsetName + ", using UTF-8 instead", e);
+                break;
             }
         }
         return UTF_8;

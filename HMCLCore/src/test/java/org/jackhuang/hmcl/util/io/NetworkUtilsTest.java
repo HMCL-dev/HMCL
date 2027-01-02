@@ -5,8 +5,11 @@ package org.jackhuang.hmcl.util.io;
 import org.glavo.url.WebURL;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.net.http.HttpHeaders;
 import java.util.List;
 import java.util.Map;
+
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.jackhuang.hmcl.util.io.NetworkUtils.*;
@@ -82,6 +85,7 @@ public class NetworkUtilsTest {
         assertEquals("https://www.example.com/%EF%BF%BDtest", encodeLocation("https://www.example.com/\uDE07test"));
     }
 
+    /// Only an actual charset parameter can select the decoder.
     @Test
     public void testGetEncodingFromUrl() {
         assertEquals(UTF_8, getCharsetFromContentType(null));
@@ -89,5 +93,16 @@ public class NetworkUtilsTest {
         assertEquals(UTF_8, getCharsetFromContentType("text/html"));
         assertEquals(UTF_8, getCharsetFromContentType("text/html; charset=utf-8"));
         assertEquals(US_ASCII, getCharsetFromContentType("text/html; charset=ascii"));
+        assertEquals(US_ASCII, getCharsetFromContentType("text/plain; hint=\"a\\\"; charset=UTF-8; b\"; Charset = \"ascii\""));
+        assertEquals(UTF_8, getCharsetFromContentType("text/plain; x-charset=ascii"));
+    }
+
+    /// Content codings are case-insensitive, and a second field must not be ignored.
+    @Test
+    public void testContentEncodingHeaders() throws IOException {
+        var identity = HttpHeaders.of(Map.of("Content-Encoding", List.of("Identity")), (k, v) -> true);
+        var repeated = HttpHeaders.of(Map.of("Content-Encoding", List.of("identity", "gzip")), (k, v) -> true);
+        assertEquals(ContentEncoding.IDENTITY, ContentEncoding.fromHeaders(identity));
+        assertThrows(IOException.class, () -> ContentEncoding.fromHeaders(repeated));
     }
 }

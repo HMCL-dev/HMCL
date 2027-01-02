@@ -713,28 +713,18 @@ public class CacheRepository {
     static CachePolicy parseCachePolicy(UrlResponseInfo info, String cacheControl, @Nullable String expiresHeader) {
         boolean noCache = false;
         @Nullable String maxAge = null;
-        for (int start = 0, end; start < cacheControl.length(); start = end + 1) {
-            end = nextDirectiveEnd(cacheControl, start);
-            String directive = cacheControl.substring(start, end).trim();
-            int separator = directive.indexOf('=');
-            String name = separator < 0 ? directive : directive.substring(0, separator).trim();
-            switch (name.toLowerCase(Locale.ROOT)) {
+        for (var directive : NetworkUtils.parseHeaderParameters(cacheControl, ',')) {
+            switch (directive.key().toLowerCase(Locale.ROOT)) {
                 case "no-store" -> {
                     return new CachePolicy(true, false, 0L);
                 }
                 case "no-cache" -> noCache = true;
                 case "max-age" -> {
-                    if (separator < 0) {
+                    @Nullable String value = directive.value();
+                    if (value == null || (maxAge != null && !maxAge.equals(value)))
                         noCache = true;
-                    } else {
-                        String value = directive.substring(separator + 1).trim();
-                        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\""))
-                            value = value.substring(1, value.length() - 1);
-                        if (maxAge == null)
-                            maxAge = value;
-                        else if (!maxAge.equals(value))
-                            noCache = true;
-                    }
+                    else
+                        maxAge = value;
                 }
             }
         }
@@ -744,21 +734,6 @@ public class CacheRepository {
         if (maxAge != null && seconds <= 0L)
             return new CachePolicy(false, false, 0L);
         return new CachePolicy(false, seconds > 0L, expirationTime(info, seconds, expiresHeader));
-    }
-
-    /// Returns the index of the next unquoted comma in a Cache-Control field, or the field length.
-    private static int nextDirectiveEnd(String field, int start) {
-        boolean quoted = false;
-        for (int i = start; i < field.length(); i++) {
-            char c = field.charAt(i);
-            if (c == '"')
-                quoted = !quoted;
-            else if (quoted && c == '\\')
-                i++;
-            else if (!quoted && c == ',')
-                return i;
-        }
-        return field.length();
     }
 
     /// Returns whether Vary prevents direct reuse, retaining any restriction a 304 omits.
