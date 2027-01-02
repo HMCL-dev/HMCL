@@ -81,7 +81,11 @@ public class ModpackInstallTask<T> extends Task<@Nullable Void> {
                             // we will not replace it since this modified file is what user expects.
                             String fileHash = DigestUtils.digestToString("SHA-1", destFile);
                             String oldHash = files.get(relativePath).getHash();
-                            return Objects.equals(oldHash, fileHash);
+                            if (Objects.equals(oldHash, fileHash)) {
+                                files.remove(relativePath);
+                                return true;
+                            }
+                            return false;
                         }
                     }).unzip();
         }
