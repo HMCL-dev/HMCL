@@ -10,23 +10,28 @@ import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Window;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.ui.FileChooserUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Opens a chooser and displays the selected location as trailing text.
 public class LineFileChooserButton extends LineButton {
+    /// CSS class for file chooser buttons.
     private static final String DEFAULT_STYLE_CLASS = "line-file-select-button";
 
+    /// Creates a single-file chooser button with an edit icon.
     public LineFileChooserButton() {
         getStyleClass().add(DEFAULT_STYLE_CLASS);
         setTrailingIcon(SVG.EDIT);
     }
 
-    /// Converts the given path to absolute/relative(if possible) path according to [#convertToRelativePathProperty()].
+    /// Normalizes the path and makes it relative to the working directory when requested and possible.
     private String processPath(Path path) {
         if (isConvertToRelativePath() && path.isAbsolute()) {
             try {
@@ -38,20 +43,21 @@ public class LineFileChooserButton extends LineButton {
         return path.normalize().toString();
     }
 
+    /// Fires the button action and updates the location only if a path is selected.
     @Override
     public void fire() {
         super.fire();
 
-        Scene scene = this.getScene();
+        @Nullable Scene scene = this.getScene();
 
-        Window owner = scene != null ? scene.getWindow() : null; // TODO: Allow user to set owner stage
-        String windowTitle = getFileChooserTitle();
+        @Nullable Window owner = scene != null ? scene.getWindow() : null; // TODO: Allow user to set owner stage
+        @Nullable String windowTitle = getFileChooserTitle();
 
-        Path initialDirectory = null;
-        if (getLocation() != null) {
-            Path file;
+        @Nullable Path initialDirectory = null;
+        @Nullable String current = getLocation();
+        if (current != null) {
             try {
-                file = FileUtils.toAbsolute(Path.of(getLocation()));
+                Path file = FileUtils.toAbsolute(Path.of(current));
                 if (Files.exists(file)) {
                     if (Files.isRegularFile(file))
                         initialDirectory = file.getParent();
@@ -59,11 +65,11 @@ public class LineFileChooserButton extends LineButton {
                         initialDirectory = file;
                 }
             } catch (IllegalArgumentException e) {
-                LOG.warning("Failed to resolve path: " + getLocation());
+                LOG.warning("Failed to resolve path: " + current);
             }
         }
 
-        Path path;
+        @Nullable Path path;
         Type type = getType();
         if (type == Type.OPEN_DIRECTORY) {
             var directoryChooser = new DirectoryChooser();
@@ -72,7 +78,7 @@ public class LineFileChooserButton extends LineButton {
             if (initialDirectory != null)
                 directoryChooser.setInitialDirectory(initialDirectory.toFile());
 
-            path = FileUtils.toPath(directoryChooser.showDialog(owner));
+            path = FileChooserUtils.showDialog(owner, directoryChooser);
         } else {
             var fileChooser = new FileChooser();
             if (windowTitle != null)
@@ -85,11 +91,11 @@ public class LineFileChooserButton extends LineButton {
 
             fileChooser.setInitialFileName(getInitialFileName());
 
-            path = FileUtils.toPath(switch (type) {
-                case OPEN_FILE -> fileChooser.showOpenDialog(owner);
-                case SAVE_FILE -> fileChooser.showSaveDialog(owner);
+            path = switch (type) {
+                case OPEN_FILE -> FileChooserUtils.showOpenDialog(owner, fileChooser);
+                case SAVE_FILE -> FileChooserUtils.showSaveDialog(owner, fileChooser);
                 default -> throw new AssertionError("Unknown Type: " + type);
-            });
+            };
         }
 
         if (path != null) {
@@ -97,51 +103,64 @@ public class LineFileChooserButton extends LineButton {
         }
     }
 
+    /// Selected path as displayed on the button.
     private final StringProperty location = new StringPropertyBase() {
+        /// Returns the button that owns this property.
         @Override
         public Object getBean() {
             return LineFileChooserButton.this;
         }
 
+        /// Returns the property name used by JavaFX.
         @Override
         public String getName() {
             return "location";
         }
 
+        /// Synchronizes the displayed location with the changed property.
         @Override
         protected void invalidated() {
             setTrailingText(get());
         }
     };
 
+    /// Returns the selected path property.
     public StringProperty locationProperty() {
         return location;
     }
 
-    public String getLocation() {
+    /// Returns the displayed location, or null if unset.
+    public @Nullable String getLocation() {
         return locationProperty().get();
     }
 
-    public void setLocation(String location) {
+    /// Updates the displayed location without opening a chooser.
+    public void setLocation(@Nullable String location) {
         locationProperty().set(location);
     }
 
+    /// Optional title for the next dialog.
     private final StringProperty fileChooserTitle = new SimpleStringProperty(this, "fileChooserTitle");
 
+    /// Returns the dialog title property.
     public StringProperty fileChooserTitleProperty() {
         return fileChooserTitle;
     }
 
-    public String getFileChooserTitle() {
+    /// Returns the dialog title, or null if unset.
+    public @Nullable String getFileChooserTitle() {
         return fileChooserTitleProperty().get();
     }
 
-    public void setFileChooserTitle(String fileChooserTitle) {
+    /// Sets the dialog title, or clears it with null.
+    public void setFileChooserTitle(@Nullable String fileChooserTitle) {
         fileChooserTitleProperty().set(fileChooserTitle);
     }
 
-    private ObjectProperty<Type> type;
+    /// Lazily created chooser mode property.
+    private @Nullable ObjectProperty<Type> type;
 
+    /// Returns the chooser mode property, initially [Type#OPEN_FILE].
     public ObjectProperty<Type> typeProperty() {
         if (type == null) {
             type = new SimpleObjectProperty<>(this, "type", Type.OPEN_FILE);
@@ -149,16 +168,20 @@ public class LineFileChooserButton extends LineButton {
         return type;
     }
 
+    /// Returns the mode used on the next activation.
     public Type getType() {
         return type != null ? type.get() : Type.OPEN_FILE;
     }
 
+    /// Sets the mode for the next activation.
     public void setType(Type type) {
         typeProperty().set(type);
     }
 
-    private ObjectProperty<String> initialFileName;
+    /// Lazily created suggested filename property.
+    private @Nullable ObjectProperty<String> initialFileName;
 
+    /// Returns the suggested filename property.
     public final ObjectProperty<String> initialFileNameProperty() {
         if (initialFileName == null)
             initialFileName = new SimpleObjectProperty<>(this, "initialFileName");
@@ -166,40 +189,49 @@ public class LineFileChooserButton extends LineButton {
         return initialFileName;
     }
 
-    public final String getInitialFileName() {
+    /// Returns the suggested filename, or null if unset.
+    public final @Nullable String getInitialFileName() {
         return initialFileName != null ? initialFileName.get() : null;
     }
 
-    public final void setInitialFileName(String value) {
+    /// Sets the suggested filename, or clears it with null.
+    public final void setInitialFileName(@Nullable String value) {
         initialFileNameProperty().set(value);
     }
 
-    private ObservableList<FileChooser.ExtensionFilter> extensionFilters;
+    /// Filters copied into file dialogs on activation.
+    private @Nullable ObservableList<FileChooser.ExtensionFilter> extensionFilters;
 
+    /// Returns the mutable list of filters for file dialogs.
     public ObservableList<FileChooser.ExtensionFilter> getExtensionFilters() {
         if (extensionFilters == null)
             extensionFilters = FXCollections.observableArrayList();
         return extensionFilters;
     }
 
-    private BooleanProperty convertToRelativePath;
+    /// Lazily created relative path preference.
+    private @Nullable BooleanProperty convertToRelativePath;
 
+    /// Returns the preference for displaying paths relative to the working directory.
     public BooleanProperty convertToRelativePathProperty() {
         if (convertToRelativePath == null)
             convertToRelativePath = new BooleanPropertyBase(false) {
+                /// Returns the button that owns this property.
                 @Override
                 public Object getBean() {
                     return LineFileChooserButton.this;
                 }
 
+                /// Returns the property name used by JavaFX.
                 @Override
                 public String getName() {
                     return "convertToRelativePath";
                 }
 
+                /// Synchronizes the displayed location with the changed property.
                 @Override
                 protected void invalidated() {
-                    String location = getLocation();
+                    @Nullable String location = getLocation();
                     if (location == null)
                         return;
                     try {
@@ -211,17 +243,23 @@ public class LineFileChooserButton extends LineButton {
         return convertToRelativePath;
     }
 
+    /// Returns whether to attempt relative path conversion.
     public boolean isConvertToRelativePath() {
         return convertToRelativePath != null && convertToRelativePath.get();
     }
 
+    /// Changes the preference and reformats the current location when possible.
     public void setConvertToRelativePath(boolean convertToRelativePath) {
         convertToRelativePathProperty().set(convertToRelativePath);
     }
 
+    /// Available dialog operations.
     public enum Type {
+        /// Selects a file to open.
         OPEN_FILE,
+        /// Selects a directory.
         OPEN_DIRECTORY,
+        /// Selects a destination for saving a file.
         SAVE_FILE
     }
 }
