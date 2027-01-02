@@ -16,7 +16,9 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.*;
-import java.nio.file.*;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystemNotFoundException;
+import java.nio.file.Path;
 import java.nio.file.spi.FileSystemProvider;
 import java.util.*;
 import java.util.zip.ZipException;
@@ -74,7 +76,7 @@ public final class CompressingUtils {
     /// @param zipFile archive to inspect
     /// @return guessed filename charset
     /// @throws IOException if the archive cannot be read or its reader cannot be closed
-    static Charset findSuitableEncoding(Path zipFile) throws IOException {
+    public static Charset findSuitableEncoding(Path zipFile) throws IOException {
         try (ZipArchiveReader zf = openZipFile(zipFile, StandardCharsets.UTF_8)) {
             return findSuitableEncoding(zf);
         }
