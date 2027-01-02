@@ -21,6 +21,7 @@ tasks.withType<Test> {
 }
 
 dependencies {
+    api(libs.purefx.controls)
     api(libs.kala.compress.zip)
     api(libs.kala.compress.tar)
     api(libs.kala.encoding.detctor)
