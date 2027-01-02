@@ -482,19 +482,33 @@ public final class NetworkUtils {
     /// Reads a successful HTTP response's filename from its disposition header or final URL.
     public static String detectFileName(WebURL url) throws IOException {
         HttpURLConnection conn = resolveConnection(createHttpConnection(url));
-        int code = conn.getResponseCode();
-        if (code / 100 == 4)
-            throw new FileNotFoundException();
-        if (code / 100 != 2)
-            throw new ResponseCodeException(url, conn.getResponseCode());
+        try {
+            int code = conn.getResponseCode();
+            if (code / 100 == 4)
+                throw new FileNotFoundException();
+            if (code / 100 != 2)
+                throw new ResponseCodeException(url, conn.getResponseCode());
 
-        String disposition = conn.getHeaderField("Content-Disposition");
-        if (disposition == null || !disposition.contains("filename=")) {
-            String u = conn.getURL().toString();
-            return decodeURL(substringAfterLast(u, '/'));
-        } else {
-            return decodeURL(removeSurrounding(substringAfter(disposition, "filename="), "\""));
+            String disposition = conn.getHeaderField("Content-Disposition");
+            if (disposition == null || !disposition.contains("filename=")) {
+                return extractFileNameFromPath(WebURL.of(conn.getURL()));
+            } else {
+                return decodeURL(removeSurrounding(substringAfter(disposition, "filename="), "\""));
+            }
+        } finally {
+            conn.disconnect();
         }
+    }
+
+    // Extracts the final path segment from a URL, ignoring query and fragment parts and preserving literal `+`.
+    static String extractFileNameFromPath(WebURL url) {
+        String rawSegment = substringAfterLast(url.getRawPath(), '/');
+        return decodePathSegment(rawSegment);
+    }
+
+    // Percent-decodes a URL path segment as UTF-8 without converting `+` to spaces.
+    private static String decodePathSegment(String segment) {
+        return URLDecoder.decode(segment.replace("+", "%2B"), UTF_8);
     }
 
     // ==== Shortcut methods for encoding/decoding URLs in UTF-8 ====
