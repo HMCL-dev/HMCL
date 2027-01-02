@@ -453,13 +453,13 @@
     -fx-min-width: 200px;
     -fx-border-width: 0 3px 0 0;
     -fx-border-color: linear-gradient(
-            to bottom,
-            transparent 0%,
-            transparent 20%,
-            -monet-on-surface-variant 20%,
-            -monet-on-surface-variant 80%,
-            transparent 80%,
-            transparent 100%
+        to bottom,
+        transparent 0%,
+        transparent 20%,
+        -monet-on-surface-variant 20%,
+        -monet-on-surface-variant 80%,
+        transparent 80%,
+        transparent 100%
     );
     -fx-background-radius: 4px 0 0 4px;
 }
@@ -2214,7 +2214,7 @@
 }
 
 .date-picker-popup .day-cell.selected,
-.date-picker-popup .day-cell.selected.hovered {
+.date-picker-popup .day-cell.selected.hovered{
     -fx-background-color: -monet-primary;
     -fx-text-fill: -monet-on-primary;
 }
@@ -2229,10 +2229,6 @@
     -fx-font-size: 12px;
 }
 
-.addon-filter-heading {
-    -fx-text-fill: -monet-on-surface;
-}
-
 .addon-filter-chip {
     -fx-background-color: -monet-surface-container-highest;
     -fx-background-radius: 4;
@@ -2242,14 +2238,15 @@
 
 .addon-filter-chip:active {
     -fx-background-color: -monet-secondary-container;
-    -fx-border-color: transparent;
+    -fx-border-color: -monet-outline;
 }
 
 .addon-filter-chip > .button {
     -fx-background-color: transparent;
     -fx-background-radius: 4;
     -fx-text-fill: -monet-on-surface;
-    -fx-padding: 4 8;
+    -fx-padding: 4 5 4 7;
+    -fx-graphic-text-gap: 2;
     -fx-cursor: hand;
 }
 
@@ -2258,86 +2255,26 @@
     -fx-cursor: default;
 }
 
-.addon-filter-chip > .button .svg {
-    -fx-fill: -monet-on-surface-variant;
-}
-
 .addon-filter-chip:active > .button {
     -fx-text-fill: -monet-on-secondary-container;
 }
 
-.addon-filter-chip:active > .button .svg {
-    -fx-fill: -monet-on-secondary-container;
-}
-
-.addon-filter-chip:interactive:hover,
+.addon-filter-chip:focus-within,
 .addon-filter-chip:expanded {
-    -fx-border-color: -monet-outline;
-}
-
-.addon-filter-chip > .addon-filter-clear:hover {
-    -fx-background-color: -monet-secondary-container-transparent-50;
-}
-
-.addon-filter-chip > .button {
-    -fx-graphic-text-gap: 2;
-    -fx-padding: 4 5 4 7;
-    -fx-border-color: transparent;
-    -fx-border-radius: 4;
-    -fx-border-insets: -1;
-}
-
-.addon-filter-chip > .addon-filter-clear {
-    -fx-padding: 4 5;
-}
-
-.addon-filter-chip > .button:focus-visible {
     -fx-border-color: -monet-primary;
-}
-
-.addon-filter-popup {
-    -fx-background-color: -monet-surface-container;
-    -fx-background-radius: 9;
-    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.27), 8, 0.08, 0, 2);
-}
-
-.addon-filter-options,
-.addon-target-list,
-.addon-target-list > .viewport {
-    -fx-background-color: transparent;
 }
 
 .addon-filter-options {
     -fx-padding: 0;
 }
 
-.addon-filter-count {
-    -fx-text-fill: -monet-on-surface-variant;
-    -fx-font-size: 0.9em;
-}
-
 .addon-filter-options .list-cell {
-    -fx-background-color: transparent;
     -fx-background-radius: 5;
     -fx-padding: 0 14 0 9;
-    -fx-content-display: graphic-only;
 }
 
-.addon-filter-options .list-cell:filled:hover,
-.addon-filter-options:focus-visible .list-cell:filled:focused {
-    -fx-background-color: -monet-secondary-container-transparent-50;
-}
-
-.addon-filter-option .svg {
+.addon-filter-options .svg {
     -fx-fill: -monet-primary;
-}
-
-.addon-filter-options .scroll-bar {
-    -fx-skin: "org.jackhuang.hmcl.ui.construct.FloatScrollBarSkin";
-}
-
-.addon-filter-options .scroll-bar .track {
-    -fx-fill: transparent;
 }
 
 .addon-target-option {
@@ -2348,11 +2285,14 @@
     -fx-padding: 6 10;
 }
 
+.addon-target-selected {
+    -fx-background-color: -monet-secondary-container;
+}
+
+.addon-filter-chip > .button:hover,
+.addon-filter-options .list-cell:filled:hover,
+.addon-filter-options:focus-visible .list-cell:filled:focused,
 .addon-target-option:hover,
 .addon-target-option:focused {
     -fx-background-color: -monet-secondary-container-transparent-50;
-}
-
-.addon-target-selected {
-    -fx-background-color: -monet-secondary-container;
 }

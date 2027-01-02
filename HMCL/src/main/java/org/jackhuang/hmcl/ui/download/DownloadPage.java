@@ -103,10 +103,10 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         this.modpackTab = newDownloadListTab(() -> {
             DownloadListPage page = HMCLLocalizedDownloadListPage.ofModPack(callback, false);
 
-            JFXButton installModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
-            installModpackButton.setOnAction(e -> Instances.importModpack());
+            JFXButton installLocalModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
+            installLocalModpackButton.setOnAction(e -> Instances.importModpack());
 
-            page.getActions().add(installModpackButton);
+            page.getActions().add(installLocalModpackButton);
             return page;
         });
         this.modTab = newDownloadListTab(() -> HMCLLocalizedDownloadListPage.ofMod(callback, true));

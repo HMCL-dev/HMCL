@@ -428,8 +428,7 @@ public final class JFXSwitchTest {
 
             Node oldArtwork = Objects.requireNonNull(control.lookup(".switch-artwork"));
             // JavaFX 17 ignores same-class replacements; another SkinBase exercises disposal on both versions.
-            control.setSkin(new SkinBase<>(control) {
-            });
+            control.setSkin(new SkinBase<>(control) {});
             assertNull(oldArtwork.getParent(), "Replacing the skin must detach its artwork");
             selectedIcon.set(true);
             control.setSkin(new JFXSwitchSkin(control));

@@ -6,8 +6,10 @@ import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
 import com.jfoenix.controls.JFXTextField;
+import com.jfoenix.effects.JFXDepthManager;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
+import javafx.beans.Observable;
 import javafx.beans.value.ChangeListener;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
@@ -358,6 +360,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
         }
     }
 
+    /// Lays out the keyword, installation target, and filters in aligned rows.
     private static final class CatalogFilters extends VBox {
         private static final @Unmodifiable List<ModLoaderType> LOADERS = List.of(
                 ModLoaderType.FORGE, ModLoaderType.NEO_FORGE, ModLoaderType.FABRIC,
@@ -373,7 +376,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
         private final FilterChip loaderChip;
         private final FilterChip categoryChip;
         private final FilterChip sourceChip;
-        private final FilterChip sortChip;
         private final ObservableList<CategoryIndented> categories = FXCollections.observableArrayList();
         private final ObservableList<ModLoaderType> loaderChoices = FXCollections.observableArrayList(ModLoaderType.UNKNOWN);
         private HMCLGameInstance target;
@@ -386,6 +388,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
         private RemoteAddonRepository.SortType sort = RemoteAddonRepository.SortType.RELEVANCY;
         private int categoryRequest;
 
+        /// Creates the catalog toolbar and wires its controls to the search results.
         private CatalogFilters(DownloadListPageSkin skin) {
             super(10);
             this.skin = skin;
@@ -401,7 +404,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
             Label name = new Label(i18n("mods.name"));
             name.setLabelFor(query);
-            name.setMinWidth(Region.USE_PREF_SIZE);
             String prompt = i18n(page.supportChinese.get() ? "search.hint.chinese" : "search.hint.english");
             query.setPromptText(prompt);
             FXUtils.installFastTooltip(query, prompt);
@@ -414,12 +416,12 @@ public class DownloadListPage extends Control implements DecoratorPage {
             searchButton.setMaxHeight(Region.USE_PREF_SIZE);
             searchButton.setOnAction(event -> submitSearch());
 
-            targetChip = new FilterChip("addon.search.target", i18n("addon.search.target_prompt"));
+            targetChip = new FilterChip("addon.search.group.target", i18n("addon.search.target_prompt"));
             targetChip.button.setOnAction(event -> chooseTarget());
             targetChip.button.setDisable(!page.instanceSelection);
             targetChip.setClearAction(() -> page.selectInstance(null));
 
-            versionChip = new FilterChip("world.game_version", i18n("addon.search.version_prompt"));
+            versionChip = new FilterChip("world.game_version");
             versionChip.button.setOnAction(event -> popup.showSearchable(versionChip,
                     FXCollections.observableArrayList(GameVersionNumber.getDefaultGameVersions()), gameVersion, this::setVersion));
             versionChip.setClearAction(() -> setVersion(""));
@@ -439,17 +441,33 @@ public class DownloadListPage extends Control implements DecoratorPage {
             sourceChip.button.setOnAction(event -> popup.showSingle(sourceChip, page.downloadSources,
                     I18n::i18n, page.downloadSource.get(), page.downloadSource::set));
 
-            sortChip = new FilterChip("search.sort");
+            FilterChip sortChip = new FilterChip("search.sort");
             sortChip.button.setOnAction(event -> popup.showSingle(sortChip,
                     FXCollections.observableArrayList(RemoteAddonRepository.SortType.values()),
-                    CatalogFilters::sortName, sort, this::setSort));
-            sortChip.setClearAction(() -> setSort(RemoteAddonRepository.SortType.RELEVANCY));
+                    CatalogFilters::sortName, sort, value -> setSort(sortChip, value)));
+            sortChip.setClearAction(() -> setSort(sortChip, RemoteAddonRepository.SortType.RELEVANCY));
 
-            HBox targetGroup = labelledFilter("addon.search.group.target", targetChip);
-            targetGroup.visibleProperty().bind(targetChip.visibleProperty());
-            targetGroup.managedProperty().bind(targetGroup.visibleProperty());
-            HBox filterStart = labelledFilter("addon.search.group.filters", versionChip);
-            FlowPane filters = new FlowPane(8, 6, filterStart, categoryChip, sourceChip, sortChip);
+            Label targetLabel = new Label(i18n("addon.search.group.target"));
+            targetLabel.setLabelFor(targetChip.button);
+            HBox targetRow = new HBox(8, targetLabel, targetChip);
+            targetRow.setAlignment(Pos.CENTER_LEFT);
+            targetRow.visibleProperty().bind(targetChip.visibleProperty());
+            targetRow.managedProperty().bind(targetRow.visibleProperty());
+
+            Label filterLabel = new Label(i18n("addon.search.group.filters"));
+            filterLabel.setLabelFor(versionChip.button);
+            // Labels report their natural width after CSS installs their skins.
+            var labelWidth = Bindings.createDoubleBinding(
+                    () -> Math.max(Math.max(name.prefWidth(-1), filterLabel.prefWidth(-1)),
+                            targetRow.isVisible() ? targetLabel.prefWidth(-1) : 0),
+                    name.fontProperty(), filterLabel.fontProperty(), targetLabel.fontProperty(),
+                    name.skinProperty(), filterLabel.skinProperty(), targetLabel.skinProperty(),
+                    targetRow.visibleProperty());
+            name.minWidthProperty().bind(labelWidth);
+            targetLabel.minWidthProperty().bind(labelWidth);
+            filterLabel.minWidthProperty().bind(labelWidth);
+
+            FlowPane filters = new FlowPane(8, 6, versionChip, categoryChip, sourceChip, sortChip);
             if (page.type == RemoteAddon.Type.MOD || page.type == RemoteAddon.Type.MODPACK) {
                 filters.getChildren().add(1, loaderChip);
             }
@@ -461,15 +479,18 @@ public class DownloadListPage extends Control implements DecoratorPage {
             actions.visibleProperty().bind(Bindings.isNotEmpty(page.actions));
             actions.managedProperty().bind(actions.visibleProperty());
 
-            HBox searchRow = new HBox(16, name, query, actions);
+            HBox searchRow = new HBox(8, name, query, actions);
             searchRow.setAlignment(Pos.CENTER_LEFT);
 
             // Measure wrapped filters against the width left over after reserving room for the search button.
             BorderPane filterRow = new BorderPane(filters);
+            filterRow.setLeft(filterLabel);
+            BorderPane.setAlignment(filterLabel, Pos.CENTER_LEFT);
+            BorderPane.setMargin(filterLabel, new Insets(0, 8, 0, 0));
             filterRow.setRight(searchButton);
             BorderPane.setAlignment(searchButton, Pos.BOTTOM_RIGHT);
             BorderPane.setMargin(searchButton, new Insets(0, 0, 0, 16));
-            getChildren().setAll(searchRow, targetGroup, filterRow);
+            getChildren().setAll(searchRow, targetRow, filterRow);
 
             page.downloadSource.addListener(sourceListener);
             updateTargetChip();
@@ -503,15 +524,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
             chip.button.setOnAction(event -> popup.showMultiple(chip, choices, all,
                     choice -> all.equals(choice) ? i18n("curse.category.0") : label.apply(choice), selected, toggle));
             chip.setClearAction(() -> toggle.accept(all));
-        }
-
-        private static HBox labelledFilter(String key, FilterChip chip) {
-            Label label = new Label(i18n(key));
-            label.getStyleClass().add("addon-filter-heading");
-            label.setLabelFor(chip.button);
-            HBox group = new HBox(8, label, chip);
-            group.setAlignment(Pos.CENTER_LEFT);
-            return group;
         }
 
         private void refreshTarget() {
@@ -588,7 +600,8 @@ public class DownloadListPage extends Control implements DecoratorPage {
             applyFilters();
         }
 
-        private void setSort(RemoteAddonRepository.SortType value) {
+        /// Updates the sorting chip and refreshes the first page.
+        private void setSort(FilterChip sortChip, RemoteAddonRepository.SortType value) {
             sort = value;
             sortChip.setValue(sortName(sort), sort != RemoteAddonRepository.SortType.RELEVANCY);
             applyFilters();
@@ -655,7 +668,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
             HMCLGameRepository repository = page.instanceReference.repository();
             JFXDialogLayout dialog = new JFXDialogLayout();
-            dialog.setHeading(new Label(i18n("addon.search.target")));
+            dialog.setHeading(new Label(i18n("addon.search.group.target")));
             VBox rows = new VBox(4);
             repository.getDisplayInstances().forEach(instance -> {
                 String loaders = instance.getModLoaders().stream()
@@ -681,17 +694,16 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 item.prefWidthProperty().bind(row.widthProperty().subtract(20));
                 row.setOnAction(event -> {
                     dialog.fireEvent(new DialogCloseEvent());
-                    if (repository == page.instanceReference.repository()) {
+                    if (page.instanceReference != null && repository == page.instanceReference.repository()) {
                         page.selectInstance(instance.getId());
                     }
                 });
                 rows.getChildren().add(row);
             });
             if (rows.getChildren().isEmpty()) {
-                rows.getChildren().add(new Label(i18n("addon.search.no_targets")));
+                rows.getChildren().add(new Label(i18n("search.no_results_found")));
             }
             ScrollPane scroll = new ScrollPane(rows);
-            scroll.getStyleClass().add("addon-target-list");
             scroll.setFitToWidth(true);
             scroll.setPrefViewportWidth(360);
             scroll.setPrefViewportHeight(Math.min(320, rows.getChildren().size() * 56));
@@ -758,7 +770,8 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 return;
             }
 
-            ListView<T> list = new ListView<>(choices);
+            JFXListView<T> list = new JFXListView<>();
+            list.setItems(choices);
             list.getStyleClass().addAll("addon-filter-options", "no-horizontal-scrollbar");
             list.setAccessibleText(anchor.getAccessibleText());
             list.setFixedCellSize(multiple ? 28 : 30);
@@ -782,7 +795,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
                     private final HBox row = new HBox(7, name, check);
 
                     {
-                        row.getStyleClass().add("addon-filter-option");
                         row.setAlignment(Pos.CENTER_LEFT);
                         row.setMouseTransparent(true);
                         row.prefWidthProperty().bind(widthProperty()
@@ -818,7 +830,8 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 }
             });
             VBox content = new VBox(4);
-            content.getStyleClass().add("addon-filter-popup");
+            content.getStyleClass().add("jfx-popup-container");
+            JFXDepthManager.setDepth(content, 2);
             content.setPadding(new Insets(6));
             if (input != null) {
                 input.setPrefHeight(32);
@@ -851,34 +864,28 @@ public class DownloadListPage extends Control implements DecoratorPage {
                     close();
                 }
             };
-            EventHandler<KeyEvent> escape = event -> {
+            content.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
                 if (event.getCode() == KeyCode.ESCAPE) {
                     close();
                     anchor.requestFocus();
                     event.consume();
                 }
-            };
+            });
+            @Unmodifiable List<Observable> popupGeometry = List.of(overlay.layoutBoundsProperty(),
+                    anchor.localToSceneTransformProperty(), anchor.sceneProperty(), list.prefHeightProperty());
             popupAnchor = anchor;
             chip.pseudoClassStateChanged(EXPANDED, true);
             releasePopup = () -> {
                 chip.pseudoClassStateChanged(EXPANDED, false);
-                overlay.layoutBoundsProperty().removeListener(reposition);
-                anchor.localToSceneTransformProperty().removeListener(reposition);
-                anchor.sceneProperty().removeListener(reposition);
-                list.prefHeightProperty().removeListener(reposition);
+                popupGeometry.forEach(property -> property.removeListener(reposition));
                 scene.removeEventFilter(MouseEvent.MOUSE_PRESSED, outsideClick);
-                scene.removeEventFilter(KeyEvent.KEY_PRESSED, escape);
                 if (containsNode(content, scene.getFocusOwner())) {
                     anchor.requestFocus();
                 }
                 overlay.getChildren().remove(content);
             };
-            overlay.layoutBoundsProperty().addListener(reposition);
-            anchor.localToSceneTransformProperty().addListener(reposition);
-            anchor.sceneProperty().addListener(reposition);
-            list.prefHeightProperty().addListener(reposition);
+            popupGeometry.forEach(property -> property.addListener(reposition));
             scene.addEventFilter(MouseEvent.MOUSE_PRESSED, outsideClick);
-            scene.addEventFilter(KeyEvent.KEY_PRESSED, escape);
 
             Platform.runLater(() -> {
                 if (content.getParent() == null) {
@@ -949,14 +956,12 @@ public class DownloadListPage extends Control implements DecoratorPage {
     }
 
     private static final class FilterChip extends HBox {
-        private static final PseudoClass PLACEHOLDER = PseudoClass.getPseudoClass("placeholder");
-        private static final PseudoClass INTERACTIVE = PseudoClass.getPseudoClass("interactive");
+        private static final PseudoClass ACTIVE = PseudoClass.getPseudoClass("active");
         private final String label;
         private final String prompt;
         private final Button button = new Button();
         private final Button clear = new Button("", SVG.CLOSE.createIcon(14));
-        private final Label count = new Label();
-        private final HBox indicator = new HBox(2, count, SVG.ARROW_DROP_DOWN.createIcon(12));
+        private final Node indicator = SVG.ARROW_DROP_DOWN.createIcon(12);
 
         private FilterChip(String labelKey) {
             this(labelKey, i18n(labelKey) + "…");
@@ -974,10 +979,6 @@ public class DownloadListPage extends Control implements DecoratorPage {
             tooltip.textProperty().bind(button.accessibleTextProperty());
             button.setTooltip(tooltip);
             button.setContentDisplay(ContentDisplay.RIGHT);
-            count.getStyleClass().add("addon-filter-count");
-            count.managedProperty().bind(count.visibleProperty());
-            indicator.setAlignment(Pos.CENTER);
-            clear.getStyleClass().add("addon-filter-clear");
             clear.setAccessibleText(i18n("button.clear") + " " + label);
             clear.managedProperty().bind(clear.visibleProperty());
             getChildren().addAll(button, clear);
@@ -987,27 +988,29 @@ public class DownloadListPage extends Control implements DecoratorPage {
             clear.setOnAction(event -> action.run());
         }
 
+        /// Shows up to two names and a count of the remaining selections.
         private void setSelections(List<String> names) {
             int visibleCount = Math.min(2, names.size());
-            setValue(String.join(" / ", names.subList(0, visibleCount)),
-                    String.join(" / ", names), !names.isEmpty(), names.size() - visibleCount);
+            String summary = String.join(" / ", names.subList(0, visibleCount));
+            if (visibleCount < names.size()) {
+                summary += " +" + (names.size() - visibleCount);
+            }
+            setValue(summary, String.join(" / ", names), !names.isEmpty());
         }
 
+        /// Uses one value for both the visible text and the accessible label.
         private void setValue(String value, boolean clearable) {
-            setValue(value, value, clearable, 0);
+            setValue(value, value, clearable);
         }
 
-        private void setValue(String value, String fullValue, boolean clearable, int hiddenCount) {
+        /// Updates the chip, keeping the full selection available through its accessible label.
+        private void setValue(String value, String fullValue, boolean clearable) {
             button.setText(value.isEmpty() ? prompt : value);
-            pseudoClassStateChanged(PLACEHOLDER, value.isEmpty());
             button.setAccessibleText(fullValue.isEmpty() ? label : label + " · " + fullValue);
-            count.setText("+" + hiddenCount);
-            count.setVisible(hiddenCount > 0);
             boolean interactive = !button.isDisabled();
             button.setGraphic(interactive ? indicator : null);
             clear.setVisible(clearable);
-            pseudoClassStateChanged(INTERACTIVE, interactive);
-            pseudoClassStateChanged(PseudoClass.getPseudoClass("active"), !value.isEmpty() && interactive);
+            pseudoClassStateChanged(ACTIVE, !value.isEmpty() && interactive);
         }
     }
 
@@ -1071,9 +1074,9 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 setGraphic(null);
             } else {
                 setPadding(
-                        getIndex() == listView.getItems().size() - 1
-                                ? LAST_PADDING
-                                : PADDING
+                    getIndex() == listView.getItems().size() - 1
+                        ? LAST_PADDING
+                        : PADDING
                 );
 
                 @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(page.type);
