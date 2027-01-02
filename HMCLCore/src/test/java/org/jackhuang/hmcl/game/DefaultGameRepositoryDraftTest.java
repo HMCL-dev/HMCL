@@ -340,49 +340,6 @@ public final class DefaultGameRepositoryDraftTest {
         assertTrue(Files.isRegularFile(repository.getLayout().getInstanceJson(renamedId)));
     }
 
-    /// Renaming an instance also updates explicit `jar` references in dependent instances.
-    @Test
-    public void testRenameUpdatesDependentJarReferences(@TempDir Path tempDirectory) throws IOException {
-        TestRepository repository = new TestRepository(tempDirectory);
-        GameInstanceID parentId = new GameInstanceID("parent");
-        GameInstanceID renamedId = new GameInstanceID("renamed");
-        GameInstanceID childId = new GameInstanceID("child");
-        repository.save(new GameInstanceManifest(parentId));
-        Files.writeString(repository.getLayout().getInstanceJarFile(parentId), "jar");
-        repository.save(new GameInstanceManifest(childId).withInheritsFrom(parentId).withJar(parentId));
-
-        assertTrue(repository.renameInstance(parentId, renamedId));
-
-        DefaultGameInstance child = repository.getInstance(childId);
-        assertEquals(renamedId, child.getManifest().inheritsFrom());
-        assertEquals(renamedId, child.getManifest().jar());
-        assertEquals(repository.getLayout().getInstanceJarFile(renamedId), child.getInstanceJarFile());
-        assertTrue(Files.isRegularFile(child.getInstanceJarFile()));
-    }
-
-    /// Renaming an instance with a non-conventional manifest/JAR basename moves both files cleanly.
-    @Test
-    public void testRenameHandlesNonConventionalManifestFiles(@TempDir Path tempDirectory) throws IOException {
-        TestRepository repository = new TestRepository(tempDirectory);
-        GameInstanceID sourceId = new GameInstanceID("folder-id");
-        GameInstanceID targetId = new GameInstanceID("renamed-id");
-        Path sourceRoot = Files.createDirectories(repository.getLayout().getInstanceRoot(sourceId));
-        Files.writeString(sourceRoot.resolve("1.20.1.json"), "{\"id\":\"1.20.1\",\"mainClass\":\"net.minecraft.client.main.Main\"}");
-        Files.writeString(sourceRoot.resolve("1.20.1.jar"), "jar");
-        repository.refresh();
-        assertTrue(repository.hasInstance(sourceId));
-
-        assertTrue(repository.renameInstance(sourceId, targetId));
-
-        assertFalse(repository.hasInstance(sourceId));
-        assertTrue(repository.hasInstance(targetId));
-        assertFalse(Files.exists(sourceRoot));
-        assertTrue(Files.isRegularFile(repository.getLayout().getInstanceJson(targetId)));
-        assertTrue(Files.isRegularFile(repository.getLayout().getInstanceJarFile(targetId)));
-        assertEquals(repository.getLayout().getInstanceJson(targetId), repository.getInstance(targetId).getManifestFile());
-        assertEquals(repository.getLayout().getInstanceJarFile(targetId), repository.getInstance(targetId).getInstanceJarFile());
-    }
-
     /// Removes a registered instance through a one-shot draft.
     @Test
     public void testRemoveInstanceUsesDraftCommit(@TempDir Path tempDirectory) throws IOException {

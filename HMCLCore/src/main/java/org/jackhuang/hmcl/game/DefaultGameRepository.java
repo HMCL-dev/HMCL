@@ -348,13 +348,8 @@ public abstract class DefaultGameRepository implements GameRepository {
         moveInstanceFiles(baseDirectory, from, to, from.id());
     }
 
-    /// Moves an instance directory and renames its manifest and optional primary JAR to match `to`.
-    ///
-    /// @param baseDirectory  the repository base directory
-    /// @param from           the current instance id
-    /// @param to             the target instance id
-    /// @param sourceBaseName the current manifest/JAR base name inside the instance directory
-    /// @throws IOException if moving the directory or files fails
+    // Moves an instance directory and renames its manifest and optional primary JAR to match `to`.
+    // `sourceBaseName` is the actual current manifest/JAR name in the source directory.
     static void moveInstanceFiles(
             Path baseDirectory,
             GameInstanceID from,

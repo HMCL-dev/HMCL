@@ -509,13 +509,8 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         applied.add(rename);
     }
 
-    /// Resolves the current manifest/JAR base name for an instance being renamed.
-    ///
-    /// Instances already renamed earlier in the same draft use conventional names matching their
-    /// intermediate id; unchanged snapshot instances retain any non-conventional manifest base name.
-    ///
-    /// @param id the current instance id
-    /// @return the manifest/JAR base name inside the instance root
+    // Resolves the current manifest/JAR base name for an instance being renamed. An instance renamed
+    // earlier in this draft has a conventional name; an unchanged instance may keep a non-standard name.
     private String resolveSourceBaseName(GameInstanceID id) {
         for (int i = renames.size() - 1; i >= 0; i--) {
             if (renames.get(i).to().equals(id)) {
@@ -526,10 +521,7 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         return existing != null ? FileUtils.getNameWithoutExtension(existing.getManifestFile()) : id.id();
     }
 
-    /// Restores a non-conventional manifest/JAR base name when rolling back a rename.
-    ///
-    /// @param rename the rolled-back rename operation
-    /// @throws IOException if the restored files cannot be renamed back
+    // Restores a non-standard manifest/JAR base name when rolling back a rename.
     private void restoreSourceBaseName(RenameOperation rename) throws IOException {
         if (rename.sourceBaseName().equals(rename.from().id())) {
             return;
