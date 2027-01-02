@@ -178,13 +178,22 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         }
 
         manifests.replaceAll((id, manifest) -> {
-            if (!from.equals(manifest.inheritsFrom())) {
+            boolean inheritsFromSource = from.equals(manifest.inheritsFrom());
+            boolean referencesSourceJar = from.equals(manifest.jar());
+            if (!inheritsFromSource && !referencesSourceJar) {
                 return manifest;
             }
             modifiedIds.add(id);
-            return manifest.withInheritsFrom(to);
+            GameInstanceManifest updated = manifest;
+            if (inheritsFromSource) {
+                updated = updated.withInheritsFrom(to);
+            }
+            if (referencesSourceJar) {
+                updated = updated.withJar(to);
+            }
+            return updated;
         });
-        renames.add(new RenameOperation(from, to));
+        renames.add(new RenameOperation(from, to, resolveSourceBaseName(from)));
     }
 
     /// Updates one manifest in the in-memory write set.
@@ -296,7 +305,9 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
                     DefaultGameRepository.moveInstanceFiles(
                             baseSnapshot.getLayout().getBaseDirectory(),
                             rename.to(),
-                            rename.from());
+                            rename.from(),
+                            rename.to().id());
+                    restoreSourceBaseName(rename);
                 } catch (IOException e1) {
                     e.addSuppressed(e1);
                 }
@@ -493,8 +504,47 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
         DefaultGameRepository.moveInstanceFiles(
                 baseSnapshot.getLayout().getBaseDirectory(),
                 rename.from(),
-                rename.to());
+                rename.to(),
+                rename.sourceBaseName());
         applied.add(rename);
+    }
+
+    /// Resolves the current manifest/JAR base name for an instance being renamed.
+    ///
+    /// Instances already renamed earlier in the same draft use conventional names matching their
+    /// intermediate id; unchanged snapshot instances retain any non-conventional manifest base name.
+    ///
+    /// @param id the current instance id
+    /// @return the manifest/JAR base name inside the instance root
+    private String resolveSourceBaseName(GameInstanceID id) {
+        for (int i = renames.size() - 1; i >= 0; i--) {
+            if (renames.get(i).to().equals(id)) {
+                return id.id();
+            }
+        }
+        @Nullable DefaultGameInstance existing = baseSnapshot.get(id);
+        return existing != null ? FileUtils.getNameWithoutExtension(existing.getManifestFile()) : id.id();
+    }
+
+    /// Restores a non-conventional manifest/JAR base name when rolling back a rename.
+    ///
+    /// @param rename the rolled-back rename operation
+    /// @throws IOException if the restored files cannot be renamed back
+    private void restoreSourceBaseName(RenameOperation rename) throws IOException {
+        if (rename.sourceBaseName().equals(rename.from().id())) {
+            return;
+        }
+        Path root = baseSnapshot.getLayout().getInstanceRoot(rename.from());
+        Path conventionalJson = root.resolve(rename.from().id() + ".json");
+        Path originalJson = root.resolve(rename.sourceBaseName() + ".json");
+        if (Files.exists(conventionalJson) && !conventionalJson.equals(originalJson)) {
+            Files.move(conventionalJson, originalJson);
+        }
+        Path conventionalJar = root.resolve(rename.from().id() + ".jar");
+        Path originalJar = root.resolve(rename.sourceBaseName() + ".jar");
+        if (Files.exists(conventionalJar) && !conventionalJar.equals(originalJar)) {
+            Files.move(conventionalJar, originalJar);
+        }
     }
 
     /// Moves one removed instance root into the commit rollback directory.
@@ -726,9 +776,10 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
 
     /// Records an instance rename requested by the draft.
     ///
-    /// @param from the source instance id
-    /// @param to   the target instance id
-    private record RenameOperation(GameInstanceID from, GameInstanceID to) {
+    /// @param from           the source instance id
+    /// @param to             the target instance id
+    /// @param sourceBaseName the manifest/JAR base name in `from` prior to this rename
+    private record RenameOperation(GameInstanceID from, GameInstanceID to, String sourceBaseName) {
     }
 
     /// Records an instance root moved aside for rollback during commit.
