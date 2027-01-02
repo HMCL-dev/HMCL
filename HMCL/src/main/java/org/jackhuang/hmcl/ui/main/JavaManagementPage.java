@@ -3,14 +3,15 @@
 package org.jackhuang.hmcl.ui.main;
 
 import com.jfoenix.controls.JFXButton;
+import com.jfoenix.controls.JFXTooltip;
 import javafx.beans.binding.Bindings;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
-import javafx.scene.control.Tooltip;
 import javafx.scene.control.ListView;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import javafx.stage.FileChooser;
@@ -216,7 +217,7 @@ public final class JavaManagementPage extends ListPaneBase<JavaRuntime> {
         private SVG removeIcon;
         private final JFXButton removeButton;
         private final StackPane removeIconPane;
-        private final Tooltip removeTooltip = new Tooltip();
+        private final Tooltip removeTooltip = new JFXTooltip();
 
         /// Creates a Java runtime cell with interactive tags and independent removal controls.
         JavaRuntimeCell(ListView<JavaRuntime> listView) {

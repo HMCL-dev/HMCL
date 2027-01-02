@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.ui.instances;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXCheckBox;
 import com.jfoenix.controls.JFXPopup;
+import com.jfoenix.controls.JFXTooltip;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -12,8 +13,8 @@ import javafx.beans.value.ObservableValue;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Label;
-import javafx.scene.control.Tooltip;
 import javafx.scene.control.ListView;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.MouseButton;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -258,7 +259,7 @@ public final class WorldListPage extends ListPaneBase<World> {
 
             {
                 StackPane left = new StackPane();
-                this.leftTooltip = new Tooltip();
+                this.leftTooltip = new JFXTooltip();
                 FXUtils.installSlowTooltip(left, leftTooltip);
                 root.setLeft(left);
                 left.setPadding(new Insets(0, 8, 0, 0));
