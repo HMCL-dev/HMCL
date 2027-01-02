@@ -9,6 +9,9 @@ import com.sun.jna.Platform;
 import org.gradle.api.GradleException;
 import org.gradle.api.Project;
 import org.gradle.api.Task;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -18,13 +21,17 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
-/**
- * @author Glavo
- */
+/// Configures JavaFX dependencies for Gradle and generates the launcher's dependency manifest.
+///
+/// @author Glavo
+@NotNullByDefault
 public final class JavaFXUtils {
-    public static final String[] MODULES = {"base", "graphics", "controls"};
+    /// Module suffixes in manifest order.
+    public static final String @Unmodifiable [] MODULES = {"base", "graphics", "controls"};
 
+    /// Adds the newest compatible entry for the build JVM when JavaFX is absent from Gradle's class path.
     private static void addDependencies(Project rootProject) {
         try {
             Class.forName("javafx.application.Application", false, JavaFXUtils.class.getClassLoader());
@@ -56,33 +63,31 @@ public final class JavaFXUtils {
         else
             return;
 
-        JavaFXPlatform platform = JavaFXPlatform.ALL.get(os + "-" + arch);
-        if (platform != null) {
-            int featureVersion = Runtime.version().feature();
+        @Nullable JavaFXPlatform platform = JavaFXPlatform.ALL.get(os + "-" + arch);
+        if (platform == null)
+            return;
 
-            String version;
-            if (featureVersion >= 23)
-                version = platform.getVersions().getOrDefault(JavaFXVersionType.MODERN, platform.getVersions().get(JavaFXVersionType.CLASSIC));
-            else
-                version = platform.getVersions().get(JavaFXVersionType.CLASSIC);
+        Map.@Nullable Entry<Integer, String> entry = platform.getVersions().floorEntry(Runtime.version().feature());
+        if (entry == null)
+            return;
 
-            if (version != null) {
-                rootProject.subprojects(project -> {
-                    for (String module : MODULES) {
-                        String dependency = String.format("%s:javafx-%s:%s:%s", platform.getGroupId(), module, version, platform.getClassifier());
-                        project.getDependencies().add("compileOnly", dependency);
-                        project.getDependencies().add("testImplementation", dependency);
-                    }
-                });
+        @Nullable String classifier = platform.getClassifier();
+        rootProject.subprojects(project -> {
+            for (String module : MODULES) {
+                String dependency = platform.getGroupId() + ":javafx-" + module + ":" + entry.getValue()
+                        + (classifier == null ? "" : ":" + classifier);
+                project.getDependencies().add("compileOnly", dependency);
+                project.getDependencies().add("testImplementation", dependency);
             }
-        }
+        });
     }
 
+    /// Fetches Maven Central checksums and writes the manifest keyed by platform and minimum Java version.
     private static void generateOpenJFXDependencies(Task task) {
         JsonObject dependenciesJson = new JsonObject();
         JavaFXPlatform.ALL.forEach((name, platform) -> {
             JsonObject platformJson = new JsonObject();
-            platform.getVersions().forEach((versionType, version) -> {
+            platform.getVersions().forEach((javaVersion, version) -> {
                 JsonArray modulesJson = new JsonArray();
 
                 for (String module : MODULES) {
@@ -91,13 +96,10 @@ public final class JavaFXUtils {
                     moduleJson.addProperty("groupId", platform.getGroupId());
                     moduleJson.addProperty("artifactId", "javafx-" + module);
                     moduleJson.addProperty("version", version);
-                    moduleJson.addProperty("classifier", platform.getClassifier());
+                    if (platform.getClassifier() != null)
+                        moduleJson.addProperty("classifier", platform.getClassifier());
 
-                    String shaUrl = String.format("https://repo1.maven.org/maven2/%s/javafx-%s/%s/javafx-%s-%s-%s.jar.sha1",
-                            platform.getGroupId().replace('.', '/'),
-                            module, version,
-                            module, version, platform.getClassifier()
-                    );
+                    String shaUrl = "https://repo1.maven.org/maven2/" + platform.getJarPath(module, version) + ".sha1";
                     task.getLogger().info("Fetching {}", shaUrl);
                     try (InputStream stream = new URI(shaUrl).toURL().openStream()) {
                         moduleJson.addProperty("sha1", new String(stream.readAllBytes(), StandardCharsets.UTF_8).trim());
@@ -108,7 +110,7 @@ public final class JavaFXUtils {
                     modulesJson.add(moduleJson);
                 }
 
-                platformJson.add(versionType.getName(), modulesJson);
+                platformJson.add(javaVersion.toString(), modulesJson);
             });
             dependenciesJson.add(name, platformJson);
         });
@@ -122,18 +124,14 @@ public final class JavaFXUtils {
         }
     }
 
+    /// Requests the beginning of each configured JAR from the mirror, ignoring I/O failures.
     private static void preTouchOpenJFXDependencies(Task task) {
         String mirrorRepo = "https://mirrors.cloud.tencent.com/nexus/repository/maven-public";
 
-        JavaFXPlatform.ALL.forEach((name, platform) -> {
-            platform.getVersions().forEach((versionType, version) -> {
+        JavaFXPlatform.ALL.values().forEach(platform -> {
+            platform.getVersions().values().forEach(version -> {
                 for (String module : MODULES) {
-                    String jarUrl = String.format("%s/%s/javafx-%s/%s/javafx-%s-%s-%s.jar",
-                            mirrorRepo,
-                            platform.getGroupId().replace('.', '/'),
-                            module, version,
-                            module, version, platform.getClassifier()
-                    );
+                    String jarUrl = mirrorRepo + "/" + platform.getJarPath(module, version);
                     task.getLogger().info("Fetching {}", jarUrl);
                     try (InputStream stream = new URI(jarUrl).toURL().openStream()) {
                         stream.readNBytes(128);
@@ -146,6 +144,7 @@ public final class JavaFXUtils {
         });
     }
 
+    /// Configures JavaFX for the subprojects and registers the manifest and mirror tasks on the root project.
     public static void register(Project rootProject) {
         addDependencies(rootProject);
 

@@ -444,7 +444,11 @@ public final class CommandBuilder {
         };
     }
 
+    /// Quotes a non-empty, single-line argument so Bash reads its original value.
+    /// Inside double quotes, Bash removes a backslash only before another backslash,
+    /// a double quote, a dollar sign or a backtick. Escape backslashes first to
+    /// avoid doubling the escapes added for the other characters.
     public static String toShellStringLiteral(String s) {
-        return containsEscape(s, " \t\"!#$&'()*,;<=>?[\\]^`{|}~") ? '"' + escape(s, '"', '$', '&', '`') + '"' : s;
+        return containsEscape(s, " \t\"!#$&'()*,;<=>?[\\]^`{|}~") ? '"' + escape(s, '\\', '"', '$', '`') + '"' : s;
     }
 }

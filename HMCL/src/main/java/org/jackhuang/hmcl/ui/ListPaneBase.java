@@ -16,6 +16,8 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -96,6 +98,19 @@ public abstract class ListPaneBase<T> extends StackPane {
         /// Returns the reusable feedback container for this row.
         public final RipplerContainer getFeedbackContainer() {
             return feedback;
+        }
+
+        /// Runs the action on a secondary press or popup trigger over an item.
+        /// The press focuses the list without changing its selection.
+        protected final void onRightClick(Runnable action) {
+            addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+                // macOS Control-click can arrive as a primary press marked as a popup trigger.
+                if (getItem() != null && (event.getButton() == MouseButton.SECONDARY || event.isPopupTrigger())) {
+                    event.consume();
+                    getListView().requestFocus();
+                    action.run();
+                }
+            });
         }
 
         /// Mirrors the cell's selection state on the styled row.

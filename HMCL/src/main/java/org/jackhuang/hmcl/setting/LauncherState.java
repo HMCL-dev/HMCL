@@ -193,6 +193,20 @@ public final class LauncherState extends ObservableSetting implements JsonSchema
         this.promptedVersion.set(promptedVersion);
     }
 
+    /// The name of the last version type selected on the game download tab, if recorded.
+    @SerializedName("gameDownloadVersionTypeFilter")
+    private final ObjectProperty<@Nullable String> gameDownloadVersionTypeFilter = new SimpleObjectProperty<>();
+
+    /// Returns the saved game download filter name, or null if no filter was saved.
+    public @Nullable String getGameDownloadVersionTypeFilter() {
+        return gameDownloadVersionTypeFilter.get();
+    }
+
+    /// Records the selected game download filter name and triggers automatic persistence when it changes.
+    public void setGameDownloadVersionTypeFilter(String filter) {
+        gameDownloadVersionTypeFilter.set(filter);
+    }
+
     /// Tip markers that prevent repeated prompts.
     @SerializedName("shownTips")
     private final ObservableMap<String, Object> shownTips = FXCollections.observableHashMap();

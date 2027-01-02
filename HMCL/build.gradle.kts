@@ -5,6 +5,7 @@ import org.jackhuang.hmcl.gradle.ci.JenkinsUtils
 import org.jackhuang.hmcl.gradle.download.DownloadDependencyFile
 import org.jackhuang.hmcl.gradle.l10n.*
 import org.jackhuang.hmcl.gradle.pack.CreateDeb
+import org.jackhuang.hmcl.gradle.pack.CreateRpm
 import org.jackhuang.hmcl.gradle.pack.ReleaseType
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigUpgradeTask
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigValidateTask
@@ -295,9 +296,35 @@ val makeDeb = tasks.register("makeDeb", CreateDeb::class) {
     }
 }
 
+val makeRpm = tasks.register("makeRpm", CreateRpm::class) {
+    dependsOn(makeExecutables)
+
+    val rpmProvider = jarProvider.map { resolveArtifactFile(it, "rpm") }
+    val rpmBuildTimestamp = providers.environmentVariable("SOURCE_DATE_EPOCH").map { it.toLong() }
+
+    val rpmChannel = when (versionType) {
+        "stable" -> ReleaseType.STABLE
+        "dev" -> ReleaseType.DEVELOPMENT
+        else -> ReleaseType.NIGHTLY
+    }
+
+    version.set(project.version.toString())
+    releaseType.set(rpmChannel)
+    launcherClassName.set("org.jackhuang.hmcl.Launcher")
+    buildTimestamp.set(rpmBuildTimestamp)
+    appShFile.set(layout.file(jarProvider.map { resolveArtifactFile(it, "sh") }))
+    iconFile.set(layout.projectDirectory.file("image/hmcl.png"))
+    outputFile.set(layout.file(rpmProvider))
+
+    doLast {
+        createChecksum(rpmProvider.get())
+    }
+}
+
 tasks.build {
     dependsOn(makeExecutables)
     dependsOn(makeDeb)
+    dependsOn(makeRpm)
 }
 
 fun parseToolOptions(options: String?): MutableList<String> {
@@ -423,6 +450,8 @@ val validateTerracottaConfig = tasks.register<TerracottaConfigValidateTask>("val
 // Check Translations
 
 tasks.register<CheckTranslations>("checkTranslations") {
+    group = "localization"
+    
     val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
 
     englishFile.set(dir.file("I18N.properties"))
@@ -442,14 +471,27 @@ tasks.register<SyncTranslations>("syncTranslations") {
     translationFiles.from(fileTree(dir) { include("I18N_*.properties") })
 }
 
+tasks.register<CheckSyncTranslations>("checkSyncTranslations") {
+    group = "localization"
+    description = "Checks that translation files are synchronized with I18N.properties."
+
+    val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
+    sourceFile.set(dir.file("I18N.properties"))
+    translationFiles.from(fileTree(dir) { include("I18N_*.properties") })
+}
+
 val generatedDir = layout.buildDirectory.dir("generated")
 
 val upsideDownTranslate = tasks.register<UpsideDownTranslate>("upsideDownTranslate") {
+    group = "localization"
+    
     inputFile.set(layout.projectDirectory.file("src/main/resources/assets/lang/I18N.properties"))
     outputFile.set(generatedDir.map { it.file("generated/i18n/I18N_en_Qabs.properties") })
 }
 
 val createLanguageList = tasks.register<CreateLanguageList>("createLanguageList") {
+    group = "localization"
+    
     resourceBundleDir.set(layout.projectDirectory.dir("src/main/resources/assets/lang"))
     resourceBundleBaseName.set("I18N")
     additionalLanguages.set(listOf("en-Qabs"))
@@ -457,6 +499,8 @@ val createLanguageList = tasks.register<CreateLanguageList>("createLanguageList"
 }
 
 val createLocaleNamesResourceBundle = tasks.register<CreateLocaleNamesResourceBundle>("createLocaleNamesResourceBundle") {
+    group = "localization"
+    
     dependsOn(createLanguageList)
 
     languagesFile.set(createLanguageList.flatMap { it.outputFile })

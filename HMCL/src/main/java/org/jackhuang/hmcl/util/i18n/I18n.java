@@ -5,8 +5,10 @@ package org.jackhuang.hmcl.util.i18n;
 import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.AddonLoaderType;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.download.ArtifactMalformedException;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.download.cleanroom.CleanroomInstallTask;
 import org.jackhuang.hmcl.download.fabric.FabricAPIInstallTask;
 import org.jackhuang.hmcl.download.fabric.FabricInstallTask;
@@ -24,6 +26,7 @@ import org.jackhuang.hmcl.download.optifine.OptiFineInstallTask;
 import org.jackhuang.hmcl.download.quilt.QuiltAPIInstallTask;
 import org.jackhuang.hmcl.download.quilt.QuiltInstallTask;
 import org.jackhuang.hmcl.game.HMCLModpackInstallTask;
+import org.jackhuang.hmcl.game.LaunchStage;
 import org.jackhuang.hmcl.java.JavaInstallTask;
 import org.jackhuang.hmcl.modpack.MinecraftInstanceTask;
 import org.jackhuang.hmcl.modpack.ModpackInstallTask;
@@ -42,6 +45,7 @@ import org.jackhuang.hmcl.modpack.server.ServerModpackLocalInstallTask;
 import org.jackhuang.hmcl.task.DownloadException;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskName;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.i18n.translator.Translator;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
@@ -154,6 +158,7 @@ public final class I18n {
         return MinecraftWiki.getWikiLink(locale, remoteVersion);
     }
 
+    /// Returns the localized label for a loader type, falling back to its default display name.
     public static String translateLoaderType(AddonLoaderType loaderType) {
         if (loaderType instanceof ModLoaderType modLoaderType) {
             return switch (modLoaderType) {
@@ -166,10 +171,17 @@ public final class I18n {
                 case LEGACY_FABRIC -> i18n("install.installer.legacyfabric");
                 default -> modLoaderType.displayName();
             };
+        } else if (loaderType instanceof ShaderLoaderType shaderLoaderType) {
+            return switch (shaderLoaderType) {
+                case OPTIFINE -> i18n("modrinth.category.optifine");
+                case IRIS -> i18n("modrinth.category.iris");
+                case APERTURE -> i18n("shaderpack.loader.aperture");
+            };
         }
         return loaderType.displayName();
     }
 
+    /// Returns the localized loader name or formats the original tag if its type is unknown.
     public static String translateLoaderName(AddonLoader loader) {
         if (loader.type() != null)
             return translateLoaderType(loader.type());
@@ -235,6 +247,31 @@ public final class I18n {
         }
 
         return task.toString();
+    }
+
+    /// Returns the localized progress row title, falling back to the stage's string representation.
+    public static String translateTaskStage(TaskStage stage) {
+        if (stage instanceof TaskStage.Simple simple) {
+            return i18n(simple.key());
+        } else if (stage instanceof InstallStage.Component component) {
+            String name = i18n("install.installer." + component.type().getPatchId());
+            return i18n("install.installer.install", name + " " + component.version());
+        } else if (stage instanceof InstallStage install) {
+            return switch (install) {
+                case ASSETS -> i18n("assets.download");
+                case LIBRARIES -> i18n("libraries.download");
+                case MODPACK -> i18n("install.modpack");
+                case MODPACK_DOWNLOAD -> i18n("launch.state.modpack");
+            };
+        } else if (stage instanceof LaunchStage launch) {
+            return switch (launch) {
+                case JAVA -> i18n("launch.state.java");
+                case DEPENDENCIES -> i18n("launch.state.dependencies");
+                case LOGIN -> i18n("launch.state.logging_in");
+                case LAUNCH -> i18n("launch.state.waiting_launching");
+            };
+        }
+        return stage.toString();
     }
 
     public static String localizeErrorMessage(Throwable exception) {
