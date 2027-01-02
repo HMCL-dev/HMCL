@@ -102,7 +102,7 @@ public final class QuiltModMetadata {
         );
     }
 
-    /// Formats the optional Quilt `contributors` map, where each role value may be a string or an array of strings.
+    // Formats the optional Quilt contributors map, where each role value may be a string or an array of strings.
     private static String formatContributors(@Nullable JsonObject contributors) {
         if (contributors == null || contributors.isEmpty()) {
             return "";

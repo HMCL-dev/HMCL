@@ -65,8 +65,8 @@ public final class FabricModMetadata {
                 authors, version, "", metadata.contact != null ? metadata.contact.getOrDefault("homepage", "") : "", resolveIconPath(metadata.icon));
     }
 
-    /// Resolves a Fabric or Quilt `icon` field, which may be a single path string or a size-to-path object.
-    /// When an object is supplied, prefers the largest numeric size key, falling back to the first string value.
+    // Resolves a Fabric or Quilt icon field, which may be a single path string or a size-to-path object.
+    // For an object, prefers the largest numeric size key, falling back to the first string value.
     static String resolveIconPath(@Nullable JsonElement icon) {
         if (icon == null || icon.isJsonNull()) {
             return "";

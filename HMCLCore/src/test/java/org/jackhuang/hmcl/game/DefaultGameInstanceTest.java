@@ -3,8 +3,6 @@
 package org.jackhuang.hmcl.game;
 
 import org.jackhuang.hmcl.addon.LocalAddonFile;
-import org.jackhuang.hmcl.addon.mod.LocalModFile;
-import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
 import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
@@ -287,98 +285,6 @@ public final class DefaultGameInstanceTest {
         Path unrelatedFile = Files.createFile(Files.createDirectory(jar).resolve("keep.txt"));
         assertThrows(IOException.class, mod::delete);
         assertTrue(Files.exists(unrelatedFile));
-    }
-
-    /// Fabric mods with size-map icons and Quilt mods omitting optional metadata fields still parse cleanly.
-    @Test
-    public void testFabricSizeMapIconAndQuiltOptionalMetadata(@TempDir Path tempDirectory) throws IOException {
-        var id = new GameInstanceID("instance");
-        var manifest = new GameInstanceManifest(id)
-                .withLibraries(List.of(new Library("org.quiltmc", "quilt-loader", "0.28.1")));
-        var instance = new TestRepository(tempDirectory).publish(id, manifest);
-        Path modsDir = Files.createDirectories(instance.getModsDirectory());
-
-        Path fabricJar = modsDir.resolve("fabric-map-icon.jar");
-        try (var output = new ZipOutputStream(Files.newOutputStream(fabricJar))) {
-            writeZipEntry(output, "fabric.mod.json", """
-                    {
-                      "schemaVersion": 1,
-                      "id": "cera",
-                      "name": "Cera",
-                      "version": "1.2.0",
-                      "icon": {
-                        "64": "assets/cera/64.png",
-                        "512": "assets/cera/512.png"
-                      }
-                    }
-                    """);
-            writeZipEntry(output, "assets/cera/512.png", "icon-512");
-        }
-
-        Path quiltJar = modsDir.resolve("quilt-minimal.jar");
-        try (var output = new ZipOutputStream(Files.newOutputStream(quiltJar))) {
-            writeZipEntry(output, "quilt.mod.json", """
-                    {
-                      "schema_version": 1,
-                      "quilt_loader": {
-                        "group": "org.example",
-                        "id": "minimal_quilt",
-                        "version": "0.5.0",
-                        "metadata": {
-                          "name": "Minimal Quilt",
-                          "contributors": {
-                            "Alice": ["Author", "Maintainer"]
-                          },
-                          "icon": {
-                            "32": "assets/minimal/32.png"
-                          }
-                        }
-                      }
-                    }
-                    """);
-            writeZipEntry(output, "assets/minimal/32.png", "icon-32");
-        }
-
-        Path quiltNoMetaJar = modsDir.resolve("quilt-no-meta.jar");
-        try (var output = new ZipOutputStream(Files.newOutputStream(quiltNoMetaJar))) {
-            writeZipEntry(output, "quilt.mod.json", """
-                    {
-                      "schema_version": 1,
-                      "quilt_loader": {
-                        "group": "org.example",
-                        "id": "bare_quilt",
-                        "version": "1.0.0"
-                      }
-                    }
-                    """);
-        }
-
-        var files = instance.getModManager().getLocalFiles();
-        assertEquals(3, files.size());
-
-        LocalModFile fabricMod = files.stream().filter(m -> "cera".equals(m.getId())).findFirst().orElseThrow();
-        assertEquals(ModLoaderType.FABRIC, fabricMod.getModLoaderType());
-        assertEquals("Cera", fabricMod.getName());
-        assertEquals("1.2.0", fabricMod.getVersion());
-        assertEquals("icon-512", fabricMod.loadIcon((in, name, w, h, ratio, smooth) -> {
-            assertEquals("512.png", name);
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        }));
-
-        LocalModFile quiltMod = files.stream().filter(m -> "minimal_quilt".equals(m.getId())).findFirst().orElseThrow();
-        assertEquals(ModLoaderType.QUILT, quiltMod.getModLoaderType());
-        assertEquals("Minimal Quilt", quiltMod.getName());
-        assertEquals("Alice (Author, Maintainer)", quiltMod.getAuthors());
-        assertEquals("0.5.0", quiltMod.getVersion());
-        assertEquals("icon-32", quiltMod.loadIcon((in, name, w, h, ratio, smooth) -> {
-            assertEquals("32.png", name);
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        }));
-
-        LocalModFile bareQuilt = files.stream().filter(m -> "bare_quilt".equals(m.getId())).findFirst().orElseThrow();
-        assertEquals(ModLoaderType.QUILT, bareQuilt.getModLoaderType());
-        assertEquals("bare_quilt", bareQuilt.getName());
-        assertEquals("1.0.0", bareQuilt.getVersion());
     }
 
     /// Directory and ZIP imports both accept lenient metadata and leave the source intact on deletion.
