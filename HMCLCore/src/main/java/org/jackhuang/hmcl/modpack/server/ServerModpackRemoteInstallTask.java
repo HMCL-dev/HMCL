@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.List;
 
 /// Installs or updates a remote server modpack using the mode selected at construction.
 public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
@@ -30,6 +31,8 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
     private final GameInstanceID instanceId;
     /// Existing instance selecting update mode, or `null` for a new installation.
     private final @Nullable DefaultGameInstance updateTarget;
+    /// Previous modpack configuration when updating, or `null` for a new installation.
+    private final @Nullable ModpackConfiguration<ServerModpackManifest> config;
 
     /// Creates a task that installs a new remote server modpack instance.
     ///
@@ -83,15 +86,17 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
         if (this.updateTarget != null && Files.notExists(json))
             throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
 
+        @Nullable ModpackConfiguration<ServerModpackManifest> config = null;
         try {
             if (this.updateTarget != null && Files.exists(json)) {
-                @Nullable ModpackConfiguration<ServerModpackManifest> config = JsonUtils.fromJsonFile(json, ModpackConfiguration.typeOf(ServerModpackManifest.class));
+                config = JsonUtils.fromJsonFile(json, ModpackConfiguration.typeOf(ServerModpackManifest.class));
 
                 if (config == null || !MODPACK_TYPE.equals(config.getType()))
                     throw new IllegalArgumentException("Instance " + instanceId + " is not a Server modpack. Cannot update this instance.");
             }
         } catch (JsonParseException | IOException ignore) {
         }
+        this.config = config;
     }
 
     /// Reserves the target, installs the configured components, completes remote files,
@@ -112,10 +117,27 @@ public class ServerModpackRemoteInstallTask extends Task<@Nullable Void> {
                 }
                 context.run(builder.buildAsync());
             }
+            List<ModpackConfiguration.FileInformation> oldFiles =
+                    config != null && config.getManifest() != null
+                            ? config.getManifest().getFiles()
+                            : Collections.emptyList();
+            ServerModpackManifest previousManifest = new ServerModpackManifest(
+                    manifest.getName(),
+                    manifest.getAuthor(),
+                    manifest.getVersion(),
+                    manifest.getDescription(),
+                    manifest.getFileApi(),
+                    oldFiles,
+                    manifest.getAddons());
             context.run(new ServerModpackCompletionTask(
                     dependency,
                     repository.getInstance(instanceId),
-                    new ModpackConfiguration<>(manifest, MODPACK_TYPE, manifest.getName(), manifest.getVersion(), Collections.emptyList())));
+                    new ModpackConfiguration<>(
+                            previousManifest,
+                            MODPACK_TYPE,
+                            manifest.getName(),
+                            manifest.getVersion(),
+                            oldFiles)));
             return null;
         } catch (Throwable failure) {
             if (updateTarget == null) {
