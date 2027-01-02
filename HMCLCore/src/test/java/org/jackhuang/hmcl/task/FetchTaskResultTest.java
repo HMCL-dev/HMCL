@@ -22,6 +22,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpHeaders;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -77,6 +78,25 @@ class FetchTaskResultTest {
     private static <T extends @Nullable Object> T runWithCache(FetchTask<T> task, CacheRepository repository) throws Exception {
         task.setCacheRepository(repository);
         return task.run();
+    }
+
+    /// A file can be downloaded before the launcher selects a common directory.
+    /// Cache lookups miss and an optional cache write must not undo installation.
+    @Test
+    void downloadsWithoutConfiguredCache(@TempDir Path directory) throws Exception {
+        var repository = new CacheRepository();
+        var requests = new AtomicInteger();
+        var server = startFileServer(requests);
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/file");
+            Path file = directory.resolve("download");
+            runWithCache(new FileDownloadTask(url.href(), file), repository);
+            assertEquals("x", Files.readString(file));
+            assertTrue(repository.snapshot(url).validators().isEmpty());
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
     }
 
     /// Last-Modified allows revalidation without an ETag.
@@ -441,17 +461,25 @@ class FetchTaskResultTest {
             WebURL start = url.resolve("/start");
             assertEquals(text, runWithCache(new GetTask(start), repository));
             var reloaded = new CacheRepository(directory);
-            Path file = Objects.requireNonNull(runWithCache(new CacheFileTask(DownloadCandidates.of(url), sha1), reloaded));
+            DownloadCandidates candidates = DownloadCandidates.of(url);
+            Path file = Objects.requireNonNull(runWithCache(new CacheFileTask(candidates, sha1), reloaded));
             assertArrayEquals(bytes, Files.readAllBytes(file));
-            assertEquals(1, requests.get());
 
             Path destination = directory.resolve("downloaded");
+            var download = new FileDownloadTask(candidates, destination, new FileDownloadTask.IntegrityCheck(CacheRepository.SHA1, sha1));
+            download.setCaching(true);
+            runWithCache(download, repository);
+            assertArrayEquals(bytes, Files.readAllBytes(destination));
+            assertEquals(1, requests.get());
+
             runWithCache(new FileDownloadTask(DownloadCandidates.of(start), destination), reloaded);
             assertArrayEquals(bytes, Files.readAllBytes(destination));
             assertEquals(2, requests.get());
             assertEquals(text, runWithCache(new GetTask(start), new CacheRepository(directory)));
             assertEquals(text, runWithCache(new GetTask(url), reloaded));
             assertEquals(file, runWithCache(new CacheFileTask(url), reloaded));
+            runWithCache(new FileDownloadTask(candidates, destination), repository);
+            assertArrayEquals(bytes, Files.readAllBytes(destination));
             assertEquals(3, requests.get());
         } finally {
             server.stop(0);
@@ -466,7 +494,7 @@ class FetchTaskResultTest {
         Path stale = Files.writeString(directory.resolve("stale"), "old");
         String staleSha1 = DigestUtils.digestToString(CacheRepository.SHA1, stale);
         repository.cacheFile(stale, CacheRepository.SHA1, staleSha1);
-        byte[] body = "new".getBytes(StandardCharsets.UTF_8);
+        byte @Unmodifiable [] body = "new".getBytes(StandardCharsets.UTF_8);
         String sha1 = DigestUtils.digestToString(CacheRepository.SHA1, body);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -595,6 +623,59 @@ class FetchTaskResultTest {
         assertEquals("previous", Files.readString(destination));
     }
 
+    /// Cancelling the parent during a cache check must prevent installation for
+    /// both content-addressed files and fresh responses selected by URL.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancellationDuringCacheHitPreservesDestination(boolean byChecksum, @TempDir Path directory) throws Exception {
+        var repository = new CacheRepository();
+        repository.changeDirectory(directory);
+        WebURL url = WebURL.parse("http://127.0.0.1:1/asset");
+        var headers = HttpHeaders.of(Map.of("cache-control", List.of("max-age=3600")), (k, v) -> true);
+        byte @Unmodifiable [] contents = "replacement".getBytes(StandardCharsets.UTF_8);
+        Path cached = Objects.requireNonNull(repository.cacheBytes(new UrlResponseInfo(200, url, headers), contents));
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        var algorithm = byChecksum ? CacheRepository.SHA1 : "SHA-512";
+        var check = new FileDownloadTask.IntegrityCheck(algorithm, DigestUtils.digestToString(algorithm, contents));
+        var task = new FileDownloadTask(DownloadCandidates.of(url), destination, check);
+        task.setCacheRepository(repository);
+        task.setCaching(byChecksum);
+        var root = Task.allOf(task);
+        List<Path> temporaryFiles = new ArrayList<>();
+        task.addIntegrityCheckHandler((source, target) -> {
+            temporaryFiles.add(source);
+            assertFalse(Files.isSameFile(cached, source));
+            assertArrayEquals(contents, Files.readAllBytes(source));
+            root.cancel();
+        });
+
+        assertThrows(CancellationException.class, root::run);
+        assertTrue(task.isCancelled());
+        assertEquals(1, temporaryFiles.size());
+        assertFalse(Files.exists(temporaryFiles.get(0)));
+        assertEquals("previous", Files.readString(destination));
+        assertArrayEquals(contents, Files.readAllBytes(cached));
+    }
+
+    /// A failed cache write must not discard the decoded text or trigger another download.
+    @Test
+    void remoteCacheFailureKeepsDecodedText(@TempDir Path directory) throws Exception {
+        var repository = new CacheRepository(directory);
+        // Block creation of the cache directory.
+        Files.createFile(directory.resolve("cache"));
+        var requests = new AtomicInteger();
+        var server = startFileServer(requests);
+        try {
+            var url = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            var task = new GetTask(DownloadCandidates.of(new DownloadCandidate(url, null, 1, null, null)));
+            assertEquals("x", runWithCache(task, repository));
+            assertEquals("x", task.resultNow());
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /// Starts a server returning a cacheable one-byte file and counting each request.
     private static HttpServer startFileServer(AtomicInteger requests) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -645,6 +726,63 @@ class FetchTaskResultTest {
             assertEquals("x", Files.readString(destination));
             assertEquals("preserve", Files.readString(marker));
             assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Interrupts the writer after the transfer loop's last cancellation check.
+    private static FetchTask.Context<@Nullable Void> interruptOnWrite(FileDownloadContext<?> sink, boolean positional) {
+        return new FetchTask.Context<>() {
+            /// Exercises the selected write mode with the interrupt flag set.
+            @Override
+            public void write(byte[] buffer, int offset, int len) throws IOException {
+                Thread.currentThread().interrupt();
+                if (positional)
+                    sink.writeAt(0, buffer, offset, len);
+                else
+                    sink.write(buffer, offset, len);
+            }
+
+            /// An interrupted response must never be published.
+            @Override
+            public @Nullable Void finish() {
+                return fail("Unexpected completion after interruption");
+            }
+
+            /// Releases the staging file on cancellation.
+            @Override
+            public void close() throws IOException {
+                sink.close();
+            }
+        };
+    }
+
+    /// An interrupted write on the last attempt must cancel the task even without a retry delay.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void interruptedWriteCancelsLastAttempt(boolean positional, @TempDir Path directory) throws IOException {
+        Path source = Files.writeString(directory.resolve("source"), "x");
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        var server = startFileServer(new AtomicInteger());
+        try {
+            WebURL http = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            WebURL local = WebURL.parse(source.toUri().toString());
+            for (WebURL url : List.of(local, http)) {
+                var candidate = new DownloadCandidate(url, null, 0, null, null);
+                var task = new FileDownloadTask(DownloadCandidates.of(candidate), destination) {
+                    /// Wraps the real staging channel for this response.
+                    @Override
+                    protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response) throws IOException {
+                        return interruptOnWrite((FileDownloadContext<?>) super.getContext(response), positional);
+                    }
+                };
+                task.setCacheRepository(new CacheRepository());
+                var failure = assertThrows(CancellationException.class, task::run);
+                assertInstanceOf(ClosedByInterruptException.class, failure.getCause());
+                assertEquals(Task.State.CANCELLED, task.getState());
+                assertEquals("previous", Files.readString(destination));
+            }
         } finally {
             server.stop(0);
         }
