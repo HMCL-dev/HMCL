@@ -169,6 +169,7 @@ final class CacheRepositoryTest {
                 "Age", List.of(" 10 ")), (k, v) -> true), requestTime);
         assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "max-age=60", null).expires());
         assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "Max-Age=60", null).expires());
+        assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "max-age=\"6\\0\"", null).expires());
         assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "max-age=60, max-age=\"60\"", null).expires());
         assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "ext=\"a, no-store, max-age=0\", max-age=60", null).expires());
         assertEquals(0L, CacheRepository.parseCachePolicy(base, "max-age=60, max-age=120", null).expires());

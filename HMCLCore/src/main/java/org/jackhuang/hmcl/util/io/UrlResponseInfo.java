@@ -105,8 +105,8 @@ public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
         }
     }
 
-    /// Copies named header fields from a URL connection.
-    private static HttpHeaders headers(URLConnection connection) {
+    /// Copies named response fields, combining values from differently capitalized names.
+    static HttpHeaders headers(URLConnection connection) {
         @Nullable Map<@Nullable String, @Nullable List<String>> headerFields = connection.getHeaderFields();
         if (headerFields == null || headerFields.isEmpty()) {
             return HttpHeaders.of(Map.of(), (k, v) -> true);
