@@ -766,11 +766,7 @@ public final class DefaultGameRepositoryDraft implements GameRepositoryDraft {
             @Nullable Path backupFile) {
     }
 
-    /// Records an instance rename requested by the draft.
-    ///
-    /// @param from           the source instance id
-    /// @param to             the target instance id
-    /// @param sourceBaseName the manifest/JAR base name in `from` prior to this rename
+    // Records an instance rename and the manifest/JAR base name in the source directory.
     private record RenameOperation(GameInstanceID from, GameInstanceID to, String sourceBaseName) {
     }
 
