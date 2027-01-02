@@ -82,4 +82,21 @@ public final class JavaVersionConstraintTest {
         assertTrue(cleanroomAnalyzer.has(GameComponentType.CLEANROOM));
         assertFalse(JavaVersionConstraint.VANILLA_LINUX_JAVA_8.appliesToVersion(GAME, cleanroom, JAVA_25, cleanroomAnalyzer));
     }
+
+    /// Instances without a recognizable Minecraft version, such as custom JARs, still follow the declared Java version.
+    @Test
+    public void testDeclaredJavaVersionAppliesToUnknownGame() {
+        GameVersionNumber unknown = GameVersionNumber.unknown();
+        GameInstanceManifest manifest = new GameInstanceManifest(new GameInstanceID("custom"));
+        GameInstanceManifest declared = manifest.withJavaVersion(GameJavaVersion.JAVA_17);
+        GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(declared, unknown);
+
+        assertTrue(JavaVersionConstraint.GAME_JSON.appliesToVersion(unknown, declared, JAVA_8, analyzer));
+        assertFalse(JavaVersionConstraint.GAME_JSON.checkJava(unknown, declared, JAVA_8, analyzer));
+        assertTrue(JavaVersionConstraint.GAME_JSON.checkJava(unknown, declared, JAVA_25, analyzer));
+
+        assertFalse(JavaVersionConstraint.GAME_JSON.appliesToVersion(unknown, manifest, JAVA_8, analyzer));
+        assertFalse(JavaVersionConstraint.GAME_JSON.appliesToVersion(
+                GameVersionNumber.asGameVersion("1.7.2"), declared, JAVA_8, analyzer));
+    }
 }
