@@ -27,6 +27,7 @@ import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Year
 import java.util.Comparator;
 import java.util.List;
 
@@ -225,7 +226,7 @@ public final class AboutPage extends SpinnerPane {
             var copyright = new LinePane();
             copyright.setLargeTitle(true);
             copyright.setTitle(i18n("about.copyright"));
-            copyright.setSubtitle(i18n("about.copyright.statement"));
+            copyright.setSubtitle(i18n("about.copyright.statement",Year.now().getValue()))    ;
 
             var claim = LineButton.createExternalLinkButton(Metadata.EULA_URL);
             claim.setLargeTitle(true);
