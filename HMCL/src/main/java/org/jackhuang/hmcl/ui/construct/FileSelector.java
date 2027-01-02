@@ -78,6 +78,8 @@ public class FileSelector extends HBox {
     public FileSelector setValidators(ValidatorBase... validators) {
         customField.setValidators(validators);
         FXUtils.setValidateWhileTextChanged(customField, validators.length > 0);
+        FXUtils.unbind(customField, valueProperty());
+        FXUtils.bindString(customField, valueProperty(), true);
         return this;
     }
 
