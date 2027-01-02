@@ -554,7 +554,11 @@ public final class FileUtils {
         });
     }
 
-    /// Creates a private temporary file in the destination directory, creating its parents if needed.
+    /// Creates an empty temporary file in the destination directory, creating
+    /// missing directories. On POSIX file systems, only the owner has access.
+    /// The caller must move or delete the returned file.
+    ///
+    /// @throws IOException if the destination has no parent or the directory or file cannot be created
     public static Path createTempSibling(Path destination) throws IOException {
         @Nullable Path parent = destination.toAbsolutePath().getParent();
         if (parent == null)
@@ -566,7 +570,11 @@ public final class FileUtils {
                 : Files.createTempFile(parent, "hmcl-download-", ".tmp");
     }
 
-    /// Moves a completed sibling into place, using atomic replacement when supported.
+    /// Moves a finished file over the destination, requesting an atomic rename.
+    /// Falls back to a regular replacing move if the provider reports that atomic
+    /// moves are unsupported or that the destination already exists.
+    ///
+    /// @throws IOException if the file cannot be moved
     public static void moveReplacing(Path source, Path destination) throws IOException {
         try {
             Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -578,6 +586,7 @@ public final class FileUtils {
     /// Writes to an owner-only temporary sibling on POSIX and replaces the destination
     /// atomically where supported. The writer must close its output without replacing
     /// the temporary file. If writing fails, the destination is left unchanged.
+    /// Attempts to remove the temporary file on failure.
     ///
     /// @throws IOException if staging, writing or installing the replacement fails
     public static void replacePrivateFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
