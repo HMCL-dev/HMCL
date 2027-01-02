@@ -1,53 +1,45 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack;
 
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.Unzipper;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.UnmodifiableView;
 
-import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.function.Predicate;
 
-public class ModpackInstallTask<T> extends Task<Void> {
+/// Extracts selected overrides and reconciles them with an earlier installation.
+@NotNullByDefault
+public class ModpackInstallTask<T> extends Task<@Nullable Void> {
 
+    /// Source archive.
     private final Path modpackFile;
+    /// Directory receiving the overrides.
     private final Path dest;
-    private final Charset charset;
+    /// Archive roots from which to extract overrides.
     private final List<String> subDirectories;
-    private final List<ModpackConfiguration.FileInformation> overrides;
+    /// File information recorded during the previous installation.
+    private final @UnmodifiableView List<ModpackConfiguration.FileInformation> overrides;
+    /// Selects files by their paths relative to each archive root.
     private final Predicate<String> callback;
 
-    /// Constructor
+    /// Selects the archive roots and files to extract.
     ///
     /// @param modpackFile      a zip file
     /// @param dest             destination to store unpacked files
-    /// @param charset          charset of the zip file
     /// @param subDirectories   the subdirectory of zip file to unpack
     /// @param callback         test whether the file (given full path) in zip file should be unpacked or not
     /// @param oldConfiguration old modpack information if upgrade
-    public ModpackInstallTask(Path modpackFile, Path dest, Charset charset, List<String> subDirectories, Predicate<String> callback, ModpackConfiguration<T> oldConfiguration) {
+    public ModpackInstallTask(Path modpackFile, Path dest, List<String> subDirectories, Predicate<String> callback, @Nullable ModpackConfiguration<T> oldConfiguration) {
         this.modpackFile = modpackFile;
         this.dest = dest;
-        this.charset = charset;
         this.subDirectories = subDirectories;
         this.callback = callback;
 
@@ -57,8 +49,9 @@ public class ModpackInstallTask<T> extends Task<Void> {
             overrides = oldConfiguration.getOverrides();
     }
 
+    /// Extracts overrides and removes files that are absent from the new archive.
     @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         Set<String> entries = new HashSet<>();
         Files.createDirectories(dest);
 
@@ -72,7 +65,6 @@ public class ModpackInstallTask<T> extends Task<Void> {
                     .setSubDirectory(subDirectory)
                     .setTerminateIfSubDirectoryNotExists()
                     .setReplaceExistentFile(true)
-                    .setEncoding(charset)
                     .setFilter((zipEntry, destFile, relativePath) -> {
                         if (zipEntry.isDirectory()) return true;
                         if (!callback.test(relativePath)) return false;
@@ -100,5 +92,6 @@ public class ModpackInstallTask<T> extends Task<Void> {
             if (Files.exists(original) && !entries.contains(file.getPath()))
                 Files.deleteIfExists(original);
         }
+        return null;
     }
 }

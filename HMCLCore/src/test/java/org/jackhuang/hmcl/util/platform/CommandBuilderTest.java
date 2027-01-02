@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.platform;
 
 import org.junit.jupiter.api.Nested;
@@ -25,7 +10,48 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+/// Tests command formatting and argument file parsing.
 public final class CommandBuilderTest {
+
+    /// Checks how arguments are written to Bash scripts.
+    @Nested
+    final class ShellStringLiteralTest {
+        /// Ampersands require quotes but are literal inside double quotes.
+        @Test
+        public void testAmpersands() {
+            assertAll(
+                    () -> assertEquals("\"A&B\"", CommandBuilder.toShellStringLiteral("A&B")),
+                    () -> assertEquals("\"/games/Create & Co\"", CommandBuilder.toShellStringLiteral("/games/Create & Co"))
+            );
+        }
+
+        /// Backslashes must survive even before another escape or the closing quote.
+        @Test
+        public void testBackslashes() {
+            assertAll(
+                    () -> assertEquals("\"a\\\\\\\\b\"", CommandBuilder.toShellStringLiteral("a\\\\b")),
+                    () -> assertEquals("\"C:\\\\dir\\\\\"", CommandBuilder.toShellStringLiteral("C:\\dir\\")),
+                    () -> assertEquals("\"\\\\\\$HOME\"", CommandBuilder.toShellStringLiteral("\\$HOME"))
+            );
+        }
+
+        /// Preserves existing quoting and escaping for other arguments.
+        @Test
+        public void testOtherArguments() {
+            assertEquals("plain", CommandBuilder.toShellStringLiteral("plain"));
+            assertEquals("\"a b\"", CommandBuilder.toShellStringLiteral("a b"));
+            assertEquals("\"\\$HOME\"", CommandBuilder.toShellStringLiteral("$HOME"));
+            assertEquals("\"\\`id\\`\"", CommandBuilder.toShellStringLiteral("`id`"));
+            assertEquals("\"a\\\"b\"", CommandBuilder.toShellStringLiteral("a\"b"));
+        }
+
+        /// Linux commands must preserve the game directory as a single argument.
+        @Test
+        public void testLinuxCommand() {
+            assertEquals("cd \"/games/Create & Co\"", new CommandBuilder(OperatingSystem.LINUX)
+                    .addAll("cd", "/games/Create & Co").toString());
+        }
+    }
 
     @Nested
     final class ParseArgumentFileTest {

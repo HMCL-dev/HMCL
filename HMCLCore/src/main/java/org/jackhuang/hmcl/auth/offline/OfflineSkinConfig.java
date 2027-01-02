@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.auth.offline;
 
 import com.google.gson.JsonObject;
@@ -23,11 +8,13 @@ import org.jackhuang.hmcl.game.skin.SkinModel;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.Executor;
 
 public record OfflineSkinConfig(Type type, SkinModel textureModel, String localSkinPath, String localCapePath) {
 
@@ -67,10 +54,21 @@ public record OfflineSkinConfig(Type type, SkinModel textureModel, String localS
         return textureModel == null ? SkinModel.WIDE : textureModel;
     }
 
+    /// Creates a task that decodes textures on the task's own executor.
+    ///
+    /// @see #load(Executor)
     public Task<LoadedOfflineSkin> load() {
+        return load(null);
+    }
+
+    /// Creates a task that loads the configured skin and cape.
+    ///
+    /// @param textureExecutor the executor for loading local images, or `null` to inherit the task's executor
+    /// @return a task whose result is null for the default skin
+    public Task<LoadedOfflineSkin> load(@Nullable Executor textureExecutor) {
         switch (type) {
             case DEFAULT:
-                return Task.supplyAsync(() -> null);
+                return Task.supplyAsync(textureExecutor, () -> null);
             case ALEX:
             case ARI:
             case EFE:
@@ -83,13 +81,13 @@ public record OfflineSkinConfig(Type type, SkinModel textureModel, String localS
                 SkinModel model = this.textureModel != null ? this.textureModel : type == Type.ALEX ? SkinModel.SLIM : SkinModel.WIDE;
                 String resource = (model == SkinModel.SLIM ? "/assets/img/skin/slim/" : "/assets/img/skin/wide/") + type.name().toLowerCase(Locale.ROOT) + ".png";
 
-                return Task.supplyAsync(() -> new LoadedOfflineSkin(
+                return Task.supplyAsync(textureExecutor, () -> new LoadedOfflineSkin(
                         model,
                         HashedTexture.loadTexture(new Image(resource)),
                         null
                 ));
             case LOCAL_FILE:
-                return Task.supplyAsync(() -> {
+                return Task.supplyAsync(textureExecutor, () -> {
                     HashedTexture skin = null, cape = null;
                     Optional<Path> skinPath = FileUtils.tryGetPath(localSkinPath);
                     Optional<Path> capePath = FileUtils.tryGetPath(localCapePath);

@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 /*
  * The MIT License (MIT)
  *
@@ -41,14 +26,18 @@
  */
 package org.jackhuang.hmcl.util;
 
+import com.google.gson.reflect.TypeToken;
 import org.jackhuang.hmcl.EntryPoint;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.IOUtils;
-import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.util.io.JarUtils;
-import org.jackhuang.hmcl.util.platform.Platform;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import javax.swing.*;
 import java.awt.*;
@@ -64,29 +53,38 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.stream.Collectors.toSet;
-import static org.jackhuang.hmcl.util.gson.JsonUtils.listTypeOf;
-import static org.jackhuang.hmcl.util.gson.JsonUtils.mapTypeOf;
-import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 // From: https://github.com/Col-E/Recaf/blob/7378b397cee664ae81b7963b0355ef8ff013c3a7/src/main/java/me/coley/recaf/util/self/SelfDependencyPatcher.java
+/// Downloads and loads JavaFX modules when JavaFX is missing from the launcher's runtime.
+@NotNullByDefault
 public final class SelfDependencyPatcher {
-    private final List<DependencyDescriptor> dependencies = DependencyDescriptor.readDependencies();
-    private final List<Repository> repositories;
+    /// Modules selected for the current platform and Java feature version.
+    private final @Unmodifiable List<DependencyDescriptor> dependencies;
+    /// Download sources available in the repository chooser.
+    private final @Unmodifiable List<Repository> repositories;
+    /// Initial source for downloads and initial selection in the repository chooser.
     private final Repository defaultRepository;
+    /// Scratch space shared by downloads and checksum verification.
     private final byte[] buffer = new byte[IOUtils.DEFAULT_BUFFER_SIZE];
+    /// Digest reused when verifying cached and downloaded JARs.
     private final MessageDigest digest = DigestUtils.getDigest("SHA-1");
 
+    /// Selects the modules and repositories for the current runtime.
+    ///
+    /// @throws PatchException if the manifest has no compatible entry
     private SelfDependencyPatcher() throws PatchException {
-        // We can only self-patch JavaFX on specific platform.
-        if (dependencies == null) {
-            throw new PatchException("Unsupported platform: operating system %s, architecture %s".formatted(
-                    System.getProperty("os.name"), System.getProperty("os.arch")));
+        @Nullable @Unmodifiable List<DependencyDescriptor> selected = DependencyDescriptor.readDependencies(
+                SystemInfo.CURRENT_PLATFORM.toString(), JavaRuntime.CURRENT_VERSION);
+        if (selected == null) {
+            throw new PatchException("No JavaFX dependencies for %s on Java %d".formatted(
+                    SystemInfo.CURRENT_PLATFORM, JavaRuntime.CURRENT_VERSION));
         }
+        dependencies = selected;
 
-        final String customUrl = System.getProperty("hmcl.openjfx.repo");
+        final @Nullable String customUrl = System.getProperty("hmcl.openjfx.repo");
         if (customUrl == null) {
             if (System.getProperty("user.country", "").equalsIgnoreCase("CN")) {
                 defaultRepository = Repository.TENCENTCLOUD_MIRROR;
@@ -100,54 +98,72 @@ public final class SelfDependencyPatcher {
         }
     }
 
-    private static final class DependencyDescriptor {
+    /// Identifies a JavaFX module and its expected contents in the dependency manifest.
+    ///
+    /// @param module the Java module name
+    /// @param groupId the Maven group
+    /// @param artifactId the Maven artifact name
+    /// @param version the artifact version
+    /// @param classifier the Maven classifier, or `null` for an unclassified JAR
+    /// @param sha1 the hexadecimal SHA-1 digest of the JAR
+    record DependencyDescriptor(String module, String groupId, String artifactId, String version,
+                                @Nullable String classifier, String sha1) {
+        /// Bundled manifest of JavaFX modules.
         private static final String DEPENDENCIES_LIST_FILE = "/assets/openjfx-dependencies.json";
-        private static final Path DEPENDENCIES_DIR_PATH = Metadata.DEPENDENCIES_DIRECTORY.resolve(Platform.CURRENT_PLATFORM.toString()).resolve("openjfx");
+        /// Cache directory for the current platform's JavaFX JARs.
+        private static final Path DEPENDENCIES_DIR_PATH = Metadata.DEPENDENCIES_DIRECTORY.resolve(SystemInfo.CURRENT_PLATFORM.toString()).resolve("openjfx");
 
-        static List<DependencyDescriptor> readDependencies() {
-            //noinspection ConstantConditions
-            try (Reader reader = new InputStreamReader(SelfDependencyPatcher.class.getResourceAsStream(DEPENDENCIES_LIST_FILE), UTF_8)) {
-                Map<String, Map<String, List<DependencyDescriptor>>> allDependencies =
-                        JsonUtils.GSON.fromJson(reader, mapTypeOf(String.class, mapTypeOf(String.class, listTypeOf(DependencyDescriptor.class))));
-                Map<String, List<DependencyDescriptor>> platform = allDependencies.get(Platform.CURRENT_PLATFORM.toString());
-                if (platform == null)
-                    return null;
+        /// Selects platform-specific modules, falling back to PureFX if the platform is absent
+        /// or has no compatible entry. Each lookup uses the highest key at most `javaVersion`.
+        ///
+        /// @param platform the platform key in the manifest
+        /// @param javaVersion the Java feature version
+        /// @return an unmodifiable list in manifest order, or `null` if no entry matches
+        /// @throws ResourceNotFoundError if the bundled manifest is missing
+        /// @throws com.google.gson.JsonParseException if the manifest cannot be parsed
+        /// @throws UncheckedIOException if the manifest stream cannot be closed
+        static @Nullable @Unmodifiable List<DependencyDescriptor> readDependencies(String platform, int javaVersion) {
+            try {
+                var allDependencies = JsonUtils.fromNonNullJsonFully(
+                        ResourceNotFoundError.getResourceAsStream(DEPENDENCIES_LIST_FILE),
+                        new TypeToken<Map<String, NavigableMap<Integer, List<DependencyDescriptor>>>>() {});
+                for (String candidate : List.of(platform, "purefx")) {
+                    @Nullable NavigableMap<Integer, List<DependencyDescriptor>> versions = allDependencies.get(candidate);
+                    if (versions == null)
+                        continue;
 
-                if (JavaRuntime.CURRENT_VERSION >= 23) {
-                    List<DependencyDescriptor> modernDependencies = platform.get("modern");
-                    if (modernDependencies != null)
-                        return modernDependencies;
+                    Map.@Nullable Entry<Integer, List<DependencyDescriptor>> entry = versions.floorEntry(javaVersion);
+                    if (entry != null)
+                        return List.copyOf(entry.getValue());
                 }
-                return platform.get("classic");
+                return null;
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
         }
 
-        public String module;
-        public String groupId;
-        public String artifactId;
-        public String version;
-        public String classifier;
-        public String sha1;
-
-        public String filename() {
-            return artifactId + "-" + version + "-" + classifier + ".jar";
+        /// Returns the JAR file name used by both the repository and the local cache.
+        String filename() {
+            return artifactId + "-" + version + (classifier == null ? "" : "-" + classifier) + ".jar";
         }
 
-        public String sha1() {
-            return sha1;
-        }
-
-        public Path localPath() {
+        /// Returns the cache path without checking whether the JAR exists.
+        Path localPath() {
             return DEPENDENCIES_DIR_PATH.resolve(filename());
         }
     }
 
+    /// A Maven repository offered as a JavaFX download source.
+    ///
+    /// @param name the display name in the repository chooser
+    /// @param url the repository root URL
     private record Repository(String name, String url) {
+        /// Upstream repository for the modules in the manifest.
         public static final Repository MAVEN_CENTRAL = new Repository(i18n("repositories.maven_central"), "https://repo1.maven.org/maven2");
+        /// Mirror selected by default for country code `CN` when no custom repository is set.
         public static final Repository TENCENTCLOUD_MIRROR = new Repository(i18n("repositories.tencentcloud_mirror"), "https://mirrors.cloud.tencent.com/nexus/repository/maven-public");
 
+        /// Returns the JAR URL for the module's Maven coordinates.
         public String resolveDependencyURL(DependencyDescriptor descriptor) {
             return String.format("%s/%s/%s/%s/%s",
                     url,
@@ -157,9 +173,13 @@ public final class SelfDependencyPatcher {
         }
     }
 
-    /**
-     * Patch in any missing dependencies, if any.
-     */
+    /// Returns immediately if `javafx.application.Application` loads successfully.
+    /// Otherwise verifies the cached modules, downloads missing or corrupt JARs,
+    /// and loads the selected modules into the running JVM.
+    ///
+    /// @throws PatchException if no compatible entry exists or downloading or loading the modules fails
+    /// @throws CancellationException if the download is cancelled without switching repositories
+    /// @throws UncheckedIOException if a cached JAR cannot be read during verification
     public static void patch() throws PatchException, CancellationException {
         // Do nothing if JavaFX is detected
         try {
@@ -170,7 +190,6 @@ public final class SelfDependencyPatcher {
 
         SelfDependencyPatcher patcher = new SelfDependencyPatcher();
 
-        // Otherwise we're free to download in Java 11+
         LOG.info("Missing JavaFX dependencies, attempting to patch in missing classes");
 
         // Download missing dependencies
@@ -194,6 +213,7 @@ public final class SelfDependencyPatcher {
         LOG.info(" - Done!");
     }
 
+    /// Returns the chosen repository or exits the launcher if the chooser is dismissed.
     private Repository showChooseRepositoryDialog() {
         final JPanel panel = new JPanel();
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
@@ -231,32 +251,29 @@ public final class SelfDependencyPatcher {
         throw new AssertionError();
     }
 
-    /**
-     * Inject them into the current classpath.
-     *
-     * @throws IOException                  When the locally cached dependency urls cannot be resolved.
-     * @throws ReflectiveOperationException When the call to add these urls to the system classpath failed.
-     */
+    /// Loads the selected JARs and applies the launcher's package opens.
+    ///
+    /// @throws ReflectiveOperationException if the package opens cannot be applied
     private void loadFromCache() throws IOException, ReflectiveOperationException {
         LOG.info(" - Loading dependencies...");
 
         Set<String> modules = dependencies.stream()
-                .map(it -> it.module)
+                .map(DependencyDescriptor::module)
                 .collect(toSet());
 
         Path[] jars = dependencies.stream()
                 .map(DependencyDescriptor::localPath)
                 .toArray(Path[]::new);
 
-        String addOpens = JarUtils.getAttribute("hmcl.add-opens", null);
+        @Nullable String addOpens = JarUtils.getAttribute("hmcl.add-opens", null);
         JavaFXPatcher.patch(modules, jars, addOpens != null ? addOpens.split(" ") : new String[0]);
     }
 
-    /**
-     * Download dependencies.
-     *
-     * @throws IOException When the files cannot be fetched or saved.
-     */
+    /// Downloads and verifies the requested JARs in order. Switching repositories
+    /// resumes with the first unverified JAR. An I/O failure may leave a partial file.
+    ///
+    /// @throws IOException if a JAR cannot be fetched, saved, or verified
+    /// @throws CancellationException if cancellation is detected without a repository change
     private void fetchDependencies(List<DependencyDescriptor> dependencies) throws IOException {
         SwingUtils.initLookAndFeel();
 
@@ -344,6 +361,9 @@ public final class SelfDependencyPatcher {
         }
     }
 
+    /// Returns the modules whose cached JAR is missing or has an unexpected digest.
+    ///
+    /// @throws UncheckedIOException if a cached JAR cannot be read
     private List<DependencyDescriptor> checkMissingDependencies() {
         List<DependencyDescriptor> missing = new ArrayList<>();
 
@@ -366,6 +386,10 @@ public final class SelfDependencyPatcher {
         return missing;
     }
 
+    /// Compares a cached JAR's SHA-1 digest with the manifest.
+    ///
+    /// @throws ChecksumMismatchException if the digests differ
+    /// @throws IOException if the JAR cannot be read
     private void verifyChecksum(DependencyDescriptor dependency) throws IOException, ChecksumMismatchException {
         digest.reset();
         try (InputStream is = Files.newInputStream(dependency.localPath())) {
@@ -380,41 +404,61 @@ public final class SelfDependencyPatcher {
             throw new ChecksumMismatchException("SHA-1", dependency.sha1(), sha1);
     }
 
+    /// Indicates a failure to select, download, or load JavaFX modules.
     public static class PatchException extends Exception {
+        /// Creates an exception with a diagnostic message.
         PatchException(String message) {
             super(message);
         }
 
+        /// Creates an exception retaining the underlying failure.
         PatchException(String message, Throwable cause) {
             super(message, cause);
         }
     }
 
+    /// Reports JavaFX download progress and accepts requests to cancel or switch repositories.
     public sealed interface ProgressFrame {
+        /// Sets the name of the module being downloaded.
         void setCurrent(String component);
 
+        /// Sets the upper bound of the progress indicator.
         void setProgressMaximum(int total);
 
+        /// Sets the absolute progress in steps.
         void setProgress(int n);
 
+        /// Advances progress by one step.
         void incrementProgress();
 
+        /// Registers an action for user requests to cancel the download.
         void setOnCancel(Runnable action);
 
+        /// Registers an action for user requests to choose another repository.
         void setOnChangeSource(Runnable action);
 
+        /// Shows or hides the progress display.
         void setVisible(boolean visible);
 
+        /// Releases resources held by the progress display.
         void dispose();
     }
 
+    /// Displays progress in a Swing dialog with cancellation and repository controls.
     public static final class SwingProgressFrame extends JDialog implements ProgressFrame {
 
+        /// Displays progress through the module list.
         private final JProgressBar progressBar;
+        /// Displays the preparation message or the current module name.
         private final JLabel progressText;
+        /// Requests a repository change.
         private final JButton btnChangeSource;
+        /// Requests cancellation of the download.
         private final JButton btnCancel;
 
+        /// Creates a hidden dialog with the given title.
+        ///
+        /// @throws HeadlessException if the graphics environment is headless
         public SwingProgressFrame(String title) {
             JPanel panel = new JPanel();
 
@@ -465,9 +509,11 @@ public final class SelfDependencyPatcher {
             progressBar.setValue(progressBar.getValue() + 1);
         }
 
+        /// Invokes the action both for the cancel button and for window close requests.
         public void setOnCancel(Runnable action) {
             btnCancel.addActionListener(e -> action.run());
             addWindowListener(new WindowAdapter() {
+                /// Forwards a window close request to the cancellation handler.
                 @Override
                 public void windowClosing(WindowEvent e) {
                     action.run();
@@ -480,6 +526,7 @@ public final class SelfDependencyPatcher {
         }
     }
 
+    /// Ignores progress updates and callbacks when no graphical display is available.
     public static final class FakeProgressFrame implements ProgressFrame {
 
         @Override

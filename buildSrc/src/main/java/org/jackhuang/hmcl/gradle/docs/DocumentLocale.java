@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2025 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2025 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.gradle.docs;
 
 import java.util.List;
@@ -22,6 +7,7 @@ import java.util.Locale;
 
 /// @author Glavo
 public enum DocumentLocale {
+    // English
     ENGLISH(Locale.ENGLISH, "") {
         @Override
         public String getSubLanguageDisplayName() {
@@ -39,6 +25,8 @@ public enum DocumentLocale {
             return "uʍoᗡ ǝpᴉsd∩";
         }
     },
+
+    // CJK
     SIMPLIFIED_CHINESE("zh-Hans"),
     TRADITIONAL_CHINESE("zh-Hant") {
         @Override
@@ -63,7 +51,13 @@ public enum DocumentLocale {
         }
     },
     JAPANESE("ja"),
+
+    // Latin
+    GERMAN("de"),
     SPANISH("es"),
+    PORTUGUESE("pt"),
+
+    // Cyrillic
     RUSSIAN("ru"),
     UKRAINIAN("uk"),
     ;

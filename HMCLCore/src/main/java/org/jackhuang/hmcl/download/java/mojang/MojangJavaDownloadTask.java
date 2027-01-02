@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.java.mojang;
 
 import org.jackhuang.hmcl.download.ArtifactMalformedException;
@@ -22,13 +7,17 @@ import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.DownloadInfo;
 import org.jackhuang.hmcl.game.GameJavaVersion;
 import org.jackhuang.hmcl.java.JavaInfo;
+import org.jackhuang.hmcl.task.FetchTask;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.GetTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.UnsupportedPlatformException;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.tukaani.xz.LZMAInputStream;
 
 import java.io.IOException;
@@ -43,49 +32,59 @@ import java.util.*;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// Downloads and installs a compatible Java runtime from the Mojang catalog.
+@NotNullByDefault
 public final class MojangJavaDownloadTask extends Task<MojangJavaDownloadTask.Result> {
 
+    /// Catalog listing available runtimes by platform and component.
     private static final String JAVA_LIST_URL = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
+    /// Supplies download candidates for the catalog, manifests, and runtime files.
     private final DownloadProvider downloadProvider;
+    /// Installation directory whose contents are replaced after staging.
     private final Path target;
+    /// Staging directory moved or copied into the installation directory.
     private final Path tempDir;
-    private final Task<MojangJavaRemoteFiles> javaDownloadsTask;
-    private final List<Task<?>> dependencies = new ArrayList<>();
+    /// Runtime component and minimum Java major version requested by the manifest.
+    private final GameJavaVersion javaVersion;
+    /// Platform key used by the Mojang runtime catalog.
+    private final @Nullable String platform;
 
-    private volatile MojangJavaDownloads.JavaDownload download;
-
-    public MojangJavaDownloadTask(DownloadProvider downloadProvider, Path target, Path tempDir, GameJavaVersion javaVersion, String platform) {
+    /// Creates a runtime download that stages files in the supplied temporary directory.
+    ///
+    /// @param platform the Mojang catalog key, or `null` if the platform has no known key
+    public MojangJavaDownloadTask(DownloadProvider downloadProvider, Path target, Path tempDir, GameJavaVersion javaVersion, @Nullable String platform) {
         this.target = target;
         this.tempDir = tempDir;
         this.downloadProvider = downloadProvider;
-        this.javaDownloadsTask = new GetTask(downloadProvider.getDownloadCandidates(JAVA_LIST_URL))
-                .thenComposeAsync(javaDownloadsJson -> {
-                    MojangJavaDownloads allDownloads = JsonUtils.fromNonNullJson(javaDownloadsJson, MojangJavaDownloads.class);
-
-                    Map<String, List<MojangJavaDownloads.JavaDownload>> osDownloads = allDownloads.downloads().get(platform);
-                    if (osDownloads == null || !osDownloads.containsKey(javaVersion.component()))
-                        throw new UnsupportedPlatformException("Unsupported platform: " + platform);
-                    List<MojangJavaDownloads.JavaDownload> candidates = osDownloads.get(javaVersion.component());
-                    for (MojangJavaDownloads.JavaDownload download : candidates) {
-                        if (JavaInfo.parseVersion(download.version().name()) >= javaVersion.majorVersion()) {
-                            this.download = download;
-                            return new GetTask(downloadProvider.getDownloadCandidates(download.manifest().getUrl()));
-                        }
-                    }
-                    throw new UnsupportedPlatformException("Candidates: " + JsonUtils.GSON.toJson(candidates));
-                })
-                .thenApplyAsync(javaDownloadJson -> JsonUtils.fromNonNullJson(javaDownloadJson, MojangJavaRemoteFiles.class));
+        this.javaVersion = javaVersion;
+        this.platform = platform;
     }
 
-    @Override
-    public Collection<Task<?>> getDependents() {
-        return Collections.singleton(javaDownloadsTask);
+    /// Returns the first compatible runtime advertised for the requested platform and component.
+    private MojangJavaDownloads.JavaDownload selectDownload(MojangJavaDownloads catalog) throws UnsupportedPlatformException {
+        @Nullable Map<String, List<MojangJavaDownloads.JavaDownload>> components = catalog.downloads().get(platform);
+        @Nullable List<MojangJavaDownloads.JavaDownload> candidates = components == null ? null : components.get(javaVersion.component());
+        if (candidates == null) {
+            throw new UnsupportedPlatformException("Unsupported platform: " + platform);
+        }
+        for (MojangJavaDownloads.JavaDownload candidate : candidates) {
+            if (JavaInfo.parseVersion(candidate.version().name()) >= javaVersion.majorVersion()) {
+                return candidate;
+            }
+        }
+        throw new UnsupportedPlatformException("Candidates: " + JsonUtils.GSON.toJson(candidates));
     }
 
+    /// Downloads the selected runtime into the staging directory and installs it after its files are complete.
     @Override
-    public void execute() throws Exception {
-        for (Map.Entry<String, MojangJavaRemoteFiles.Remote> entry : javaDownloadsTask.getResult().files().entrySet()) {
+    public Result execute(TaskExecutionContext context) throws Exception {
+        String catalog = context.run(new GetTask(downloadProvider.getDownloadCandidates(JAVA_LIST_URL)));
+        MojangJavaDownloads.JavaDownload runtime = selectDownload(JsonUtils.fromNonNullJson(catalog, MojangJavaDownloads.class));
+        String manifest = context.run(new GetTask(downloadProvider.getDownloadCandidates(runtime.manifest().getUrl())));
+        MojangJavaRemoteFiles files = JsonUtils.fromNonNullJson(manifest, MojangJavaRemoteFiles.class);
+        List<Task<?>> dependencies = new ArrayList<>();
+        for (Map.Entry<String, MojangJavaRemoteFiles.Remote> entry : files.files().entrySet()) {
             Path dest = tempDir.resolve(entry.getKey());
             if (entry.getValue() instanceof MojangJavaRemoteFiles.RemoteFile file) {
                 // Use local file if it already exists
@@ -104,9 +103,9 @@ public final class MojangJavaDownloadTask extends Task<MojangJavaDownloadTask.Re
 
                 if (file.getDownloads().containsKey("lzma")) {
                     DownloadInfo download = file.getDownloads().get("lzma");
-                    DownloadInfo raw = file.getDownloads().get("raw");
+                    @Nullable DownloadInfo raw = file.getDownloads().get("raw");
 
-                    String rawSha1;
+                    @Nullable String rawSha1;
                     if (raw != null && raw.getSha1() != null) {
                         rawSha1 = raw.getSha1();
                     } else {
@@ -162,33 +161,24 @@ public final class MojangJavaDownloadTask extends Task<MojangJavaDownloadTask.Re
                 Files.createSymbolicLink(dest, Paths.get(link.getTarget()));
             }
         }
-    }
+        context.runAll(dependencies, FetchTask.getDownloadExecutorConcurrency());
 
-    @Override
-    public List<Task<?>> getDependencies() {
-        return dependencies;
-    }
+        FileUtils.cleanDirectory(target);
 
-    @Override
-    public boolean doPostExecute() {
-        return true;
-    }
-
-    @Override
-    public void postExecute() throws Exception {
-        if (isDependenciesSucceeded()) {
-            FileUtils.cleanDirectory(target);
-
-            if (Files.getFileStore(target).equals(Files.getFileStore(tempDir))) {
-                Files.move(tempDir, target, StandardCopyOption.REPLACE_EXISTING);
-            } else {
-                FileUtils.copyDirectory(tempDir, target);
-                FileUtils.deleteDirectory(tempDir);
-            }
-            setResult(new Result(download, javaDownloadsTask.getResult()));
+        if (Files.getFileStore(target).equals(Files.getFileStore(tempDir))) {
+            Files.move(tempDir, target, StandardCopyOption.REPLACE_EXISTING);
+        } else {
+            FileUtils.copyDirectory(tempDir, target);
+            FileUtils.deleteDirectory(tempDir);
         }
+        return new Result(runtime, files);
     }
 
+    /// Identifies the installed runtime and its file manifest.
+    ///
+    /// @param download the selected catalog entry
+    /// @param remoteFiles the file manifest used for installation
+    @NotNullByDefault
     public record Result(MojangJavaDownloads.JavaDownload download, MojangJavaRemoteFiles remoteFiles) {
     }
 }

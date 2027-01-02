@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.io;
 
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -22,16 +7,21 @@ import kala.encdet.EncodingDetector;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.function.ExceptionalConsumer;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.*;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -47,6 +37,11 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
  * @author huang
  */
 public final class FileUtils {
+
+    public static final long KB = 1024;
+    public static final long MB = KB * KB;
+    public static final long GB = KB * MB;
+    public static final long TB = KB * GB;
 
     private FileUtils() {
     }
@@ -147,7 +142,7 @@ public final class FileUtils {
 
     /// @see #isNameValid(OperatingSystem, String)
     public static boolean isNameValid(String name) {
-        return isNameValid(OperatingSystem.CURRENT_OS, name);
+        return isNameValid(SystemInfo.CURRENT_OS, name);
     }
 
     /// Returns true if the given name is a valid file name on the given operating system,
@@ -206,8 +201,8 @@ public final class FileUtils {
             if (Character.isWhitespace(lastChar))
                 return false;
 
-            // on windows, filename suffixes are not relevant to name validity
-            String basename = StringUtils.substringBeforeLast(name, '.');
+            // Windows recognizes device names before the first dot, even in names like NUL.tar.gz.
+            String basename = StringUtils.substringBefore(name, '.');
             if (INVALID_WINDOWS_RESOURCE_BASE_NAMES.contains(basename.toLowerCase(Locale.ROOT)))
                 return false;
         }
@@ -217,7 +212,7 @@ public final class FileUtils {
 
     /// @see #isNameValidForJar(OperatingSystem, String)
     public static boolean isNameValidForJar(String name) {
-        return isNameValidForJar(OperatingSystem.CURRENT_OS, name);
+        return isNameValidForJar(SystemInfo.CURRENT_OS, name);
     }
 
     /// Returns true if the given name is a valid jar file name on the given operating system,
@@ -238,10 +233,22 @@ public final class FileUtils {
         }
     }
 
+    public static String parseFileSize(long sizeInBytes) {
+        if (sizeInBytes >= TB)
+            return String.format(Locale.ROOT, "%.2f TiB", (float) sizeInBytes / TB);
+        if (sizeInBytes >= GB)
+            return String.format(Locale.ROOT, "%.2f GiB", (float) sizeInBytes / GB);
+        if (sizeInBytes >= MB)
+            return String.format(Locale.ROOT, "%.2f MiB", (float) sizeInBytes / MB);
+        if (sizeInBytes >= KB)
+            return String.format(Locale.ROOT, "%.2f KiB", (float) sizeInBytes / KB);
+        return String.format(Locale.ROOT, "%d B", sizeInBytes);
+    }
+
     public static String readTextMaybeNativeEncoding(Path file) throws IOException {
         byte[] bytes = Files.readAllBytes(file);
 
-        if (OperatingSystem.NATIVE_CHARSET == UTF_8)
+        if (SystemInfo.NATIVE_CHARSET == UTF_8)
             return new String(bytes, UTF_8);
 
         EncodingDetector detector = EncodingDetector.MODERN_WEB;
@@ -251,7 +258,7 @@ public final class FileUtils {
         if (detectedCharset != null && (detectedCharset == UTF_8 || detectedCharset == US_ASCII))
             return new String(bytes, UTF_8);
         else
-            return new String(bytes, OperatingSystem.NATIVE_CHARSET);
+            return new String(bytes, SystemInfo.NATIVE_CHARSET);
     }
 
     public static void deleteDirectory(Path directory) throws IOException {
@@ -330,7 +337,7 @@ public final class FileUtils {
     }
 
     public static boolean hasKnownDesktop() {
-        if (!OperatingSystem.CURRENT_OS.isLinuxOrBSD())
+        if (!SystemInfo.isXdgPreferred())
             return true;
 
         String desktops = System.getenv("XDG_CURRENT_DESKTOP");
@@ -363,7 +370,7 @@ public final class FileUtils {
      * @return false if moveToTrash does not exist, or platform does not support Desktop.Action.MOVE_TO_TRASH
      */
     public static boolean moveToTrash(Path file) {
-        if (OperatingSystem.CURRENT_OS.isLinuxOrBSD() && hasKnownDesktop()) {
+        if (SystemInfo.isXdgPreferred() && hasKnownDesktop()) {
             if (!Files.exists(file)) {
                 return false;
             }
@@ -468,6 +475,19 @@ public final class FileUtils {
             Files.delete(file);
     }
 
+    /// Deletes a file or recursively deletes a directory, ignoring a missing path.
+    /// Symbolic links are deleted without deleting their targets.
+    /// If deletion fails, some entries may already have been removed.
+    ///
+    /// @param file the path to delete
+    /// @throws IOException if a file or directory cannot be deleted
+    public static void forceDeleteIfExists(Path file) throws IOException {
+        if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS))
+            deleteDirectory(file);
+        else
+            Files.deleteIfExists(file);
+    }
+
     public static void copyFile(Path srcFile, Path destFile)
             throws IOException {
         Objects.requireNonNull(srcFile, "Source must not be null");
@@ -481,6 +501,102 @@ public final class FileUtils {
             throw new IOException("Destination '" + destFile + "' exists but is read-only");
 
         Files.copy(srcFile, destFile, StandardCopyOption.COPY_ATTRIBUTES, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /// Copies a file or directory into a destination directory under its original name.
+    /// Creates missing directories, replaces matching files and retains unrelated entries
+    /// in existing directories. A failed copy may leave partial results at the destination.
+    ///
+    /// @param src the source path, which must have a file name
+    /// @param destDir the destination directory, which must be outside the source tree
+    /// @return the path of the copy in the destination directory
+    /// @throws IOException if the source cannot be read or the copy cannot be completed
+    /// @throws NullPointerException if the source path has no file name
+    public static Path copyTo(Path src, Path destDir) throws IOException {
+        Path dest = destDir.resolve(Objects.requireNonNull(src.getFileName(), "Source must have a file name"));
+        if (Files.isDirectory(src))
+            copyDirectory(src, dest);
+        else
+            copyFile(src, dest);
+        return dest;
+    }
+
+    /// Verifies a private copy before replacing the destination. If both paths are
+    /// equal, verifies the file in place.
+    public static void copyVerifiedFile(Path source, Path destination, ExceptionalConsumer<Path, IOException> verify) throws IOException {
+        if (source.equals(destination)) {
+            verify.accept(source);
+            return;
+        }
+        replacePrivateFile(destination, temp -> {
+            try (var output = Files.newOutputStream(temp)) {
+                Files.copy(source, output);
+            }
+            verify.accept(temp);
+        });
+    }
+
+    /// Access to staged data is restricted to the owner on POSIX file systems.
+    private static final FileAttribute<@Unmodifiable Set<PosixFilePermission>> PRIVATE_FILE_PERMISSIONS =
+            PosixFilePermissions.asFileAttribute(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+
+    /// Like [#replacePrivateFile], but preserves the POSIX group and permissions of an existing regular file.
+    public static void replaceFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        replacePrivateFile(destination, temp -> {
+            writer.accept(temp);
+            @Nullable var view = Files.getFileAttributeView(temp, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view != null && Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS)) {
+                var original = Files.readAttributes(destination, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!view.readAttributes().group().equals(original.group()))
+                    view.setGroup(original.group());
+                view.setPermissions(original.permissions());
+            }
+        });
+    }
+
+    /// Creates a private temporary file in the destination directory, creating its parents if needed.
+    public static Path createTempSibling(Path destination) throws IOException {
+        @Nullable Path parent = destination.toAbsolutePath().getParent();
+        if (parent == null)
+            throw new IOException("Missing parent directory for " + destination);
+
+        Files.createDirectories(parent);
+        return parent.getFileSystem().supportedFileAttributeViews().contains("posix")
+                ? Files.createTempFile(parent, "hmcl-download-", ".tmp", PRIVATE_FILE_PERMISSIONS)
+                : Files.createTempFile(parent, "hmcl-download-", ".tmp");
+    }
+
+    /// Moves a completed sibling into place, using atomic replacement when supported.
+    public static void moveReplacing(Path source, Path destination) throws IOException {
+        try {
+            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException | FileAlreadyExistsException e) {
+            Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /// Writes to an owner-only temporary sibling on POSIX and replaces the destination
+    /// atomically where supported. The writer must close its output without replacing
+    /// the temporary file. If writing fails, the destination is left unchanged.
+    ///
+    /// @throws IOException if staging, writing or installing the replacement fails
+    public static void replacePrivateFile(Path destination, ExceptionalConsumer<Path, IOException> writer) throws IOException {
+        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isSymbolicLink(destination)
+                && !Files.isWritable(destination))
+            throw new AccessDeniedException(destination.toString());
+        Path temp = createTempSibling(destination);
+        try {
+            writer.accept(temp);
+            moveReplacing(temp, destination);
+        } catch (Throwable failure) {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
     }
 
     public static List<Path> listFilesByExtension(Path file, String extension) {

@@ -1,27 +1,17 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.gradle.l10n;
 
+import org.gradle.api.GradleException;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -102,6 +92,35 @@ class SyncTranslationsTest {
         assertEquals("first=One\n\n# second=\n", sync("first=A\r\n\r\nsecond=B", "first=One"));
         assertEquals("", sync("", "obsolete=Old\n"));
         assertEquals("# first=\n", sync("first=First\n", ""));
+    }
+
+    /// Rejects the reference file when it is also passed as a translation file.
+    @Test
+    void rejectsReferenceAsTranslationFile(@TempDir Path dir) throws IOException {
+        Path source = dir.resolve("I18N.properties");
+        Files.writeString(source, "first=First\n");
+
+        GradleException exception = assertThrows(GradleException.class,
+                () -> SyncTranslations.findUpdates(source, List.of(source.toFile())));
+
+        assertTrue(exception.getMessage().contains("must not be included"));
+    }
+
+    /// Reports only changed translation files and leaves their contents untouched.
+    @Test
+    void findsUpdatesWithoutWriting(@TempDir Path dir) throws IOException {
+        Path source = dir.resolve("I18N.properties");
+        Files.writeString(source, "first=First\n\nsecond=Second\n");
+        Path changed = dir.resolve("I18N_changed.properties");
+        Files.writeString(changed, "second=Two\nfirst=One\n");
+        Path synchronizedFile = dir.resolve("I18N_synchronized.properties");
+        Files.writeString(synchronizedFile, "first=One\n\n# second=\n");
+
+        var updates = SyncTranslations.findUpdates(source, List.of(changed.toFile(), synchronizedFile.toFile()));
+
+        assertEquals("first=One\n\nsecond=Two\n", updates.get(changed));
+        assertFalse(updates.containsKey(synchronizedFile));
+        assertEquals("second=Two\nfirst=One\n", Files.readString(changed));
     }
 
     /// Synchronizes two in-memory files through the production parser.

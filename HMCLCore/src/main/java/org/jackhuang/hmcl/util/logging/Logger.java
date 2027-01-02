@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2025 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2025 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.logging;
 
 import org.jetbrains.annotations.NotNull;
@@ -81,12 +66,20 @@ public final class Logger {
 
     private Thread loggerThread;
 
+    /// The default number of launcher log files to retain on exit.
+    public static final int DEFAULT_LOG_RETENTION = 20;
+
     private boolean shutdown = false;
 
-    private int logRetention = 0;
+    /// The maximum number of log files to retain on exit, or a negative value when automatic cleanup is disabled.
+    private volatile int logRetention = -1;
 
+    /// Sets the maximum number of log files to retain on exit.
+    ///
+    /// A positive value retains at most that many log files, `0` uses [#DEFAULT_LOG_RETENTION],
+    /// and a negative value disables automatic cleanup.
     public void setLogRetention(int logRetention) {
-        this.logRetention = Math.max(0, logRetention);
+        this.logRetention = logRetention == 0 ? DEFAULT_LOG_RETENTION : Math.max(-1, logRetention);
     }
 
     private String format(LogEvent.DoLog event) {
@@ -150,6 +143,7 @@ public final class Logger {
 
         String caller = CLASS_NAME + ".onExit";
 
+        int logRetention = this.logRetention;
         if (logRetention > 0 && logFile != null) {
             var list = findRecentLogFiles(Integer.MAX_VALUE);
             if (list.size() > logRetention) {
@@ -327,51 +321,71 @@ public final class Logger {
     }
 
     public void log(Level level, String msg) {
-        log(level, CallerFinder.getCaller(), msg, null);
+        log(level, getCaller(), msg, null);
     }
 
     public void log(Level level, String msg, Throwable exception) {
-        log(level, CallerFinder.getCaller(), msg, exception);
+        log(level, getCaller(), msg, exception);
     }
 
     public void error(String msg) {
-        log(Level.ERROR, CallerFinder.getCaller(), msg, null);
+        log(Level.ERROR, getCaller(), msg, null);
     }
 
     public void error(String msg, Throwable exception) {
-        log(Level.ERROR, CallerFinder.getCaller(), msg, exception);
+        log(Level.ERROR, getCaller(), msg, exception);
     }
 
     public void warning(String msg) {
-        log(Level.WARNING, CallerFinder.getCaller(), msg, null);
+        log(Level.WARNING, getCaller(), msg, null);
     }
 
     public void warning(String msg, Throwable exception) {
-        log(Level.WARNING, CallerFinder.getCaller(), msg, exception);
+        log(Level.WARNING, getCaller(), msg, exception);
     }
 
     public void info(String msg) {
-        log(Level.INFO, CallerFinder.getCaller(), msg, null);
+        log(Level.INFO, getCaller(), msg, null);
     }
 
     public void info(String msg, Throwable exception) {
-        log(Level.INFO, CallerFinder.getCaller(), msg, exception);
+        log(Level.INFO, getCaller(), msg, exception);
     }
 
     public void debug(String msg) {
-        log(Level.DEBUG, CallerFinder.getCaller(), msg, null);
+        log(Level.DEBUG, getCaller(), msg, null);
     }
 
     public void debug(String msg, Throwable exception) {
-        log(Level.DEBUG, CallerFinder.getCaller(), msg, exception);
+        log(Level.DEBUG, getCaller(), msg, exception);
     }
 
     public void trace(String msg) {
-        log(Level.TRACE, CallerFinder.getCaller(), msg, null);
+        log(Level.TRACE, getCaller(), msg, null);
     }
 
     public void trace(String msg, Throwable exception) {
-        log(Level.TRACE, CallerFinder.getCaller(), msg, exception);
+        log(Level.TRACE, getCaller(), msg, exception);
+    }
+
+    /// The stack walker used to find the caller of a logging method.
+    private static final StackWalker WALKER = StackWalker.getInstance(Set.of(), 3);
+
+    /// Returns the first stack frame that does not belong to the logging utility classes.
+    ///
+    /// @return the formatted caller location, or `null` if no non-logging frame is found
+    ///         within the examined stack frames
+    private static @Nullable String getCaller() {
+        return WALKER.walk(stream -> {
+            Iterator<StackWalker.StackFrame> it = stream.iterator();
+            while (it.hasNext()) {
+                StackWalker.StackFrame frame = it.next();
+                if (!frame.getClassName().equals(CLASS_NAME)) {
+                    return frame.getClassName() + "." + frame.getMethodName();
+                }
+            }
+            return null;
+        });
     }
 
     private record LogFile(Path file,

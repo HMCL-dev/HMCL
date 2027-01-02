@@ -1,36 +1,32 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
 import com.google.gson.annotations.SerializedName;
 import org.jackhuang.hmcl.util.Constants;
+import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.ToStringBuilder;
 import org.jackhuang.hmcl.util.gson.JsonSerializable;
-import org.jackhuang.hmcl.util.platform.Architecture;
-import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.jar.JarEntry;
+import java.util.jar.JarInputStream;
+
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// A class that describes a Minecraft dependency.
 ///
@@ -103,8 +99,8 @@ public record Library(
     static {
         String[] keys = {
                 "",
-                Architecture.SYSTEM_ARCH.name().toLowerCase(Locale.ROOT),
-                Architecture.SYSTEM_ARCH.getBits().getBit()
+                SystemInfo.SYSTEM_ARCH.name().toLowerCase(Locale.ROOT),
+                SystemInfo.SYSTEM_ARCH.getBits().getBit()
         };
         String[] variants = {"", "native", "natives"};
 
@@ -115,7 +111,7 @@ public record Library(
                 if (!variants[j].isEmpty()) {
                     builder.append(variants[j]).append('-');
                 }
-                builder.append(OperatingSystem.CURRENT_OS.getMojangName());
+                builder.append(SystemInfo.CURRENT_OS.getMojangName());
                 if (!keys[i].isEmpty()) {
                     builder.append('-').append(keys[i]);
                 }
@@ -169,7 +165,7 @@ public record Library(
                 for (String nativeDescriptor : POSSIBLE_NATIVE_DESCRIPTORS) {
                     String nd = natives.get(nativeDescriptor);
                     if (nd != null) {
-                        return nd.replace("${arch}", Architecture.SYSTEM_ARCH.getBits().getBit());
+                        return nd.replace("${arch}", SystemInfo.SYSTEM_ARCH.getBits().getBit());
                     }
                 }
             } else if (downloads != null && downloads.classifiers() != null) {
@@ -237,6 +233,68 @@ public record Library(
         );
     }
 
+    /// Validates the legacy `checksums` list against the complete file or a Forge JAR's `checksums.sha1` index.
+    /// The library path identifies JARs even when the cached or staged file lacks a `.jar` extension.
+    /// An absent or empty list skips validation without reading the file. I/O failures are logged and return `false`.
+    /// This does not check the separate SHA-1 in [#getDownload()] or general archive integrity.
+    public boolean validateChecksums(Path file) {
+        if (checksums == null || checksums.isEmpty()) {
+            return true;
+        }
+        try {
+            byte @Unmodifiable [] data = Files.readAllBytes(file);
+            String actual = DigestUtils.digestToString("SHA-1", data);
+            return checksums.stream().anyMatch(actual::equalsIgnoreCase)
+                    || (getPath().endsWith(".jar") && validateJarChecksums(data, checksums));
+        } catch (IOException e) {
+            LOG.warning("Failed to validate " + file, e);
+            return false;
+        }
+    }
+
+    /// Verifies a trusted Forge checksum index and every file it names, preserving the legacy line format.
+    private static boolean validateJarChecksums(byte @Unmodifiable [] data, List<String> checksums) throws IOException {
+        Map<String, String> files = new HashMap<>();
+        String @Nullable @Unmodifiable [] hashes = null;
+        try (JarInputStream jar = new JarInputStream(new ByteArrayInputStream(data))) {
+            @Nullable JarEntry entry;
+            while ((entry = jar.getNextJarEntry()) != null) {
+                if (entry.isDirectory())
+                    continue;
+                byte @Unmodifiable [] entryData = jar.readAllBytes();
+                String digest = DigestUtils.digestToString("SHA-1", entryData);
+                if (entry.getName().equals("checksums.sha1")) {
+                    if (checksums.stream().noneMatch(digest::equalsIgnoreCase))
+                        return false;
+                    hashes = new String(entryData, StandardCharsets.UTF_8).split("\\r?\\n");
+                }
+                files.put(entry.getName(), digest);
+            }
+        }
+
+        if (hashes == null) {
+            return false;
+        }
+        for (String hash : hashes) {
+            int separator = hash.indexOf(' ');
+            if (hash.trim().isEmpty() || separator < 0) {
+                continue;
+            }
+            // Only the first space separates the checksum; the remaining text is the exact entry name.
+            String validChecksum = hash.substring(0, separator);
+            String target = hash.substring(separator + 1);
+            @Nullable String checksum = files.get(target);
+            if (checksum == null) {
+                LOG.warning("    " + target + " : missing");
+                return false;
+            } else if (!checksum.equalsIgnoreCase(validChecksum)) {
+                LOG.warning("    " + target + " : failed (" + checksum + ", " + validChecksum + ")");
+                return false;
+            }
+        }
+        return true;
+    }
+
     private String computePath(@Nullable LibraryDownloadInfo raw, String path) {
         if (raw != null) {
             String url = raw.getUrl();
@@ -257,6 +315,15 @@ public record Library(
         LibraryDownloadInfo temp = getRawDownloadInfo();
         if (temp != null) return temp.getUrl() != null;
         else return url != null;
+    }
+
+    public boolean isLocal() {
+        return "local".equals(hint);
+    }
+
+    public @Nullable String getLocalFilename() {
+        if (!isLocal()) return null;
+        return filename() != null ? filename() : artifact().getFileName();
     }
 
     public Library withoutCommunityFields() {

@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack.multimc;
 
 import com.google.gson.JsonParseException;
@@ -29,7 +14,6 @@ import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 
 import java.util.*;
-import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -190,6 +174,26 @@ public final class MultiMCInstancePatch {
         return result;
     }
 
+    private static List<Library> dropDuplicateJarMods(List<Library> original) {
+        Set<Library> remote = new HashSet<>();
+        Set<String> local = new HashSet<>();
+        List<Library> result = new ArrayList<>();
+
+        for (Library item : original) {
+            if (item.isLocal()) {
+                if (local.add(item.getLocalFilename())) {
+                    result.add(item);
+                }
+            } else {
+                if (remote.add(item)) {
+                    result.add(item);
+                }
+            }
+        }
+
+        return result;
+    }
+
     public static MultiMCInstancePatch read(String componentID, String text) {
         try {
             return JsonUtils.fromNonNullJson(text, MultiMCInstancePatch.class);
@@ -198,43 +202,8 @@ public final class MultiMCInstancePatch {
         }
     }
 
-    public static final class ResolvedInstance {
-        private final GameInstanceManifest manifest;
-
-        private final String gameVersion;
-
-        private final Library mainJar;
-
-        private final List<String> jarModFileNames;
-        private final List<Library> mavenOnlyFiles;
-
-        public ResolvedInstance(GameInstanceManifest manifest, String gameVersion, Library mainJar, List<String> jarModFileNames, List<Library> mavenOnlyFiles) {
-            this.manifest = manifest;
-            this.gameVersion = gameVersion;
-            this.mainJar = mainJar;
-            this.jarModFileNames = jarModFileNames;
-            this.mavenOnlyFiles = mavenOnlyFiles;
-        }
-
-        public GameInstanceManifest getManifest() {
-            return manifest;
-        }
-
-        public String getGameVersion() {
-            return gameVersion;
-        }
-
-        public Library getMainJar() {
-            return mainJar;
-        }
-
-        public List<String> getJarModFileNames() {
-            return jarModFileNames;
-        }
-
-        public List<Library> getMavenOnlyFiles() {
-            return mavenOnlyFiles;
-        }
+    public record ResolvedInstance(GameInstanceManifest manifest, String gameVersion, Library mainJar,
+                                   List<Library> jarModFiles, List<Library> mavenOnlyFiles) {
     }
 
     /**
@@ -276,7 +245,7 @@ public final class MultiMCInstancePatch {
             Transforming them to Official Scheme might boost compatibility with other launchers. */
         List<Library> libraries;
         List<Library> mavenOnlyFiles;
-        List<String> jarModFileNames;
+        List<Library> jarModFiles;
 
         {
             MultiMCInstancePatch last = patches.get(patches.size() - 1);
@@ -289,7 +258,7 @@ public final class MultiMCInstancePatch {
             tweakers = last.getTweakers();
             libraries = last.getLibraries();
             mavenOnlyFiles = last.getMavenOnlyFiles();
-            jarModFileNames = last.getJarMods().stream().map(library -> library.filename()).collect(Collectors.toList());
+            jarModFiles = last.getJarMods();
         }
 
         for (int i = patches.size() - 2; i >= 0; i--) {
@@ -308,7 +277,7 @@ public final class MultiMCInstancePatch {
             tweakers = Lang.merge(patch.getTweakers(), tweakers);
             libraries = Lang.merge(patch.getLibraries(), libraries);
             mavenOnlyFiles = Lang.merge(patch.getMavenOnlyFiles(), mavenOnlyFiles);
-            jarModFileNames = Lang.merge(patch.getJarMods().stream().map(library -> library.filename()).collect(Collectors.toList()), jarModFileNames);
+            jarModFiles = Lang.merge(patch.getJarMods(), jarModFiles);
         }
 
         mainClass = Objects.requireNonNullElse(mainClass, "net.minecraft.client.Minecraft");
@@ -329,7 +298,7 @@ public final class MultiMCInstancePatch {
 
         traits = dropDuplicate(traits);
         tweakers = dropDuplicate(tweakers);
-        jarModFileNames = dropDuplicate(jarModFileNames);
+        jarModFiles = dropDuplicateJarMods(jarModFiles);
 
         for (String tweaker : tweakers) {
             minecraftArguments.add("--tweakClass");
@@ -425,6 +394,6 @@ public final class MultiMCInstancePatch {
             }
             LOG.warning("Cannot fully parse MultiMC modpack with following unsupported features: \n" + message);
         }
-        return new ResolvedInstance(version, gameVersion, mainJar, jarModFileNames, mavenOnlyFiles);
+        return new ResolvedInstance(version, gameVersion, mainJar, jarModFiles, mavenOnlyFiles);
     }
 }

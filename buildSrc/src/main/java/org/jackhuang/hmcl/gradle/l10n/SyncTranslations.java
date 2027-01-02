@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.gradle.l10n;
 
 import org.gradle.api.DefaultTask;
@@ -29,6 +14,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.file.Files;
@@ -38,6 +24,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 
 /// Synchronizes translation files in place with the keys and blank lines of a reference file.
@@ -67,9 +54,27 @@ public abstract class SyncTranslations extends DefaultTask {
     @TaskAction
     public void run() throws IOException {
         Path source = getSourceFile().get().getAsFile().toPath();
+        var updates = findUpdates(source, getTranslationFiles().getFiles());
+        for (var update : updates.entrySet()) {
+            Files.writeString(update.getKey(), update.getValue());
+            getLogger().lifecycle("Synchronized {}", update.getKey().getFileName());
+        }
+    }
+
+    /// Computes the synchronized contents of every translation file whose content would
+    /// change, without writing any file.
+    ///
+    /// @param source the UTF-8 reference file that defines the expected layout
+    /// @param translationFiles the UTF-8 translation files to inspect; the reference file
+    /// must not be included
+    /// @return the changed translation files mapped to their expected contents, in iteration order
+    /// @throws IOException if an input cannot be read
+    /// @throws GradleException if the reference has duplicate keys or is also a translation
+    /// @throws IllegalArgumentException if an input contains a malformed Unicode escape
+    static Map<Path, String> findUpdates(Path source, Iterable<File> translationFiles) throws IOException {
         Document reference = parse(Files.readString(source));
         var updates = new LinkedHashMap<Path, String>();
-        for (var file : getTranslationFiles().getFiles()) {
+        for (File file : translationFiles) {
             Path target = file.toPath();
             if (Files.isSameFile(source, target)) {
                 throw new GradleException("The reference file must not be included in translationFiles: " + target);
@@ -80,10 +85,7 @@ public abstract class SyncTranslations extends DefaultTask {
                 updates.put(target, updated);
             }
         }
-        for (var update : updates.entrySet()) {
-            Files.writeString(update.getKey(), update.getValue());
-            getLogger().lifecycle("Synchronized {}", update.getKey().getFileName());
-        }
+        return updates;
     }
 
     /// Returns a translation arranged by the reference, preserving the last active value

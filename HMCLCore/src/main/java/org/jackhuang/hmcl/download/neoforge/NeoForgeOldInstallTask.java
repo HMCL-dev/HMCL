@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download.neoforge;
 
 import org.jackhuang.hmcl.download.ArtifactMalformedException;
@@ -29,6 +14,8 @@ import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
@@ -38,8 +25,10 @@ import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.CommandBuilder;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
-import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -49,7 +38,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.Attributes;
 import java.util.jar.JarFile;
 import java.util.zip.ZipException;
@@ -57,27 +45,35 @@ import java.util.zip.ZipException;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 import static org.jackhuang.hmcl.util.gson.JsonUtils.fromNonNullJson;
 
+/// Runs the client processors for a legacy NeoForge installation.
+@NotNullByDefault
 public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
 
-    private class ProcessorTask extends Task<Void> {
+    /// Runs one installer processor and checks its declared outputs.
+    @NotNullByDefault
+    private class ProcessorTask extends Task<@Nullable Void> {
 
+        /// Profile entry describing the command and its expected outputs.
         private final Processor processor;
-        private final Map<String, String> vars;
+        /// Processor variables shared by the tasks for this installation.
+        private final Map<String, @Nullable String> vars;
 
-        public ProcessorTask(@NotNull Processor processor, @NotNull Map<String, String> vars) {
+        /// Creates a task that resolves processor arguments against the supplied variables.
+        public ProcessorTask(Processor processor, Map<String, @Nullable String> vars) {
             this.processor = processor;
             this.vars = vars;
-            setSignificance(TaskSignificance.MODERATE);
+            setSignificance(Task.Significance.MODERATE);
         }
 
+        /// Checks existing artifacts and invokes this processor if its outputs are missing or invalid.
         @Override
-        public void execute() throws Exception {
+        public @Nullable Void execute(TaskExecutionContext context) throws Exception {
             Map<String, String> outputs = new HashMap<>();
             boolean miss = false;
 
             for (Map.Entry<String, String> entry : processor.getOutputs().entrySet()) {
-                String key = entry.getKey();
-                String value = entry.getValue();
+                @Nullable String key = entry.getKey();
+                @Nullable String value = entry.getValue();
 
                 key = parseLiteral(key, vars);
                 value = parseLiteral(value, vars);
@@ -107,14 +103,14 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
             }
 
             if (!processor.getOutputs().isEmpty() && !miss) {
-                return;
+                return null;
             }
 
             Path jar = gameRepository.getLayout().getArtifactFile(processor.getJar());
             if (!Files.isRegularFile(jar))
                 throw new FileNotFoundException("Game processor file not found, should be downloaded in preprocess");
 
-            String mainClass;
+            @Nullable String mainClass;
             try (JarFile jarFile = new JarFile(jar.toFile())) {
                 mainClass = jarFile.getManifest().getMainAttributes().getValue(Attributes.Name.MAIN_CLASS);
             }
@@ -140,7 +136,7 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
 
             List<String> args = new ArrayList<>(processor.getArgs().size());
             for (String arg : processor.getArgs()) {
-                String parsed = parseLiteral(arg, vars);
+                @Nullable String parsed = parseLiteral(arg, vars);
                 if (parsed == null)
                     throw new ArtifactMalformedException("Invalid forge installation configuration");
                 args.add(parsed);
@@ -168,25 +164,23 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
                     throw new ChecksumMismatchException("SHA-1", entry.getValue(), code);
                 }
             }
+            return null;
         }
     }
 
+    /// Provides repository and download services for the installation.
     private final DefaultDependencyManager dependencyManager;
+    /// Repository used to locate installed libraries.
     private final DefaultGameRepository gameRepository;
+    /// Manifest of the target instance.
     private final GameInstanceManifest manifest;
     /// Source vanilla client JAR copied before processors are invoked.
     private final Path minecraftJar;
+    /// Installer JAR containing the installation profile.
     private final Path installer;
-    private final List<Task<?>> dependents = new ArrayList<>(1);
-    private final List<Task<?>> dependencies = new ArrayList<>(1);
 
-    private ForgeNewInstallProfile profile;
-    private List<Processor> processors;
-    private GameInstanceManifest neoForgeVersion;
+    /// Version recorded in the resulting patch.
     private final String selfVersion;
-
-    private Path tempDir;
-    private AtomicInteger processorDoneCount = new AtomicInteger(0);
 
     /// Creates a legacy NeoForge processor installation task.
     ///
@@ -208,10 +202,13 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
         this.installer = installer;
         this.selfVersion = selfVersion;
 
-        setSignificance(TaskSignificance.MAJOR);
+        setSignificance(Task.Significance.MAJOR);
     }
 
-    private static String replaceTokens(Map<String, String> tokens, String value) {
+    /// Expands embedded variables and removes quoting and escapes.
+    ///
+    /// @throws IllegalArgumentException if a token is missing or the pattern is malformed
+    private static String replaceTokens(Map<String, @Nullable String> tokens, String value) {
         StringBuilder buf = new StringBuilder();
         for (int x = 0; x < value.length(); x++) {
             char c = value.charAt(x);
@@ -255,7 +252,14 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
         return buf.toString();
     }
 
-    private <E extends Exception> String parseLiteral(String literal, Map<String, String> var, ExceptionalFunction<String, String, E> plainConverter) throws E {
+    /// Resolves a variable, quoted string, or artifact path and applies the converter to other expanded text.
+    /// Returns `null` for a standalone variable without a value.
+    ///
+    /// @throws E if the converter fails
+    private <E extends Exception> @Nullable String parseLiteral(
+            String literal,
+            Map<String, @Nullable String> var,
+            ExceptionalFunction<String, String, E> plainConverter) throws E {
         if (StringUtils.isSurrounded(literal, "{", "}"))
             return var.get(StringUtils.removeSurrounding(literal, "{", "}"));
         else if (StringUtils.isSurrounded(literal, "'", "'"))
@@ -266,57 +270,15 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
             return plainConverter.apply(replaceTokens(var, literal));
     }
 
-    private String parseLiteral(String literal, Map<String, String> var) {
+    /// Resolves a processor argument, returning `null` for a standalone variable without a value.
+    private @Nullable String parseLiteral(String literal, Map<String, @Nullable String> var) {
         return parseLiteral(literal, var, ExceptionalFunction.identity());
     }
 
-    @Override
-    public Collection<Task<?>> getDependents() {
-        return dependents;
-    }
-
-    @Override
-    public Collection<Task<?>> getDependencies() {
-        return dependencies;
-    }
-
-    @Override
-    public boolean doPreExecute() {
-        return true;
-    }
-
-    @Override
-    public void preExecute() throws Exception {
-        try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installer)) {
-            profile = JsonUtils.fromNonNullJson(Files.readString(fs.getPath("install_profile.json")), ForgeNewInstallProfile.class);
-            processors = profile.getProcessors();
-            neoForgeVersion = JsonUtils.fromNonNullJson(Files.readString(fs.getPath(profile.getJson())), GameInstanceManifest.class);
-
-            for (Library library : profile.getLibraries()) {
-                Path file = fs.getPath("maven").resolve(library.getPath());
-                if (Files.exists(file)) {
-                    Path dest = gameRepository.getLayout().getLibraryFile(manifest.id(), library);
-                    FileUtils.copyFile(file, dest);
-                }
-            }
-
-            if (profile.getPath().isPresent()) {
-                Path mainJar = profile.getPath().get().getPath(fs.getPath("maven"));
-                if (Files.exists(mainJar)) {
-                    Path dest = gameRepository.getLayout().getArtifactFile(profile.getPath().get());
-                    FileUtils.copyFile(mainJar, dest);
-                }
-            }
-        } catch (ZipException ex) {
-            throw new ArtifactMalformedException("Malformed forge installer file", ex);
-        }
-
-        dependents.add(new GameLibrariesTask(dependencyManager, manifest, true, profile.getLibraries()));
-    }
-
-    private Map<String, String> parseOptions(List<String> args, Map<String, String> vars) {
-        Map<String, String> options = new LinkedHashMap<>();
-        String optionName = null;
+    /// Maps option names to resolved arguments, using an empty string for flags and `null` for unresolved variables.
+    private Map<String, @Nullable String> parseOptions(List<String> args, Map<String, @Nullable String> vars) {
+        Map<String, @Nullable String> options = new LinkedHashMap<>();
+        @Nullable String optionName = null;
         for (String arg : args) {
             if (arg.startsWith("--")) {
                 if (optionName != null) {
@@ -338,19 +300,20 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
         return options;
     }
 
-    private Task<?> patchDownloadMojangMappingsTask(Processor processor, Map<String, String> vars) {
-        Map<String, String> options = parseOptions(processor.getArgs(), vars);
+    /// Returns a direct download task for a client mappings request with a version and output path, or `null` otherwise.
+    private @Nullable Task<?> patchDownloadMojangMappingsTask(Processor processor, Map<String, @Nullable String> vars) {
+        Map<String, @Nullable String> options = parseOptions(processor.getArgs(), vars);
         if (!"DOWNLOAD_MOJMAPS".equals(options.get("task")) || !"client".equals(options.get("side")))
             return null;
-        String version = options.get("version");
-        String output = options.get("output");
+        @Nullable String version = options.get("version");
+        @Nullable String output = options.get("output");
         if (version == null || output == null)
             return null;
 
         LOG.info("Patching DOWNLOAD_MOJMAPS task");
         return new GameInstanceJsonDownloadTask(version, dependencyManager)
                 .thenComposeAsync(json -> {
-                    DownloadInfo mappings = fromNonNullJson(json, GameInstanceManifest.class)
+                    @Nullable DownloadInfo mappings = fromNonNullJson(json, GameInstanceManifest.class)
                             .getDownloads().get(DownloadType.CLIENT_MAPPINGS);
                     if (mappings == null) {
                         throw new Exception("client_mappings download info not found");
@@ -368,77 +331,96 @@ public class NeoForgeOldInstallTask extends Task<GameInstancePatch> {
                 });
     }
 
-    private Task<?> createProcessorTask(Processor processor, Map<String, String> vars) {
-        Task<?> task = patchDownloadMojangMappingsTask(processor, vars);
+    /// Creates the processor task, substituting a download for a supported mappings operation.
+    private Task<?> createProcessorTask(Processor processor, Map<String, @Nullable String> vars) {
+        @Nullable Task<?> task = patchDownloadMojangMappingsTask(processor, vars);
         if (task == null) {
             task = new ProcessorTask(processor, vars);
         }
-        task.onDone().register(
-                () -> updateProgress(processorDoneCount.incrementAndGet(), processors.size()));
         return task;
     }
 
+    /// Resolves installer libraries, runs client processors in order, and returns the completed patch.
     @Override
-    public void execute() throws Exception {
+    public GameInstancePatch execute(TaskExecutionContext context) throws Exception {
+        ForgeNewInstallProfile profile;
+        GameInstanceManifest neoForgeVersion;
+        try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installer)) {
+            profile = JsonUtils.fromNonNullJson(Files.readString(fs.getPath("install_profile.json")), ForgeNewInstallProfile.class);
+            neoForgeVersion = JsonUtils.fromNonNullJson(Files.readString(fs.getPath(profile.getJson())), GameInstanceManifest.class);
+
+            for (Library library : profile.getLibraries()) {
+                Path file = fs.getPath("maven").resolve(library.getPath());
+                if (Files.exists(file)) {
+                    Path dest = gameRepository.getLayout().getLibraryFile(manifest.id(), library);
+                    FileUtils.copyFile(file, dest);
+                }
+            }
+
+            if (profile.getPath().isPresent()) {
+                Path mainJar = profile.getPath().get().getPath(fs.getPath("maven"));
+                if (Files.exists(mainJar)) {
+                    Path dest = gameRepository.getLayout().getArtifactFile(profile.getPath().get());
+                    FileUtils.copyFile(mainJar, dest);
+                }
+            }
+        } catch (ZipException ex) {
+            throw new ArtifactMalformedException("Malformed forge installer file", ex);
+        }
+
+        context.run(new GameLibrariesTask(dependencyManager, manifest, true, profile.getLibraries()));
+
         if (!Files.isRegularFile(minecraftJar)) {
             throw new FileNotFoundException("Minecraft client JAR not found: " + minecraftJar);
         }
-        tempDir = Files.createTempDirectory("neoforge_installer");
-        // External processors must not receive the shared cache path.
-        Path isolatedMinecraftJar = tempDir.resolve("minecraft.jar");
-        FileUtils.copyFile(minecraftJar, isolatedMinecraftJar);
+        Path tempDir = Files.createTempDirectory("neoforge_installer");
+        try (Closeable cleanup = () -> FileUtils.deleteDirectory(tempDir)) {
+            // External processors must not receive the shared cache path.
+            Path isolatedMinecraftJar = tempDir.resolve("minecraft.jar");
+            FileUtils.copyFile(minecraftJar, isolatedMinecraftJar);
 
-        Map<String, String> vars = new HashMap<>();
+            Map<String, @Nullable String> vars = new HashMap<>();
 
-        try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installer)) {
-            for (Map.Entry<String, String> entry : profile.getData().entrySet()) {
-                String key = entry.getKey();
-                String value = entry.getValue();
+            try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installer)) {
+                for (Map.Entry<String, String> entry : profile.getData().entrySet()) {
+                    String key = entry.getKey();
+                    String value = entry.getValue();
 
-                vars.put(key, parseLiteral(value,
-                        Collections.emptyMap(),
-                        str -> {
-                            Path dest = Files.createTempFile(tempDir, null, null);
-                            FileUtils.copyFile(fs.getPath(str), dest);
-                            return dest.toString();
-                        }));
+                    vars.put(key, parseLiteral(value,
+                            Collections.emptyMap(),
+                            str -> {
+                                Path dest = Files.createTempFile(tempDir, null, null);
+                                FileUtils.copyFile(fs.getPath(str), dest);
+                                return dest.toString();
+                            }));
+                }
+            } catch (ZipException ex) {
+                throw new ArtifactMalformedException("Malformed neoforge installer file", ex);
             }
-        } catch (ZipException ex) {
-            throw new ArtifactMalformedException("Malformed neoforge installer file", ex);
+
+            vars.put("SIDE", "client");
+            vars.put("MINECRAFT_JAR", FileUtils.getAbsolutePath(isolatedMinecraftJar));
+            vars.put("MINECRAFT_VERSION", profile.getMinecraft());
+            vars.put("ROOT", FileUtils.getAbsolutePath(gameRepository.getBaseDirectory()));
+            vars.put("INSTALLER", installer.toAbsolutePath().toString());
+            vars.put("LIBRARY_DIR", FileUtils.getAbsolutePath(gameRepository.getLayout().getLibrariesDirectory()));
+
+            List<Processor> processors = profile.getProcessors();
+            TaskProgress progress = context.progress();
+            progress.update(0, processors.size());
+
+            int completed = 0;
+            for (Processor processor : processors) {
+                context.run(createProcessorTask(processor, vars));
+                progress.update(++completed, processors.size());
+            }
+            context.run(dependencyManager.checkComponentCompletionAsync(neoForgeVersion, true));
+
+            return GameInstancePatch.fromManifest(
+                    neoForgeVersion,
+                    GameComponentType.NEO_FORGE.getPatchId(),
+                    selfVersion,
+                    GameInstancePatch.PRIORITY_LOADER);
         }
-
-        vars.put("SIDE", "client");
-        vars.put("MINECRAFT_JAR", FileUtils.getAbsolutePath(isolatedMinecraftJar));
-        vars.put("MINECRAFT_VERSION", profile.getMinecraft());
-        vars.put("ROOT", FileUtils.getAbsolutePath(gameRepository.getBaseDirectory()));
-        vars.put("INSTALLER", installer.toAbsolutePath().toString());
-        vars.put("LIBRARY_DIR", FileUtils.getAbsolutePath(gameRepository.getLayout().getLibrariesDirectory()));
-
-        updateProgress(0, processors.size());
-
-        Task<?> processorsTask = Task.runSequentially(
-                processors.stream()
-                        .map(processor -> createProcessorTask(processor, vars))
-                        .toArray(Task<?>[]::new));
-
-        dependencies.add(
-                processorsTask.thenComposeAsync(
-                        dependencyManager.checkComponentCompletionAsync(neoForgeVersion, true)));
-
-        setResult(GameInstancePatch.fromManifest(
-                neoForgeVersion,
-                GameComponentType.NEO_FORGE.getPatchId(),
-                selfVersion,
-                GameInstancePatch.PRIORITY_LOADER));
-    }
-
-    @Override
-    public boolean doPostExecute() {
-        return true;
-    }
-
-    @Override
-    public void postExecute() throws Exception {
-        FileUtils.deleteDirectory(tempDir);
     }
 }

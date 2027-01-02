@@ -1,25 +1,9 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.decorator;
 
 import com.jfoenix.controls.JFXSnackbar;
 import com.jfoenix.controls.JFXSnackbarLayout;
-import javafx.animation.Interpolator;
 import javafx.animation.KeyFrame;
 import javafx.animation.KeyValue;
 import javafx.animation.Timeline;
@@ -62,6 +46,7 @@ import org.jackhuang.hmcl.ui.wizard.Navigation;
 import org.jackhuang.hmcl.ui.wizard.Refreshable;
 import org.jackhuang.hmcl.ui.wizard.WizardProvider;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -316,18 +301,23 @@ public final class Decorator {
         return navigator;
     }
 
+    /// Prewarms a page for navigation using [TransitionPane#prewarm(Node)].
+    ///
+    /// @param page the page to prewarm
+    /// @return the supplied page
+    /// @throws IllegalArgumentException if the page already belongs to a parent or scene
+    public <N extends Node> N prewarmPage(N page) {
+        return navigator.prewarm(page);
+    }
+
     /// Navigates to `node` using the supplied transition.
     ///
     /// @param node              the page to push
     /// @param animationProducer the transition used to reveal the page
-    /// @param duration          the transition duration
-    /// @param interpolator      the transition interpolator
     public void navigate(
             Node node,
-            TransitionPane.AnimationProducer animationProducer,
-            Duration duration,
-            Interpolator interpolator) {
-        navigator.navigate(node, animationProducer, duration, interpolator);
+            TransitionPane.AnimationProducer animationProducer) {
+        navigator.navigate(node, animationProducer);
     }
 
     /// Returns whether the navigation stack contains a page before the current page.
@@ -375,9 +365,7 @@ public final class Decorator {
         FXUtils.checkFxUserThread();
         navigator.navigate(
                 new DecoratorWizardDisplayer(wizardProvider, category),
-                ContainerAnimations.FORWARD,
-                Motion.SHORT4,
-                Motion.EASE);
+                ContainerAnimations.FORWARD);
     }
 
     /// Marks `node` as an area from which a primary-button drag may move the stage.
@@ -723,8 +711,7 @@ public final class Decorator {
     ///
     /// @return the system style when available and permitted by the policy; otherwise the custom transparent style
     private StageStyle preferredStageStyle() {
-        return nativeDecoration != null && nativeDecoration.isPreferred(
-                Themes.windowTransparentProperty().get(), Themes.darkModeProperty().get())
+        return nativeDecoration != null && !Themes.windowTransparentProperty().get()
                 ? nativeDecoration.style : StageStyle.TRANSPARENT;
     }
 
@@ -846,7 +833,7 @@ public final class Decorator {
         }
 
         if (stage != newStage) {
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS) {
+            if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS) {
                 Themes.applyNativeDarkMode(newStage);
             }
             playRestoreMinimizeAnimation = false;
@@ -862,7 +849,7 @@ public final class Decorator {
             contentHeight.bind(windowBounds.contentHeightProperty());
             updateWindowDecoration(WindowState.isMaximized(newStage) || newStage.isFullScreen());
             Themes.windowTransparentProperty().addListener(windowStyleListener);
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+            if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
                 Themes.darkModeProperty().addListener(windowStyleListener);
             }
         }
@@ -890,7 +877,7 @@ public final class Decorator {
         }
         if (stage != null) {
             Themes.windowTransparentProperty().removeListener(windowStyleListener);
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+            if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
                 Themes.darkModeProperty().removeListener(windowStyleListener);
             }
             stage.removeEventHandler(WindowEvent.WINDOW_SHOWING, windowShowingHandler);
@@ -997,7 +984,7 @@ public final class Decorator {
             return;
         }
 
-        if (!nativeDecorationEnabled && AnimationUtils.playWindowAnimation() && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+        if (!nativeDecorationEnabled && AnimationUtils.playWindowAnimation() && SystemInfo.CURRENT_OS != OperatingSystem.MACOS) {
             Timeline timeline = new Timeline(
                     new KeyFrame(Duration.ZERO,
                             new KeyValue(root.opacityProperty(), 1, Motion.EASE),
@@ -1117,7 +1104,7 @@ public final class Decorator {
                 return;
             }
 
-            if (OperatingSystem.CURRENT_OS == OperatingSystem.MACOS
+            if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS
                     && event.getEventType() == KeyEvent.KEY_PRESSED
                     && event.isMetaDown()
                     && event.getCode() == KeyCode.Q) {
@@ -1146,7 +1133,7 @@ public final class Decorator {
 
         onEscPressed(navigator, this::back);
 
-        if (OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+        if (SystemInfo.CURRENT_OS != OperatingSystem.MACOS) {
             navigator.addEventHandler(KeyEvent.KEY_PRESSED, event -> {
                 @Nullable Stage currentStage = getStage();
                 if (currentStage != null && event.getCode() == KeyCode.F11) {

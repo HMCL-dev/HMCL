@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.download;
 
 import javafx.scene.Node;
@@ -28,6 +13,7 @@ import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.setting.DownloadProviders;
 import org.jackhuang.hmcl.task.DownloadException;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.wizard.WizardController;
@@ -73,14 +59,15 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
         settings.put("success_message", i18n("install.success"));
         settings.put(FailureCallback.KEY, (settings1, exception, next) -> alertFailureMessage(exception, next));
 
-        var hints = new ArrayList<Task.StagesHint>();
+        var hints = new ArrayList<TaskStage.Hint>();
         for (Object value : settings.asStringMap().values()) {
             if (value instanceof ComponentRemoteVersion remoteVersion) {
-                hints.add(new Task.StagesHint("hmcl.install.libraries"));
+                hints.add(new TaskStage.Hint(InstallStage.LIBRARIES));
 
-                hints.add(new Task.StagesHint(String.format("hmcl.install.%s:%s", remoteVersion.getComponentType().getPatchId(), remoteVersion.getSelfVersion())));
+                hints.add(new TaskStage.Hint(new InstallStage.Component(
+                        remoteVersion.getComponentType(), remoteVersion.getSelfVersion())));
                 if (remoteVersion.getComponentType() == GameComponentType.GAME) {
-                    hints.add(new Task.StagesHint("hmcl.install.assets"));
+                    hints.add(new TaskStage.Hint(InstallStage.ASSETS));
                 }
             }
         }
@@ -98,7 +85,7 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
                 }
             }
             return update;
-        }).withStagesHints(hints);
+        }).withStageHints(hints);
     }
 
     @Override
@@ -113,7 +100,7 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
                         controller.onNext(new AdditionalInstallersPage(gameInstance, newGameVersion, controller, downloadProvider));
                     } else {
                         Controllers.confirm(i18n("install.change_version.confirm", i18n("install.installer." + componentType.getPatchId()), oldLibraryVersion, ((ComponentRemoteVersion) settings.get(componentType.getPatchId())).getSelfVersion()),
-                                i18n("install.change_version"), controller::onFinish, controller::onCancel);
+                                i18n("install.change_version"), controller::onFinish, () -> {});
                     }
                 });
             default:
@@ -133,7 +120,8 @@ public final class UpdateInstallerWizardProvider implements WizardProvider {
         return true;
     }
 
-    public static void alertFailureMessage(Exception exception, Runnable next) {
+    /// Displays an installation failure unless the operation was cancelled.
+    public static void alertFailureMessage(Throwable exception, @Nullable Runnable next) {
         if (exception instanceof LibraryDownloadException) {
             String message = i18n("launch.failed.download_library", ((LibraryDownloadException) exception).getLibrary().name()) + "\n";
             if (exception.getCause() instanceof ResponseCodeException rce) {

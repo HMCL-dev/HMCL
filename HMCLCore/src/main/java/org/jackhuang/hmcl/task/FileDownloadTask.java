@@ -1,65 +1,51 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.task;
 
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.UrlResponseInfo;
-import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
+import java.io.OutputStream;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
 
 import static java.util.Objects.requireNonNull;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// A task that can download a file online.
+/// Downloads a file to the destination after applying the configured integrity checks.
+/// Stages the download beside its destination before attempting optional cache writes.
+/// Cache I/O failures are logged without retrying or failing the download.
 ///
 /// @author huangyuhui
-public class FileDownloadTask extends FetchTask<Void> {
+public class FileDownloadTask extends FetchTask<@Nullable Void> {
 
+    /// Digest algorithm and expected checksum for a downloaded file.
     public record IntegrityCheck(String algorithm, String checksum) {
-        public IntegrityCheck(String algorithm, String checksum) {
-            this.algorithm = requireNonNull(algorithm);
-            this.checksum = requireNonNull(checksum);
+        /// Requires both parts of a checksum.
+        public IntegrityCheck {
+            requireNonNull(algorithm);
+            requireNonNull(checksum);
         }
 
-        public static IntegrityCheck of(String algorithm, String checksum) {
-            if (checksum == null) return null;
-            else return new IntegrityCheck(algorithm, checksum);
-        }
-
-        @Override
-        public @NotNull String toString() {
-            return String.format("IntegrityCheck[algorithm='%s', checksum='%s']", algorithm, checksum);
+        /// Creates a check when the remote metadata supplies a checksum.
+        public static @Nullable IntegrityCheck of(String algorithm, @Nullable String checksum) {
+            return checksum == null ? null : new IntegrityCheck(algorithm, checksum);
         }
     }
 
@@ -67,7 +53,8 @@ public class FileDownloadTask extends FetchTask<Void> {
     /// Optional expected checksum for downloaded and cached content.
     private final @Nullable IntegrityCheck integrityCheck;
     private boolean caching;
-    private Path candidate;
+    /// Optional local file to check when the cache lacks a matching entry.
+    private @Nullable Path candidate;
     private final ArrayList<IntegrityCheckHandler> integrityCheckHandlers = new ArrayList<>();
 
     /// Creates a download task for an absolute URL string.
@@ -134,27 +121,24 @@ public class FileDownloadTask extends FetchTask<Void> {
     }
 
     public void addIntegrityCheckHandler(IntegrityCheckHandler handler) {
-        integrityCheckHandlers.add(Objects.requireNonNull(handler));
+        integrityCheckHandlers.add(requireNonNull(handler));
     }
 
+    /// Prefers a cache hit, then a local candidate to verify during installation.
     @Override
-    protected EnumCheckETag shouldCheckETag() {
-        // Check cache
-        if (integrityCheck != null && caching) {
-            Optional<Path> cache = repository.checkExistentFile(candidate, integrityCheck.algorithm(), integrityCheck.checksum());
-            if (cache.isPresent()) {
-                try {
-                    FileUtils.copyFile(cache.get(), file);
-                    LOG.trace("Successfully verified file " + file + " from " + candidates.getPrimaryCandidate().url());
-                    return EnumCheckETag.CACHED;
-                } catch (IOException e) {
-                    LOG.warning("Failed to copy cache files", e);
-                }
-            }
-            return EnumCheckETag.NOT_CHECK_E_TAG;
-        } else {
-            return EnumCheckETag.CHECK_E_TAG;
-        }
+    protected @Nullable Path findCachedFile() {
+        if (integrityCheck == null || !caching || integrityCheck.checksum().isEmpty())
+            return null;
+        @Nullable Path cached = repository.findCachedFile(integrityCheck.algorithm(), integrityCheck.checksum());
+        if (cached != null)
+            return cached;
+        return candidate != null && Files.isRegularFile(candidate) ? candidate : null;
+    }
+
+    /// {@inheritDoc}
+    @Override
+    protected boolean shouldCheckETag() {
+        return integrityCheck == null || !caching;
     }
 
     @Override
@@ -162,121 +146,96 @@ public class FileDownloadTask extends FetchTask<Void> {
         LOG.trace("Downloading " + url + " to " + file);
     }
 
+    /// Verifies the staged copy and installs it before attempting to cache a local candidate.
     @Override
-    protected void useCachedResult(Path cache) throws IOException {
-        FileUtils.copyFile(cache, file);
+    protected @Nullable Void useCachedResult(Path cache, String contentType) throws IOException {
+        FileUtils.copyVerifiedFile(cache, file, staged -> {
+            checkIntegrity(staged);
+            if (integrityCheck != null && !integrityCheck.checksum().isEmpty())
+                ChecksumMismatchException.verifyChecksum(staged, integrityCheck.algorithm(), integrityCheck.checksum());
+        });
+        if (caching && integrityCheck != null && cache.equals(candidate))
+            tryCache(() -> repository.cacheFile(file, integrityCheck.algorithm(), integrityCheck.checksum()));
+        LOG.trace("Copied cached file " + cache + " to " + file);
+        return null;
     }
 
-    @Override
-    protected Context getContext(@Nullable UrlResponseInfo response, boolean checkETag, @Nullable String bmclapiHash) throws IOException {
-        Path temp = Files.createTempFile(null, null);
-
-        String algorithm;
-        String checksum;
-        if (integrityCheck != null) {
-            algorithm = integrityCheck.algorithm();
-            checksum = integrityCheck.checksum();
-        } else if (bmclapiHash != null && DigestUtils.isSha1Digest(bmclapiHash)) {
-            algorithm = "SHA-1";
-            checksum = bmclapiHash;
-        } else {
-            algorithm = null;
-            checksum = null;
+    /// Runs the registered checks before the source file can replace the destination.
+    private void checkIntegrity(Path source) throws IOException {
+        for (IntegrityCheckHandler handler : integrityCheckHandlers) {
+            handler.checkIntegrity(source, file);
         }
+    }
 
-        MessageDigest digest = algorithm != null ? DigestUtils.getDigest(algorithm) : null;
+    /// {@inheritDoc}
+    @Override
+    protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response) throws IOException {
+        @Nullable IntegrityCheck check = integrityCheck != null || response == null
+                ? integrityCheck : IntegrityCheck.of(CacheRepository.SHA1, bmclapiHash(response));
+        return fileContext(FileUtils.createTempSibling(file), check, temp -> {
+            checkIntegrity(temp);
+            // Cache the verified bytes before another download can replace the destination.
+            if (caching && check != null)
+                tryCache(() -> repository.cacheFile(temp, check.algorithm(), check.checksum()));
+            if (response != null && response.cacheSnapshot() != null)
+                tryCache(() -> repository.cacheRemoteFile(response, temp));
+            FileUtils.moveReplacing(temp, file);
+            return null;
+        });
+    }
 
-        FileChannel fileOutput = FileChannel.open(temp,
-                StandardOpenOption.WRITE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.CREATE);
-        return new Context() {
-            @Override
-            public void reset() throws IOException {
-                if (digest != null) {
-                    digest.reset();
-                }
-
-                fileOutput.truncate(0L);
-                fileOutput.position(0L);
-            }
-
+    /// Owns the temporary file across range requests and publishes it only after checksum verification.
+    static <T extends @Nullable Object> Context<T> fileContext(Path temp, @Nullable IntegrityCheck check,
+                                                              ExceptionalFunction<Path, T, IOException> publish) throws IOException {
+        @Nullable MessageDigest digest;
+        OutputStream output;
+        try {
+            digest = check != null && !check.checksum().isEmpty() ? DigestUtils.getDigest(check.algorithm()) : null;
+            output = Files.newOutputStream(temp, StandardOpenOption.WRITE);
+        } catch (IOException | RuntimeException e) {
+            deleteTempFile(temp);
+            throw e;
+        }
+        return new Context<>() {
+            /// {@inheritDoc}
             @Override
             public void write(byte[] buffer, int offset, int len) throws IOException {
-                if (digest != null) {
+                output.write(buffer, offset, len);
+                if (digest != null)
                     digest.update(buffer, offset, len);
-                }
-
-                ByteBuffer byteBuffer = ByteBuffer.wrap(buffer, offset, len);
-                while (byteBuffer.hasRemaining()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    fileOutput.write(byteBuffer);
-                }
             }
 
+            /// {@inheritDoc}
+            @Override
+            public T finish() throws IOException {
+                output.close();
+                if (digest != null) {
+                    String actual = HexFormat.of().formatHex(digest.digest());
+                    if (!check.checksum().equalsIgnoreCase(actual))
+                        throw new ChecksumMismatchException(check.algorithm(), check.checksum(), actual);
+                }
+                return publish.apply(temp);
+            }
+
+            /// {@inheritDoc}
             @Override
             public void close() throws IOException {
                 try {
-                    fileOutput.close();
-                } catch (IOException e) {
-                    LOG.warning("Failed to close file: " + temp, e);
-                    deleteTempFile();
-                    throw e;
-                }
-
-                if (!isSuccess()) {
-                    deleteTempFile();
-                    return;
-                }
-
-                boolean moved = false;
-                try {
-                    for (IntegrityCheckHandler handler : integrityCheckHandlers) {
-                        handler.checkIntegrity(temp, file);
-                    }
-
-                    if (checksum != null && !checksum.isEmpty()) {
-                        String actualChecksum = HexFormat.of().formatHex(digest.digest());
-                        if (!checksum.equalsIgnoreCase(actualChecksum)) {
-                            throw new ChecksumMismatchException(algorithm, checksum, actualChecksum);
-                        }
-                    }
-
-                    Files.createDirectories(file.toAbsolutePath().getParent());
-
-                    try {
-                        Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-                        moved = true;
-                    } catch (Exception e) {
-                        throw new IOException("Unable to move temp file from " + temp + " to " + file, e);
-                    }
-
-                    if (caching && algorithm != null) {
-                        try {
-                            repository.cacheFile(file, algorithm, checksum);
-                        } catch (IOException e) {
-                            LOG.warning("Failed to cache file", e);
-                        }
-                    }
-
-                    if (checkETag) {
-                        repository.cacheRemoteFile(response, file);
-                    }
+                    output.close();
                 } finally {
-                    if (!moved) {
-                        deleteTempFile();
-                    }
-                }
-            }
-
-            private void deleteTempFile() {
-                try {
-                    Files.deleteIfExists(temp);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete file: " + temp, e);
+                    deleteTempFile(temp);
                 }
             }
         };
+    }
+
+    /// Removes an unpublished file, logging any cleanup failure.
+    private static void deleteTempFile(Path temp) {
+        try {
+            Files.deleteIfExists(temp);
+        } catch (IOException e) {
+            LOG.warning("Failed to delete file: " + temp, e);
+        }
     }
 
     public interface IntegrityCheckHandler {

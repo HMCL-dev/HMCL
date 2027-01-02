@@ -1,60 +1,30 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2020  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2020 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.construct;
 
 import javafx.scene.Node;
-import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
-import javafx.scene.shape.Rectangle;
 import javafx.scene.text.Text;
-import org.jackhuang.hmcl.util.Lang;
+import org.jetbrains.annotations.NotNullByDefault;
 
-/**
- * @author huangyuhui
- */
+/// Displays a section header with a full-width horizontal underline.
+///
+/// @author huangyuhui
+@NotNullByDefault
 public class ClassTitle extends StackPane {
+    /// The header content displayed above the underline.
     private final Node content;
 
+    /// Creates a section header displaying the given text above a full-width underline.
     public ClassTitle(String text) {
-        this(new Text(text));
-    }
+        this.content = new Text(text);
 
-    public ClassTitle(Node content) {
-        this.content = content;
-
-        VBox vbox = new VBox();
-        vbox.getChildren().addAll(content);
-        Rectangle rectangle = new Rectangle();
-        rectangle.widthProperty().bind(vbox.widthProperty());
-        rectangle.setHeight(1.0);
-        vbox.getChildren().add(rectangle);
-        getChildren().setAll(vbox);
+        getChildren().setAll(new VBox(content));
         getStyleClass().add("class-title");
     }
 
-    public ClassTitle(String text, Node rightNode) {
-        this(Lang.apply(new BorderPane(), borderPane -> {
-            borderPane.setLeft(Lang.apply(new VBox(), vBox -> vBox.getChildren().setAll(new Text(text))));
-            borderPane.setRight(rightNode);
-        }));
-    }
-
+    /// Returns the header content node displayed above the underline.
     public Node getContent() {
         return content;
     }

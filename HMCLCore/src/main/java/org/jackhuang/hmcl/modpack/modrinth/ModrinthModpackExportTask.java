@@ -1,53 +1,41 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.modpack.modrinth;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.*;
-
 import org.jackhuang.hmcl.addon.LocalAddonManager;
+import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.mod.ModManager;
+import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.game.DefaultGameInstance;
 import org.jackhuang.hmcl.game.GameComponentAnalyzer;
 import org.jackhuang.hmcl.game.GameComponentType;
 import org.jackhuang.hmcl.modpack.ModAdviser;
 import org.jackhuang.hmcl.modpack.Modpack;
+import org.jackhuang.hmcl.modpack.ModpackArchive;
 import org.jackhuang.hmcl.modpack.ModpackExportInfo;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.task.TaskProgress;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
-import org.jackhuang.hmcl.util.io.Zipper;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
-import org.jackhuang.hmcl.addon.RemoteAddon;
-import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.stream.Stream;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Exports one registered game instance as a Modrinth modpack archive.
 @NotNullByDefault
-public class ModrinthModpackExportTask extends Task<Void> {
+public class ModrinthModpackExportTask extends Task<@Nullable Void> {
     /// The fixed instance snapshot exported by this task.
     private final DefaultGameInstance instance;
 
@@ -70,16 +58,6 @@ public class ModrinthModpackExportTask extends Task<Void> {
         this.modManager = instance.getModManager();
         this.info = info.validate();
         this.modpackFile = modpackFile;
-
-        onDone().register(event -> {
-            if (event.isFailed()) {
-                try {
-                    Files.deleteIfExists(modpackFile);
-                } catch (IOException e) {
-                    LOG.warning("Failed to delete modpack file: " + modpackFile, e);
-                }
-            }
-        });
     }
 
     /// Returns a remote-file manifest entry for a local file when one can be identified.
@@ -101,14 +79,14 @@ public class ModrinthModpackExportTask extends Task<Void> {
         Optional<RemoteAddon.Version> curseForgeVersion = Optional.empty();
 
         try {
-            modrinthVersion = ModrinthRemoteAddonRepository.MODS.getRemoteVersionByLocalFile(file);
+            modrinthVersion = ModrinthRemoteAddonRepository.getInstance().getRemoteVersionByLocalFile(file);
         } catch (IOException e) {
             LOG.warning("Failed to get remote file from Modrinth for: " + file, e);
         }
 
         if (!info.isSkipCurseForgeRemoteFiles() && CurseForgeRemoteAddonRepository.isAvailable()) {
             try {
-                curseForgeVersion = CurseForgeRemoteAddonRepository.MODS.getRemoteVersionByLocalFile(file);
+                curseForgeVersion = CurseForgeRemoteAddonRepository.getInstance().getRemoteVersionByLocalFile(file);
             } catch (IOException e) {
                 LOG.warning("Failed to get remote file from CurseForge for: " + file, e);
             }
@@ -129,10 +107,8 @@ public class ModrinthModpackExportTask extends Task<Void> {
         }
 
         List<String> downloads = new ArrayList<>();
-        if (modrinthVersion.isPresent())
-            downloads.add(modrinthVersion.get().file().url());
-        if (curseForgeVersion.isPresent())
-            downloads.add(curseForgeVersion.get().file().url());
+        modrinthVersion.ifPresent(version -> downloads.add(version.file().url()));
+        curseForgeVersion.ifPresent(version -> downloads.add(version.file().url()));
 
         long fileSize = Files.size(file);
         if (fileSize > Integer.MAX_VALUE) {
@@ -147,52 +123,63 @@ public class ModrinthModpackExportTask extends Task<Void> {
         );
     }
 
-    /// {@inheritDoc}
+    /// Replaces the destination only after the archive has closed and cancellation has been checked.
+    ///
+    /// @throws java.util.concurrent.CancellationException if cancellation is detected during export
+    /// @throws Exception if the archive cannot be built or moved into place
     @Override
-    public void execute() throws Exception {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
+        TaskProgress taskProgress = context.progress();
         var instanceId = instance.getId();
         ArrayList<String> blackList = new ArrayList<>(ModAdviser.MODPACK_BLACK_LIST);
         blackList.add(instanceId + ".jar");
         blackList.add(instanceId + ".json");
         LOG.info("Compressing game files without some files in blacklist, including files or directories: usernamecache.json, asm, logs, backups, versions, assets, usercache.json, libraries, crash-reports, launcher_profiles.json, NVIDIA, TCNodeTracker");
-        try (var zip = new Zipper(modpackFile)) {
+        ModpackArchive.write(context::isCancelled, modpackFile, (zip, isOutput) -> {
             Path runDirectory = instance.getRunDirectory();
             List<ModrinthManifest.File> files = new ArrayList<>();
             Set<String> filesInManifest = new HashSet<>();
 
-            String[] resourceDirs = {"resourcepacks", "shaderpacks", "mods"};
-            for (String dir : resourceDirs) {
-                Path dirPath = runDirectory.resolve(dir);
-                if (Files.exists(dirPath)) {
-                    Files.walk(dirPath)
-                            .filter(Files::isRegularFile)
-                            .forEach(file -> {
-                                try {
-                                    String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
+            List<Path> resourceDirs = Stream.of("resourcepacks", "shaderpacks", "mods").map(runDirectory::resolve).filter(Files::exists).toList();
 
-                                    if (!info.getWhitelist().contains(relativePath)) {
-                                        return;
-                                    }
-
-                                    ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
-                                    if (fileEntry != null) {
-                                        files.add(fileEntry);
-                                        filesInManifest.add(relativePath);
-                                    }
-                                } catch (IOException e) {
-                                    LOG.warning("Failed to process file: " + file, e);
-                                }
-                            });
+            List<Path> paths = new ArrayList<>();
+            for (Path dir : resourceDirs) {
+                try (var stream = Files.walk(dir)) {
+                    paths.addAll(stream.filter(Files::isRegularFile).filter(isOutput.negate()).toList());
                 }
             }
 
-            zip.putDirectory(runDirectory, "client-overrides", path -> {
+            long current = 0;
+            for (var file : paths) {
+                context.checkCancellation();
+                taskProgress.update(0.5 * ++current / paths.size());
+                String relativePath = runDirectory.relativize(file).normalize().toString().replace(File.separatorChar, '/');
+
+                if (!info.getWhitelist().contains(relativePath)) {
+                    continue;
+                }
+
+                try {
+                    @Nullable ModrinthManifest.File fileEntry = tryGetRemoteFile(file, relativePath);
+                    if (fileEntry != null) {
+                        files.add(fileEntry);
+                        filesInManifest.add(relativePath);
+                    }
+                } catch (IOException e) {
+                    LOG.warning("Failed to process file: " + file, e);
+                }
+            }
+
+            zip.putDirectoryProgressed(runDirectory, "client-overrides", path -> {
+                context.checkCancellation();
+                if (isOutput.test(runDirectory.resolve(path)))
+                    return false;
                 String relativePath = path.replace(File.separatorChar, '/');
                 if (filesInManifest.contains(relativePath)) {
                     return false;
                 }
                 return Modpack.acceptFile(path, blackList, info.getWhitelist());
-            });
+            }, progress -> taskProgress.update(0.5 + 0.5 * progress));
 
             GameVersionNumber version = instance.getVersion();
             if (version == GameVersionNumber.unknown()) {
@@ -224,7 +211,8 @@ public class ModrinthModpackExportTask extends Task<Void> {
             );
 
             zip.putTextFile(JsonUtils.GSON.toJson(manifest), "modrinth.index.json");
-        }
+        });
+        return null;
     }
 
     /// Export options supported by the Modrinth format.

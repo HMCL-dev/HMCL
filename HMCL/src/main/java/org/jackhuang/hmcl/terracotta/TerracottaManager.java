@@ -1,25 +1,9 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2025  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2025 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.terracotta;
 
 import com.google.gson.JsonObject;
 import javafx.application.Platform;
-import javafx.beans.property.ReadOnlyDoubleWrapper;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import org.glavo.url.WebURL;
@@ -40,7 +24,9 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.HttpRequest;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.platform.ManagedProcess;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jackhuang.hmcl.util.platform.SystemUtils;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -69,7 +55,7 @@ public final class TerracottaManager {
         Schedulers.io().execute(() -> {
             try {
                 if (TerracottaMetadata.PROVIDER == null)
-                    throw new IOException("Unsupported platform: " + org.jackhuang.hmcl.util.platform.Platform.CURRENT_PLATFORM);
+                    throw new IOException("Unsupported platform: " + SystemInfo.CURRENT_PLATFORM);
 
                 switch (TerracottaMetadata.PROVIDER.status()) {
                     case NOT_EXIST -> setState(new TerracottaState.Uninitialized(false));
@@ -156,8 +142,11 @@ public final class TerracottaManager {
         return !FileUtils.getName(file).equalsIgnoreCase(TerracottaMetadata.PACKAGE_NAME);
     }
 
+    /// Starts a bundle download if preparation can begin.
+    ///
+    /// @return the new preparation state, or `null` if the download was not started
     @FXThread
-    public static TerracottaState.Preparing download() {
+    public static TerracottaState.@Nullable Preparing download() {
         FXUtils.checkFxUserThread();
 
         TerracottaState state = STATE_V.get();
@@ -166,10 +155,13 @@ public final class TerracottaManager {
             return null;
         }
 
-        TerracottaState.Preparing preparing = new TerracottaState.Preparing(new ReadOnlyDoubleWrapper(-1), true);
+        TerracottaState.Preparing preparing = new TerracottaState.Preparing(true);
+        // Completion callbacks can run before start() returns and must see the new state.
+        if (!compareAndSet(state, preparing))
+            return null;
 
         Task.composeAsync(() -> getProvider().download(preparing))
-                .thenComposeAsync(pkg -> {
+                .thenComposeOptionalAsync(pkg -> {
                     if (!preparing.requestInstallFence()) {
                         return null;
                     }
@@ -180,21 +172,25 @@ public final class TerracottaManager {
                             launch(launching, true);
                         }
                     });
-                }).whenComplete(exception -> {
-                    if (exception instanceof CancellationException) {
+                }).whenCompleteAsync((ignored, exception) -> {
+                    if (exception == null || exception instanceof CancellationException) {
                         // no-op
                     } else if (exception instanceof DownloadException) {
                         compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.NETWORK));
                     } else {
                         compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
                     }
-                }).start();
+                }).addTaskListener(preparing.downloadListener()).start();
 
-        return compareAndSet(state, preparing) ? preparing : null;
+        return preparing;
     }
 
+    /// Starts installation from a local bundle, taking over a pending download if possible.
+    ///
+    /// @return the newly published preparation state, or `null` if an existing state was
+    ///         reused or installation was not started
     @FXThread
-    public static TerracottaState.Preparing install(Path bundle) {
+    public static TerracottaState.@Nullable Preparing install(Path bundle) {
         FXUtils.checkFxUserThread();
         if (isInvalidBundle(bundle)) {
             return null;
@@ -205,7 +201,9 @@ public final class TerracottaManager {
         if (state instanceof TerracottaState.Preparing previousPreparing && previousPreparing.requestInstallFence()) {
             preparing = previousPreparing;
         } else if (state instanceof TerracottaState.Uninitialized || state instanceof TerracottaState.Fatal && ((TerracottaState.Fatal) state).isRecoverable()) {
-            preparing = new TerracottaState.Preparing(new ReadOnlyDoubleWrapper(-1), false);
+            preparing = new TerracottaState.Preparing(false);
+            if (!compareAndSet(state, preparing))
+                return null;
         } else {
             return null;
         }
@@ -217,11 +215,12 @@ public final class TerracottaManager {
                         launch(launching, true);
                     }
                 })
-                .whenComplete(exception -> {
-                    compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
+                .whenCompleteAsync((ignored, exception) -> {
+                    if (exception != null)
+                        compareAndSet(preparing, new TerracottaState.Fatal(TerracottaState.Fatal.Type.INSTALL));
                 }).start();
 
-        return state != preparing && compareAndSet(state, preparing) ? preparing : null;
+        return state != preparing ? preparing : null;
     }
 
     @FXThread
@@ -272,7 +271,7 @@ public final class TerracottaManager {
                     }
                 }
             }
-        }).whenComplete(Schedulers.javafx(), (port, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (port, exception) -> {
             TerracottaState next;
             if (exception == null) {
                 next = new TerracottaState.Unknown(port);
@@ -289,7 +288,7 @@ public final class TerracottaManager {
     public static Task<String> exportLogs() {
         if (STATE_V.get() instanceof TerracottaState.PortSpecific portSpecific) {
             return new GetTask(WebURL.parse(String.format("http://127.0.0.1:%d/log?fetch=true", portSpecific.port)))
-                    .setSignificance(Task.TaskSignificance.MINOR);
+                    .setSignificance(Task.Significance.MINOR);
         }
         return Task.completed(null);
     }
@@ -298,7 +297,7 @@ public final class TerracottaManager {
         TerracottaState state = STATE_V.get();
         if (state instanceof TerracottaState.PortSpecific portSpecific) {
             new GetTask(WebURL.parse(String.format("http://127.0.0.1:%d/state/ide", portSpecific.port)))
-                    .setSignificance(Task.TaskSignificance.MINOR)
+                    .setSignificance(Task.Significance.MINOR)
                     .start();
             return new TerracottaState.Waiting(-1, -1, null);
         }
@@ -322,7 +321,7 @@ public final class TerracottaManager {
                         }
                         return new GetTask(NetworkUtils.withQuery(
                                 "http://127.0.0.1:%d/state/scanning".formatted(portSpecific.port), query
-                        )).setSignificance(Task.TaskSignificance.MINOR);
+                        )).setSignificance(Task.Significance.MINOR);
                     }).start();
 
             return new TerracottaState.HostScanning(-1, -1, null);
@@ -342,9 +341,9 @@ public final class TerracottaManager {
                             query.add(pair("public_nodes", node.toString()));
                         }
                         return new GetTask(NetworkUtils.withQuery("http://127.0.0.1:%d/state/guesting".formatted(portSpecific.port), query))
-                                .setSignificance(Task.TaskSignificance.MINOR)
+                                .setSignificance(Task.Significance.MINOR)
                                 .thenSupplyAsync(() -> new TerracottaState.GuestConnecting(-1, -1, null))
-                                .setSignificance(Task.TaskSignificance.MINOR);
+                                .setSignificance(Task.Significance.MINOR);
                     });
         } else {
             return null;

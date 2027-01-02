@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.game;
 
 import com.google.gson.JsonObject;
@@ -25,6 +10,7 @@ import javafx.beans.property.ReadOnlyObjectPropertyBase;
 import javafx.scene.image.Image;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
+import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.modpack.ModpackProvider;
@@ -345,7 +331,8 @@ public class HMCLGameInstance extends DefaultGameInstance {
 
     /// Replaces this instance's custom icon file.
     ///
-    /// Existing supported icon files are removed before `iconFile` is copied.
+    /// Existing supported icon files are removed before `iconFile` is copied,
+    /// except when an existing icon refers to the source file.
     ///
     /// @param iconFile the source icon file
     /// @throws IOException              if the icon cannot be copied
@@ -356,7 +343,7 @@ public class HMCLGameInstance extends DefaultGameInstance {
             throw new IllegalArgumentException("Unsupported icon file: " + extension);
         }
 
-        clearIconFiles();
+        clearIconFiles(iconFile);
         FileUtils.copyFile(iconFile, getInstanceRoot().resolve("icon." + extension));
         invalidateIconImage();
     }
@@ -365,14 +352,18 @@ public class HMCLGameInstance extends DefaultGameInstance {
     ///
     /// Individual deletion failures are logged and do not stop later files from being attempted.
     public void deleteIconFile() {
-        clearIconFiles();
+        clearIconFiles(null);
         invalidateIconImage();
     }
 
-    private void clearIconFiles() {
+    private void clearIconFiles(@Nullable Path excluded) {
+        boolean excludedExists = excluded != null && Files.exists(excluded);
         for (String extension : FXUtils.IMAGE_EXTENSIONS) {
             Path file = getInstanceRoot().resolve("icon." + extension);
             try {
+                if (excludedExists && Files.exists(file) && Files.isSameFile(file, excluded))
+                    continue;
+
                 Files.deleteIfExists(file);
             } catch (IOException e) {
                 LOG.warning("Failed to delete instance icon file: " + file, e);
@@ -456,7 +447,7 @@ public class HMCLGameInstance extends DefaultGameInstance {
             @Nullable Path iconFile = getIconFile();
             if (iconFile != null) {
                 try {
-                    return FXUtils.loadImage(iconFile, 64, 64, true, true);
+                    return ImageLoaders.DEFAULT.load(iconFile, 64, 64, true, true);
                 } catch (Exception e) {
                     LOG.warning("Failed to load instance icon for " + getId(), e);
                 }
@@ -565,7 +556,13 @@ public class HMCLGameInstance extends DefaultGameInstance {
         return getLayout().getInstanceGameSettingsFile(id);
     }
 
-    public LaunchOptions.Builder getLaunchOptions(JavaRuntime javaVersion, Path gameDir, List<String> javaAgents, List<String> javaArguments, boolean makeLaunchScript) {
+    public LaunchOptions.Builder getLaunchOptions(
+            JavaRuntime javaRuntime,
+            Path javaExecutable,
+            Path gameDir,
+            List<String> javaAgents,
+            List<String> javaArguments,
+            boolean makeLaunchScript) {
         GameSettings.Effective vs = getEffectiveSettings();
         boolean noJVMOptions = vs.getInheritable(GameSettings::noJVMOptionsProperty);
         boolean autoMemory = vs.getInheritable(GameSettings::autoMemoryProperty);
@@ -576,8 +573,8 @@ public class HMCLGameInstance extends DefaultGameInstance {
             maxMemory = noJVMOptions
                     ? null
                     : Math.toIntExact(HMCLGameRepository.getAutoAllocatedMemory(
-                            SystemInfo.getPhysicalMemoryStatus().available(),
-                            javaVersion.getPlatform()) / 1024L / 1024L);
+                            SystemInfo.getPhysicalMemoryStatus(),
+                            javaRuntime.getPlatform()) / 1024L / 1024L);
         } else {
             maxMemory = vs.getMaxMemory();
         }
@@ -585,7 +582,8 @@ public class HMCLGameInstance extends DefaultGameInstance {
         LaunchOptions.Builder builder = new LaunchOptions.Builder()
                 .setInstanceId(getId())
                 .setGameDir(gameDir)
-                .setJava(javaVersion)
+                .setJava(javaRuntime)
+                .setJavaExecutable(javaExecutable)
                 .setVersionType(Metadata.TITLE)
                 .setVersionName(getId().id())
                 .setProfileName(Metadata.TITLE)

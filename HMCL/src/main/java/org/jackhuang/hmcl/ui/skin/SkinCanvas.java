@@ -14,6 +14,7 @@ import javafx.scene.transform.Translate;
 
 import org.jetbrains.annotations.Nullable;
 
+/// An interactive 3D preview of a player skin and optional cape.
 public class SkinCanvas extends Group {
 
     public static final SkinCube ALEX_LARM = new SkinCube(3, 12, 4, 14F / 64F, 16F / 64F, 32F / 64F, 48F / 64F, 0F, true);
@@ -211,18 +212,19 @@ public class SkinCanvas extends Group {
         return root;
     }
 
+    /// Creates the preview with a light that follows the camera's horizontal rotation.
     protected SubScene createSubScene() {
-        Group group = new Group();
+        Group avatarGroup = new Group(createPlayerModel());
+        avatarGroup.getTransforms().add(zRotate);
 
-        AmbientLight light = new AmbientLight(Color.WHITE);
-        group.getChildren().add(light);
-
-        group.getChildren().add(createPlayerModel());
-        group.getTransforms().add(zRotate);
+        // A distant point light approximates parallel rays on JavaFX 17, which lacks DirectionalLight.
+        PointLight sun = new PointLight(Color.gray(0.6));
+        sun.getTransforms().addAll(yRotate, new Translate(-300, -400, -1000));
+        Group sceneRoot = new Group(avatarGroup, new AmbientLight(Color.gray(0.4)), sun);
 
         camera.getTransforms().addAll(yRotate, translate, scale);
 
-        subScene = new SubScene(group, preW, preH, true,
+        subScene = new SubScene(sceneRoot, preW, preH, true,
                 msaa ? SceneAntialiasing.BALANCED : SceneAntialiasing.DISABLED);
         subScene.setCamera(camera);
 

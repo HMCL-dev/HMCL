@@ -1,23 +1,10 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util;
 
 import org.jackhuang.hmcl.util.function.*;
+import org.jetbrains.annotations.Contract;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -270,16 +257,15 @@ public final class Lang {
         return t;
     }
 
-    public static void rethrow(Throwable e) {
-        if (e == null)
+    /// Rethrows the resolved failure, wrapping non-runtime failures in a [CompletionException].
+    /// A null failure is ignored.
+    public static void rethrow(@Nullable Throwable e) {
+        @Nullable Throwable failure = resolveException(e);
+        if (failure == null)
             return;
-        if (e instanceof ExecutionException || e instanceof CompletionException) { // including UncheckedException and UncheckedThrowable
-            rethrow(e.getCause());
-        } else if (e instanceof RuntimeException) {
-            throw (RuntimeException) e;
-        } else {
-            throw new CompletionException(e);
-        }
+        if (failure instanceof RuntimeException runtime)
+            throw runtime;
+        throw new CompletionException(failure);
     }
 
     public static Runnable wrap(ExceptionalRunnable<?> runnable) {
@@ -371,11 +357,16 @@ public final class Lang {
         return result;
     }
 
-    public static Throwable resolveException(Throwable e) {
-        if (e instanceof ExecutionException || e instanceof CompletionException)
-            return resolveException(e.getCause());
-        else
-            return e;
+    /// Unwraps execution and completion exceptions, retaining a wrapper that has no cause.
+    @Contract("null -> null; !null -> !null")
+    public static @Nullable Throwable resolveException(@Nullable Throwable e) {
+        while (e instanceof ExecutionException || e instanceof CompletionException) {
+            @Nullable Throwable cause = e.getCause();
+            if (cause == null)
+                break;
+            e = cause;
+        }
+        return e;
     }
 
     public static <R> R handleUncaughtException(Throwable e) {
