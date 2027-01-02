@@ -9,6 +9,8 @@ import com.google.gson.annotations.JsonAdapter;
 import com.google.gson.annotations.SerializedName;
 import org.glavo.url.WebURL;
 import org.glavo.uuid.UUIDs;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendResponse;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
 import org.jackhuang.hmcl.auth.AuthenticationException;
 import org.jackhuang.hmcl.auth.OAuth;
 import org.jackhuang.hmcl.auth.ServerDisconnectException;
@@ -17,10 +19,12 @@ import org.jackhuang.hmcl.auth.yggdrasil.CompleteGameProfile;
 import org.jackhuang.hmcl.auth.yggdrasil.RemoteAuthenticationException;
 import org.jackhuang.hmcl.auth.yggdrasil.Texture;
 import org.jackhuang.hmcl.auth.yggdrasil.TextureType;
+import org.jackhuang.hmcl.auth.yggdrasil.YggdrasilService;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.*;
 import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.javafx.ObservableOptionalCache;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -46,17 +50,23 @@ public class MicrosoftService {
     private final OAuth.Callback callback;
 
     private final ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> profileRepository;
+    private final ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> friendProfileRepository;
 
     public MicrosoftService(OAuth.Callback callback) {
         this.callback = requireNonNull(callback);
-        this.profileRepository = new ObservableOptionalCache<>(uuid -> {
-            LOG.info("Fetching properties of " + uuid);
-            return getCompleteGameProfile(uuid);
-        }, (uuid, e) -> LOG.warning("Failed to fetch properties of " + uuid, e), POOL);
+        this.profileRepository = new ObservableOptionalCache<>(this::getCompleteGameProfile,
+                (uuid, error) -> LOG.warning("Failed to fetch properties of " + uuid, error), POOL);
+        this.friendProfileRepository = YggdrasilService.createFriendProfileRepository(
+                MicrosoftService::profileUrl, this::getCompleteGameProfile, "sessionserver.mojang.com");
     }
 
     public ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> getProfileRepository() {
         return profileRepository;
+    }
+
+    /// Returns the cache used for background friend-avatar lookups.
+    public ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> getFriendProfileRepository() {
+        return friendProfileRepository;
     }
 
     public MicrosoftSession authenticate(OAuth.GrantFlow flow) throws AuthenticationException {
@@ -256,7 +266,22 @@ public class MicrosoftService {
     public Optional<CompleteGameProfile> getCompleteGameProfile(UUID uuid) throws AuthenticationException {
         Objects.requireNonNull(uuid);
 
-        return Optional.ofNullable(GSON.fromJson(request("https://sessionserver.mojang.com/session/minecraft/profile/" + UUIDs.toCompactString(uuid), null), CompleteGameProfile.class));
+        try {
+            String response = HttpRequest.GET(profileUrl(uuid).toString()).getString();
+            return Optional.ofNullable(GSON.fromJson(response, CompleteGameProfile.class));
+        } catch (ResponseCodeException e) {
+            if (e.getResponseCode() == 404) {
+                return Optional.empty();
+            }
+            throw new ServerDisconnectException(e);
+        } catch (IOException e) {
+            throw new ServerDisconnectException(e);
+        }
+    }
+
+    /// Returns the Mojang session server URL used for fetching and caching public profiles.
+    private static WebURL profileUrl(UUID uuid) {
+        return WebURL.parse("https://sessionserver.mojang.com/session/minecraft/profile/" + UUIDs.toCompactString(uuid));
     }
 
     public void uploadSkin(String accessToken, boolean isSlim, Path file) throws AuthenticationException, UnsupportedOperationException {
@@ -286,15 +311,28 @@ public class MicrosoftService {
         }
     }
 
-    private static String request(String url, Object payload) throws AuthenticationException {
-        try {
-            if (payload == null)
-                return NetworkUtils.doGet(url);
-            else
-                return NetworkUtils.doPost(WebURL.parse(url), payload instanceof String ? (String) payload : GSON.toJson(payload), "application/json");
-        } catch (IOException e) {
-            throw new ServerDisconnectException(e);
-        }
+    /// Fetches the friend list for the given Minecraft access token.
+    public FriendResponse getFriendList(String accessToken) throws IOException {
+        var url = "https://api.minecraftservices.com/friends";
+
+        return HttpRequest.GET(url)
+                .authorization("Bearer", accessToken)
+                .accept("application/json")
+                .getJson(FriendResponse.class);
+    }
+
+    /// Sends a friendship update using the given Minecraft access token.
+    public FriendResponse updateFriend(String accessToken, @Nullable String name, @Nullable UUID uuid, FriendUpdateType updateType) throws IOException {
+        var url = "https://api.minecraftservices.com/friends";
+
+        return HttpRequest.PUT(url)
+                .json(mapOf(
+                        pair("name", name),
+                        pair("profileId", uuid == null ? null : uuid.toString()),
+                        pair("updateType", updateType.name())))
+                .authorization("Bearer", accessToken)
+                .accept("application/json")
+                .getJson(FriendResponse.class);
     }
 
     public static class XboxAuthorizationException extends AuthenticationException {
@@ -462,12 +500,17 @@ public class MicrosoftService {
         }
     }
 
-    private static class MinecraftErrorResponse {
+    public static class MinecraftErrorResponse {
         public String path;
         public String errorType;
         public String error;
         public String errorMessage;
         public String developerMessage;
+        public Details details;
+    }
+
+    public static class Details {
+        public String status;
     }
 
     private static final Gson GSON = new GsonBuilder()

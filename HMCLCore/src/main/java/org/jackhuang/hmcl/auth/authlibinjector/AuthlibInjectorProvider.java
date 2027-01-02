@@ -51,4 +51,10 @@ public class AuthlibInjectorProvider implements YggdrasilProvider {
     public String toString() {
         return apiRoot;
     }
+
+    /// Returns the endpoint used by servers that implement the optional friendship extension.
+    @Override
+    public WebURL getFriendsURL() {
+        return WebURL.parse(apiRoot + "minecraftservices/friends");
+    }
 }

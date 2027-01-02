@@ -332,6 +332,10 @@ public final class NetworkUtils {
      * @see <a href="https://github.com/curl/curl/issues/473">Issue with libcurl</a>
      */
     public static HttpURLConnection resolveConnection(HttpURLConnection conn) throws IOException {
+        return resolveConnection(conn, null);
+    }
+
+    static HttpURLConnection resolveConnection(HttpURLConnection conn, String authorization) throws IOException {
         final boolean useCache = conn.getUseCaches();
         int redirect = 0;
         while (true) {
@@ -351,8 +355,19 @@ public final class NetworkUtils {
                 }
 
                 WebURL redirectedUrl = WebURL.of(conn.getURL()).resolve(newURL);
-                HttpURLConnection redirected = (HttpURLConnection) redirectedUrl.toURL().openConnection();
-                properties.forEach((key, value) -> value.forEach(element -> redirected.addRequestProperty(key, element)));
+                URL previousUrl = conn.getURL();
+                URL target = redirectedUrl.toURL();
+                HttpURLConnection redirected = (HttpURLConnection) target.openConnection();
+                boolean sameOrigin = previousUrl.getProtocol().equalsIgnoreCase(target.getProtocol())
+                        && previousUrl.getHost().equalsIgnoreCase(target.getHost())
+                        && effectivePort(previousUrl) == effectivePort(target);
+                properties.forEach((key, value) -> {
+                    if (sameOrigin || !key.equalsIgnoreCase("Authorization")) {
+                        value.forEach(element -> redirected.addRequestProperty(key, element));
+                    }
+                });
+                if (!sameOrigin) authorization = null;
+                if (authorization != null) redirected.setRequestProperty("Authorization", authorization);
                 injectApiKey(redirectedUrl, redirected);
                 redirected.setRequestMethod(method);
                 conn = redirected;
@@ -362,6 +377,10 @@ public final class NetworkUtils {
             }
         }
         return conn;
+    }
+
+    private static int effectivePort(URL url) {
+        return url.getPort() == -1 ? url.getDefaultPort() : url.getPort();
     }
 
     public static String doGet(String url) throws IOException {

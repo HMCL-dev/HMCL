@@ -18,6 +18,7 @@ import org.jackhuang.hmcl.auth.ClassicAccount;
 import org.jackhuang.hmcl.auth.CredentialExpiredException;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorAccount;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorServer;
+import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
 import org.jackhuang.hmcl.auth.offline.OfflineAccount;
 import org.jackhuang.hmcl.auth.yggdrasil.CompleteGameProfile;
 import org.jackhuang.hmcl.auth.yggdrasil.TextureType;
@@ -83,15 +84,28 @@ public class AccountListItem extends RadioButton {
     }
 
     public Task<?> refreshAsync() {
+        return refreshAsync(account, false);
+    }
+
+    /// Renews the session after an authenticated request is rejected.
+    public static Task<?> refreshRejectedSessionAsync(Account account) {
+        return refreshAsync(account, true);
+    }
+
+    private static Task<?> refreshAsync(Account account, boolean rejectedSession) {
         return Task.runAsync(() -> {
-            account.clearCache();
             try {
-                account.logIn();
+                if (rejectedSession && account instanceof MicrosoftAccount microsoft) {
+                    microsoft.refreshSession();
+                } else {
+                    account.clearCache();
+                    account.logIn();
+                }
             } catch (CredentialExpiredException e) {
                 try {
                     DialogController.logIn(account);
                 } catch (CancellationException e1) {
-                    // ignore cancellation
+                    if (rejectedSession) throw new AuthenticationException(i18n("message.cancelled"), e1);
                 } catch (Exception e1) {
                     LOG.warning("Failed to refresh " + account + " with password", e1);
                     throw e1;

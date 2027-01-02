@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.ui.account;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ObservableValue;
+import javafx.collections.ObservableList;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.control.Tooltip;
 import org.jackhuang.hmcl.auth.Account;
@@ -28,7 +29,7 @@ public class AccountAdvancedListItem extends AdvancedListItem {
     private final Canvas canvas;
     private boolean tooltipInstalled;
 
-    private final ObjectProperty<Account> account = new SimpleObjectProperty<Account>() {
+    private final ObjectProperty<Account> account = new SimpleObjectProperty<>() {
 
         @Override
         protected void invalidated() {
@@ -62,6 +63,16 @@ public class AccountAdvancedListItem extends AdvancedListItem {
 
     /// Creates an account item; null enables scrolling through the configured accounts.
     public AccountAdvancedListItem(@Nullable Account account) {
+        this(account, account == null);
+    }
+
+    public AccountAdvancedListItem(ObservableList<Account> accounts, ObjectProperty<Account> selection) {
+        this(null, false);
+        accountProperty().bind(selection);
+        FXUtils.onScroll(this, accounts, list -> list.indexOf(selection.get()), selection::set);
+    }
+
+    private AccountAdvancedListItem(Account account, boolean scrollThroughAllAccounts) {
         tooltip = new Tooltip();
 
         canvas = new Canvas(32, 32);
@@ -71,7 +82,7 @@ public class AccountAdvancedListItem extends AdvancedListItem {
 
         if (account != null) {
             this.accountProperty().set(account);
-        } else {
+        } else if (scrollThroughAllAccounts) {
             FXUtils.onScroll(this, Accounts.getAccounts(),
                     accounts -> accounts.indexOf(accountProperty().get()),
                     Accounts::setSelectedAccount);

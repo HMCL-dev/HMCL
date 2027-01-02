@@ -15,6 +15,7 @@ public final class ResponseCodeException extends IOException {
     private final int responseCode;
     /// Optional response text supplied by the caller.
     private final @Nullable String data;
+    private final String authenticationChallenge;
 
     /// Creates a failure for a URL and HTTP status code.
     public ResponseCodeException(WebURL url, int responseCode) {
@@ -33,10 +34,7 @@ public final class ResponseCodeException extends IOException {
 
     /// Creates a failure for a request address and HTTP status code.
     public ResponseCodeException(String url, int responseCode) {
-        super("Unable to request url " + url + ", response code: " + responseCode);
-        this.url = url;
-        this.responseCode = responseCode;
-        this.data = null;
+        this(url, responseCode, null, null);
     }
 
     /// Creates a failure for a request address and HTTP status code with an optional cause.
@@ -45,14 +43,25 @@ public final class ResponseCodeException extends IOException {
         this.url = url;
         this.responseCode = responseCode;
         this.data = null;
+        this.authenticationChallenge = null;
     }
 
     /// Creates a failure for a request address and HTTP status code with optional response text.
     public ResponseCodeException(String url, int responseCode, @Nullable String data) {
-        super("Unable to request url " + url + ", response code: " + responseCode + ", data: " + data);
+        this(url, responseCode, data, null);
+    }
+
+    ResponseCodeException(String url, int responseCode, String data, String authenticationChallenge) {
+        super("Unable to request url " + url + ", response code: " + responseCode
+                + (data == null ? "" : ", data: " + data));
         this.url = url;
         this.responseCode = responseCode;
         this.data = data;
+        this.authenticationChallenge = authenticationChallenge;
+    }
+
+    public String getAuthenticationChallenge() {
+        return authenticationChallenge;
     }
 
     /// Returns the request address supplied by the caller.
