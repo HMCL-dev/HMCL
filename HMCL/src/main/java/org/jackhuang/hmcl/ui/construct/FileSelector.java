@@ -79,7 +79,7 @@ public class FileSelector extends HBox {
         return extensionFilters;
     }
 
-    // Sets validators for the path text field and enables live validation.
+    // Sets the path validators and the message shown when the field is left invalid.
     public FileSelector setValidators(String message, ValidatorBase... validators) {
         validationMessage = message;
         customField.setValidators(validators);
