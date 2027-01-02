@@ -53,6 +53,10 @@ public abstract class UpdateAddonProjectInfos extends DefaultTask {
     @Input
     public abstract Property<AddonProjectType> getProjectType();
 
+    /// Returns the copyright year written into the generated CSV header comment.
+    @Input
+    public abstract Property<Integer> getCopyrightYear();
+
     /// Reads the export and writes the selected project type's metadata.
     /// Invalid records are skipped where possible, and invalid optional metadata is omitted.
     /// A failure may leave a partially written output file.
@@ -64,6 +68,7 @@ public abstract class UpdateAddonProjectInfos extends DefaultTask {
         Path outputFile = getOutputFile().getAsFile().get().toPath();
 
         AddonProjectType projectType = getProjectType().get();
+        int copyrightYear = getCopyrightYear().get();
 
         List<AddonInfo> infos;
         try (var reader = Files.newBufferedReader(inputFile)) {
@@ -73,15 +78,15 @@ public abstract class UpdateAddonProjectInfos extends DefaultTask {
 
         Files.createDirectories(outputFile.getParent());
         try (var writer = new CSVWriter(Files.newBufferedWriter(outputFile))) {
-            writer.writeComment("""
+            writer.writeComment(String.format(Locale.ROOT, """
                     
                     Hello Minecraft! Launcher
-                    Copyright (C) 2026 The HMCL Authors
+                    Copyright (C) %d The HMCL Authors
                     
                     mcmod.cn
-                    Copyright (C) 2026. All Rights Reserved.
+                    Copyright (C) %d. All Rights Reserved.
                     
-                    """);
+                    """, copyrightYear, copyrightYear));
 
             Map<String, TreeSet<Integer>> modIdTomcmodId = new HashMap<>();
 
