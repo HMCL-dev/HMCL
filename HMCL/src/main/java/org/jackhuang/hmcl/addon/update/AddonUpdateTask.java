@@ -37,6 +37,8 @@ public class AddonUpdateTask extends Task<@Nullable Void> {
 
     /// Prepares updates in the target directory, preserving each addon's disabled state.
     public AddonUpdateTask(DownloadProvider downloadProvider, Path addonDirectory, List<AddonUpdate> addons) {
+        setSignificance(Task.Significance.MODERATE);
+
         for (AddonUpdate addon : addons) {
             LocalAddonFile<?> local = addon.localAddonFile();
             RemoteAddon.Version remote = addon.targetVersion();

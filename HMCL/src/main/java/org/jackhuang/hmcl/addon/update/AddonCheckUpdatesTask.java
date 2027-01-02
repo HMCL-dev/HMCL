@@ -82,6 +82,8 @@ public class AddonCheckUpdatesTask extends Task<AddonUpdates> {
 
     /// Creates checks for the supplied addons against the specified game version.
     public AddonCheckUpdatesTask(DownloadProvider downloadProvider, String gameVersion, Collection<? extends LocalAddonFile<?>> addons) {
+        setSignificance(Task.Significance.MODERATE);
+
         @Unmodifiable List<Path> modFiles = addons.stream().filter(LocalModFile.class::isInstance)
                 .map(LocalAddonFile::getFile).distinct().toList();
         Map<Path, FingerprintBatch> batches = new HashMap<>();

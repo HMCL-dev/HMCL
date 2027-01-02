@@ -17,6 +17,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
@@ -344,33 +345,55 @@ public abstract class DefaultGameRepository implements GameRepository {
     }
 
     static void moveInstanceFiles(Path baseDirectory, GameInstanceID from, GameInstanceID to) throws IOException {
+        moveInstanceFiles(baseDirectory, from, to, from.id());
+    }
+
+    // Moves an instance directory and renames its manifest and optional primary JAR to match `to`.
+    // `sourceBaseName` is the actual current manifest/JAR name in the source directory.
+    static void moveInstanceFiles(
+            Path baseDirectory,
+            GameInstanceID from,
+            GameInstanceID to,
+            String sourceBaseName) throws IOException {
         Path instancesDir = baseDirectory.resolve("versions");
         Path fromDir = instancesDir.resolve(from.id());
         Path toDir = instancesDir.resolve(to.id());
         Files.move(fromDir, toDir);
 
-        Path fromJson = toDir.resolve(from + ".json");
-        Path fromJar = toDir.resolve(from + ".jar");
+        Path fromJson = toDir.resolve(sourceBaseName + ".json");
+        Path fromJar = toDir.resolve(sourceBaseName + ".jar");
         Path toJson = toDir.resolve(to + ".json");
         Path toJar = toDir.resolve(to + ".jar");
 
         boolean hasJarFile = Files.exists(fromJar);
+        boolean moveJson = !fromJson.equals(toJson);
+        boolean moveJar = hasJarFile && !fromJar.equals(toJar);
+        boolean movedJson = false;
+        boolean movedJar = false;
 
         try {
-            Files.move(fromJson, toJson);
-            if (hasJarFile) {
+            if (moveJson) {
+                Files.move(fromJson, toJson);
+                movedJson = true;
+            } else if (!Files.isRegularFile(fromJson)) {
+                throw new NoSuchFileException(fromJson.toString());
+            }
+            if (moveJar) {
                 Files.move(fromJar, toJar);
+                movedJar = true;
             }
         } catch (IOException e) {
-            try {
-                Files.move(toJson, fromJson);
-            } catch (Throwable e2) {
-                e.addSuppressed(e2);
-            }
-
-            if (hasJarFile) {
+            if (movedJar) {
                 try {
                     Files.move(toJar, fromJar);
+                } catch (Throwable e2) {
+                    e.addSuppressed(e2);
+                }
+            }
+
+            if (movedJson) {
+                try {
+                    Files.move(toJson, fromJson);
                 } catch (Throwable e2) {
                     e.addSuppressed(e2);
                 }

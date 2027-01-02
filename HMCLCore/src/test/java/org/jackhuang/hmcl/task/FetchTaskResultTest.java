@@ -429,7 +429,7 @@ class FetchTaskResultTest {
                     exchange.sendResponseHeaders(conditional ? 304 : 400, -1);
                     return;
                 }
-                exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=ISO-8859-1");
+                exchange.getResponseHeaders().set("Content-Type", "text/plain; x-charset=ascii; Charset=\"ISO-8859-1\"");
                 exchange.getResponseHeaders().set("ETag", "\"revision\"");
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);

@@ -7,6 +7,7 @@ import com.google.gson.reflect.TypeToken;
 import org.jackhuang.hmcl.addon.AddonLoader;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
+import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.download.DownloadCandidate;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
@@ -141,7 +142,7 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
     }
 
     @Override
-    public SearchResult search(DownloadProvider downloadProvider, RemoteAddon.Type type, String gameVersion, @Nullable RemoteAddonRepository.Category category, int pageOffset, int pageSize, String searchFilter, SortType sort, SortOrder sortOrder) throws IOException {
+    public SearchResult search(DownloadProvider downloadProvider, RemoteAddon.Type type, String gameVersion, Set<ModLoaderType> loaders, List<RemoteAddonRepository.Category> categories, int pageOffset, int pageSize, String searchFilter, SortType sort, SortOrder sortOrder) throws IOException {
         String projectType = toProjectType(type);
         if (projectType == null) return SearchResult.empty();
         SEMAPHORE.acquireUninterruptibly();
@@ -151,8 +152,21 @@ public final class ModrinthRemoteAddonRepository implements RemoteAddonRepositor
             if (StringUtils.isNotBlank(gameVersion)) {
                 facets.add(Collections.singletonList("versions:" + gameVersion));
             }
-            if (category != null && StringUtils.isNotBlank(category.id())) {
-                facets.add(Collections.singletonList("categories:" + category.id()));
+            List<String> categoryFacets = categories.stream()
+                    .map(RemoteAddonRepository.Category::id)
+                    .filter(StringUtils::isNotBlank)
+                    .map(id -> "categories:" + id)
+                    .toList();
+            if (!categoryFacets.isEmpty()) {
+                facets.add(categoryFacets);
+            }
+            List<String> loaderFacets = loaders.stream()
+                    .flatMap(loader -> loader.names().stream())
+                    .map(name -> "categories:" + name)
+                    .distinct()
+                    .toList();
+            if (!loaderFacets.isEmpty()) {
+                facets.add(loaderFacets);
             }
             Map<String, String> query = mapOf(
                     pair("query", searchFilter),

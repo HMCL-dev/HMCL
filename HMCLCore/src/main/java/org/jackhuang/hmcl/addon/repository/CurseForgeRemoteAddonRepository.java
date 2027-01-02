@@ -38,6 +38,7 @@ import java.util.zip.Checksum;
 import static org.jackhuang.hmcl.util.Lang.mapOf;
 import static org.jackhuang.hmcl.util.Lang.requireNonNullElse;
 import static org.jackhuang.hmcl.util.Pair.pair;
+import static org.jackhuang.hmcl.util.gson.JsonUtils.UGLY_GSON;
 import static org.jackhuang.hmcl.util.gson.JsonUtils.listTypeOf;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -106,22 +107,39 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     /// @throws NoCandidatesException         if no response is obtained and no I/O failure was recorded
     /// @throws IOException                   if all candidate requests fail with I/O errors
     @Override
-    public SearchResult search(DownloadProvider downloadProvider, RemoteAddon.Type type, String gameVersion, @Nullable RemoteAddonRepository.Category category, int pageOffset, int pageSize, String searchFilter, SortType sortType, SortOrder sortOrder) throws IOException {
+    public SearchResult search(DownloadProvider downloadProvider, RemoteAddon.Type type, String gameVersion, Set<ModLoaderType> loaders, List<RemoteAddonRepository.Category> categories, int pageOffset, int pageSize, String searchFilter, SortType sortType, SortOrder sortOrder) throws IOException {
         int section = toSectionId(type);
         if (section < 0) return SearchResult.empty();
         SEMAPHORE.acquireUninterruptibly();
         try {
-            int categoryId = 0;
-            if (category != null && category.self() instanceof Category) {
-                categoryId = ((Category) category.self()).getId();
-            }
-
             var query = new LinkedHashMap<String, String>();
             query.put("gameId", "432");
             query.put("classId", Integer.toString(section));
-            if (categoryId != 0)
-                query.put("categoryId", Integer.toString(categoryId));
-            query.put("gameVersion", gameVersion);
+            List<Integer> categoryIds = categories.stream()
+                    .map(RemoteAddonRepository.Category::self)
+                    .filter(Category.class::isInstance)
+                    .map(Category.class::cast)
+                    .map(Category::getId)
+                    .filter(id -> id != 0)
+                    .distinct()
+                    .toList();
+            if (categoryIds.size() == 1) {
+                query.put("categoryId", categoryIds.get(0).toString());
+            } else if (!categoryIds.isEmpty()) {
+                query.put("categoryIds", UGLY_GSON.toJson(categoryIds));
+            }
+            if (StringUtils.isNotBlank(gameVersion)) {
+                query.put("gameVersion", gameVersion);
+            }
+            var loaderIds = loaders.stream()
+                    .map(CurseForgeRemoteAddonRepository::toModLoaderId)
+                    .filter(id -> id != 0)
+                    .toList();
+            if (loaderIds.size() == 1 && StringUtils.isNotBlank(gameVersion)) {
+                query.put("modLoaderType", loaderIds.get(0).toString());
+            } else if (!loaderIds.isEmpty()) {
+                query.put("modLoaderTypes", UGLY_GSON.toJson(loaderIds));
+            }
             query.put("searchFilter", searchFilter);
             query.put("sortField", Integer.toString(toModsSearchSortField(sortType)));
             query.put("sortOrder", toSortOrder(sortOrder));
@@ -346,7 +364,16 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
     }
 
     public static Stream<RemoteAddon.Version> getRemoteVersionsById(String id, String gameVersion, ModLoaderType loader) throws IOException {
-        int loaderId = switch (loader) {
+        int loaderId = toModLoaderId(loader);
+        var query = mapOf(pair("pageSize", "10000"), pair("gameVersion", gameVersion));
+        if (loaderId != 0)
+            query.put("modLoaderType", Integer.toString(loaderId));
+        return getRemoteVersions(id, query)
+                .filter(version -> version.gameVersions().contains(gameVersion));
+    }
+
+    private static int toModLoaderId(ModLoaderType loader) {
+        return switch (loader) {
             case FORGE -> 1;
             case LITE_LOADER -> 3;
             case FABRIC -> 4;
@@ -354,11 +381,6 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
             case NEO_FORGE -> 6;
             default -> 0;
         };
-        var query = mapOf(pair("pageSize", "10000"), pair("gameVersion", gameVersion));
-        if (loaderId != 0)
-            query.put("modLoaderType", Integer.toString(loaderId));
-        return getRemoteVersions(id, query)
-                .filter(version -> version.gameVersions().contains(gameVersion));
     }
 
     private static Stream<RemoteAddon.Version> getRemoteVersions(String id, Map<String, String> query) throws IOException {
@@ -458,6 +480,8 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
         }
         return result;
     }
+
+    public static final int MAX_SEARCH_CATEGORIES = 10;
 
     public static final int SECTION_BUKKIT_PLUGIN = 5;
     public static final int SECTION_MOD = 6;

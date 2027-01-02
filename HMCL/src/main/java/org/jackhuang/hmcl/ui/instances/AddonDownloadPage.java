@@ -93,7 +93,8 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(this.type);
         this.mod = registry != null ? registry.getInfoByCurseForgeId(addon.slug()) : null;
         this.instanceReference = instanceReference;
-        this.callback = DownloadPage.canDownload(addon) ? callback : null;
+        this.callback = DownloadPage.canDownload(addon)
+                && (addon.type() == RemoteAddon.Type.MODPACK || instanceReference.isPresent()) ? callback : null;
         loadAddonVersions();
 
         this.state.set(State.fromTitle(addon.title()));

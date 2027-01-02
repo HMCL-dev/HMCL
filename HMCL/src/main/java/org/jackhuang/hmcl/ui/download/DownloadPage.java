@@ -274,6 +274,12 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         return modTab.getNode();
     }
 
+    /// Selects the shader pack tab without animation and returns its download list.
+    public DownloadListPage showShaderDownloads() {
+        tabController.selectTab(shaderTab, false);
+        return shaderTab.getNode();
+    }
+
     public void showWorldDownloads() {
         tabController.selectTab(worldTab, false);
     }

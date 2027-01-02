@@ -44,6 +44,8 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
     private final TabItem<SchematicsPage> schematicsTab;
     /// The installed resource packs tab bound to the current game instance.
     private final TabItem<ResourcePackListPage> resourcePackTab;
+    /// The installed shader packs tab bound to the current game instance.
+    private final TabItem<ShaderPackListPage> shaderPackTab;
     /// The screenshots tab bound to the current game instance.
     private final TabItem<ScreenshotsPage> screenshotsTab;
     /// The servers tab bound to the current game instance.
@@ -79,6 +81,7 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
         this.installerListTab = new TabItem<>(() -> new InstallerListPage(instance));
         this.modListTab = new TabItem<>(() -> new ModListPage(instance));
         this.resourcePackTab = new TabItem<>(() -> new ResourcePackListPage(instance));
+        this.shaderPackTab = new TabItem<>(() -> new ShaderPackListPage(instance));
         this.worldListTab = new TabItem<>(() -> new WorldListPage(instance));
         this.schematicsTab = new TabItem<>(() -> new SchematicsPage(instance));
         this.screenshotsTab = new TabItem<>(() -> new ScreenshotsPage(instance));
@@ -89,6 +92,7 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 installerListTab,
                 modListTab,
                 resourcePackTab,
+                shaderPackTab,
                 worldListTab,
                 schematicsTab,
                 screenshotsTab,
@@ -135,9 +139,9 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 new MenuSeparator(),
                 new IconedMenuItem(SVG.EXTENSION, i18n("folder.mod"), () -> onBrowse("mods"), browsePopup),
                 new IconedMenuItem(SVG.TEXTURE, i18n("folder.resourcepacks"), () -> onBrowse("resourcepacks"), browsePopup),
+                new IconedMenuItem(SVG.WB_SUNNY, i18n("folder.shaderpacks"), () -> onBrowse("shaderpacks"), browsePopup),
                 new IconedMenuItem(SVG.PUBLIC, i18n("folder.saves"), () -> onBrowse("saves"), browsePopup),
                 new IconedMenuItem(SVG.SCHEMA, i18n("folder.schematics"), this::onBrowseSchematics, browsePopup),
-                new IconedMenuItem(SVG.WB_SUNNY, i18n("folder.shaderpacks"), () -> onBrowse("shaderpacks"), browsePopup),
                 new IconedMenuItem(SVG.SCREENSHOT_MONITOR, i18n("folder.screenshots"), () -> onBrowse("screenshots"), browsePopup),
                 new MenuSeparator(),
                 new IconedMenuItem(SVG.SCRIPT, i18n("folder.logs"), () -> onBrowse("logs"), browsePopup),
@@ -157,6 +161,7 @@ public class GameInstancePage extends DecoratorAnimatedPage implements Decorator
                 new MenuSeparator(),
                 // Due to the sidebar height limit, we temporarily place the entries for these tabs
                 // in the management menu; they will be moved back to the sidebar after a future UI refactor.
+                new IconedMenuItem(SVG.WB_SUNNY, i18n("shaderpack.manage"), () -> tabController.selectTab(shaderPackTab), managementPopup),
                 new IconedMenuItem(SVG.SCREENSHOT_MONITOR, i18n("screenshots.manage"), () -> tabController.selectTab(screenshotsTab), managementPopup),
                 new IconedMenuItem(SVG.DRESSER, i18n("server.manage"), () -> tabController.selectTab(serversTab), managementPopup),
                 new MenuSeparator(),

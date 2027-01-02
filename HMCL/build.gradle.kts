@@ -22,6 +22,7 @@ plugins {
 
 val projectConfig = PropertiesUtils.load(providers.fileContents(rootProject.layout.projectDirectory.file("config/project.properties")))
 val minimumJavaVersion = projectConfig.getProperty("minimumJavaVersion").toInt()
+val projectCopyrightYear = projectConfig.getProperty("copyrightYear").toInt()
 
 val isOfficial = JenkinsUtils.IS_ON_CI || GitHubActionUtils.IS_ON_OFFICIAL_REPO
 
@@ -141,6 +142,7 @@ val createPropertiesFile = tasks.register<WriteProperties>("createPropertiesFile
     encoding = "UTF-8"
 
     property("hmcl.version", project.version.toString())
+    property("hmcl.copyright.year", projectCopyrightYear)
     property("hmcl.java.version.minimum", minimumJavaVersion)
     property("hmcl.add-opens", addOpens.joinToString(" "))
     providers.environmentVariable("GITHUB_SHA").orNull?.let { property("hmcl.version.hash", it) }
@@ -192,7 +194,7 @@ tasks.shadowJar {
     }
 
     manifest.attributes(
-        "Created-By" to "Copyright(c) 2013-2026 The HMCL Authors",
+        "Created-By" to "Copyright(c) 2013-$projectCopyrightYear The HMCL Authors",
         "Implementation-Version" to project.version.toString(),
         "Main-Class" to "org.jackhuang.hmcl.Main",
         "Multi-Release" to "true",
@@ -450,6 +452,8 @@ val validateTerracottaConfig = tasks.register<TerracottaConfigValidateTask>("val
 // Check Translations
 
 tasks.register<CheckTranslations>("checkTranslations") {
+    group = "localization"
+    
     val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
 
     englishFile.set(dir.file("I18N.properties"))
@@ -481,11 +485,15 @@ tasks.register<CheckSyncTranslations>("checkSyncTranslations") {
 val generatedDir = layout.buildDirectory.dir("generated")
 
 val upsideDownTranslate = tasks.register<UpsideDownTranslate>("upsideDownTranslate") {
+    group = "localization"
+    
     inputFile.set(layout.projectDirectory.file("src/main/resources/assets/lang/I18N.properties"))
     outputFile.set(generatedDir.map { it.file("generated/i18n/I18N_en_Qabs.properties") })
 }
 
 val createLanguageList = tasks.register<CreateLanguageList>("createLanguageList") {
+    group = "localization"
+    
     resourceBundleDir.set(layout.projectDirectory.dir("src/main/resources/assets/lang"))
     resourceBundleBaseName.set("I18N")
     additionalLanguages.set(listOf("en-Qabs"))
@@ -493,6 +501,8 @@ val createLanguageList = tasks.register<CreateLanguageList>("createLanguageList"
 }
 
 val createLocaleNamesResourceBundle = tasks.register<CreateLocaleNamesResourceBundle>("createLocaleNamesResourceBundle") {
+    group = "localization"
+    
     dependsOn(createLanguageList)
 
     languagesFile.set(createLanguageList.flatMap { it.outputFile })
@@ -513,10 +523,12 @@ tasks.register<UpdateAddonProjectInfos>("updateModProjectInfos") {
     inputFile.set(layout.projectDirectory.file("mod.json"))
     outputFile.set(layout.projectDirectory.file("src/main/resources/assets/addon/mod.csv"))
     projectType.set(UpdateAddonProjectInfos.AddonProjectType.MOD)
+    copyrightYear.set(projectCopyrightYear)
 }
 
 tasks.register<UpdateAddonProjectInfos>("updateModpackProjectInfos") {
     inputFile.set(layout.projectDirectory.file("modpack.json"))
     outputFile.set(layout.projectDirectory.file("src/main/resources/assets/addon/modpack.csv"))
     projectType.set(UpdateAddonProjectInfos.AddonProjectType.MODPACK)
+    copyrightYear.set(projectCopyrightYear)
 }
