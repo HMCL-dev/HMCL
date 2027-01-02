@@ -12,6 +12,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.layout.*;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.setting.DownloadSource;
 import org.jackhuang.hmcl.setting.EnumCommonDirectory;
 import org.jackhuang.hmcl.setting.ProxyType;
@@ -25,8 +26,8 @@ import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.util.FXThread;
 import org.jackhuang.hmcl.util.Holder;
 import org.jackhuang.hmcl.util.i18n.I18n;
-import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.javafx.SafeStringConverter;
+import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -340,23 +341,27 @@ public class DownloadSettingsPage extends StackPane {
     @FXThread
     private boolean cleaningCache = false;
 
+    /// Clears the common cache asynchronously and restores the button when the task finishes.
     private void clearCacheDirectory(JFXButton cleanButton) {
         if (cleaningCache) return;
-        String commonDirectory = settings().getResolvedCommonDirectory();
+        @Nullable String commonDirectory = settings().getResolvedCommonDirectory();
         if (commonDirectory != null) {
             cleaningCache = true;
             cleanButton.setMinWidth(cleanButton.getWidth());
+            cleanButton.setMaxHeight(cleanButton.getHeight());
             var txt = cleanButton.getText();
             cleanButton.setText("");
             var spinner = new JFXSpinner();
             spinner.setRadius(8);
             cleanButton.setGraphic(spinner);
-            Task.runAsync("Clear Cache Directory", Schedulers.io(), () -> FileUtils.cleanDirectoryQuietly(Path.of(commonDirectory, "cache")))
-                    .whenComplete(Schedulers.javafx(), ignored -> {
+            Task.runAsync(Schedulers.io(), () -> CacheRepository.getInstance().clear(Path.of(commonDirectory)))
+                    .setName("Clear Cache Directory")
+                    .setSignificance(Task.Significance.MAJOR)
+                    .whenCompleteAsync(Schedulers.javafx(), (ignored, failure) -> {
                         cleanButton.setGraphic(null);
                         cleanButton.setText(txt);
                         cleaningCache = false;
-                    }).setSignificance(Task.TaskSignificance.MINOR)
+                    }).setSignificance(Task.Significance.MINOR)
                     .start();
         }
     }

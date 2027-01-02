@@ -25,7 +25,7 @@
 ---
 
 <!-- #BEGIN LANGUAGE_SWITCHER -->
-English ([Standard](README.md), [uʍoᗡ ǝpᴉsd∩](README_en_Qabs.md)) | 中文 ([简体](README_zh_Hans.md), [繁體](README_zh_Hant.md), [文言](README_lzh.md)) | [日本語](README_ja.md) | [español](README_es.md) | **Deutsch** | [русский](README_ru.md) | [українська](README_uk.md)
+English ([Standard](README.md), [uʍoᗡ ǝpᴉsd∩](README_en_Qabs.md)) | 中文 ([简体](README_zh_Hans.md), [繁體](README_zh_Hant.md), [文言](README_lzh.md)) | [日本語](README_ja.md) | **Deutsch** | [español](README_es.md) | [português](README_pt.md) | [русский](README_ru.md) | [українська](README_uk.md)
 <!-- #END LANGUAGE_SWITCHER -->
 
 ## Übersicht
@@ -60,7 +60,7 @@ Bitte lies vor deinem ersten Beitrag den [Leitfaden für Mitwirkende](./Contribu
 
 ## Mitwirkende
 
-Seit 2015 haben über 140 Mitwirkende zur Entwicklung von HMCL beigetragen. Vielen Dank für euren Einsatz!
+Seit 2015 haben über 150 Mitwirkende zur Entwicklung von HMCL beigetragen. Vielen Dank für euren Einsatz!
 
 [![Contributors](https://contrib.rocks/image?repo=HMCL-dev/HMCL&max=200)](https://github.com/HMCL-dev/HMCL/graphs/contributors)
 

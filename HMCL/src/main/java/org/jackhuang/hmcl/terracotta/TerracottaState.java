@@ -4,15 +4,20 @@ package org.jackhuang.hmcl.terracotta;
 
 import com.google.gson.JsonParseException;
 import com.google.gson.annotations.SerializedName;
+import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyDoubleProperty;
 import javafx.beans.property.ReadOnlyDoubleWrapper;
-import javafx.beans.value.ObservableDoubleValue;
+import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskListener;
 import org.jackhuang.hmcl.terracotta.profile.TerracottaProfile;
 import org.jackhuang.hmcl.terracotta.provider.AbstractTerracottaProvider;
+import org.jackhuang.hmcl.util.InvocationDispatcher;
+import org.jackhuang.hmcl.util.ProgressThrottle;
 import org.jackhuang.hmcl.util.gson.JsonSubtype;
 import org.jackhuang.hmcl.util.gson.JsonType;
 import org.jackhuang.hmcl.util.gson.TolerableValidationException;
 import org.jackhuang.hmcl.util.gson.Validation;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.concurrent.CancellationException;
@@ -49,33 +54,60 @@ public abstract sealed class TerracottaState {
         }
     }
 
+    /// Tracks a bundle download and coordinates installation with a local archive.
     public static final class Preparing extends TerracottaState implements AbstractTerracottaProvider.DownloadContext {
-        private final ReadOnlyDoubleWrapper progress;
+        /// Latest download progress visible to the UI, initially indeterminate.
+        private final ReadOnlyDoubleWrapper progress = new ReadOnlyDoubleWrapper(-1);
+        /// The download selected by the provider before its body starts.
+        private volatile @Nullable Task<?> downloadTask;
 
+        /// Whether the pending download still owns the right to install the bundle.
         private final AtomicBoolean hasInstallFence;
 
-        Preparing(ReadOnlyDoubleWrapper progress, boolean hasInstallFence) {
-            this.progress = progress;
+        /// Creates the preparation state for a download or local installation.
+        Preparing(boolean hasInstallFence) {
             this.hasInstallFence = new AtomicBoolean(hasInstallFence);
         }
 
+        /// Returns the JavaFX download fraction, initially indeterminate.
         public ReadOnlyDoubleProperty progressProperty() {
             return progress.getReadOnlyProperty();
         }
 
+        /// Claims the right to install once, returning false if it is no longer available.
         public boolean requestInstallFence() {
             return hasInstallFence.compareAndSet(true, false);
         }
 
+        /// Returns whether the right to install is still available.
         public boolean hasInstallFence() {
             return hasInstallFence.get();
         }
 
+        /// {@inheritDoc}
         @Override
-        public void bindProgress(ObservableDoubleValue progress) {
-            this.progress.bind(progress);
+        public void trackDownload(Task<?> task) {
+            downloadTask = task;
         }
 
+        /// Publishes throttled progress from the selected download on the JavaFX thread.
+        TaskListener downloadListener() {
+            return new TaskListener() {
+                /// Limits progress submissions for this download.
+                private final ProgressThrottle throttle = new ProgressThrottle();
+                /// Coalesces accepted updates until the JavaFX thread consumes them.
+                private final InvocationDispatcher<Double> updates = InvocationDispatcher.runOn(Platform::runLater, progress::set);
+
+                /// {@inheritDoc}
+                @Override
+                public synchronized void onTaskProgress(Task<?> task, double fraction) {
+                    if (task == downloadTask && throttle.shouldReport(fraction))
+                        updates.accept(fraction);
+                }
+            };
+        }
+
+        /// {@inheritDoc}
         @Override
         public void checkCancellation() {
             if (!hasInstallFence()) {

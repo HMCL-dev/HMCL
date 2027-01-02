@@ -10,6 +10,7 @@ import com.google.gson.stream.JsonWriter;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.setting.SettingsManager;
@@ -190,7 +191,7 @@ public final class JavaManager {
     }
 
     public static void refresh(Runnable onFinished) {
-        Task.supplyAsync(() -> searchPotentialJavaExecutables(false)).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        Task.supplyAsync(() -> searchPotentialJavaExecutables(false)).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             try {
                 if (result != null) {
                     LATCH.await();
@@ -203,8 +204,11 @@ public final class JavaManager {
         }).start();
     }
 
+    /// Creates a task that checks the runtime and registers it if user settings are writable.
     public static Task<JavaRuntime> getAddJavaTask(Path binary) {
-        return Task.supplyAsync("Get Java", () -> JavaManager.getJava(binary))
+        return Task.supplyAsync(() -> JavaManager.getJava(binary))
+                .setName("Get Java")
+                .setSignificance(Task.Significance.MAJOR)
                 .thenApplyAsync(Schedulers.javafx(), javaRuntime -> {
                     if (!JavaManager.isCompatible(javaRuntime.getPlatform())) {
                         throw new UnsupportedPlatformException("Incompatible platform: " + javaRuntime.getPlatform());
@@ -437,7 +441,9 @@ public final class JavaManager {
         } else if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS) {
             searcher.searchAllOfficialJava(Path.of(System.getProperty("user.home"), "Library/Application Support/minecraft/runtime"), false);
         }
-        searcher.searchAllOfficialJava(HMCLCacheRepository.REPOSITORY.getCacheDirectory().resolve("java"), true);
+        @Nullable Path cacheDirectory = CacheRepository.getInstance().getCacheDirectory();
+        if (cacheDirectory != null)
+            searcher.searchAllOfficialJava(cacheDirectory.resolve("java"), true);
 
         // Search in PATH.
         if (System.getenv("PATH") != null) {

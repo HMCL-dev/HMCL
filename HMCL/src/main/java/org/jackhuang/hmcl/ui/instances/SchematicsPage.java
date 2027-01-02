@@ -37,6 +37,7 @@ import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.*;
 import org.jackhuang.hmcl.ui.construct.*;
+import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.ui.nbt.NBTEditorPage;
 import org.jackhuang.hmcl.util.FileNameSet;
 import org.jackhuang.hmcl.util.StringUtils;
@@ -221,11 +222,12 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
         if (d.parent != null) navigateTo(d.parent);
     }
 
+    /// Opens the Modrinth project for Litematica when both the project and instance are available.
     public void downloadLitematica() {
         if (downloadTarget.get() != null && gameInstance != null) {
-            var modDownloads = HMCLLocalizedDownloadListPage.ofModrinthMod(org.jackhuang.hmcl.ui.download.DownloadPage.FOR_MOD, false);
+            var modDownloads = HMCLLocalizedDownloadListPage.ofModrinthMod(DownloadPage.DEFAULT_CALLBACK, false);
             modDownloads.loadInstance(HMCLGameInstance.Optional.of(gameInstance));
-            Controllers.navigate(new DownloadPage(
+            Controllers.navigate(new AddonDownloadPage(
                     modDownloads,
                     downloadTarget.get(),
                     modDownloads.getInstanceOptional(),
@@ -262,7 +264,7 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
                 }
             }
             return target;
-        }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (!Objects.equals(currentGameInstance, this.gameInstance)) return;
             if (exception == null) {
                 navigateTo(result);
@@ -290,7 +292,7 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
                     && gameVersionNumber.isAtLeast("1.16.4", "20w45a"))
                 return forgematicaLazy.get();
             return litematicaLazy.get();
-        }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
             if (!Objects.equals(currentGameInstance, gameInstance)) return;
             if (exception == null) {
                 downloadTarget.set(result);
@@ -385,7 +387,7 @@ public final class SchematicsPage extends ListPaneBase<SchematicsPage.Item> {
         currentDirectoryProperty().set(item);
         isRootProperty().set(item.parent == null);
         setLoading(true);
-        Task.runAsync(item::load).whenComplete(Schedulers.javafx(), exception -> {
+        Task.runAsync(item::load).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
             if (currentDirectoryProperty().get() == item) {
                 getItems().setAll(item.children);
                 setLoading(false);

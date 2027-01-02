@@ -2,14 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.download;
 
-/**
- *
- * @author huangyuhui
- */
+/// Supplies a download provider for component installation tasks.
 public abstract class AbstractDependencyManager implements DependencyManager {
 
+    /// Returns the provider used to resolve download candidates.
     public abstract DownloadProvider getDownloadProvider();
-
-    public abstract DefaultCacheRepository getCacheRepository();
-
 }

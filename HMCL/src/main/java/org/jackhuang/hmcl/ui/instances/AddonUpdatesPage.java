@@ -25,7 +25,6 @@ import org.jackhuang.hmcl.addon.LocalAddonFile;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
 import org.jackhuang.hmcl.addon.mod.LocalModFile;
-import org.jackhuang.hmcl.addon.resourcepack.ResourcePackFile;
 import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.setting.DownloadProviders;
 import org.jackhuang.hmcl.setting.GameInstanceIconType;
@@ -164,7 +163,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
                         .toList()
         );
         Controllers.taskDialog(
-                task.whenComplete(Schedulers.javafx(), exception -> {
+                task.whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
                     fireEvent(new PageCloseEvent());
                     if (!task.getFailedAddons().isEmpty()) {
                         Controllers.dialog(i18n("addon.check_update.failed_download") + "\n" +
@@ -202,7 +201,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             csvTable.write(path);
 
             FXUtils.showFileInExplorer(path);
-        }).whenComplete(Schedulers.javafx(), exception -> {
+        }).whenCompleteAsync(Schedulers.javafx(), (ignored, exception) -> {
             if (exception == null) {
                 Controllers.dialog(path.toString(), i18n("message.success"));
             } else {
@@ -280,28 +279,21 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             return source;
         }
 
-        private @Nullable Image getDefaultIcon() {
-            if (data.localAddonFile() instanceof LocalModFile localModFile) {
+        /// Returns the mod loader icon for mods and the generic pack icon for other addons.
+        private Image getDefaultIcon() {
+            if (data.localAddonFile() instanceof LocalModFile modFile) {
                 return GameInstanceIconType
-                    .getIconType(localModFile.getModLoaderType())
-                    .getIcon();
+                        .getIconType(modFile.getModLoaderType())
+                        .getIcon();
             }
 
-            return null;
+            return FXUtils.newBuiltinImage("/assets/img/unknown_pack.png");
         }
 
-        /// Loads the addon icon, falling back to the mod loader icon or null for other addons.
-        private @Nullable Image loadIcon() {
-            @Nullable Image image;
-            if (data.localAddonFile() instanceof LocalModFile localModFile) {
-                image = localModFile.loadIcon(ImageLoaders.DEFAULT);
-            } else if (data.localAddonFile() instanceof ResourcePackFile resourcePackFile) {
-                image = resourcePackFile.loadIcon(ImageLoaders.DEFAULT);
-            } else {
-                return getDefaultIcon();
-            }
-
-            return FXUtils.isValidIcon(image) ? image : this.getDefaultIcon();
+        /// Loads the addon icon, using the default icon if it is absent or invalid.
+        private Image loadIcon() {
+            @Nullable Image icon = data.localAddonFile().loadIcon(ImageLoaders.DEFAULT, 80, 80, true, true);
+            return FXUtils.isValidIcon(icon) ? icon : getDefaultIcon();
         }
     }
 
@@ -384,12 +376,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
             tags.add(new Tag(item.getTargetVersionType()));
             content.getTags().setAll(tags);
 
-            if (addonFile instanceof LocalModFile modFile) {
-                content.setTitle(modFile.getName());
-            } else if (addonFile instanceof ResourcePackFile resourcePackFile) {
-                content.setTitle(resourcePackFile.getFileName());
-            }
-
+            content.setTitle(addonFile.getName());
             content.setSubtitle(item.getCurrentVersion() + " → " + item.getTargetVersion());
 
             setGraphic(pane);
@@ -447,7 +434,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
                 String raw = repo.getAddonChangelog(DownloadProviders.getDownloadProvider(), version.projectId(), version.versionId());
                 if ("238222".equals(object.data.targetVersion().projectId())) return raw;
                 return StringUtils.convertToHtml(raw);
-            }).whenComplete(Schedulers.javafx(), (result, exception) -> {
+            }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                 if (exception == null) {
                     object.changelog = StringUtils.isNotBlank(result) ? result : i18n("addon.changelog.empty");
                     scrollPane.setContent(FXUtils.renderAddonChangelog(object.changelog, repo.getBaseUrl()));
@@ -463,7 +450,7 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
         private void loadVersionPageUrl(AddonUpdateObject object, JFXHyperlink button) {
             Task.supplyAsync(() ->
                     object.data.targetVersion().source().getRepository().getVersionPageUrl(object.data.targetVersion())
-            ).whenComplete(Schedulers.javafx(), (result, exception) -> {
+            ).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                 if (exception == null && StringUtils.isNotBlank(result)) {
                     button.setExternalLink(result);
                     button.setDisable(false);

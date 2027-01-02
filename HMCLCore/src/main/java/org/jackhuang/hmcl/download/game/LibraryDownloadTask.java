@@ -3,7 +3,7 @@
 package org.jackhuang.hmcl.download.game;
 
 import org.jackhuang.hmcl.download.AbstractDependencyManager;
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.DownloadCandidates;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.Library;
@@ -11,7 +11,11 @@ import org.jackhuang.hmcl.task.DownloadException;
 import org.jackhuang.hmcl.task.FileDownloadTask.IntegrityCheck;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskExecutionContext;
+import org.jackhuang.hmcl.util.io.ChecksumMismatchException;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -21,21 +25,27 @@ import java.util.concurrent.CancellationException;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Downloads a library or restores it from the cache, then publishes successful downloads to the cache.
-public class LibraryDownloadTask extends Task<Void> {
-    private FileDownloadTask task;
+@NotNullByDefault
+public class LibraryDownloadTask extends Task<@Nullable Void> {
+    /// Destination for the cached or downloaded file.
     protected final Path jar;
-    protected final DefaultCacheRepository cacheRepository;
+    /// Cache used for lookup and storage.
+    protected final CacheRepository cacheRepository;
+    /// Supplies the cache and download provider.
     protected final AbstractDependencyManager dependencyManager;
+    /// Artifact to download, with the universal classifier applied for Forge.
     protected final Library library;
+    /// Source URL used to obtain download candidates.
     protected final String url;
+    /// Library supplied by the caller, used for cache lookup.
     private final Library originalLibrary;
-    private boolean cached = false;
 
+    /// Creates a task that restores or downloads the library to the supplied file.
     public LibraryDownloadTask(AbstractDependencyManager dependencyManager, Path file, Library library) {
         this.dependencyManager = dependencyManager;
         this.originalLibrary = library;
 
-        setSignificance(TaskSignificance.MODERATE);
+        setSignificance(Task.Significance.MODERATE);
 
         if (library.is("net.minecraftforge", "forge"))
             library = library.setClassifier("universal");
@@ -47,47 +57,23 @@ public class LibraryDownloadTask extends Task<Void> {
         jar = file;
     }
 
+    /// Restores the library from the cache or downloads it and attempts to cache the verified file.
+    ///
+    /// @throws LibraryDownloadException if downloading the library fails
     @Override
-    public Collection<Task<?>> getDependents() {
-        if (cached) return Collections.emptyList();
-        else return Collections.singleton(task);
-    }
-
-    @Override
-    public boolean isRelyingOnDependents() {
-        return false;
-    }
-
-    @Override
-    public void execute() throws Exception {
-        if (cached) return;
-
-        if (!isDependentsSucceeded()) {
-            // Since FileDownloadTask wraps the actual exception with DownloadException.
-            // We should extract it letting the error message clearer.
-            Exception t = task.getException();
-            if (t instanceof DownloadException)
-                throw new LibraryDownloadException(library, t.getCause());
-            else if (t instanceof CancellationException)
-                throw new CancellationException();
-            else
-                throw new LibraryDownloadException(library, t);
-        }
-    }
-
-    @Override
-    public boolean doPreExecute() {
-        return true;
-    }
-
-    @Override
-    public void preExecute() {
+    public @Nullable Void execute(TaskExecutionContext context) throws Exception {
         Optional<Path> libPath = cacheRepository.getLibrary(originalLibrary);
         if (libPath.isPresent()) {
+            Path source = libPath.get();
             try {
-                FileUtils.copyFile(libPath.get(), jar);
-                cached = true;
-                return;
+                FileUtils.copyVerifiedFile(source, jar, staged -> {
+                    @Nullable String hash = originalLibrary.getDownload().getSha1();
+                    if (hash != null)
+                        ChecksumMismatchException.verifyChecksum(staged, CacheRepository.SHA1, hash);
+                    verifyLibrary(staged, jar);
+                });
+                cacheRepository.tryCacheLibrary(originalLibrary, jar, source);
+                return null;
             } catch (IOException e) {
                 LOG.warning("Failed to copy file from cache", e);
                 // We cannot copy cached file to current location
@@ -95,29 +81,38 @@ public class LibraryDownloadTask extends Task<Void> {
             }
         }
 
-
         DownloadProvider downloadProvider = dependencyManager.getDownloadProvider();
         DownloadCandidates urls = downloadProvider.getDownloadCandidates(url);
-        task = new FileDownloadTask(urls, jar,
+        var task = new FileDownloadTask(urls, jar,
                 library.getDownload().getSha1() != null ? new IntegrityCheck("SHA-1", library.getDownload().getSha1()) : null);
         task.setCacheRepository(cacheRepository);
         task.setCaching(true);
-        task.addIntegrityCheckHandler(FileDownloadTask.ZIP_INTEGRITY_CHECK_HANDLER);
-    }
+        task.addIntegrityCheckHandler(this::verifyLibrary);
 
-    @Override
-    public boolean doPostExecute() {
-        return true;
-    }
-
-    @Override
-    public void postExecute() throws Exception {
-        if (!cached) {
-            try {
-                cacheRepository.cacheLibrary(library, jar, false);
-            } catch (IOException e) {
-                LOG.warning("Failed to cache downloaded library " + library, e);
-            }
+        try {
+            context.run(task);
+        } catch (DownloadException e) {
+            throw new LibraryDownloadException(library, e.getCause());
+        } catch (CancellationException | InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new LibraryDownloadException(library, e);
         }
+
+        try {
+            boolean legacy = originalLibrary.getDownload().getSha1() == null
+                    && originalLibrary.checksums() != null && !originalLibrary.checksums().isEmpty();
+            cacheRepository.cacheLibrary(originalLibrary, jar, legacy);
+        } catch (IOException e) {
+            LOG.warning("Failed to cache downloaded library " + library, e);
+        }
+        return null;
+    }
+
+    /// Applies the same archive and legacy checksum checks to local and downloaded copies.
+    private void verifyLibrary(Path file, Path destination) throws IOException {
+        FileDownloadTask.ZIP_INTEGRITY_CHECK_HANDLER.checkIntegrity(file, destination);
+        if (!originalLibrary.validateChecksums(file))
+            throw new IOException("Invalid library checksum for " + originalLibrary);
     }
 }

@@ -24,49 +24,61 @@ import com.jfoenix.utils.TreeShowingProperty;
 import javafx.animation.*;
 import javafx.scene.Node;
 import javafx.scene.control.SkinBase;
-import javafx.scene.layout.*;
+import javafx.scene.layout.StackPane;
 import javafx.scene.shape.Rectangle;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.ui.animation.AnimationUtils;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
-/// # Material Design ProgressBar Skin
+/// Displays a rounded progress segment or a repeating sweep while progress is unknown.
 ///
 /// @author Shadi Shaheen
 /// @version 2.0
 /// @since 2017-10-06
+@NotNullByDefault
 public class JFXProgressBarSkin extends SkinBase<JFXProgressBar> {
 
+    /// Preferred track height and minimum nonzero fill width, in logical pixels.
     private static final double DEFAULT_HEIGHT = 4;
 
-    private final StackPane track;
-    private final StackPane bar;
-    private final Rectangle clip;
-    private Animation transition;
-    private final TreeShowingProperty treeShowingProperty;
-    private double fullWidth;
+    /// Duration of one indeterminate sweep.
+    private static final Duration INDETERMINATE_DURATION = Duration.seconds(1);
 
+    /// Duration of a smooth change between known progress values.
+    private static final Duration DETERMINATE_DURATION = Duration.seconds(0.2);
+
+    /// Background defining the bounds of the sweep.
+    private final StackPane track = new StackPane();
+
+    /// CSS-styled fill, sized directly to avoid a per-frame rounded clip.
+    private final Rectangle bar = new Rectangle();
+
+    /// Running or paused animation, if any.
+    private @Nullable Animation transition;
+
+    /// Tracks whether the control and its ancestors are visible in a showing window.
+    private final TreeShowingProperty treeShowingProperty;
+
+    /// Whether the last update selected a repeating sweep.
+    private boolean wasIndeterminate;
+
+    /// Creates the track and fill and observes progress and visibility changes.
     public JFXProgressBarSkin(JFXProgressBar control) {
         super(control);
 
-        this.treeShowingProperty = new TreeShowingProperty(control);
-
+        treeShowingProperty = new TreeShowingProperty(control);
         registerChangeListener(treeShowingProperty, obs -> updateProgress(false));
         registerChangeListener(control.progressProperty(), obs -> updateProgress(true));
 
-        track = new StackPane();
         track.getStyleClass().setAll("track");
-
-        bar = new StackPane();
         bar.getStyleClass().setAll("bar");
-
-        clip = new Rectangle();
-        clip.setArcWidth(DEFAULT_HEIGHT);
-        clip.setArcHeight(DEFAULT_HEIGHT);
-        bar.setClip(clip);
-
+        bar.setArcWidth(DEFAULT_HEIGHT);
+        bar.setArcHeight(DEFAULT_HEIGHT);
+        // Changes to the fill must not request layout of the control or its list cell.
+        bar.setManaged(false);
         getChildren().setAll(track, bar);
-
-        getSkinnable().requestLayout();
+        control.requestLayout();
     }
 
     @Override
@@ -76,7 +88,7 @@ public class JFXProgressBarSkin extends SkinBase<JFXProgressBar> {
 
     @Override
     protected double computePrefWidth(double height, double topInset, double rightInset, double bottomInset, double leftInset) {
-        return Math.max(100, leftInset + bar.prefWidth(getSkinnable().getWidth()) + rightInset);
+        return Math.max(100, leftInset + DEFAULT_HEIGHT + rightInset);
     }
 
     @Override
@@ -97,21 +109,15 @@ public class JFXProgressBarSkin extends SkinBase<JFXProgressBar> {
     @Override
     protected void layoutChildren(double x, double y, double w, double h) {
         track.resizeRelocate(x, y, w, h);
-        bar.resizeRelocate(x, y, w, h);
-
-        clip.relocate(0, 0);
-        clip.setWidth(0);
-        clip.setHeight(h);
-        clip.setTranslateX(0);
-
-        fullWidth = w;
-
+        bar.relocate(x, y);
+        bar.setHeight(h);
+        bar.setWidth(0);
+        bar.setTranslateX(0);
         clearAnimation();
         updateProgress(false);
     }
 
-    private boolean wasIndeterminate = false;
-
+    /// Starts or resumes a visible sweep, or sets the fill for known progress.
     private void updateProgress(boolean playProgressAnimation) {
         double progress = Math.min(getSkinnable().getProgress(), 1.0);
         boolean isIndeterminate = progress < 0.0;
@@ -120,7 +126,8 @@ public class JFXProgressBarSkin extends SkinBase<JFXProgressBar> {
         if (isIndeterminate != wasIndeterminate) {
             wasIndeterminate = isIndeterminate;
             clearAnimation();
-            clip.setTranslateX(0);
+            bar.setTranslateX(0);
+            bar.setWidth(0);
         }
 
         if (isIndeterminate) { // indeterminate
@@ -142,14 +149,14 @@ public class JFXProgressBarSkin extends SkinBase<JFXProgressBar> {
                 transition = createDeterminateTransition(progress);
                 transition.playFromStart();
             } else {
-                clip.setWidth(computeBarWidth(progress));
+                bar.setWidth(computeBarWidth(progress));
             }
         }
     }
 
-    private static final Duration INDETERMINATE_DURATION = Duration.seconds(1);
-
+    /// Creates a sweep whose ends stay inside the current track.
     private Transition createIndeterminateTransition() {
+        double fullWidth = track.getWidth();
         double minWidth = 0;
         double maxWidth = fullWidth * 0.4;
         Transition transition = new Transition() {
@@ -177,23 +184,24 @@ public class JFXProgressBarSkin extends SkinBase<JFXProgressBar> {
                     targetCenter = ((frac - 0.1) / 0.8) * fullWidth;
                 }
 
-                clip.setWidth(currentWidth);
-                clip.setTranslateX(targetCenter - currentWidth / 2.0);
+                double left = Math.max(0, targetCenter - currentWidth / 2);
+                double right = Math.min(fullWidth, targetCenter + currentWidth / 2);
+                bar.setWidth(right - left);
+                bar.setTranslateX(left);
             }
         };
 
-        transition.setCycleCount(Timeline.INDEFINITE);
+        transition.setCycleCount(Transition.INDEFINITE);
         return transition;
     }
 
-    private static final Duration DETERMINATE_DURATION = Duration.seconds(0.2);
-
+    /// Interpolates from the displayed width, including when a previous change was interrupted.
     private Timeline createDeterminateTransition(double targetProgress) {
         Timeline timeline = new Timeline(
                 new KeyFrame(Duration.ZERO,
-                        new KeyValue(clip.widthProperty(), clip.getWidth(), Interpolator.EASE_OUT)),
+                        new KeyValue(bar.widthProperty(), bar.getWidth(), Interpolator.EASE_OUT)),
                 new KeyFrame(DETERMINATE_DURATION,
-                        new KeyValue(clip.widthProperty(), computeBarWidth(targetProgress), Interpolator.EASE_OUT))
+                        new KeyValue(bar.widthProperty(), computeBarWidth(targetProgress), Interpolator.EASE_OUT))
         );
         timeline.setOnFinished(e -> {
             if (transition == timeline) {
@@ -203,6 +211,7 @@ public class JFXProgressBarSkin extends SkinBase<JFXProgressBar> {
         return timeline;
     }
 
+    /// Stops the current animation, including a sweep paused while hidden.
     private void clearAnimation() {
         if (transition != null) {
             transition.stop();
@@ -217,9 +226,10 @@ public class JFXProgressBarSkin extends SkinBase<JFXProgressBar> {
         clearAnimation();
     }
 
+    /// Keeps small positive values visible without extending beyond a narrow track.
     private double computeBarWidth(double progress) {
         assert progress >= 0 && progress <= 1;
-        double barWidth = ((int) fullWidth * 2 * progress) / 2.0;
-        return progress > 0 ? Math.max(barWidth, DEFAULT_HEIGHT) : barWidth;
+        double width = track.getWidth();
+        return progress > 0 ? Math.min(width, Math.max(width * progress, DEFAULT_HEIGHT)) : 0;
     }
 }

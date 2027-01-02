@@ -11,6 +11,7 @@ import org.jackhuang.hmcl.modpack.UnsupportedModpackException;
 import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
+import org.jackhuang.hmcl.task.TaskStage;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.ui.wizard.WizardController;
@@ -18,6 +19,7 @@ import org.jackhuang.hmcl.ui.wizard.WizardProvider;
 import org.jackhuang.hmcl.util.SettingsMap;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -68,6 +70,13 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
         hasSource = settings.containsKey(LocalModpackPage.MODPACK_FILE) || settings.containsKey(RemoteModpackPage.MODPACK_SERVER_MANIFEST);
     }
 
+    private Task<?> selectInstanceAfterInstall(Task<?> installTask, GameInstanceID instanceId) {
+        return installTask.whenCompleteAsync(Schedulers.javafx(), (ignored, failure) -> {
+            if (failure == null || (failure instanceof ModpackCompletionException && !(failure.getCause() instanceof FileNotFoundException)))
+                repository.setSelectedInstance(repository.getInstance(instanceId));
+        });
+    }
+
     private Task<?> finishModpackInstallingAsync(SettingsMap settings) {
         Path selected = settings.get(LocalModpackPage.MODPACK_FILE);
         ServerModpackManifest serverModpackManifest = settings.get(RemoteModpackPage.MODPACK_SERVER_MANIFEST);
@@ -105,37 +114,40 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
         } else {
             GameInstanceID instanceId = new GameInstanceID(name);
             if (serverModpackManifest != null) {
-                return ModpackHelper.getInstallTask(repository, serverModpackManifest, instanceId, modpack)
-                        .thenRunAsync(Schedulers.javafx(), () -> repository.setSelectedInstance(repository.getInstance(instanceId)));
+                return selectInstanceAfterInstall(ModpackHelper.getInstallTask(repository, serverModpackManifest, instanceId, modpack), instanceId);
             } else {
-                return ModpackHelper.getInstallTask(repository, selected, instanceId, modpack, iconUrl, excludedFiles)
-                        .thenRunAsync(Schedulers.javafx(), () -> repository.setSelectedInstance(repository.getInstance(instanceId)));
+                return selectInstanceAfterInstall(ModpackHelper.getInstallTask(repository, selected, instanceId, modpack, iconUrl, excludedFiles), instanceId);
             }
         }
     }
 
+    /// Renames the updated instance after the update succeeds.
+    ///
+    /// The stage rows of the update task are carried over to the wrapper, which would otherwise
+    /// lose them.
+    ///
+    /// @param updateTask the update task to run before the rename
+    /// @param targetId the name chosen in the wizard
+    /// @return the update task followed by the rename, or the bare update task when the name is unchanged
     private Task<?> renameInstanceAfterUpdate(Task<?> updateTask, GameInstanceID targetId) {
         @Nullable GameInstanceID updatingId = updateInstanceId;
         if (updatingId == null || updatingId.equals(targetId))
             return updateTask;
 
-        // Keep the stage hints of the update task, which would otherwise be lost when wrapping it.
-        List<Task.StagesHint> hints = updateTask instanceof Task<?>.StagesHintTask hintedTask
-                ? hintedTask.getHints()
-                : List.of();
+        @Unmodifiable List<TaskStage.Hint> hints = updateTask.getStageHints();
 
-        Task<?> renameTask = Task.runAsync(Schedulers.io(), () -> {
+        Task<@Nullable Void> renameTask = Task.runAsync(Schedulers.io(), () -> {
             if (!repository.renameInstance(updatingId, targetId))
                 throw new IOException("Failed to rename instance " + updatingId + " to " + targetId);
-        }).thenComposeAsync(repository.refreshAsync())
+        }).thenCompose(repository.refreshAsync())
                 .thenRunAsync(Schedulers.javafx(), () -> {
                     @Nullable HMCLGameInstance renamed = repository.findInstance(targetId);
                     if (renamed != null)
                         repository.setSelectedInstance(renamed);
                 });
 
-        Task<?> result = updateTask.thenComposeAsync(renameTask);
-        return hints.isEmpty() ? result : result.withStagesHints(hints);
+        Task<?> result = updateTask.thenCompose(renameTask);
+        return hints.isEmpty() ? result : result.withStageHints(hints);
     }
 
     @Override
