@@ -25,7 +25,9 @@ import org.jackhuang.hmcl.ui.WeakListenerHolder;
 import org.jackhuang.hmcl.ui.construct.*;
 import org.jackhuang.hmcl.util.FXThread;
 import org.jackhuang.hmcl.util.Holder;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.i18n.I18n;
+import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.javafx.SafeStringConverter;
 import org.jetbrains.annotations.Nullable;
 
@@ -105,6 +107,7 @@ public class DownloadSettingsPage extends StackPane {
                         new MultiFileItem.FileOption<>(i18n("settings.custom"), EnumCommonDirectory.CUSTOM)
                                 .setChooserTitle(i18n("launcher.cache_directory.choose"))
                                 .setSelectionMode(FileSelector.SelectionMode.DIRECTORY)
+                                .setValidators(new Validator(DownloadSettingsPage::isValidCommonDirectory))
                                 .bindBidirectional(settings().commonDirectoryProperty())
                 ));
                 fileCommonLocation.selectedDataProperty().bindBidirectional(settings().commonDirectoryTypeProperty());
@@ -341,10 +344,15 @@ public class DownloadSettingsPage extends StackPane {
     @FXThread
     private boolean cleaningCache = false;
 
+    /// Checks whether a user-entered custom cache directory is blank or can be created on disk.
+    static boolean isValidCommonDirectory(@Nullable String path) {
+        return StringUtils.isBlank(path) || FileUtils.canCreateDirectory(path);
+    }
+
     /// Clears the common cache asynchronously and restores the button when the task finishes.
     private void clearCacheDirectory(JFXButton cleanButton) {
         if (cleaningCache) return;
-        @Nullable String commonDirectory = settings().getResolvedCommonDirectory();
+        @Nullable Path commonDirectory = CacheRepository.getInstance().getCommonDirectory();
         if (commonDirectory != null) {
             cleaningCache = true;
             cleanButton.setMinWidth(cleanButton.getWidth());
@@ -354,7 +362,7 @@ public class DownloadSettingsPage extends StackPane {
             var spinner = new JFXSpinner();
             spinner.setRadius(8);
             cleanButton.setGraphic(spinner);
-            Task.runAsync(Schedulers.io(), () -> CacheRepository.getInstance().clear(Path.of(commonDirectory)))
+            Task.runAsync(Schedulers.io(), () -> CacheRepository.getInstance().clear(commonDirectory))
                     .setName("Clear Cache Directory")
                     .setSignificance(Task.Significance.MAJOR)
                     .whenCompleteAsync(Schedulers.javafx(), (ignored, failure) -> {

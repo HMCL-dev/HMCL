@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.ui.construct;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXPopup;
 import com.jfoenix.controls.JFXTextField;
+import com.jfoenix.validation.base.ValidatorBase;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.collections.FXCollections;
@@ -26,6 +27,7 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public class FileSelector extends HBox {
     private final StringProperty value = new SimpleStringProperty();
+    private final JFXTextField customField = new JFXTextField();
     private String chooserTitle = "";
     private SelectionMode selectionMode = SelectionMode.FILE;
     private final ObservableList<FileChooser.ExtensionFilter> extensionFilters = FXCollections.observableArrayList();
@@ -72,8 +74,14 @@ public class FileSelector extends HBox {
         return extensionFilters;
     }
 
+    /// Sets validators for the path text field and enables live validation.
+    public FileSelector setValidators(ValidatorBase... validators) {
+        customField.setValidators(validators);
+        FXUtils.setValidateWhileTextChanged(customField, validators.length > 0);
+        return this;
+    }
+
     public FileSelector() {
-        JFXTextField customField = new JFXTextField();
         customField.setMaxWidth(Double.MAX_VALUE);
         HBox.setHgrow(customField, Priority.ALWAYS);
         FXUtils.bindString(customField, valueProperty());

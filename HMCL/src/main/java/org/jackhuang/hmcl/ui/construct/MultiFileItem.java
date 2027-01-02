@@ -272,6 +272,12 @@ public final class MultiFileItem<T> extends VBox {
             return this;
         }
 
+        /// Sets validators on the underlying path selector.
+        public FileOption<T> setValidators(ValidatorBase... validators) {
+            selector.setValidators(validators);
+            return this;
+        }
+
         @Override
         protected Node createItem(ToggleGroup group) {
             BorderPane pane = new BorderPane();
