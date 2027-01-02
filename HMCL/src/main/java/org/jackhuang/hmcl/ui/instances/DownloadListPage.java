@@ -7,7 +7,6 @@ import com.jfoenix.controls.JFXDialogLayout;
 import com.jfoenix.controls.JFXListView;
 import com.jfoenix.controls.JFXTextField;
 import com.jfoenix.effects.JFXDepthManager;
-import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
 import javafx.beans.Observable;
 import javafx.beans.value.ChangeListener;
@@ -30,7 +29,6 @@ import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
-import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
 import org.jackhuang.hmcl.addon.RemoteAddon;
@@ -186,13 +184,18 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 return;
             }
 
-            setLoading(false);
             if (exception == null) {
-                items.setAll(result.results().toList());
                 int totalPages = result.totalPages();
                 if (totalPages >= 0 && pageOffset >= totalPages) {
-                    this.pageOffset.set(Math.max(0, totalPages - 1));
+                    int lastPage = Math.max(0, totalPages - 1);
+                    this.pageOffset.set(lastPage);
+                    if (totalPages > 0) {
+                        result.results().close();
+                        search(gameVersion, loaders, categories, lastPage, searchFilter, sort);
+                        return;
+                    }
                 }
+                items.setAll(result.results().toList());
                 pageCount.set(totalPages);
                 failed.set(false);
             } else {
@@ -200,6 +203,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 pageCount.set(-1);
                 retrySearch = () -> search(gameVersion, loaders, categories, pageOffset, searchFilter, sort);
             }
+            setLoading(false);
         }).start();
     }
 
@@ -738,10 +742,10 @@ public class DownloadListPage extends Control implements DecoratorPage {
             input.setOnAction(event -> {
                 close();
                 chip.button.requestFocus();
-                select.accept(input.getText());
+                select.accept(Objects.toString(input.getText(), ""));
             });
-            input.textProperty().addListener((observable, oldValue, value) -> {
-                String fragment = value.strip().toLowerCase(Locale.ROOT);
+            FXUtils.onChange(input.textProperty(), value -> {
+                String fragment = Objects.toString(value, "").strip().toLowerCase(Locale.ROOT);
                 matches.setPredicate(version -> version.toLowerCase(Locale.ROOT).contains(fragment));
             });
             show(chip, matches, Function.identity(), selected, selected::equals, select, false, input);
@@ -808,16 +812,17 @@ public class DownloadListPage extends Control implements DecoratorPage {
                     @Override
                     protected void updateItem(T item, boolean empty) {
                         super.updateItem(item, empty);
-                        String text = empty ? null : label.apply(item);
+                        String text = empty || item == null ? null : label.apply(item);
                         name.setText(text);
                         setAccessibleText(text);
-                        check.setVisible(!empty && checked.test(item));
+                        check.setVisible(!empty && item != null && checked.test(item));
                         setGraphic(empty ? null : row);
                     }
                 };
-                cell.setOnMouseClicked(event -> {
-                    if (event.getButton() == MouseButton.PRIMARY && !cell.isEmpty()) {
-                        choose.accept(cell.getItem());
+                FXUtils.onClicked(cell, () -> {
+                    @Nullable T item = cell.getItem();
+                    if (!cell.isEmpty() && item != null) {
+                        choose.accept(item);
                     }
                 });
                 return cell;
@@ -854,11 +859,11 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 return;
             }
 
-            InvalidationListener reposition = observable -> {
+            InvalidationListener reposition = FXUtils.onInvalidating(() -> {
                 if (!positionChoices(anchor, content, list, input != null)) {
                     close();
                 }
-            };
+            });
             EventHandler<MouseEvent> outsideClick = event -> {
                 if (event.getTarget() instanceof Node node && !containsNode(content, node) && !containsNode(anchor, node)) {
                     close();
@@ -887,7 +892,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
             popupGeometry.forEach(property -> property.addListener(reposition));
             scene.addEventFilter(MouseEvent.MOUSE_PRESSED, outsideClick);
 
-            Platform.runLater(() -> {
+            FXUtils.runInFX(() -> {
                 if (content.getParent() == null) {
                     return;
                 }

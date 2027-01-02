@@ -65,14 +65,18 @@ public abstract class LocalizedRemoteAddonRepository implements RemoteAddonRepos
         RemoteAddon[] searchResultArray = new RemoteAddon[pageSize];
         int totalPages, chineseIndex = 0, englishIndex = pageSize - 1;
         {
-            SearchResult searchResult = null;
+            SearchResult searchResult = SearchResult.empty();
             List<RemoteAddon> remoteAddons = List.of();
             for (String englishSearchFilter : englishSearchFiltersSet) {
-                searchResult = repository.search(downloadProvider, type, gameVersion, loaders, categories, pageOffset, pageSize, englishSearchFilter, SortType.RELEVANCY, sortOrder);
+                searchResult = repository.search(downloadProvider, type, gameVersion, loaders, categories, pageOffset, pageSize, englishSearchFilter, sort, sortOrder);
                 remoteAddons = searchResult.results().toList();
                 if (!remoteAddons.isEmpty()) {
                     break;
                 }
+            }
+
+            if (sort != SortType.RELEVANCY) {
+                return new SearchResult(remoteAddons.stream(), searchResult.totalPages());
             }
 
             for (RemoteAddon remoteAddon : remoteAddons) {
