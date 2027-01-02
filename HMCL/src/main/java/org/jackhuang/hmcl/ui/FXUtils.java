@@ -1033,7 +1033,7 @@ public final class FXUtils {
         node.setOnDragOver(event -> {
             if (event.getGestureSource() != node && event.getDragboard().hasFiles()) {
                 if (event.getDragboard().getFiles().stream().map(File::toPath).anyMatch(filter::matches))
-                    event.acceptTransferModes(TransferMode.COPY_OR_MOVE);
+                    event.acceptTransferModes(TransferMode.COPY);
             }
             event.consume();
         });
