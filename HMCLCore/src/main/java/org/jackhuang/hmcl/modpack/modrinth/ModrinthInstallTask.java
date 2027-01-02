@@ -183,7 +183,7 @@ public class ModrinthInstallTask extends Task<@Nullable Void> {
 
                 Path run = repository.getLayout().getInstanceRoot(instanceId);
                 Path json = repository.getLayout().getModpackConfigurationFile(instanceId);
-                @Unmodifiable List<String> subDirectories = List.of("/client-overrides", "/overrides");
+                @Unmodifiable List<String> subDirectories = List.of("/overrides", "/client-overrides");
                 List<Task<?>> tasks = new ArrayList<>(4);
                 tasks.add(builder.buildAsync());
                 tasks.add(new ModpackInstallTask<>(zipFile, run, subDirectories, any -> true, config).withStage(InstallStage.MODPACK));

@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.*;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -53,7 +54,7 @@ public final class MinecraftInstanceTask<T> extends Task<ModpackConfiguration<T>
     }
 
     /// Appends relative paths and SHA-1 hashes for files below the selected archive directory.
-    private static void getOverrides(List<ModpackConfiguration.FileInformation> overrides,
+    private static void getOverrides(Map<String, ModpackConfiguration.FileInformation> overrides,
                                      ZipFileTree tree,
                                      ArchiveFileTree.Dir<ZipArchiveEntry> dir,
                                      List<String> names) throws IOException {
@@ -62,11 +63,12 @@ public final class MinecraftInstanceTask<T> extends Task<ModpackConfiguration<T>
             prefix = prefix + "/";
 
         for (Map.Entry<String, ZipArchiveEntry> entry : dir.getFiles().entrySet()) {
+            String path = prefix + entry.getKey();
             String hash;
             try (InputStream input = tree.getInputStream(entry.getValue())) {
                 hash = DigestUtils.digestToString("SHA-1", input);
             }
-            overrides.add(new ModpackConfiguration.FileInformation(prefix + entry.getKey(), hash));
+            overrides.put(path, new ModpackConfiguration.FileInformation(path, hash));
         }
 
         for (ArchiveFileTree.Dir<ZipArchiveEntry> subDir : dir.getSubDirs().values()) {
@@ -79,7 +81,7 @@ public final class MinecraftInstanceTask<T> extends Task<ModpackConfiguration<T>
     /// Scans the directories that exist in the archive, writes the configuration, and returns it.
     @Override
     public ModpackConfiguration<T> execute(TaskExecutionContext context) throws Exception {
-        List<ModpackConfiguration.FileInformation> overrides = new ArrayList<>();
+        Map<String, ModpackConfiguration.FileInformation> overrides = new LinkedHashMap<>();
 
         try (var tree = new ZipFileTree(CompressingUtils.openZipFile(zipFile))) {
             for (String subDirectory : subDirectories) {
@@ -90,7 +92,7 @@ public final class MinecraftInstanceTask<T> extends Task<ModpackConfiguration<T>
                 getOverrides(overrides, tree, root, names);
             }
         }
-        ModpackConfiguration<T> configuration = new ModpackConfiguration<>(manifest, type, name, version, overrides);
+        ModpackConfiguration<T> configuration = new ModpackConfiguration<>(manifest, type, name, version, new ArrayList<>(overrides.values()));
         Files.createDirectories(jsonFile.getParent());
         JsonUtils.writeToJsonFile(jsonFile, configuration);
         return configuration;
