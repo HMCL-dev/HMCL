@@ -20,6 +20,7 @@ import org.jackhuang.hmcl.addon.AddonProjectInfo;
 import org.jackhuang.hmcl.addon.AddonProjectInfoRegistry;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.*;
+import org.jackhuang.hmcl.modpack.ModpackConfiguration;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.addon.RemoteAddon;
 import org.jackhuang.hmcl.addon.RemoteAddonRepository;
@@ -33,9 +34,11 @@ import org.jackhuang.hmcl.ui.download.DownloadPage;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -74,6 +77,8 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
 
     /// Versions grouped by game version, or null until the first successful lookup.
     private @Nullable SimpleMultimap<String, RemoteAddon.Version, List<RemoteAddon.Version>> versions;
+    /// Version recorded in the modpack configuration of the instance, or null when unknown.
+    private @Nullable String currentModpackVersion;
 
     /// Starts loading the project's versions for the captured instance selection.
     ///
@@ -99,6 +104,19 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         setFailed(false);
 
         Task.supplyAsync(() -> {
+            currentModpackVersion = null;
+            @Nullable HMCLGameInstance instance = instanceReference.instance();
+            if (type == RemoteAddon.Type.MODPACK && instance != null) {
+                try {
+                    @Nullable ModpackConfiguration<?> configuration = instance.readModpackConfiguration();
+                    if (configuration != null && StringUtils.isNotBlank(configuration.getVersion())) {
+                        currentModpackVersion = configuration.getVersion();
+                    }
+                } catch (IOException e) {
+                    LOG.warning("Failed to read modpack configuration for " + instance.getId(), e);
+                }
+            }
+
             Stream<RemoteAddon.Version> versions = addon.data().loadVersions(repository, page.getDownloadProvider());
             return sortVersions(versions);
         }).whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
@@ -129,6 +147,30 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
             versionList.sort(Comparator.comparing(RemoteAddon.Version::datePublished).reversed());
         }
         return classifiedVersions;
+    }
+
+    /// Selects the version to recommend when updating an existing modpack, preferring releases newer
+    /// than `currentVersion` and falling back to the newest prerelease.
+    ///
+    /// Sources whose [#RemoteAddon.Version.version()] is not a version number (CurseForge exposes the
+    /// archive file name) are not compared, so their newest release is recommended.
+    static @Nullable RemoteAddon.Version findRecommendedModpackVersion(List<RemoteAddon.Version> candidates, String currentVersion) {
+        @Nullable RemoteAddon.Version latestNonRelease = null;
+        for (RemoteAddon.Version candidate : candidates) {
+            if (candidate.versionType() != RemoteAddon.VersionType.Release) {
+                if (latestNonRelease == null) {
+                    latestNonRelease = candidate;
+                }
+                continue;
+            }
+
+            if (candidate.source() != RemoteAddon.Source.MODRINTH
+                    || VersionNumber.compare(candidate.version(), currentVersion) > 0) {
+                return candidate;
+            }
+            return latestNonRelease;
+        }
+        return latestNonRelease;
     }
 
     /// Returns the project whose versions are displayed.
@@ -298,24 +340,50 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                             if (addonVersions != null && !addonVersions.isEmpty()) {
                                 Set<ModLoaderType> targetLoaders = instance.getModLoaders();
 
-                                resolve:
-                                for (RemoteAddon.Version addonVersion : addonVersions) {
-                                    if (getSkinnable().type == RemoteAddon.Type.MOD) {
-                                        for (AddonLoader loader : addonVersion.loaders()) {
-                                            if (loader.type() instanceof ModLoaderType modLoaderType && targetLoaders.contains(modLoaderType)) {
-                                                list.getContent().addAll(
-                                                        ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
-                                                        new AddonItem(control.addon, addonVersion, control)
-                                                );
-                                                break resolve;
-                                            }
-                                        }
-                                    } else {
+                                @Nullable String currentModpackVersion = control.currentModpackVersion;
+                                if (getSkinnable().type == RemoteAddon.Type.MODPACK && currentModpackVersion != null) {
+                                    @Nullable RemoteAddon.Version recommendedVersion = findRecommendedModpackVersion(addonVersions, currentModpackVersion);
+                                    if (recommendedVersion != null) {
                                         list.getContent().addAll(
                                                 ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
-                                                new AddonItem(control.addon, addonVersion, control)
+                                                new AddonItem(control.addon, recommendedVersion, control)
                                         );
-                                        break;
+                                    }
+                                } else {
+                                    // Releases are preferred; the newest compatible prerelease is the fallback.
+                                    @Nullable RemoteAddon.Version recommendedVersion = null;
+                                    @Nullable RemoteAddon.Version fallbackVersion = null;
+                                    for (RemoteAddon.Version addonVersion : addonVersions) {
+                                        if (getSkinnable().type == RemoteAddon.Type.MOD) {
+                                            boolean loaderCompatible = false;
+                                            for (AddonLoader loader : addonVersion.loaders()) {
+                                                if (loader.type() instanceof ModLoaderType modLoaderType && targetLoaders.contains(modLoaderType)) {
+                                                    loaderCompatible = true;
+                                                    break;
+                                                }
+                                            }
+                                            if (!loaderCompatible) {
+                                                continue;
+                                            }
+                                        }
+
+                                        if (addonVersion.versionType() == RemoteAddon.VersionType.Release) {
+                                            recommendedVersion = addonVersion;
+                                            break;
+                                        }
+                                        if (fallbackVersion == null) {
+                                            fallbackVersion = addonVersion;
+                                        }
+                                    }
+
+                                    if (recommendedVersion == null) {
+                                        recommendedVersion = fallbackVersion;
+                                    }
+                                    if (recommendedVersion != null) {
+                                        list.getContent().addAll(
+                                                ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
+                                                new AddonItem(control.addon, recommendedVersion, control)
+                                        );
                                     }
                                 }
                             }
@@ -324,13 +392,27 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                         control.versions
                                 .keys()
                                 .stream()
-                                .max(Comparator.comparing(GameVersionNumber::asGameVersion))
-                                .flatMap(gameVersion ->
+                                .sorted((a, b) -> GameVersionNumber.compare(b, a))
+                                .map(gameVersion ->
                                         control.versions.get(gameVersion)
                                                 .stream()
+                                                .filter(v -> v.versionType() == RemoteAddon.VersionType.Release)
                                                 .max(Comparator.comparing(RemoteAddon.Version::datePublished))
                                                 .map(v -> Pair.pair(gameVersion, v))
-                                ).ifPresent(pair ->
+                                )
+                                .flatMap(Optional::stream)
+                                .findFirst()
+                                .or(() -> control.versions
+                                        .keys()
+                                        .stream()
+                                        .max(Comparator.comparing(GameVersionNumber::asGameVersion))
+                                        .flatMap(gameVersion ->
+                                                control.versions.get(gameVersion)
+                                                        .stream()
+                                                        .max(Comparator.comparing(RemoteAddon.Version::datePublished))
+                                                        .map(v -> Pair.pair(gameVersion, v))
+                                        ))
+                                .ifPresent(pair ->
                                     list.getContent().addAll(
                                             ComponentList.createComponentListTitle(i18n("addon.download.recommend", pair.key())),
                                             new AddonItem(control.addon, pair.value(), control)

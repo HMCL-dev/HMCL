@@ -149,12 +149,13 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
         }, "", new URLValidator());
     }
 
-    /// Opens the modpack catalog, retaining the wizard's update target only for modpack downloads.
+    /// Opens the modpack catalog, retaining the wizard's update target both for modpack downloads and
+    /// as the instance context of the catalog.
     public void onChooseRepository() {
         @Nullable String modPackName = controller.getSettings().get(MODPACK_NAME);
         @Nullable GameInstanceID updateInstanceId = modPackName != null ? new GameInstanceID(modPackName) : null;
         DownloadPage downloadPage = new DownloadPage((downloadProvider, repository, instanceId, addon, file) ->
-                DownloadPage.download(updateInstanceId, downloadProvider, repository, instanceId, addon, file));
+                DownloadPage.download(updateInstanceId, downloadProvider, repository, instanceId, addon, file), updateInstanceId);
         downloadPage.showModpackDownloads();
         Controllers.navigate(downloadPage);
     }

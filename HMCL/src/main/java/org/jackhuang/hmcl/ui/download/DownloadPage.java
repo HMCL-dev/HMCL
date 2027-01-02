@@ -84,6 +84,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
     private final TabItem<DownloadListPage> worldTab;
     private final TransitionPane transitionPane = new TransitionPane();
     private final DownloadNavigator versionPageNavigator = new DownloadNavigator();
+    private final @Nullable GameInstanceID uploadInstance;
 
     private WeakListenerHolder listenerHolder;
 
@@ -94,6 +95,12 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
     /// Creates download tabs that share the given installation callback, including for dependencies.
     public DownloadPage(DownloadCallback callback) {
+        this(callback, null);
+    }
+
+    /// Creates download tabs that target the given instance for modpack installations, if any.
+    public DownloadPage(DownloadCallback callback, @Nullable GameInstanceID uploadInstance) {
+        this.uploadInstance = uploadInstance;
         this.newGameTab = new TabItem<>(() -> new VersionsPage(
                 versionPageNavigator,
                 i18n("install.installer.choose", i18n("install.installer.game")),
@@ -108,7 +115,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
             page.getActions().add(installLocalModpackButton);
             return page;
-        });
+        }, uploadInstance);
         this.modTab = newDownloadListTab(() -> HMCLLocalizedDownloadListPage.ofMod(callback, true));
         this.resourcePackTab = newDownloadListTab(() -> HMCLLocalizedDownloadListPage.ofResourcePack(callback, true));
         this.shaderTab = newDownloadListTab(() -> HMCLLocalizedDownloadListPage.ofShaderPack(callback, true));
@@ -141,9 +148,14 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
     }
 
     private static TabItem<DownloadListPage> newDownloadListTab(Supplier<DownloadListPage> pageSupplier) {
+        return newDownloadListTab(pageSupplier, null);
+    }
+
+    /// Wraps a lazily created catalog tab, binding it to `instanceId` when it is not `null`.
+    private static TabItem<DownloadListPage> newDownloadListTab(Supplier<DownloadListPage> pageSupplier, @Nullable GameInstanceID instanceId) {
         return new TabItem<>(() -> {
             DownloadListPage page = pageSupplier.get();
-            page.loadInstance(HMCLGameInstance.Optional.empty(GameDirectoryManager.getSelectedRepository()));
+            page.loadInstance(HMCLGameInstance.Optional.of(GameDirectoryManager.getSelectedRepository(), instanceId));
             return page;
         });
     }
@@ -233,7 +245,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                         modTab.getNode().loadInstance(HMCLGameInstance.Optional.empty(repository));
                     }
                     if (modpackTab.isInitialized()) {
-                        modpackTab.getNode().loadInstance(HMCLGameInstance.Optional.empty(repository));
+                        modpackTab.getNode().loadInstance(HMCLGameInstance.Optional.of(repository, uploadInstance));
                     }
                     if (resourcePackTab.isInitialized()) {
                         resourcePackTab.getNode().loadInstance(HMCLGameInstance.Optional.empty(repository));
