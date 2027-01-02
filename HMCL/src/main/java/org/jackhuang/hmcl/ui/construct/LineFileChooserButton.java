@@ -5,11 +5,10 @@ package org.jackhuang.hmcl.ui.construct;
 import javafx.beans.property.*;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
-import javafx.scene.Scene;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
-import javafx.stage.Window;
 import org.jackhuang.hmcl.Metadata;
+import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.util.io.FileUtils;
 
@@ -42,9 +41,6 @@ public class LineFileChooserButton extends LineButton {
     public void fire() {
         super.fire();
 
-        Scene scene = this.getScene();
-
-        Window owner = scene != null ? scene.getWindow() : null; // TODO: Allow user to set owner stage
         String windowTitle = getFileChooserTitle();
 
         Path initialDirectory = null;
@@ -72,7 +68,7 @@ public class LineFileChooserButton extends LineButton {
             if (initialDirectory != null)
                 directoryChooser.setInitialDirectory(initialDirectory.toFile());
 
-            path = FileUtils.toPath(directoryChooser.showDialog(owner));
+            path = Controllers.showDialog(directoryChooser);
         } else {
             var fileChooser = new FileChooser();
             if (windowTitle != null)
@@ -85,11 +81,11 @@ public class LineFileChooserButton extends LineButton {
 
             fileChooser.setInitialFileName(getInitialFileName());
 
-            path = FileUtils.toPath(switch (type) {
-                case OPEN_FILE -> fileChooser.showOpenDialog(owner);
-                case SAVE_FILE -> fileChooser.showSaveDialog(owner);
+            path = switch (type) {
+                case OPEN_FILE -> Controllers.showOpenDialog(fileChooser);
+                case SAVE_FILE -> Controllers.showSaveDialog(fileChooser);
                 default -> throw new AssertionError("Unknown Type: " + type);
-            });
+            };
         }
 
         if (path != null) {

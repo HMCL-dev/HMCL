@@ -708,36 +708,44 @@ public final class Controllers {
         decorator.showToast(content);
     }
 
-    /// Shows `directoryChooser` with the current main window as its owner.
+    /// Shows `directoryChooser` with the current main window as its owner, if it is showing.
     ///
     /// @param directoryChooser the chooser to show
     /// @return the selected directory, or `null` if the chooser is cancelled
     public static @Nullable Path showDialog(DirectoryChooser directoryChooser) {
-        return FileUtils.toPath(directoryChooser.showDialog(getStage()));
+        return FileUtils.toPath(directoryChooser.showDialog(getDialogOwner()));
     }
 
-    /// Shows `fileChooser` for opening one file with the current main window as its owner.
+    /// Shows `fileChooser` for opening one file with the current main window as its owner, if it is showing.
     ///
     /// @param fileChooser the chooser to show
     /// @return the selected file, or `null` if the chooser is cancelled
     public static @Nullable Path showOpenDialog(FileChooser fileChooser) {
-        return FileUtils.toPath(fileChooser.showOpenDialog(getStage()));
+        return FileUtils.toPath(fileChooser.showOpenDialog(getDialogOwner()));
     }
 
-    /// Shows `fileChooser` for saving one file with the current main window as its owner.
+    /// Shows `fileChooser` for saving one file with the current main window as its owner, if it is showing.
     ///
     /// @param fileChooser the chooser to show
     /// @return the selected file, or `null` if the chooser is cancelled
     public static @Nullable Path showSaveDialog(FileChooser fileChooser) {
-        return FileUtils.toPath(fileChooser.showSaveDialog(getStage()));
+        return FileUtils.toPath(fileChooser.showSaveDialog(getDialogOwner()));
     }
 
-    /// Shows `fileChooser` for opening multiple files with the current main window as its owner.
+    /// Shows `fileChooser` for opening multiple files with the current main window as its owner, if it is showing.
     ///
     /// @param fileChooser the chooser to show
     /// @return the selected files, or `null` if the chooser is cancelled
     public static @Nullable List<Path> showOpenMultipleDialog(FileChooser fileChooser) {
-        return FileUtils.toPaths(fileChooser.showOpenMultipleDialog(getStage()));
+        return FileUtils.toPaths(fileChooser.showOpenMultipleDialog(getDialogOwner()));
+    }
+
+    /// Returns the current main window for use as a native dialog owner, or `null` if it is not
+    /// showing. A closed stage must not be used as an owner, because JavaFX throws
+    /// `IllegalStateException` in that case.
+    private static @Nullable Window getDialogOwner() {
+        @Nullable Stage stage = getStage();
+        return stage != null && stage.isShowing() ? stage : null;
     }
 
     /// Dispatches supported hmcl links or opens other links externally; ignores unknown internal links.
