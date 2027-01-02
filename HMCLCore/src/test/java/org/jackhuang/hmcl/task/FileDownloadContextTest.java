@@ -29,6 +29,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -76,6 +77,24 @@ class FileDownloadContextTest {
             assertThrows(ChecksumMismatchException.class, context::finish);
         }
         assertFalse(Files.exists(temp));
+        assertEquals("previous", Files.readString(destination));
+    }
+
+    /// The cancellation check passed to finish must run between integrity handlers
+    /// even when the context is used outside a task execution.
+    @Test
+    void cancelsBetweenIntegrityChecks(@TempDir Path directory) throws IOException {
+        Path destination = Files.writeString(directory.resolve("artifact"), "previous");
+        var task = new FileDownloadTask("https://example.org/", destination);
+        var cancelled = new AtomicBoolean();
+        task.addIntegrityCheckHandler((source, target) -> cancelled.set(true));
+        task.addIntegrityCheckHandler((source, target) -> fail("Ran another check after cancellation"));
+        try (var context = task.getContext(null)) {
+            assertThrows(CancellationException.class, () -> context.finish(() -> {
+                if (cancelled.get())
+                    throw new CancellationException();
+            }));
+        }
         assertEquals("previous", Files.readString(destination));
     }
 

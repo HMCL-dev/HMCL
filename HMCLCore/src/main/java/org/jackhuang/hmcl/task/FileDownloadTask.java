@@ -171,7 +171,7 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
     @Override
     protected @Nullable Void useCachedResult(Path cache, String contentType) throws IOException {
         FileUtils.copyVerifiedFile(cache, file, staged -> {
-            checkIntegrity(staged);
+            checkIntegrity(staged, this::checkCancellation);
             if (integrityCheck != null && !integrityCheck.checksum().isEmpty())
                 ChecksumMismatchException.verifyChecksum(staged, integrityCheck.algorithm(), integrityCheck.checksum(),
                         this::checkCancellation);
@@ -183,13 +183,13 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
         return null;
     }
 
-    /// Runs the registered checks before the source file can replace the destination.
-    private void checkIntegrity(Path source) throws IOException {
+    /// Runs the integrity handlers in order, checking for cancellation before each one and before returning.
+    private void checkIntegrity(Path source, Runnable checkCancellation) throws IOException {
         for (IntegrityCheckHandler handler : integrityCheckHandlers) {
-            checkCancellation();
+            checkCancellation.run();
             handler.checkIntegrity(source, file);
         }
-        checkCancellation();
+        checkCancellation.run();
     }
 
     /// {@inheritDoc}
@@ -199,8 +199,7 @@ public class FileDownloadTask extends FetchTask<@Nullable Void> {
                 ? integrityCheck : IntegrityCheck.of(CacheRepository.SHA1, bmclapiHash(response));
         return new FileDownloadContext<>(file, check, integrityCheck != null && !integrityCheck.checksum().isEmpty(),
                 (temp, checkCancellation) -> {
-                    checkIntegrity(temp);
-                    checkCancellation.run();
+                    checkIntegrity(temp, checkCancellation);
                     if (caching && check != null && !check.checksum().isEmpty())
                         tryCache(() -> repository.cacheFile(temp, check.algorithm(), check.checksum()));
                     if (response != null && response.cacheSnapshot() != null)

@@ -108,13 +108,14 @@ public final class DigestUtils {
     }
 
     /// Reads a file in order and returns its lowercase hexadecimal digest.
-    /// Calls `checkCancellation` before each read and after closing the input.
+    /// Calls `checkCancellation` before opening the file, before each read and after closing the input.
     ///
     /// @throws java.util.concurrent.CancellationException if the check signals cancellation
     /// @throws IllegalArgumentException if the digest algorithm is unavailable
     /// @throws IOException if the file cannot be read or closed
     public static String digestToString(String algorithm, Path path, Runnable checkCancellation) throws IOException {
         MessageDigest digest = getDigest(algorithm);
+        checkCancellation.run();
         try (var input = Files.newInputStream(path)) {
             updateDigest(digest, input, checkCancellation);
         }

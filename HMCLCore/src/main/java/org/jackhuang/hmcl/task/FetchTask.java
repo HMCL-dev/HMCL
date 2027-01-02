@@ -293,7 +293,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                 if (execution.isCancelled()) break;
 
                 int len = input.read(buffer);
-                if (len == -1) break;
+                if (len == -1 || execution.isCancelled()) break;
 
                 try {
                     context.write(buffer, 0, len);

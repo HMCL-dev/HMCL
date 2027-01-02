@@ -22,6 +22,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpHeaders;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -725,6 +726,63 @@ class FetchTaskResultTest {
             assertEquals("x", Files.readString(destination));
             assertEquals("preserve", Files.readString(marker));
             assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /// Interrupts the writer after the transfer loop's last cancellation check.
+    private static FetchTask.Context<@Nullable Void> interruptOnWrite(FileDownloadContext<?> sink, boolean positional) {
+        return new FetchTask.Context<>() {
+            /// Exercises the selected write mode with the interrupt flag set.
+            @Override
+            public void write(byte[] buffer, int offset, int len) throws IOException {
+                Thread.currentThread().interrupt();
+                if (positional)
+                    sink.writeAt(0, buffer, offset, len);
+                else
+                    sink.write(buffer, offset, len);
+            }
+
+            /// An interrupted response must never be published.
+            @Override
+            public @Nullable Void finish() {
+                return fail("Unexpected completion after interruption");
+            }
+
+            /// Releases the staging file on cancellation.
+            @Override
+            public void close() throws IOException {
+                sink.close();
+            }
+        };
+    }
+
+    /// An interrupted write on the last attempt must cancel the task even without a retry delay.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void interruptedWriteCancelsLastAttempt(boolean positional, @TempDir Path directory) throws IOException {
+        Path source = Files.writeString(directory.resolve("source"), "x");
+        Path destination = Files.writeString(directory.resolve("destination"), "previous");
+        var server = startFileServer(new AtomicInteger());
+        try {
+            WebURL http = WebURL.parse("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+            WebURL local = WebURL.parse(source.toUri().toString());
+            for (WebURL url : List.of(local, http)) {
+                var candidate = new DownloadCandidate(url, null, 0, null, null);
+                var task = new FileDownloadTask(DownloadCandidates.of(candidate), destination) {
+                    /// Wraps the real staging channel for this response.
+                    @Override
+                    protected Context<@Nullable Void> getContext(@Nullable UrlResponseInfo response) throws IOException {
+                        return interruptOnWrite((FileDownloadContext<?>) super.getContext(response), positional);
+                    }
+                };
+                task.setCacheRepository(new CacheRepository());
+                var failure = assertThrows(CancellationException.class, task::run);
+                assertInstanceOf(ClosedByInterruptException.class, failure.getCause());
+                assertEquals(Task.State.CANCELLED, task.getState());
+                assertEquals("previous", Files.readString(destination));
+            }
         } finally {
             server.stop(0);
         }

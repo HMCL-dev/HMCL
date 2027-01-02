@@ -10,12 +10,14 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.concurrent.CancellationException;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
@@ -23,6 +25,9 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// the downloader may write disjoint ranges concurrently using [#writeAt].
 /// It must supply all file bytes and wait for all writers before calling
 /// [#finish(Runnable)]. On failure it must stop the writers and close the context.
+/// If an interrupt closes the shared channel, the interrupted writer receives
+/// a [CancellationException] caused by [ClosedByInterruptException]. Other
+/// writers may then fail with an [IOException].
 ///
 /// @param <R> the result of publishing the completed file
 @NotNullByDefault
@@ -35,7 +40,7 @@ final class FileDownloadContext<R extends @Nullable Object> extends FetchTask.Co
     interface Publisher<R extends @Nullable Object> {
         /// Runs post-checksum validation and optional cache writes against `temp`.
         ///
-        /// @throws java.util.concurrent.CancellationException if cancellation is detected
+        /// @throws CancellationException if cancellation is detected
         /// @throws IOException if validation or publication fails
         R publish(Path temp, Runnable checkCancellation) throws IOException;
     }
@@ -102,11 +107,17 @@ final class FileDownloadContext<R extends @Nullable Object> extends FetchTask.Co
     }
 
     /// Appends bytes reserved before switching to positional mode. The caller must serialize appends.
+    ///
+    /// @throws CancellationException if interruption of this write closes the channel
     @Override
     public void write(byte[] buffer, int offset, int len) throws IOException {
         ByteBuffer bytes = ByteBuffer.wrap(buffer, offset, len);
-        while (bytes.hasRemaining()) {
-            output.write(bytes);
+        try {
+            while (bytes.hasRemaining()) {
+                output.write(bytes);
+            }
+        } catch (ClosedByInterruptException e) {
+            throw interruptedWrite(e);
         }
         if (digest != null && !split)
             digest.update(buffer, offset, len);
@@ -118,14 +129,26 @@ final class FileDownloadContext<R extends @Nullable Object> extends FetchTask.Co
     ///
     /// @throws IllegalArgumentException if `position` is negative and `len` is positive
     /// @throws IndexOutOfBoundsException if the source range is outside the buffer
+    /// @throws CancellationException if interruption of this write closes the channel
     /// @throws IOException if a write fails, possibly after writing part of the range
     void writeAt(long position, byte[] buffer, int offset, int len) throws IOException {
         ByteBuffer bytes = ByteBuffer.wrap(buffer, offset, len);
         if (!isSplit())
             beginSplit();
-        while (bytes.hasRemaining()) {
-            position += output.write(bytes, position);
+        try {
+            while (bytes.hasRemaining()) {
+                position += output.write(bytes, position);
+            }
+        } catch (ClosedByInterruptException e) {
+            throw interruptedWrite(e);
         }
+    }
+
+    /// Reports an interrupted channel write as cancellation so the download is not retried.
+    private static CancellationException interruptedWrite(ClosedByInterruptException cause) {
+        var cancelled = new CancellationException("Interrupted while writing download");
+        cancelled.initCause(cause);
+        return cancelled;
     }
 
     /// Finishes the response as in [#finish(Runnable)] with a no-op cancellation check.
