@@ -629,15 +629,7 @@ public final class FXUtils {
     }
 
     public static <T> void bind(JFXTextField textField, Property<T> property, StringConverter<T> converter) {
-        bind(textField, property, converter, false);
-    }
-
-    public static <T> void bind(
-            JFXTextField textField,
-            Property<T> property,
-            StringConverter<T> converter,
-            boolean preserveInvalidText) {
-        TextFieldBinding<T> binding = new TextFieldBinding<>(textField, property, converter, preserveInvalidText);
+        TextFieldBinding<T> binding = new TextFieldBinding<>(textField, property, converter);
         binding.updateTextField();
         textField.getProperties().put("FXUtils.bind.binding", binding);
         textField.focusedProperty().addListener(binding.focusedListener);
@@ -653,10 +645,6 @@ public final class FXUtils {
         bind(textField, property, null);
     }
 
-    public static void bindString(JFXTextField textField, Property<String> property, boolean preserveInvalidText) {
-        bind(textField, property, null, preserveInvalidText);
-    }
-
     public static void unbind(JFXTextField textField, Property<?> property) {
         TextFieldBinding<?> binding = (TextFieldBinding<?>) textField.getProperties().remove("FXUtils.bind.binding");
         if (binding != null) {
@@ -670,27 +658,21 @@ public final class FXUtils {
         private final JFXTextField textField;
         private final Property<T> property;
         private final StringConverter<T> converter;
-        private final boolean preserveInvalidText;
 
         public final ChangeListener<Boolean> focusedListener;
         public final ChangeListener<Scene> sceneListener;
         public final InvalidationListener propertyListener;
 
-        public TextFieldBinding(
-                JFXTextField textField,
-                Property<T> property,
-                StringConverter<T> converter,
-                boolean preserveInvalidText) {
+        public TextFieldBinding(JFXTextField textField, Property<T> property, StringConverter<T> converter) {
             this.textField = textField;
             this.property = property;
             this.converter = converter;
-            this.preserveInvalidText = preserveInvalidText;
 
             focusedListener = (observable, oldFocused, newFocused) -> {
                 if (oldFocused && !newFocused) {
                     if (textField.validate()) {
                         updateProperty();
-                    } else if (!preserveInvalidText) {
+                    } else {
                         // Rollback to old value
                         updateTextField();
                     }
