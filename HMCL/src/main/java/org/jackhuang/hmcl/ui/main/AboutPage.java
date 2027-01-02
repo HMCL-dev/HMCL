@@ -226,7 +226,7 @@ public final class AboutPage extends SpinnerPane {
             var copyright = new LinePane();
             copyright.setLargeTitle(true);
             copyright.setTitle(i18n("about.copyright"));
-            copyright.setSubtitle(i18n("about.copyright.statement",Year.now().getValue()))    ;
+            copyright.setSubtitle(i18n("about.copyright.statement",Year.now().getValue()));
 
             var claim = LineButton.createExternalLinkButton(Metadata.EULA_URL);
             claim.setLargeTitle(true);
