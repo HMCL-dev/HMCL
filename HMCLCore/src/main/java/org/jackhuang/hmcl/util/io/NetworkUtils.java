@@ -500,13 +500,13 @@ public final class NetworkUtils {
         }
     }
 
-    /// Extracts the final path segment from a URL, ignoring query and fragment parts and preserving literal `+`.
+    // Extracts the final path segment from a URL, ignoring query and fragment parts and preserving literal `+`.
     static String extractFileNameFromPath(WebURL url) {
         String rawSegment = substringAfterLast(url.getRawPath(), '/');
         return decodePathSegment(rawSegment);
     }
 
-    /// Percent-decodes a URL path segment as UTF-8 without converting `+` to spaces.
+    // Percent-decodes a URL path segment as UTF-8 without converting `+` to spaces.
     private static String decodePathSegment(String segment) {
         return URLDecoder.decode(segment.replace("+", "%2B"), UTF_8);
     }

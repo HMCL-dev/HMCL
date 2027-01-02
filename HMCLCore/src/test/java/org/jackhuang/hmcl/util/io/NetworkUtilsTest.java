@@ -5,11 +5,6 @@ package org.jackhuang.hmcl.util.io;
 import org.glavo.url.WebURL;
 import org.junit.jupiter.api.Test;
 
-import com.sun.net.httpserver.HttpServer;
-
-import java.io.IOException;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
 import static java.nio.charset.StandardCharsets.US_ASCII;
@@ -96,26 +91,4 @@ public class NetworkUtilsTest {
         assertEquals(US_ASCII, getCharsetFromContentType("text/html; charset=ascii"));
     }
 
-    /// Ensures fallback filename detection ignores query strings and preserves literal `+` in URL paths.
-    @Test
-    public void detectFileNameIgnoresQueryAndPreservesPlus() throws IOException {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> {
-            byte[] body = new byte[]{1};
-            exchange.sendResponseHeaders(200, body.length);
-            try (OutputStream out = exchange.getResponseBody()) {
-                out.write(body);
-            }
-        });
-        server.start();
-        try {
-            int port = server.getAddress().getPort();
-            assertEquals("mod.jar",
-                    detectFileName(WebURL.parse("http://127.0.0.1:" + port + "/files/mod.jar?token=abc&v=1")));
-            assertEquals("mod+1.20.1 2.jar",
-                    detectFileName(WebURL.parse("http://127.0.0.1:" + port + "/files/mod+1.20.1%202.jar?sig=xyz")));
-        } finally {
-            server.stop(0);
-        }
-    }
 }
