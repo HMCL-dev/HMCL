@@ -10,6 +10,7 @@ import javafx.beans.WeakInvalidationListener;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.ReadOnlyIntegerProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.value.ObservableValue;
 import javafx.collections.FXCollections;
@@ -40,6 +41,7 @@ import org.jackhuang.hmcl.addon.mod.LocalModFile;
 import org.jackhuang.hmcl.addon.mod.ModLoaderType;
 import org.jackhuang.hmcl.addon.mod.ModManager;
 import org.jackhuang.hmcl.addon.mod.ModProjectInfo;
+import org.jackhuang.hmcl.addon.mod.relation.DependencyIssue;
 import org.jackhuang.hmcl.addon.repository.CurseForgeRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.repository.ModrinthRemoteAddonRepository;
 import org.jackhuang.hmcl.addon.update.AddonCheckUpdatesTask;
@@ -75,6 +77,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
 import static org.jackhuang.hmcl.util.Lang.mapOf;
@@ -113,6 +116,9 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     final EnumSet<ModLoaderType> supportedLoaders = EnumSet.noneOf(ModLoaderType.class);
 
     private long modLoadRequestId;
+
+    /// Refreshes the loaders advertised for the mods once a background scan finishes.
+    private final Runnable bundledScanListener = () -> Platform.runLater(this::refreshSupportedLoaders);
 
     /// Creates a mod list that reloads when `instanceContext` changes.
     ///
@@ -232,6 +238,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                             ? i18n("mods.delete.confirm", modNames.get(0))
                             : i18n("mods.delete.confirm.multiple", modNames.size(), String.join("\n", modNames));
 
+                        String dependents = dependentWarning(selectedMods.stream().map(ModInfoObject::getModInfo).toList());
+                        if (dependents != null) {
+                            message = message + "\n\n" + dependents;
+                        }
+
                         Controllers.confirmPlainText(message, i18n("button.remove"), () -> {
                             removeSelected(selectedMods);
                         }, null);
@@ -324,9 +335,15 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         setLoading(true);
 
         if (this.modManager != modManager) {
+            if (this.modManager != null) {
+                this.modManager.removeBundledScanListener(bundledScanListener);
+            }
             sourceItems.clear();
         }
         this.modManager = modManager;
+        if (modManager != null) {
+            modManager.addBundledScanListener(bundledScanListener);
+        }
 
         CompletableFuture.supplyAsync(() -> {
             lock.lock();
@@ -344,8 +361,7 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             }
 
             try {
-                supportedLoaders.clear();
-                supportedLoaders.addAll(modManager.getSupportedLoaders());
+                refreshSupportedLoaders();
 
                 if (exception == null) {
                     sourceItems.setAll(list);
@@ -357,6 +373,15 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 setLoading(false);
             }
         }, Schedulers.javafx());
+    }
+
+    /// Updates the loaders the rows read, as a finished scan may change the supported loaders.
+    private void refreshSupportedLoaders() {
+        supportedLoaders.clear();
+        if (modManager != null) {
+            supportedLoaders.addAll(modManager.getSupportedLoaders());
+        }
+        getListView().refresh();
     }
 
     public void add() {
@@ -414,20 +439,83 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
     }
 
     void setSelectedEnabled(ObservableList<ModInfoObject> selectedItems, boolean enabled) {
-        List<String> failed = new ArrayList<>();
-        selectedItems.stream()
+        List<LocalModFile> mods = selectedItems.stream()
                 .filter(Objects::nonNull)
                 .map(ModInfoObject::getModInfo)
-                .forEach(info -> {
-                    try {
-                        info.setActive(enabled);
-                    } catch (IOException e) {
-                        failed.add(info.getFile().toString());
-                    }
-                });
+                .toList();
+        if (!mods.isEmpty())
+            setEnabled(mods, enabled);
+    }
+
+    /// Enables or disables the given mods, asking first when disabling a mod others require.
+    ///
+    /// @param mods the mods to change
+    /// @param enabled whether to load them
+    private void setEnabled(List<LocalModFile> mods, boolean enabled) {
+        if (!enabled) {
+            String dependents = dependentWarning(mods);
+            if (dependents != null) {
+                Controllers.confirmPlainText(dependents, i18n("mods.disable"), () -> applyEnabled(mods, false), null);
+                return;
+            }
+        }
+
+        applyEnabled(mods, enabled);
+    }
+
+    /// Enables or disables the given mods, reporting the files that could not be changed.
+    ///
+    /// @param mods the mods to change
+    /// @param enabled whether to load them
+    private void applyEnabled(List<LocalModFile> mods, boolean enabled) {
+        List<String> failed = new ArrayList<>();
+        for (LocalModFile mod : mods) {
+            try {
+                mod.setActive(enabled);
+            } catch (IOException e) {
+                failed.add(mod.getFile().toString());
+            }
+        }
+
+        // The dependency snapshot describes the old state now, so refresh it in the background.
+        modManager.rescanBundledJars();
+
         if (!failed.isEmpty())
             Controllers.dialog(i18n("mods.toggle.failed") + "\n" + String.join(",\n", failed),
                     i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+    }
+
+    /// Returns a warning naming the mods that require the given files, or `null` when none does.
+    ///
+    /// The dependency snapshot only knows what the last scan found, so a file added after that scan
+    /// is not reported yet, and a scan still in flight or one that could not read every file makes
+    /// the answer unknown rather than clean.
+    ///
+    /// @param mods the files about to be disabled or deleted
+    /// @return the warning naming the files that require them, or `null` when none does
+    private @Nullable String dependentWarning(Collection<LocalModFile> mods) {
+        if (modManager == null || mods.isEmpty())
+            return null;
+
+        if (!modManager.isRelationIndexReady() || !modManager.getRelationIndex().isComplete())
+            return i18n("mods.dependents.unknown");
+
+        Set<Path> files = mods.stream().map(LocalModFile::getFile).collect(Collectors.toCollection(HashSet::new));
+        List<DependencyIssue> dependents = modManager.getRelationIndex().getDependents(files);
+        if (dependents.isEmpty())
+            return null;
+
+        String names = dependents.stream()
+                .map(DependencyIssue::declaringMod)
+                .map(mod -> {
+                    String name = mod.getName();
+                    return StringUtils.normalizeWhitespaces(name != null ? name : Objects.toString(mod.getId(), ""));
+                })
+                .filter(name -> !name.isEmpty())
+                .distinct()
+                .sorted()
+                .collect(Collectors.joining("\n"));
+        return names.isEmpty() ? null : i18n("mods.dependents", names);
     }
 
     public void openModFolder() {
@@ -731,6 +819,11 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
         private final WeakInvalidationListener weakActiveListener = new WeakInvalidationListener(activeListener);
         private @Nullable ReadOnlyBooleanProperty observedActiveProperty;
 
+        /// Redraws the row once the background scan reports how many jars the file embeds.
+        private final InvalidationListener bundledListener = obs -> updateListItem(getItem());
+        private final WeakInvalidationListener weakBundledListener = new WeakInvalidationListener(bundledListener);
+        private @Nullable ReadOnlyIntegerProperty observedBundledProperty;
+
         private Tooltip warningTooltip;
 
         /// Creates a selectable mod row with file actions for the supplied page.
@@ -778,6 +871,10 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
             if (observedActiveProperty != null) {
                 observedActiveProperty.removeListener(weakActiveListener);
                 observedActiveProperty = null;
+            }
+            if (observedBundledProperty != null) {
+                observedBundledProperty.removeListener(weakBundledListener);
+                observedBundledProperty = null;
             }
 
             pseudoClassStateChanged(WARNING, false);
@@ -832,20 +929,23 @@ public final class ModListPage extends ListPaneBase<ModListPage.ModInfoObject> i
                 tags.add(new Tag(modVersion));
             }
 
+            int bundledJarCount = modInfo.getBundledJarCount();
+            if (bundledJarCount > 0) {
+                tags.add(new Tag(i18n("mods.bundled", bundledJarCount)));
+            }
+            (observedBundledProperty = modInfo.bundledJarCountProperty()).addListener(weakBundledListener);
+
             content.getTags().setAll(tags);
 
             (observedActiveProperty = modInfo.activeProperty()).addListener(weakActiveListener);
             activeSwitch.setDisableAnimation(true);
             updateActiveState(modInfo.isActive());
             activeSwitch.setOnAction(event -> {
-                try {
-                    modInfo.setActive(activeSwitch.isSelected());
-                } catch (IOException e) {
-                    LOG.warning("Unable to change state of mod file " + modInfo.getFile(), e);
-                    Controllers.showToast(i18n("mods.toggle.failed"));
-                } finally {
-                    activeSwitch.setSelected(modInfo.isActive());
-                }
+                boolean enabled = activeSwitch.isSelected();
+
+                // Reverted first: the guarded path below applies the change, and may ask first.
+                activeSwitch.setSelected(!enabled);
+                page.setEnabled(List.of(modInfo), enabled);
             });
             activeSwitch.setDisableAnimation(!AnimationUtils.isAnimationEnabled());
             restoreButton.setVisible(!modInfo.getMod().getOldFiles().isEmpty());
