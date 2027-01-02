@@ -74,7 +74,7 @@ public class FileSelector extends HBox {
         return extensionFilters;
     }
 
-    /// Sets validators for the path text field and enables live validation.
+    // Sets validators for the path text field and enables live validation.
     public FileSelector setValidators(ValidatorBase... validators) {
         customField.setValidators(validators);
         FXUtils.setValidateWhileTextChanged(customField, validators.length > 0);

@@ -344,7 +344,7 @@ public class DownloadSettingsPage extends StackPane {
     @FXThread
     private boolean cleaningCache = false;
 
-    /// Checks whether a user-entered custom cache directory is blank or can be created on disk.
+    // Checks whether a user-entered custom cache directory is blank or can be created on disk.
     static boolean isValidCommonDirectory(@Nullable String path) {
         return StringUtils.isBlank(path) || FileUtils.canCreateDirectory(path);
     }
