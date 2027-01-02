@@ -102,6 +102,11 @@ public class FileSelector extends VBox {
         customField.disabledProperty().addListener((observable, wasDisabled, isDisabled) -> {
             if (isDisabled) {
                 customField.resetValidation();
+                if (!Objects.equals(customField.getText(), value.get())) {
+                    customField.setText(value.get());
+                }
+            } else if (preserveInvalidInput && StringUtils.isNotBlank(customField.getText())) {
+                customField.validate();
             }
         });
 
@@ -171,6 +176,9 @@ public class FileSelector extends VBox {
     }
 
     private void commitInput() {
+        if (customField.isDisabled()) {
+            return;
+        }
         if (customField.validate()) {
             applyValue(customField.getText());
         } else if (!preserveInvalidInput) {
