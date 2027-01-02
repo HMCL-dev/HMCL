@@ -2086,6 +2086,10 @@
     -fx-text-fill: -monet-tertiary;
 }
 
+.line-radio-button .line-component-container {
+    -fx-padding: 10 16 10 4;
+}
+
 /*******************************************************************************
  *                                                                             *
  * Mod Changelog                                                               *
