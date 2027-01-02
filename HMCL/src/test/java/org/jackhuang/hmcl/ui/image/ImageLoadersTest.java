@@ -2,15 +2,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.image;
 
+import javafx.scene.image.Image;
 import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -123,5 +131,64 @@ public final class ImageLoadersTest {
         assertSame(ImageLoaders.SVG, ImageLoaders.guessLoader(asciiBytes(
                 "<svg:svg xmlns:svg='http://www.w3.org/2000/svg'/>"
         )));
+    }
+
+    /// Encodes a solid-color PNG image.
+    ///
+    /// @param width image width in pixels
+    /// @param height image height in pixels
+    /// @param color fill color
+    /// @return the encoded PNG bytes
+    private static byte[] createSolidPng(int width, int height, Color color) {
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            graphics.setColor(color);
+            graphics.fillRect(0, 0, width, height);
+        } finally {
+            graphics.dispose();
+        }
+
+        try (var output = new ByteArrayOutputStream()) {
+            if (!ImageIO.write(image, "png", output))
+                throw new AssertionError("No PNG writer available");
+            return output.toByteArray();
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /// Verifies large PNGs are downscaled to the requested size while preserving the aspect ratio.
+    @Test
+    public void testJavafxLoaderDownscalesLargePngWithPreservedRatio() throws Exception {
+        byte[] png = createSolidPng(1024, 512, Color.RED);
+
+        try (var input = new ByteArrayInputStream(png)) {
+            Image image = ImageLoaders.JAVAFX.load(input, "pack.png", 64, 64, true, true);
+
+            assertEquals(64, (int) image.getWidth());
+            assertEquals(32, (int) image.getHeight());
+            javafx.scene.paint.Color color = image.getPixelReader().getColor(32, 16);
+            assertEquals(1.0, color.getRed(), 0.01);
+            assertEquals(0.0, color.getGreen(), 0.01);
+            assertEquals(0.0, color.getBlue(), 0.01);
+        }
+    }
+
+    /// Verifies large PNGs are scaled to the exact requested size when the ratio is not preserved.
+    @Test
+    public void testJavafxLoaderScalesLargePngWithoutPreservingRatio() throws Exception {
+        byte[] png = createSolidPng(1024, 512, Color.BLUE);
+
+        try (var input = new ByteArrayInputStream(png)) {
+            Image image = ImageLoaders.JAVAFX.load(input, "pack.png", 64, 64, false, false);
+
+            assertEquals(64, (int) image.getWidth());
+            assertEquals(64, (int) image.getHeight());
+            javafx.scene.paint.Color color = image.getPixelReader().getColor(32, 32);
+            assertEquals(0.0, color.getRed(), 0.01);
+            assertEquals(0.0, color.getGreen(), 0.01);
+            assertEquals(1.0, color.getBlue(), 0.01);
+        }
     }
 }

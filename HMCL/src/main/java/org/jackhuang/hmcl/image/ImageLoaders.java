@@ -32,6 +32,13 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,6 +47,7 @@ import java.net.URLConnection;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -58,7 +66,30 @@ public final class ImageLoaders {
     // ImageLoaders
 
     /// Loads JavaFX-supported image formats, ignoring the file-name hint.
+    ///
+    /// Large PNG images with positive requested dimensions are decoded with source subsampling so
+    /// that the full-size pixel data is not kept in memory just to scale it down.
     public static final ImageLoader<Image> JAVAFX = (input, fileName, requestedWidth, requestedHeight, preserveRatio, smooth) -> {
+        if (requestedWidth > 0 && requestedHeight > 0) {
+            BufferedInputStream bufferedInput = input instanceof BufferedInputStream buffered
+                    ? buffered
+                    : new BufferedInputStream(input);
+            int @Nullable [] pngSize = readPngSize(bufferedInput);
+            if (pngSize != null) {
+                int targetWidth = requestedWidth;
+                int targetHeight = requestedHeight;
+                if (preserveRatio) {
+                    double scale = Math.min((double) requestedWidth / pngSize[0],
+                            (double) requestedHeight / pngSize[1]);
+                    targetWidth = Math.max(1, (int) (pngSize[0] * scale));
+                    targetHeight = Math.max(1, (int) (pngSize[1] * scale));
+                }
+                if (pngSize[0] > targetWidth || pngSize[1] > targetHeight)
+                    return loadScaledPng(bufferedInput, targetWidth, targetHeight, smooth);
+            }
+            input = bufferedInput;
+        }
+
         Image image = new Image(input,
                 requestedWidth, requestedHeight,
                 preserveRatio, smooth);
@@ -66,6 +97,103 @@ public final class ImageLoaders {
             throw image.getException();
         return image;
     };
+
+    /// Number of leading PNG bytes needed to read the width and height from the mandatory IHDR chunk.
+    private static final int PNG_SIZE_HEADER_LENGTH = 24;
+
+    /// Reads the image dimensions from the start of a PNG stream and resets the stream afterwards.
+    ///
+    /// @param input buffered candidate stream at the start of the image data
+    /// @return the width and height, or `null` if the stream does not start with a PNG header
+    private static int @Nullable [] readPngSize(BufferedInputStream input) throws IOException {
+        input.mark(PNG_SIZE_HEADER_LENGTH);
+        byte[] header = input.readNBytes(PNG_SIZE_HEADER_LENGTH);
+        input.reset();
+
+        if (header.length < PNG_SIZE_HEADER_LENGTH
+                || !Arrays.equals(header, 0, PNG_HEADER.length, PNG_HEADER, 0, PNG_HEADER.length)
+                || header[12] != 'I' || header[13] != 'H' || header[14] != 'D' || header[15] != 'R')
+            return null;
+
+        int width = ByteBuffer.wrap(header, 16, Integer.BYTES).getInt();
+        int height = ByteBuffer.wrap(header, 20, Integer.BYTES).getInt();
+        if (width <= 0 || height <= 0)
+            return null;
+        return new int[]{width, height};
+    }
+
+    /// Decodes a PNG image with source subsampling and scales it to the requested size.
+    ///
+    /// @param input PNG stream at the start of the image data
+    /// @param targetWidth the target width in pixels
+    /// @param targetHeight the target height in pixels
+    /// @param smooth whether to use bilinear filtering for the final scale
+    /// @return the scaled image
+    /// @throws IOException if no PNG reader is available or decoding fails
+    private static Image loadScaledPng(InputStream input,
+                                       int targetWidth, int targetHeight,
+                                       boolean smooth) throws IOException {
+        try (ImageInputStream imageInput = ImageIO.createImageInputStream(input)) {
+            if (imageInput == null)
+                throw new IOException("Failed to create image input stream");
+
+            Iterator<ImageReader> readers = ImageIO.getImageReadersByFormatName("png");
+            if (!readers.hasNext())
+                throw new IOException("No PNG image reader is available");
+
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(imageInput, true, true);
+
+                int sourceWidth = reader.getWidth(0);
+                int sourceHeight = reader.getHeight(0);
+                if (sourceWidth <= 0 || sourceHeight <= 0)
+                    throw new IOException("Invalid PNG dimensions");
+
+                int subsampling = Math.max(1,
+                        Math.min(sourceWidth / targetWidth, sourceHeight / targetHeight));
+                ImageReadParam parameters = reader.getDefaultReadParam();
+                parameters.setSourceSubsampling(subsampling, subsampling, 0, 0);
+
+                BufferedImage decoded = reader.read(0, parameters);
+                BufferedImage scaled = scaleImage(decoded, targetWidth, targetHeight, smooth);
+
+                int[] pixels = scaled.getRGB(0, 0, targetWidth, targetHeight, null, 0, targetWidth);
+                WritableImage image = new WritableImage(targetWidth, targetHeight);
+                image.getPixelWriter().setPixels(0, 0, targetWidth, targetHeight,
+                        PixelFormat.getIntArgbInstance(), pixels, 0, targetWidth);
+                return image;
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    /// Scales a decoded image to the target size.
+    ///
+    /// @param source the decoded image
+    /// @param targetWidth the target width in pixels
+    /// @param targetHeight the target height in pixels
+    /// @param smooth whether to use bilinear filtering
+    /// @return the scaled image, or `source` if it already has the target size
+    private static BufferedImage scaleImage(BufferedImage source,
+                                            int targetWidth, int targetHeight,
+                                            boolean smooth) {
+        if (source.getWidth() == targetWidth && source.getHeight() == targetHeight)
+            return source;
+
+        BufferedImage scaled = new BufferedImage(targetWidth, targetHeight, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = scaled.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                    smooth ? RenderingHints.VALUE_INTERPOLATION_BILINEAR
+                            : RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+            graphics.drawImage(source, 0, 0, targetWidth, targetHeight, null);
+        } finally {
+            graphics.dispose();
+        }
+        return scaled;
+    }
 
     /// Decodes WebP images, ignoring the file-name hint.
     public static final ImageLoader<Image> WEBP = (input, fileName, requestedWidth, requestedHeight, preserveRatio, smooth) -> {
