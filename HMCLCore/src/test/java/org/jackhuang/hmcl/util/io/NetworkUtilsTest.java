@@ -90,5 +90,4 @@ public class NetworkUtilsTest {
         assertEquals(UTF_8, getCharsetFromContentType("text/html; charset=utf-8"));
         assertEquals(US_ASCII, getCharsetFromContentType("text/html; charset=ascii"));
     }
-
 }
