@@ -217,6 +217,8 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                          RemoteAddon addon, RemoteAddon.Version file) {
         if (addon.type() == RemoteAddon.Type.MODPACK) {
             Instances.downloadModpackImpl(downloadProvider, repository, updateInstance, addon, file);
+        } else if (addon.type() == RemoteAddon.Type.MOD) {
+            ModInstallDialog.open(downloadProvider, repository, instanceId, addon, file);
         } else {
             @Nullable String directory = getDownloadDirectory(addon);
             if (directory != null)

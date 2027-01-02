@@ -1212,6 +1212,10 @@
     -fx-border-width: 0;
 }
 
+.mod-install-list .options-list-item {
+    -fx-background-radius: 0;
+}
+
 .options-sublist-wrapper > .container {
     -fx-background-color: -monet-surface-container;
 }

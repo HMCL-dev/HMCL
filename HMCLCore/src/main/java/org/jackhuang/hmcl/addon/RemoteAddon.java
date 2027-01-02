@@ -14,6 +14,8 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 public record RemoteAddon(String slug, String author, String title, String description, List<String> categories,
@@ -46,7 +48,7 @@ public record RemoteAddon(String slug, String author, String title, String descr
     }
 
     public static final class Dependency {
-        private static Dependency BROKEN_DEPENDENCY = null;
+        private static final Dependency BROKEN_DEPENDENCY = new Dependency(DependencyType.BROKEN, null, null, Optional.empty());
 
         private final DependencyType type;
 
@@ -54,26 +56,26 @@ public record RemoteAddon(String slug, String author, String title, String descr
 
         private final @Nullable String id;
 
+        private final Optional<String> versionId;
+
         private transient RemoteAddon remoteAddon = null;
 
-        private Dependency(DependencyType type, @Nullable Source source, @Nullable String id) {
+        private Dependency(DependencyType type, @Nullable Source source, @Nullable String id, Optional<String> versionId) {
             this.type = type;
             this.source = source;
             this.id = id;
+            this.versionId = versionId;
         }
 
         public static Dependency ofGeneral(DependencyType type, Source source, String id) {
             if (type == DependencyType.BROKEN) {
                 return ofBroken();
             } else {
-                return new Dependency(type, source, id);
+                return new Dependency(type, source, id, Optional.empty());
             }
         }
 
         public static Dependency ofBroken() {
-            if (BROKEN_DEPENDENCY == null) {
-                BROKEN_DEPENDENCY = new Dependency(DependencyType.BROKEN, null, null);
-            }
             return BROKEN_DEPENDENCY;
         }
 
@@ -91,12 +93,25 @@ public record RemoteAddon(String slug, String author, String title, String descr
             return this.id;
         }
 
+        public static Dependency ofModrinth(DependencyType type, Optional<String> projectId, Optional<String> versionId) {
+            return new Dependency(type, Source.MODRINTH, projectId.orElse(null), versionId);
+        }
+
+        public Optional<String> getVersionId() {
+            return versionId;
+        }
+
         public RemoteAddon load(DownloadProvider downloadProvider) throws IOException {
             if (this.remoteAddon == null) {
-                if (this.type == DependencyType.BROKEN) {
+                Optional<String> projectId = Optional.ofNullable(id);
+                if (projectId.isEmpty() && source == Source.MODRINTH && versionId.isPresent()) {
+                    projectId = ModrinthRemoteAddonRepository.getVersionById(downloadProvider, versionId.orElseThrow())
+                            .map(Version::projectId);
+                }
+                if (source == null || projectId.isEmpty()) {
                     this.remoteAddon = RemoteAddon.BROKEN;
                 } else {
-                    this.remoteAddon = this.source.getRepository().resolveDependency(downloadProvider, this.id);
+                    this.remoteAddon = source.getRepository().resolveDependency(downloadProvider, projectId.orElseThrow());
                 }
             }
             return this.remoteAddon;
@@ -105,21 +120,13 @@ public record RemoteAddon(String slug, String author, String title, String descr
         @Override
         public boolean equals(Object o) {
             if (this == o) return true;
-            if (o == null || getClass() != o.getClass()) return false;
-
-            Dependency that = (Dependency) o;
-
-            if (type != that.type) return false;
-            if (source != that.source) return false;
-            return id.equals(that.id);
+            return o instanceof Dependency that && type == that.type && source == that.source
+                    && Objects.equals(id, that.id) && versionId.equals(that.versionId);
         }
 
         @Override
         public int hashCode() {
-            int result = type.hashCode();
-            result = 31 * result + source.hashCode();
-            result = 31 * result + id.hashCode();
-            return result;
+            return Objects.hash(type, source, id, versionId);
         }
     }
 
@@ -156,7 +163,17 @@ public record RemoteAddon(String slug, String author, String title, String descr
 
     public record Version(RemoteAddon.Source source, String versionId, String projectId, String name, String version,
                           Instant datePublished, VersionType versionType, File file, List<Dependency> dependencies,
-                          List<String> gameVersions, List<AddonLoader> loaders) {
+                          List<String> gameVersions, List<AddonLoader> loaders, List<File> files) {
+        public Version {
+            files = List.copyOf(files);
+        }
+
+        public Version(RemoteAddon.Source source, String versionId, String projectId, String name, String version,
+                       Instant datePublished, VersionType versionType, File file, List<Dependency> dependencies,
+                       List<String> gameVersions, List<AddonLoader> loaders) {
+            this(source, versionId, projectId, name, version, datePublished, versionType, file, dependencies,
+                    gameVersions, loaders, List.of(file));
+        }
     }
 
     public record File(Map<String, String> hashes, String url, String filename) {

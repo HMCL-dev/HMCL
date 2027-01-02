@@ -24,17 +24,17 @@ public final class ModrinthRemoteAddonRepositoryTest {
               "files": [
                 {
                   "filename": "entity-texture-features-[1.18.0-1]-2.4.5.jar",
-                  "url": "https://example.org/first.jar", "primary": true, "hashes": {"sha1": "abcd"}
+                  "url": "https://example.org/first.jar", "primary": false, "hashes": {"sha1": "abcd"}
                 },
                 {
                   "filename": "entity-texture-features-[1.18.2]-2.4.5.jar",
-                  "url": "https://example.org/second.jar", "primary": false, "hashes": {"sha1": "ef12"}
+                  "url": "https://example.org/second.jar", "primary": true, "hashes": {"sha1": "ef12"}
                 }
               ]
             }
             """, ProjectVersion.class));
 
-    /// Keeps the download URL, filename and hashes of the matching secondary file together.
+    /// Keeps the download URL, filename and hashes of the matching second file together.
     @Test
     public void selectsSecondFileByHash() {
         var file = version.toVersion("ef12").orElseThrow().file();
@@ -43,7 +43,7 @@ public final class ModrinthRemoteAddonRepositoryTest {
         assertEquals("ef12", file.hashes().get("sha1"));
     }
 
-    /// Selects the first file when its hash matches.
+    /// Selects the non-primary file when its hash matches.
     @Test
     public void selectsFirstFileByHash() {
         assertEquals("https://example.org/first.jar", version.toVersion("abcd").orElseThrow().file().url());
@@ -61,9 +61,9 @@ public final class ModrinthRemoteAddonRepositoryTest {
         assertTrue(version.toVersion("0000").isEmpty());
     }
 
-    /// Preserves first-file selection for version listings.
+    /// Selects the primary file for version listings even when it appears second.
     @Test
-    public void selectsFirstFileWithoutHash() {
-        assertEquals("https://example.org/first.jar", version.toVersion().orElseThrow().file().url());
+    public void selectsPrimaryFileWithoutHash() {
+        assertEquals("https://example.org/second.jar", version.toVersion().orElseThrow().file().url());
     }
 }

@@ -42,6 +42,8 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
 
     protected final DownloadCandidates candidates;
     protected CacheRepository repository = CacheRepository.getInstance();
+    /// Whether to request unencoded HTTP responses to allow byte-range resumption.
+    private boolean preferRangeRequests;
 
     /// Creates a download task that tries the supplied candidates in order.
     public FetchTask(DownloadCandidates candidates) {
@@ -57,6 +59,12 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
     /// Selects the repository used for cache lookups and writes.
     public void setCacheRepository(CacheRepository repository) {
         this.repository = repository;
+    }
+
+    /// Sets the HTTP `Accept-Encoding` header to `identity` when enabled and `gzip` otherwise.
+    /// Only unencoded responses with a known length and a usable validator can be resumed.
+    public void setPreferRangeRequests(boolean preferRangeRequests) {
+        this.preferRangeRequests = preferRangeRequests;
     }
 
     /// Logs optional cache write failures without discarding a completed download. Interruptions propagate.
@@ -376,7 +384,7 @@ public abstract class FetchTask<T extends @Nullable Object> extends Task<T> {
                         try {
                             connection.setConnectTimeout((int) connectTimeout.toMillis());
                             connection.setReadTimeout((int) readTimeout.toMillis());
-                            connection.setRequestProperty("accept-encoding", "gzip");
+                            connection.setRequestProperty("accept-encoding", preferRangeRequests ? "identity" : "gzip");
                             if (resumeRequested) {
                                 connection.setRequestProperty("range", "bytes=" + resume.written + "-");
                                 connection.setRequestProperty("if-range", resume.ifRange);

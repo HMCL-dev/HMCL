@@ -7,6 +7,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
+import java.util.Optional;
 import java.util.Set;
 
 @NotNullByDefault
@@ -42,5 +43,14 @@ public enum ModLoaderType implements AddonLoaderType {
     @Override
     public @Unmodifiable Set<String> names() {
         return names;
+    }
+
+    public Optional<ModLoaderType> additionalSupportedLoader(String gameVersion) {
+        return switch (this) {
+            case QUILT, LEGACY_FABRIC -> Optional.of(FABRIC);
+            case CLEANROOM -> Optional.of(FORGE);
+            case NEO_FORGE -> "1.20.1".equals(gameVersion) ? Optional.of(FORGE) : Optional.empty();
+            default -> Optional.empty();
+        };
     }
 }
