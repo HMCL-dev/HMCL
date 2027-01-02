@@ -347,6 +347,13 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
                 throw new IllegalStateException("LocalMod state corrupt");
             }
 
+            Path restoreTarget = to.getFile().toAbsolutePath().normalize()
+                    .resolveSibling(LocalAddonManager.getLocalAddonName(to.getFile()));
+            if (!Files.notExists(restoreTarget)) {
+                throw new FileAlreadyExistsException(restoreTarget.toString(), null,
+                        "Refusing to overwrite an existing mod file during rollback");
+            }
+
             boolean active = from.isActive();
             from.setActive(true);
             from.setOld(true);

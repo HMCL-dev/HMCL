@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.game;
 
 import org.jackhuang.hmcl.addon.LocalAddonFile;
+import org.jackhuang.hmcl.addon.mod.LocalModFile;
 import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
 import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
@@ -40,6 +41,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -53,6 +55,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -285,6 +288,53 @@ public final class DefaultGameInstanceTest {
         Path unrelatedFile = Files.createFile(Files.createDirectory(jar).resolve("keep.txt"));
         assertThrows(IOException.class, mod::delete);
         assertTrue(Files.exists(unrelatedFile));
+    }
+
+    // A rollback to a nested backup must not replace another active mod file at that path.
+    @Test
+    public void testRollbackPreservesOccupiedNestedModPath(@TempDir Path tempDirectory) throws IOException {
+        GameInstanceID id = new GameInstanceID("instance");
+        GameInstanceManifest manifest = new GameInstanceManifest(id)
+                .withMainClass(GameComponentAnalyzer.VANILLA_MAIN)
+                .withBaseGamePatch("1.12.2")
+                .addPatch(new GameInstancePatch(
+                        GameComponentType.QUILT.getPatchId(),
+                        "0.26.0",
+                        GameInstancePatch.PRIORITY_LOADER,
+                        null,
+                        "org.quiltmc.loader.impl.launch.knot.KnotClient",
+                        List.of()))
+                .reconstructByPatches();
+        TestGameInstance instance = new TestRepository(tempDirectory).publish(id, manifest);
+        assertTrue(instance.getAnalyzer().has(GameComponentType.QUILT));
+        Path rootMod = instance.getModsDirectory().resolve("example.jar.disabled");
+        Path nestedDirectory = Files.createDirectories(instance.getModsDirectory().resolve("1.12.2"));
+        Path nestedMod = nestedDirectory.resolve("example.jar");
+        Path nestedBackup = nestedDirectory.resolve("example.jar.old");
+        writeQuiltMod(rootMod, "disabled-root");
+        writeQuiltMod(nestedMod, "nested-current");
+        writeQuiltMod(nestedBackup, "nested-backup");
+
+        List<LocalModFile> files = instance.getModManager().getLocalFiles();
+        LocalModFile from = files.stream()
+                .filter(file -> file.getFile().equals(rootMod))
+                .findFirst()
+                .orElseThrow();
+        LocalModFile to = from.getMod().getOldFiles().stream()
+                .filter(file -> file.getFile().equals(nestedBackup))
+                .findFirst()
+                .orElseThrow();
+        byte[] rootContents = Files.readAllBytes(rootMod);
+        byte[] nestedContents = Files.readAllBytes(nestedMod);
+        byte[] backupContents = Files.readAllBytes(nestedBackup);
+
+        assertThrows(FileAlreadyExistsException.class, () -> instance.getModManager().rollback(from, to));
+
+        assertTrue(Files.exists(rootMod));
+        assertFalse(Files.exists(instance.getModsDirectory().resolve("example.jar")));
+        assertArrayEquals(rootContents, Files.readAllBytes(rootMod));
+        assertArrayEquals(nestedContents, Files.readAllBytes(nestedMod));
+        assertArrayEquals(backupContents, Files.readAllBytes(nestedBackup));
     }
 
     /// Directory and ZIP imports both accept lenient metadata and leave the source intact on deletion.
@@ -969,6 +1019,28 @@ public final class DefaultGameInstanceTest {
         output.putNextEntry(new ZipEntry(name));
         output.write(content.getBytes(StandardCharsets.UTF_8));
         output.closeEntry();
+    }
+
+    // Writes a minimal Quilt mod archive with a stable id and the given version.
+    private static void writeQuiltMod(Path file, String version) throws IOException {
+        Files.createDirectories(file.getParent());
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(file))) {
+            writeZipEntry(output, "quilt.mod.json", """
+                    {
+                      "schema_version": 1,
+                      "quilt_loader": {
+                        "id": "example",
+                        "version": "%s",
+                        "metadata": {
+                          "name": "Example Mod",
+                          "description": "",
+                          "contributors": {},
+                          "contact": {}
+                        }
+                      }
+                    }
+                    """.formatted(version));
+        }
     }
 
     /// Returns whether a zip contains an entry with the given name.
