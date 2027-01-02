@@ -18,14 +18,18 @@ import org.jackhuang.hmcl.auth.ClassicAccount;
 import org.jackhuang.hmcl.auth.CredentialExpiredException;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorAccount;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorServer;
+import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
 import org.jackhuang.hmcl.auth.offline.OfflineAccount;
 import org.jackhuang.hmcl.auth.yggdrasil.CompleteGameProfile;
-import org.jackhuang.hmcl.auth.yggdrasil.TextureType;
+import org.jackhuang.hmcl.game.skin.TextureType;
 import org.jackhuang.hmcl.setting.Accounts;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.DialogController;
+import org.jackhuang.hmcl.ui.account.skin.AuthlibInjectorAccountSkinPage;
+import org.jackhuang.hmcl.ui.account.skin.MicrosoftAccountSkinPage;
+import org.jackhuang.hmcl.ui.account.skin.OfflineAccountSkinPage;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.skin.InvalidSkinException;
@@ -103,6 +107,9 @@ public class AccountListItem extends RadioButton {
         });
     }
 
+    /// Returns whether the skin upload button is available for this account.
+    ///
+    /// @return a binding that holds `true` when the underlying account can upload skins
     public ObservableBooleanValue canUploadSkin() {
         if (account instanceof AuthlibInjectorAccount aiAccount) {
             ObjectBinding<Optional<CompleteGameProfile>> profile = aiAccount.getYggdrasilService().getProfileRepository().binding(aiAccount.getProfileID());
@@ -125,9 +132,17 @@ public class AccountListItem extends RadioButton {
     @Nullable
     public Task<?> uploadSkin() {
         if (account instanceof OfflineAccount) {
-            Controllers.dialog(new OfflineAccountSkinPane((OfflineAccount) account));
+            Controllers.navigate(new OfflineAccountSkinPage((OfflineAccount) account));
+            return null;
+        } else if (account instanceof AuthlibInjectorAccount) {
+            Controllers.navigate(new AuthlibInjectorAccountSkinPage((AuthlibInjectorAccount) account));
+            return null;
+        } else if (account instanceof MicrosoftAccount) {
+            Controllers.navigate(new MicrosoftAccountSkinPage((MicrosoftAccount) account));
             return null;
         }
+
+
         if (!account.canUploadSkin()) {
             return null;
         }
@@ -157,7 +172,7 @@ public class AccountListItem extends RadioButton {
                     NormalizedSkin skin = new NormalizedSkin(skinImg);
                     String model = skin.isSlim() ? "slim" : "";
                     LOG.info("Uploading skin [" + selectedFile + "], model [" + model + "]");
-                    account.uploadSkin(skin.isSlim(), selectedFile);
+                    account.uploadSkin(skin.isSlim(), Files.newInputStream(selectedFile));
                 })
                 .thenCompose(refreshAsync())
                 .whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {

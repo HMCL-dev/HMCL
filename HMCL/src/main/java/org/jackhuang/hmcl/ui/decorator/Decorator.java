@@ -4,50 +4,29 @@ package org.jackhuang.hmcl.ui.decorator;
 
 import com.jfoenix.controls.JFXSnackbar;
 import com.jfoenix.controls.JFXSnackbarLayout;
-import com.jfoenix.skins.JFXDatePickerContent;
-import com.jfoenix.skins.JFXDatePickerSkin;
 import javafx.animation.KeyFrame;
 import javafx.animation.KeyValue;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
-import javafx.beans.property.BooleanProperty;
-import javafx.beans.property.DoubleProperty;
-import javafx.beans.property.ObjectProperty;
-import javafx.beans.property.ReadOnlyBooleanProperty;
-import javafx.beans.property.ReadOnlyDoubleProperty;
-import javafx.beans.property.SimpleBooleanProperty;
-import javafx.beans.property.SimpleDoubleProperty;
-import javafx.beans.property.SimpleObjectProperty;
+import javafx.beans.property.*;
 import javafx.beans.value.ChangeListener;
-import javafx.beans.value.ObservableValue;
 import javafx.event.EventHandler;
 import javafx.geometry.Insets;
 import javafx.geometry.Rectangle2D;
-import javafx.scene.CacheHint;
 import javafx.scene.Cursor;
 import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.effect.BlurType;
 import javafx.scene.effect.DropShadow;
-import javafx.scene.input.DragEvent;
-import javafx.scene.input.KeyCode;
-import javafx.scene.input.KeyCodeCombination;
-import javafx.scene.input.KeyCombination;
-import javafx.scene.input.KeyEvent;
-import javafx.scene.input.MouseButton;
-import javafx.scene.input.MouseEvent;
+import javafx.scene.input.*;
 import javafx.scene.layout.Background;
 import javafx.scene.layout.BackgroundFill;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.paint.Color;
-import javafx.stage.Screen;
-import javafx.stage.Stage;
-import javafx.stage.StageStyle;
-import javafx.stage.Window;
-import javafx.stage.WindowEvent;
+import javafx.stage.*;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.Launcher;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorDnD;
@@ -72,7 +51,6 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Objects;
-import java.util.Stack;
 import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.ui.FXUtils.onEscPressed;
@@ -217,9 +195,6 @@ public final class Decorator {
     /// Plays the opening animation immediately before the attached stage becomes visible.
     private final EventHandler<WindowEvent> windowShowingHandler = event -> playOpenAnimation();
 
-    /// Releases animation caching and resets transforms when the attached stage is hidden.
-    private final EventHandler<WindowEvent> windowHiddenHandler = event -> stopWindowAnimation();
-
     /// Updates the custom window decoration when the attached stage changes maximized or full-screen state.
     private final InvalidationListener stageDecorationListener = observable -> {
         @Nullable Stage currentStage = stage;
@@ -246,7 +221,6 @@ public final class Decorator {
 
         mainWindowPane = new MainWindowPane(this);
         shadowContainer.getChildren().setAll(mainWindowPane);
-        root.setCacheHint(CacheHint.SCALE);
         root.setPickOnBounds(true);
         root.setBackground(new Background(new BackgroundFill(Color.TRANSPARENT, null, null)));
         root.getChildren().setAll(shadowContainer);
@@ -320,6 +294,13 @@ public final class Decorator {
         return mainWindowPane;
     }
 
+    /// Returns the navigation stack rendered by the main window.
+    ///
+    /// @return this decorator's navigator
+    Navigator getNavigator() {
+        return navigator;
+    }
+
     /// Prewarms a page for navigation using [TransitionPane#prewarm(Node)].
     ///
     /// @param page the page to prewarm
@@ -327,13 +308,6 @@ public final class Decorator {
     /// @throws IllegalArgumentException if the page already belongs to a parent or scene
     public <N extends Node> N prewarmPage(N page) {
         return navigator.prewarm(page);
-    }
-
-    /// Returns the navigation stack rendered by the main window.
-    ///
-    /// @return this decorator's navigator
-    Navigator getNavigator() {
-        return navigator;
     }
 
     /// Navigates to `node` using the supplied transition.
@@ -741,10 +715,9 @@ public final class Decorator {
                 ? nativeDecoration.style : StageStyle.TRANSPARENT;
     }
 
-    /// Replaces the attached stage when transparency requires a different decoration style.
+    /// Replaces the attached stage when transparency or theme brightness requires a different decoration style.
     ///
     /// Preserves the scene, navigation, dialogs, normal bounds, supported window states, and focus owner.
-    /// Copies the previous title before the replacement-stage initializer may override or bind it.
     /// Hidden windows remain hidden. Does nothing while detached or when the current style is still suitable.
     /// Must run on the JavaFX application thread after theme bindings have updated.
     private void updateWindowStyle() {
@@ -761,8 +734,8 @@ public final class Decorator {
         @Nullable Node focusOwner = previousStage.getScene().getFocusOwner();
 
         Stage replacement = new Stage();
-        replacement.setTitle(previousStage.getTitle());
         stageInitializer.accept(replacement);
+        replacement.setTitle(previousStage.getTitle());
         replacement.getIcons().setAll(previousStage.getIcons());
         replacement.setOnCloseRequest(previousStage.getOnCloseRequest());
         replacement.setResizable(previousStage.isResizable());
@@ -791,7 +764,8 @@ public final class Decorator {
     /// from that stage before being installed on `newStage`. A newly attached stage receives the persisted normal
     /// content bounds. Native frame offsets and minimum size are resolved when the stage is shown.
     /// The native-decoration policy selects the system or custom transparent decoration. Automatic mode uses
-    /// system decoration for supported opaque windows. Transparent windows always use custom decoration.
+    /// system decoration for supported opaque windows, except for dark windows on Windows; explicit enablement
+    /// bypasses the brightness exclusion. Transparent windows always use custom decoration.
     /// Any active window animation is cancelled and reset. Custom window
     /// animations run only with custom decoration. Window-style listeners remain active until [#detachStage()].
     /// On macOS, native application appearance updates are installed once per stage and retained across detachment.
@@ -861,15 +835,11 @@ public final class Decorator {
         if (stage != newStage) {
             if (SystemInfo.CURRENT_OS == OperatingSystem.MACOS) {
                 Themes.applyNativeDarkMode(newStage);
-            } else {
-                // Handle Escape before it reaches the navigator's back action.
-                newStage.setFullScreenExitKeyCombination(KeyCombination.NO_MATCH);
             }
             playRestoreMinimizeAnimation = false;
             updateWindowDecoration(false);
             stage = newStage;
             newStage.addEventHandler(WindowEvent.WINDOW_SHOWING, windowShowingHandler);
-            newStage.addEventHandler(WindowEvent.WINDOW_HIDDEN, windowHiddenHandler);
             newStage.iconifiedProperty().addListener(iconifiedListener);
             newStage.maximizedProperty().addListener(stageDecorationListener);
             newStage.fullScreenProperty().addListener(stageDecorationListener);
@@ -879,6 +849,9 @@ public final class Decorator {
             contentHeight.bind(windowBounds.contentHeightProperty());
             updateWindowDecoration(WindowState.isMaximized(newStage) || newStage.isFullScreen());
             Themes.windowTransparentProperty().addListener(windowStyleListener);
+            if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
+                Themes.darkModeProperty().addListener(windowStyleListener);
+            }
         }
         root.setCursor(Cursor.DEFAULT);
         dragging = false;
@@ -904,8 +877,10 @@ public final class Decorator {
         }
         if (stage != null) {
             Themes.windowTransparentProperty().removeListener(windowStyleListener);
+            if (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS) {
+                Themes.darkModeProperty().removeListener(windowStyleListener);
+            }
             stage.removeEventHandler(WindowEvent.WINDOW_SHOWING, windowShowingHandler);
-            stage.removeEventHandler(WindowEvent.WINDOW_HIDDEN, windowHiddenHandler);
             stage.iconifiedProperty().removeListener(iconifiedListener);
             stage.maximizedProperty().removeListener(stageDecorationListener);
             stage.fullScreenProperty().removeListener(stageDecorationListener);
@@ -984,11 +959,13 @@ public final class Decorator {
                 new KeyFrame(Duration.ZERO,
                         new KeyValue(root.opacityProperty(), 0, Motion.EASE),
                         new KeyValue(root.scaleXProperty(), 0.8, Motion.EASE),
-                        new KeyValue(root.scaleYProperty(), 0.8, Motion.EASE)),
+                        new KeyValue(root.scaleYProperty(), 0.8, Motion.EASE),
+                        new KeyValue(root.scaleZProperty(), 0.8, Motion.EASE)),
                 new KeyFrame(Duration.millis(600),
                         new KeyValue(root.opacityProperty(), 1, Motion.EASE),
                         new KeyValue(root.scaleXProperty(), 1, Motion.EASE),
-                        new KeyValue(root.scaleYProperty(), 1, Motion.EASE)));
+                        new KeyValue(root.scaleYProperty(), 1, Motion.EASE),
+                        new KeyValue(root.scaleZProperty(), 1, Motion.EASE)));
         playWindowAnimation(timeline, () -> {
             resetRootTransform();
 
@@ -1013,12 +990,14 @@ public final class Decorator {
                             new KeyValue(root.opacityProperty(), 1, Motion.EASE),
                             new KeyValue(root.translateYProperty(), 0, Motion.EASE),
                             new KeyValue(root.scaleXProperty(), 1, Motion.EASE),
-                            new KeyValue(root.scaleYProperty(), 1, Motion.EASE)),
+                            new KeyValue(root.scaleYProperty(), 1, Motion.EASE),
+                            new KeyValue(root.scaleZProperty(), 1, Motion.EASE)),
                     new KeyFrame(Motion.SHORT4,
                             new KeyValue(root.opacityProperty(), 0, Motion.EASE),
                             new KeyValue(root.translateYProperty(), 200, Motion.EASE),
                             new KeyValue(root.scaleXProperty(), 0.4, Motion.EASE),
-                            new KeyValue(root.scaleYProperty(), 0.4, Motion.EASE)));
+                            new KeyValue(root.scaleYProperty(), 0.4, Motion.EASE),
+                            new KeyValue(root.scaleZProperty(), 0.4, Motion.EASE)));
             playWindowAnimation(timeline, () -> {
                 if (getStage() == currentStage) {
                     currentStage.setIconified(true);
@@ -1041,11 +1020,13 @@ public final class Decorator {
                     new KeyFrame(Duration.ZERO,
                             new KeyValue(root.opacityProperty(), 1, Motion.EASE),
                             new KeyValue(root.scaleXProperty(), 1, Motion.EASE),
-                            new KeyValue(root.scaleYProperty(), 1, Motion.EASE)),
+                            new KeyValue(root.scaleYProperty(), 1, Motion.EASE),
+                            new KeyValue(root.scaleZProperty(), 0.3, Motion.EASE)),
                     new KeyFrame(Duration.millis(200),
                             new KeyValue(root.opacityProperty(), 0, Motion.EASE),
                             new KeyValue(root.scaleXProperty(), 0.8, Motion.EASE),
-                            new KeyValue(root.scaleYProperty(), 0.8, Motion.EASE)));
+                            new KeyValue(root.scaleYProperty(), 0.8, Motion.EASE),
+                            new KeyValue(root.scaleZProperty(), 0.8, Motion.EASE)));
             playWindowAnimation(timeline, Launcher::stopApplication);
         } else {
             stopWindowAnimation();
@@ -1063,6 +1044,16 @@ public final class Decorator {
 
     /// Navigates back if the current page permits the operation.
     void back() {
+        if (navigator.getCurrentPage() instanceof BackConfirmPage backConfirmPage) {
+            if (!backConfirmPage.canBack()) {
+                backConfirmPage.confirmBack(this::doBack);
+                return;
+            }
+        }
+        doBack();
+    }
+
+    void doBack() {
         if (navigator.getCurrentPage() instanceof DecoratorPage page) {
             if (page.back() && navigator.canGoBack()) {
                 navigator.close();
@@ -1108,29 +1099,7 @@ public final class Decorator {
 
     /// Installs keyboard, full-screen, and auxiliary mouse-button routing.
     private void setupInputRouting() {
-        if (SystemInfo.CURRENT_OS != OperatingSystem.MACOS) {
-            KeyCombination fullScreenExit = new KeyCodeCombination(KeyCode.ESCAPE);
-            EventHandler<KeyEvent> fullScreenExitFilter = event -> {
-                @Nullable Stage currentStage = getStage();
-                if (currentStage != null && currentStage.isFullScreen() && fullScreenExit.match(event)) {
-                    currentStage.setFullScreen(false);
-                    event.consume();
-                }
-            };
-            // Without a focus owner, keys target the Scene and never pass through the root.
-            root.sceneProperty().addListener((ObservableValue<? extends Scene> property,
-                                             @Nullable Scene oldScene, @Nullable Scene newScene) -> {
-                if (oldScene != null) {
-                    oldScene.removeEventFilter(KeyEvent.KEY_PRESSED, fullScreenExitFilter);
-                }
-                if (newScene != null) {
-                    newScene.addEventFilter(KeyEvent.KEY_PRESSED, fullScreenExitFilter);
-                }
-            });
-        }
-
         root.addEventFilter(KeyEvent.ANY, event -> {
-
             if (!(event.getTarget() instanceof Node target)) {
                 return;
             }
@@ -1143,23 +1112,13 @@ public final class Decorator {
             }
 
             Node newTarget;
-            {
-                @SuppressWarnings("unchecked")
-                @Nullable Stack<JFXDatePickerContent> stack =
-                        (Stack<JFXDatePickerContent>) getDialogContainer().getProperties()
-                        .get(JFXDatePickerSkin.PROPERTY_DATE_PICKER_CONTENTS);
-                if (stack != null && !stack.isEmpty()) {
-                    newTarget = stack.peek();
-                } else {
-                    @Nullable JFXDialogPane currentDialogPane =
-                            (JFXDialogPane) getDialogContainer().getProperties()
-                                    .get(DialogUtils.PROPERTY_DIALOG_PANE_INSTANCE);
-                    if (currentDialogPane != null && currentDialogPane.peek().isPresent()) {
-                        newTarget = currentDialogPane.peek().orElseThrow();
-                    } else {
-                        newTarget = navigator.getCurrentPage();
-                    }
-                }
+            @Nullable JFXDialogPane currentDialogPane =
+                    (JFXDialogPane) getDialogContainer().getProperties()
+                            .get(DialogUtils.PROPERTY_DIALOG_PANE_INSTANCE);
+            if (currentDialogPane != null && currentDialogPane.peek().isPresent()) {
+                newTarget = currentDialogPane.peek().orElseThrow();
+            } else {
+                newTarget = navigator.getCurrentPage();
             }
 
             for (@Nullable Node node = target; node != null; node = node.getParent()) {
@@ -1204,12 +1163,14 @@ public final class Decorator {
                         new KeyValue(root.opacityProperty(), 0, Motion.EASE),
                         new KeyValue(root.translateYProperty(), 200, Motion.EASE),
                         new KeyValue(root.scaleXProperty(), 0.4, Motion.EASE),
-                        new KeyValue(root.scaleYProperty(), 0.4, Motion.EASE)),
+                        new KeyValue(root.scaleYProperty(), 0.4, Motion.EASE),
+                        new KeyValue(root.scaleZProperty(), 0.4, Motion.EASE)),
                 new KeyFrame(Motion.SHORT4,
                         new KeyValue(root.opacityProperty(), 1, Motion.EASE),
                         new KeyValue(root.translateYProperty(), 0, Motion.EASE),
                         new KeyValue(root.scaleXProperty(), 1, Motion.EASE),
-                        new KeyValue(root.scaleYProperty(), 1, Motion.EASE)));
+                        new KeyValue(root.scaleYProperty(), 1, Motion.EASE),
+                        new KeyValue(root.scaleZProperty(), 1, Motion.EASE)));
         playWindowAnimation(timeline, this::resetRootTransform);
     }
 
@@ -1219,27 +1180,24 @@ public final class Decorator {
     /// @param onFinished the action to run only when this animation reaches its end
     private void playWindowAnimation(Timeline timeline, Runnable onFinished) {
         stopWindowAnimation();
-        root.setCache(true);
         windowAnimation = timeline;
         timeline.setOnFinished(event -> {
             if (windowAnimation != timeline) {
                 return;
             }
-            root.setCache(false);
             windowAnimation = null;
             onFinished.run();
         });
         timeline.play();
     }
 
-    /// Cancels any active window animation, disables root caching, and resets the root transform.
+    /// Cancels any active window animation and restores the stable root transform.
     private void stopWindowAnimation() {
         playRestoreMinimizeAnimation = false;
         if (windowAnimation != null) {
             windowAnimation.stop();
             windowAnimation = null;
         }
-        root.setCache(false);
         resetRootTransform();
     }
 
@@ -1249,6 +1207,7 @@ public final class Decorator {
         root.setTranslateY(0);
         root.setScaleX(1);
         root.setScaleY(1);
+        root.setScaleZ(1);
     }
 
 }

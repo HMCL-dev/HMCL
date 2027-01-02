@@ -34,6 +34,7 @@ import javafx.scene.control.skin.TableViewSkin;
 import javafx.scene.control.skin.VirtualFlow;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
+import javafx.scene.image.WritableImage;
 import javafx.scene.input.*;
 import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
@@ -51,6 +52,7 @@ import org.jackhuang.hmcl.task.CacheFileTask;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.animation.Motion;
+import org.jackhuang.hmcl.ui.animation.AnimationUtils;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.IconedMenuItem;
 import org.jackhuang.hmcl.ui.construct.MenuSeparator;
@@ -59,6 +61,7 @@ import org.jackhuang.hmcl.util.FXThread;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.Pair;
 import org.jackhuang.hmcl.util.ResourceNotFoundError;
+import org.jackhuang.hmcl.util.SwingFXUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.javafx.SafeStringConverter;
@@ -76,9 +79,11 @@ import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 
+import javax.imageio.ImageIO;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
+import java.awt.image.BufferedImage;
 import java.io.*;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -917,6 +922,27 @@ public final class FXUtils {
         }
     }
 
+    /// Loads an image from a local file, choosing the loader by file content.
+    ///
+    /// @param path the local image file
+    /// @return the decoded image
+    /// @throws Exception if the file cannot be read or decoded
+    public static Image loadImage(Path path) throws Exception {
+        return ImageLoaders.DEFAULT.load(path);
+    }
+
+    /// Enables smooth scrolling for the given scroll pane when window animations are enabled.
+    public static void smoothScrolling(ScrollPane scrollPane) {
+        if (AnimationUtils.isAnimationEnabled())
+            ScrollUtils.addSmoothScrolling(scrollPane);
+    }
+
+    /// Enables smooth scrolling for the given virtual flow when window animations are enabled.
+    public static void smoothScrolling(VirtualFlow<?> virtualFlow) {
+        if (AnimationUtils.isAnimationEnabled())
+            ScrollUtils.addSmoothScrolling(virtualFlow);
+    }
+
     public static Task<Image> getRemoteImageTask(String url, int requestedWidth, int requestedHeight, boolean preserveRatio, boolean smooth) {
         return new CacheFileTask(url)
                 .setSignificance(Task.Significance.MINOR)
@@ -1472,6 +1498,22 @@ public final class FXUtils {
 
         }
 
+    }
+
+    public static InputStream getInputStreamFromImage(Image image, String format) throws IOException {
+        BufferedImage bufferedImage = SwingFXUtils.fromFXImage(image, null);
+        ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+        ImageIO.write(bufferedImage, format, outputStream);
+        return new ByteArrayInputStream(outputStream.toByteArray());
+    }
+
+    public static Image scaleImageNearestNeighbor(Image img, double sx, double sy) {
+        int ow = (int) img.getWidth(), oh = (int) img.getHeight();
+        WritableImage scaled = new WritableImage((int) (ow * sx), (int) (oh * sy));
+        for (int y = 0; y < scaled.getHeight(); y++)
+            for (int x = 0; x < scaled.getWidth(); x++)
+                scaled.getPixelWriter().setColor(x, y, img.getPixelReader().getColor(Math.min(Math.max((int) (x / sx), 0), ow - 1), Math.min(Math.max((int) (y / sy), 0), oh - 1)));
+        return scaled;
     }
 
     public static void chooseDateRange(Consumer<@NotNull Pair<@Nullable LocalDate, @Nullable LocalDate>> onConfirm) {
