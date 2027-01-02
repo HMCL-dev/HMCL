@@ -129,12 +129,18 @@ public class DownloadPage extends Control implements DecoratorPage {
     static @Nullable RemoteAddon.Version findRecommendedModpackVersion(List<RemoteAddon.Version> candidates, String currentVersion) {
         @Nullable RemoteAddon.Version latestNonRelease = null;
         for (RemoteAddon.Version candidate : candidates) {
-            if (candidate.versionType() == RemoteAddon.VersionType.Release) {
-                return VersionNumber.compare(candidate.version(), currentVersion) > 0 ? candidate : latestNonRelease;
+            if (candidate.versionType() != RemoteAddon.VersionType.Release) {
+                if (latestNonRelease == null) {
+                    latestNonRelease = candidate;
+                }
+                continue;
             }
-            if (latestNonRelease == null) {
-                latestNonRelease = candidate;
+
+            if (candidate.source() != RemoteAddon.Source.MODRINTH
+                    || VersionNumber.compare(candidate.version(), currentVersion) > 0) {
+                return candidate;
             }
+            return latestNonRelease;
         }
         return latestNonRelease;
     }
