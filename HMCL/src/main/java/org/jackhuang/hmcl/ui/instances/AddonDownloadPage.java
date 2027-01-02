@@ -149,20 +149,11 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
         return classifiedVersions;
     }
 
-    /// Selects the version to recommend for updating an existing modpack instance.
+    /// Selects the version to recommend when updating an existing modpack, preferring releases newer
+    /// than `currentVersion` and falling back to the newest prerelease.
     ///
-    /// Releases are preferred; a release is only skipped when it is not newer than the installed
-    /// version. Prereleases are used as a fallback when there is no usable release.
-    ///
-    /// Only sources which put a real version number into [#RemoteAddon.Version.version()] can be
-    /// compared with the version recorded in the modpack configuration. For other sources, such as
-    /// CurseForge, that field is the archive file name, so the newest release is recommended without
-    /// comparing anything.
-    ///
-    /// @param candidates versions of the modpack compatible with the instance, ordered by publication
-    ///                   date descending
-    /// @param currentVersion the version recorded in the modpack configuration of the instance
-    /// @return the version to recommend, or `null` if no suitable version is available
+    /// Sources whose [#RemoteAddon.Version.version()] is not a version number (CurseForge exposes the
+    /// archive file name) are not compared, so their newest release is recommended.
     static @Nullable RemoteAddon.Version findRecommendedModpackVersion(List<RemoteAddon.Version> candidates, String currentVersion) {
         @Nullable RemoteAddon.Version latestNonRelease = null;
         for (RemoteAddon.Version candidate : candidates) {
@@ -358,8 +349,7 @@ public class AddonDownloadPage extends Control implements DecoratorPage {
                                         );
                                     }
                                 } else {
-                                    // Prefer releases, but keep the newest compatible prerelease as a fallback so that
-                                    // addons which only ship Alpha/Beta builds for this game version are still recommended.
+                                    // Releases are preferred; the newest compatible prerelease is the fallback.
                                     @Nullable RemoteAddon.Version recommendedVersion = null;
                                     @Nullable RemoteAddon.Version fallbackVersion = null;
                                     for (RemoteAddon.Version addonVersion : addonVersions) {

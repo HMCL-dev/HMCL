@@ -98,11 +98,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         this(callback, null);
     }
 
-    /// Creates download tabs that share the given installation callback, optionally targeting an
-    /// existing instance for modpack installation.
-    ///
-    /// @param callback the installation handler shared by all tabs
-    /// @param uploadInstance the existing instance targeted by modpack installations, or `null`
+    /// Creates download tabs that target the given instance for modpack installations, if any.
     public DownloadPage(DownloadCallback callback, @Nullable GameInstanceID uploadInstance) {
         this.uploadInstance = uploadInstance;
         this.newGameTab = new TabItem<>(() -> new VersionsPage(
@@ -111,16 +107,15 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
                 GameVersionNumber.unknown(),
                 DownloadProviders.getDownloadProvider(),
                 GameComponentType.GAME, versionPageNavigator::onGameSelected));
-        this.modpackTab = new TabItem<>(() -> {
+        this.modpackTab = newDownloadListTab(() -> {
             DownloadListPage page = HMCLLocalizedDownloadListPage.ofModPack(callback, false);
-            page.loadInstance(HMCLGameInstance.Optional.of(GameDirectoryManager.getSelectedRepository(), uploadInstance));
 
             JFXButton installLocalModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
             installLocalModpackButton.setOnAction(e -> Instances.importModpack());
 
             page.getActions().add(installLocalModpackButton);
             return page;
-        });
+        }, uploadInstance);
         this.modTab = newDownloadListTab(() -> HMCLLocalizedDownloadListPage.ofMod(callback, true));
         this.resourcePackTab = newDownloadListTab(() -> HMCLLocalizedDownloadListPage.ofResourcePack(callback, true));
         this.shaderTab = newDownloadListTab(() -> HMCLLocalizedDownloadListPage.ofShaderPack(callback, true));
@@ -153,9 +148,14 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
     }
 
     private static TabItem<DownloadListPage> newDownloadListTab(Supplier<DownloadListPage> pageSupplier) {
+        return newDownloadListTab(pageSupplier, null);
+    }
+
+    /// Wraps a lazily created catalog tab, binding it to `instanceId` when it is not `null`.
+    private static TabItem<DownloadListPage> newDownloadListTab(Supplier<DownloadListPage> pageSupplier, @Nullable GameInstanceID instanceId) {
         return new TabItem<>(() -> {
             DownloadListPage page = pageSupplier.get();
-            page.loadInstance(HMCLGameInstance.Optional.empty(GameDirectoryManager.getSelectedRepository()));
+            page.loadInstance(HMCLGameInstance.Optional.of(GameDirectoryManager.getSelectedRepository(), instanceId));
             return page;
         });
     }
