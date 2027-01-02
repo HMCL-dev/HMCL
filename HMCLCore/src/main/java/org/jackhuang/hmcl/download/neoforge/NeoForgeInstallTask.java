@@ -4,17 +4,18 @@ package org.jackhuang.hmcl.download.neoforge;
 
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.download.UnsupportedInstallationException;
 import org.jackhuang.hmcl.download.VersionMismatchException;
 import org.jackhuang.hmcl.download.forge.*;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
-import org.jackhuang.hmcl.game.GameComponentType;
-import org.jackhuang.hmcl.game.GameInstanceManifest;
-import org.jackhuang.hmcl.game.GameInstancePatch;
+import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.task.FileDownloadTask;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.task.TaskExecutionContext;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
+import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
+import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.NotNullByDefault;
 
 import java.io.Closeable;
@@ -24,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 
+import static org.jackhuang.hmcl.download.UnsupportedInstallationException.NEO_FORGE_OPTIFINE_K3_PRE3;
 import static org.jackhuang.hmcl.util.StringUtils.removePrefix;
 import static org.jackhuang.hmcl.util.StringUtils.removeSuffix;
 
@@ -76,14 +78,14 @@ public final class NeoForgeInstallTask extends Task<GameInstancePatch> {
     /// @param gameVersion       Minecraft version expected by the installation
     /// @param installer         the NeoForge installer JAR
     /// @return the task producing the NeoForge patch
-    /// @throws IOException              if the installer profile is missing, malformed, or
-    ///                                  unsupported
+    /// @throws IOException              if the installer profile is missing, malformed, or unsupported
     /// @throws VersionMismatchException if the installer targets another Minecraft version
+    /// @throws UnsupportedInstallationException if an incompatible OptiFine installation is present
     public static Task<GameInstancePatch> install(
             DefaultDependencyManager dependencyManager,
             GameInstanceManifest manifest,
             String gameVersion,
-            Path installer) throws IOException, VersionMismatchException {
+            Path installer) throws IOException, VersionMismatchException, UnsupportedInstallationException {
         try (FileSystem fs = CompressingUtils.createReadOnlyZipFileSystem(installer)) {
             String installProfileText = Files.readString(fs.getPath("install_profile.json"));
             Map<?, ?> installProfile = JsonUtils.fromNonNullJson(installProfileText, Map.class);
@@ -91,6 +93,7 @@ public final class NeoForgeInstallTask extends Task<GameInstancePatch> {
                 ForgeNewInstallProfile profile = JsonUtils.fromNonNullJson(installProfileText, ForgeNewInstallProfile.class);
                 if (!gameVersion.equals(profile.getMinecraft()))
                     throw new VersionMismatchException(profile.getMinecraft(), gameVersion);
+                checkOptiFineCompatibility(manifest, gameVersion);
                 return new GameDownloadTask(dependencyManager, manifest)
                         .thenComposeAsync(minecraftJar -> new ForgeNewInstallTask(
                                 dependencyManager,
@@ -111,6 +114,7 @@ public final class NeoForgeInstallTask extends Task<GameInstancePatch> {
                 ForgeNewInstallProfile profile = JsonUtils.fromNonNullJson(installProfileText, ForgeNewInstallProfile.class);
                 if (!gameVersion.equals(profile.getMinecraft()))
                     throw new VersionMismatchException(profile.getMinecraft(), gameVersion);
+                checkOptiFineCompatibility(manifest, gameVersion);
                 return new GameDownloadTask(dependencyManager, manifest)
                         .thenComposeAsync(minecraftJar -> new NeoForgeOldInstallTask(
                                 dependencyManager,
@@ -122,6 +126,34 @@ public final class NeoForgeInstallTask extends Task<GameInstancePatch> {
                 throw new IOException();
             }
         }
+    }
+
+    /// Rejects NeoForge installation when an incompatible OptiFine is installed.
+    ///
+    /// @throws UnsupportedInstallationException if OptiFine lacks NeoForge support
+    private static void checkOptiFineCompatibility(
+            GameInstanceManifest manifest,
+            String gameVersion) throws UnsupportedInstallationException {
+        if (GameVersionNumber.asGameVersion(gameVersion).compareTo(GameVersionNumber.asGameVersion("26.3")) < 0)
+            return;
+        GameComponentAnalyzer analyzer = GameComponentAnalyzer.analyze(
+                manifest.withoutInheritance(), GameVersionNumber.asGameVersion(gameVersion));
+        if (!analyzer.has(GameComponentType.OPTIFINE))
+            return;
+
+        GameInstancePatch patch = manifest.findPatch(GameComponentType.OPTIFINE);
+        String version = patch == null ? null : patch.version();
+        if (version == null) {
+            version = manifest.getLibraries().stream()
+                    .filter(library -> library.is("optifine", "OptiFine"))
+                    .map(Library::version)
+                    .findFirst()
+                    .orElse(null);
+        }
+        if (version != null && VersionNumber.asVersion(version).compareTo(VersionNumber.asVersion("HD_U_K3_pre3")) >= 0)
+            return;
+
+        throw new UnsupportedInstallationException(NEO_FORGE_OPTIFINE_K3_PRE3);
     }
 
     /// Removes the game version and trims delimiters from the installer version.
