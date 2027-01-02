@@ -13,7 +13,10 @@ import javafx.scene.layout.VBox;
 import javafx.scene.shape.SVGPath;
 import javafx.stage.FileChooser;
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.addon.RemoteAddon;
+import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.game.GameInstanceID;
+import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.ModpackHelper;
 import org.jackhuang.hmcl.modpack.server.ServerModpackManifest;
 import org.jackhuang.hmcl.task.FileDownloadTask;
@@ -33,6 +36,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_FILE;
 import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_NAME;
@@ -45,7 +49,7 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
     public ModpackSelectionPage(WizardController controller) {
         this.controller = controller;
 
-        Label title = new Label(i18n("install.modpack"));
+        Label title = new Label(i18n(isUpdating() ? "instance.update" : "install.modpack"));
         title.setPadding(new Insets(8));
 
         this.getStyleClass().add("jfx-list-view");
@@ -150,11 +154,25 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
     }
 
     /// Opens the modpack catalog, retaining the wizard's update target only for modpack downloads.
+    ///
+    /// The target is kept in a mutable reference because a rename performed by the update wizard
+    /// moves the instance, and the catalog has to follow it.
     public void onChooseRepository() {
         @Nullable String modPackName = controller.getSettings().get(MODPACK_NAME);
-        @Nullable GameInstanceID updateInstanceId = modPackName != null ? new GameInstanceID(modPackName) : null;
-        DownloadPage downloadPage = new DownloadPage((downloadProvider, repository, instanceId, addon, file) ->
-                DownloadPage.download(updateInstanceId, downloadProvider, repository, instanceId, addon, file));
+        AtomicReference<@Nullable GameInstanceID> updateInstance =
+                new AtomicReference<>(modPackName != null ? new GameInstanceID(modPackName) : null);
+        DownloadPage downloadPage = new DownloadPage(new DownloadPage.DownloadCallback() {
+            @Override
+            public void download(DownloadProvider downloadProvider, HMCLGameRepository repository,
+                                 @Nullable GameInstanceID instanceId, RemoteAddon addon, RemoteAddon.Version file) {
+                DownloadPage.download(updateInstance.get(), downloadProvider, repository, instanceId, addon, file, updateInstance::set);
+            }
+
+            @Override
+            public @Nullable GameInstanceID updateInstanceId() {
+                return updateInstance.get();
+            }
+        });
         downloadPage.showModpackDownloads();
         Controllers.navigate(downloadPage);
     }
@@ -163,8 +181,12 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
     public void cleanup(SettingsMap settings) {
     }
 
+    private boolean isUpdating() {
+        return controller.getSettings().containsKey(MODPACK_NAME);
+    }
+
     @Override
     public String getTitle() {
-        return i18n("modpack.task.install");
+        return i18n(isUpdating() ? "instance.update" : "modpack.task.install");
     }
 }

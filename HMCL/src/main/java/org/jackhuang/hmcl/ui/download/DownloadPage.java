@@ -26,6 +26,7 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.WeakListenerHolder;
 import org.jackhuang.hmcl.ui.animation.TransitionPane;
+import org.jackhuang.hmcl.ui.construct.AdvancedListItem;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.TabController;
 import org.jackhuang.hmcl.ui.construct.TabItem;
@@ -54,6 +55,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.jackhuang.hmcl.ui.FXUtils.runInFX;
@@ -65,9 +67,11 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
     /// Installs addons by project type and starts a new installation for modpacks.
     public static final DownloadCallback DEFAULT_CALLBACK = (downloadProvider, repository, instanceId, addon, file) ->
-            download(null, downloadProvider, repository, instanceId, addon, file);
+            download(null, downloadProvider, repository, instanceId, addon, file, null);
 
-    private final ReadOnlyObjectWrapper<DecoratorPage.State> state = new ReadOnlyObjectWrapper<>(DecoratorPage.State.fromTitle(i18n("download"), -1));
+    private final ReadOnlyObjectWrapper<DecoratorPage.State> state;
+    /// Whether this page updates an existing instance instead of browsing for a new installation.
+    private final boolean updating;
     /// Manages tab selection and content transitions independently of the sidebar.
     private final TabController tabController;
     /// The tab for choosing a game version to install.
@@ -94,6 +98,9 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
     /// Creates download tabs that share the given installation callback, including for dependencies.
     public DownloadPage(DownloadCallback callback) {
+        this.updating = callback.updateInstanceId() != null;
+        this.state = new ReadOnlyObjectWrapper<>(DecoratorPage.State.fromTitle(
+                i18n(updating ? "modpack.update.search" : "download"), -1));
         this.newGameTab = new TabItem<>(() -> new VersionsPage(
                 versionPageNavigator,
                 i18n("install.installer.choose", i18n("install.installer.game")),
@@ -103,10 +110,12 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         this.modpackTab = newDownloadListTab(() -> {
             DownloadListPage page = HMCLLocalizedDownloadListPage.ofModPack(callback, false);
 
-            JFXButton installLocalModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
-            installLocalModpackButton.setOnAction(e -> Instances.importModpack());
+            if (!updating) {
+                JFXButton installLocalModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
+                installLocalModpackButton.setOnAction(e -> Instances.importModpack());
 
-            page.getActions().add(installLocalModpackButton);
+                page.getActions().add(installLocalModpackButton);
+            }
             return page;
         });
         this.modTab = newDownloadListTab(() -> HMCLLocalizedDownloadListPage.ofMod(callback, true));
@@ -127,15 +136,18 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
         tabController.selectTab(newGameTab);
 
+        @Nullable Consumer<AdvancedListItem> disableNavigation = updating
+                ? item -> item.setActionDisabled(true)
+                : null;
         getSidebar()
                 .startCategory(i18n("download.game").toUpperCase(Locale.ROOT))
-                .addNavigationDrawerTab(tabController, newGameTab, i18n("game"), SVG.STADIA_CONTROLLER, SVG.STADIA_CONTROLLER_FILL)
+                .addNavigationDrawerTab(tabController, newGameTab, i18n("game"), SVG.STADIA_CONTROLLER, SVG.STADIA_CONTROLLER_FILL, disableNavigation)
                 .addNavigationDrawerTab(tabController, modpackTab, i18n("modpack"), SVG.PACKAGE2, SVG.PACKAGE2_FILL)
                 .startCategory(i18n("download.content").toUpperCase(Locale.ROOT))
-                .addNavigationDrawerTab(tabController, modTab, i18n("mods"), SVG.EXTENSION, SVG.EXTENSION_FILL)
-                .addNavigationDrawerTab(tabController, resourcePackTab, i18n("resourcepack"), SVG.TEXTURE)
-                .addNavigationDrawerTab(tabController, shaderTab, i18n("download.shader"), SVG.WB_SUNNY, SVG.WB_SUNNY_FILL)
-                .addNavigationDrawerTab(tabController, worldTab, i18n("world"), SVG.PUBLIC);
+                .addNavigationDrawerTab(tabController, modTab, i18n("mods"), SVG.EXTENSION, SVG.EXTENSION_FILL, disableNavigation)
+                .addNavigationDrawerTab(tabController, resourcePackTab, i18n("resourcepack"), SVG.TEXTURE, disableNavigation)
+                .addNavigationDrawerTab(tabController, shaderTab, i18n("download.shader"), SVG.WB_SUNNY, SVG.WB_SUNNY_FILL, disableNavigation)
+                .addNavigationDrawerTab(tabController, worldTab, i18n("world"), SVG.PUBLIC, disableNavigation);
 
         setContent(transitionPane);
     }
@@ -212,11 +224,14 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
     ///
     /// @param updateInstance the instance to update for a modpack, or `null` for a new installation
     /// @param instanceId the target for other addons, or `null` to use the repository's selection
+    /// @param onInstanceRenamed notified with the new name when the update renames `updateInstance`,
+    ///                          or `null` when the caller does not need to follow the rename
     static void download(@Nullable GameInstanceID updateInstance, DownloadProvider downloadProvider,
                          HMCLGameRepository repository, @Nullable GameInstanceID instanceId,
-                         RemoteAddon addon, RemoteAddon.Version file) {
+                         RemoteAddon addon, RemoteAddon.Version file,
+                         @Nullable Consumer<GameInstanceID> onInstanceRenamed) {
         if (addon.type() == RemoteAddon.Type.MODPACK) {
-            Instances.downloadModpackImpl(downloadProvider, repository, updateInstance, addon, file);
+            Instances.downloadModpackImpl(downloadProvider, repository, updateInstance, addon, file, onInstanceRenamed);
         } else {
             @Nullable String directory = getDownloadDirectory(addon);
             if (directory != null)
@@ -428,5 +443,10 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         /// @param addon the project owning the version, which may differ in type from the search tab
         /// @param file the selected version of the project
         void download(DownloadProvider downloadProvider, HMCLGameRepository repository, @Nullable GameInstanceID instanceId, RemoteAddon addon, RemoteAddon.Version file);
+
+        /// Returns the instance this callback updates, or `null` when it installs a new instance.
+        default @Nullable GameInstanceID updateInstanceId() {
+            return null;
+        }
     }
 }

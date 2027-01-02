@@ -54,6 +54,14 @@ public final class ModpackHelper {
             new TaskStage.Hint(InstallStage.MODPACK),
             new TaskStage.Hint(InstallStage.MODPACK_DOWNLOAD, List.of(InstallStage.ASSETS, InstallStage.LIBRARIES)));
 
+    /// Stage of a modpack update, labeled as an update instead of a fresh installation.
+    private static final TaskStage MODPACK_UPDATE_STAGE = new TaskStage.Simple("instance.update");
+
+    /// Groups the game files of a modpack update with its downloads, reusing the modpack row.
+    private static final @Unmodifiable List<TaskStage.Hint> MODPACK_UPDATE_STAGE_HINTS = List.of(
+            new TaskStage.Hint(MODPACK_UPDATE_STAGE, List.of(InstallStage.MODPACK)),
+            new TaskStage.Hint(InstallStage.MODPACK_DOWNLOAD, List.of(InstallStage.ASSETS, InstallStage.LIBRARIES)));
+
     private ModpackHelper() {
     }
 
@@ -234,8 +242,8 @@ public final class ModpackHelper {
                         instance,
                         new ServerModpackRemoteInstallTask(repository.getDependency(), manifest, instance))
                         .thenCompose(repository.refreshAsync())
-                        .withStage(InstallStage.MODPACK)
-                        .withStageHints(MODPACK_STAGE_HINTS);
+                        .withStage(MODPACK_UPDATE_STAGE)
+                        .withStageHints(MODPACK_UPDATE_STAGE_HINTS);
             }
             default:
                 throw new UnsupportedModpackException();
@@ -271,13 +279,13 @@ public final class ModpackHelper {
             return provider.createUpdateTask(repository.getDependency(), repository.getInstance(instanceId), zipFile, modpack, excludedFiles)
                     .thenComposeAsync(() -> createMultiMCPostUpdateTask(repository, (MultiMCInstanceConfiguration) modpack.getManifest(), instanceId))
                     .thenCompose(repository.refreshAsync())
-                    .withStage(InstallStage.MODPACK)
-                    .withStageHints(MODPACK_STAGE_HINTS);
+                    .withStage(MODPACK_UPDATE_STAGE)
+                    .withStageHints(MODPACK_UPDATE_STAGE_HINTS);
         else
             return provider.createUpdateTask(repository.getDependency(), repository.getInstance(instanceId), zipFile, modpack, excludedFiles)
                     .thenCompose(repository.refreshAsync())
-                    .withStage(InstallStage.MODPACK)
-                    .withStageHints(MODPACK_STAGE_HINTS);
+                    .withStage(MODPACK_UPDATE_STAGE)
+                    .withStageHints(MODPACK_UPDATE_STAGE_HINTS);
     }
 
     public static void toGameSettings(MultiMCInstanceConfiguration c, GameSettings.Instance setting) {

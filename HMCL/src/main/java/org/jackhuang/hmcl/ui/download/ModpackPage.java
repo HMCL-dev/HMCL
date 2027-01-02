@@ -110,6 +110,8 @@ public abstract class ModpackPage extends SpinnerPane implements WizardPage {
 
     @Override
     public String getTitle() {
-        return i18n("modpack.task.install");
+        return i18n(controller.getSettings().containsKey(LocalModpackPage.MODPACK_NAME)
+                ? "instance.update"
+                : "modpack.task.install");
     }
 }
