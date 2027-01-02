@@ -2255,6 +2255,10 @@
     -fx-cursor: default;
 }
 
+.addon-filter-chip:empty > .button {
+    -fx-text-fill: -monet-on-surface-variant;
+}
+
 .addon-filter-chip:active > .button {
     -fx-text-fill: -monet-on-secondary-container;
 }

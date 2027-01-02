@@ -960,7 +960,11 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
     }
 
+    /// Displays a filter's current value or a prompt when the selection is empty.
     private static final class FilterChip extends HBox {
+        /// Matches a chip displaying its prompt, even when the button is disabled.
+        private static final PseudoClass EMPTY = PseudoClass.getPseudoClass("empty");
+        /// Matches an interactive chip with a nonempty value.
         private static final PseudoClass ACTIVE = PseudoClass.getPseudoClass("active");
         private final String label;
         private final String prompt;
@@ -1010,12 +1014,14 @@ public class DownloadListPage extends Control implements DecoratorPage {
 
         /// Updates the chip, keeping the full selection available through its accessible label.
         private void setValue(String value, String fullValue, boolean clearable) {
-            button.setText(value.isEmpty() ? prompt : value);
+            boolean empty = value.isEmpty();
+            button.setText(empty ? prompt : value);
             button.setAccessibleText(fullValue.isEmpty() ? label : label + " · " + fullValue);
             boolean interactive = !button.isDisabled();
             button.setGraphic(interactive ? indicator : null);
             clear.setVisible(clearable);
-            pseudoClassStateChanged(ACTIVE, !value.isEmpty() && interactive);
+            pseudoClassStateChanged(EMPTY, empty);
+            pseudoClassStateChanged(ACTIVE, !empty && interactive);
         }
     }
 
