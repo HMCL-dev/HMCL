@@ -107,9 +107,8 @@ public class DownloadSettingsPage extends StackPane {
                         new MultiFileItem.FileOption<>(i18n("settings.custom"), EnumCommonDirectory.CUSTOM)
                                 .setChooserTitle(i18n("launcher.cache_directory.choose"))
                                 .setSelectionMode(FileSelector.SelectionMode.DIRECTORY)
-                                .setValidators(new Validator(
-                                        i18n("launcher.cache_directory.invalid_path"),
-                                        DownloadSettingsPage::isValidCommonDirectory))
+                                .setValidators(i18n("launcher.cache_directory.invalid_path"),
+                                        new Validator(DownloadSettingsPage::isValidCommonDirectory))
                                 .bindBidirectional(settings().commonDirectoryProperty())
                 ));
                 fileCommonLocation.selectedDataProperty().bindBidirectional(settings().commonDirectoryTypeProperty());

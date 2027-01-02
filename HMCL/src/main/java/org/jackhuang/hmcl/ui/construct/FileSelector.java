@@ -10,9 +10,12 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.control.Label;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import org.jackhuang.hmcl.ui.Controllers;
@@ -28,9 +31,11 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 public class FileSelector extends HBox {
     private final StringProperty value = new SimpleStringProperty();
     private final JFXTextField customField = new JFXTextField();
+    private final Label validationMessageLabel = new Label();
     private String chooserTitle = "";
     private SelectionMode selectionMode = SelectionMode.FILE;
     private final ObservableList<FileChooser.ExtensionFilter> extensionFilters = FXCollections.observableArrayList();
+    private String validationMessage = "";
 
     JFXButton selectButton = FXUtils.newToggleButton4(SVG.FOLDER_OPEN, 15);
 
@@ -75,18 +80,42 @@ public class FileSelector extends HBox {
     }
 
     // Sets validators for the path text field and enables live validation.
-    public FileSelector setValidators(ValidatorBase... validators) {
+    public FileSelector setValidators(String message, ValidatorBase... validators) {
+        validationMessage = message;
         customField.setValidators(validators);
-        FXUtils.setValidateWhileTextChanged(customField, validators.length > 0);
+        for (ValidatorBase validator : validators) {
+            validator.setMessage("");
+        }
         FXUtils.unbind(customField, valueProperty());
         FXUtils.bindString(customField, valueProperty(), true);
+        customField.activeValidatorProperty().addListener((observable, previous, active) -> {
+            boolean invalid = active != null;
+            validationMessageLabel.setText(invalid ? validationMessage : "");
+            validationMessageLabel.setVisible(invalid);
+            validationMessageLabel.setManaged(invalid);
+        });
+        customField.focusedProperty().addListener((observable, wasFocused, isFocused) -> {
+            if (isFocused) {
+                customField.resetValidation();
+            }
+        });
+        customField.validate();
         return this;
     }
 
     public FileSelector() {
         customField.setMaxWidth(Double.MAX_VALUE);
-        HBox.setHgrow(customField, Priority.ALWAYS);
+        validationMessageLabel.getStyleClass().add("error-label");
+        validationMessageLabel.setWrapText(true);
+        validationMessageLabel.setManaged(false);
+        validationMessageLabel.setVisible(false);
         FXUtils.bindString(customField, valueProperty());
+
+        HBox selectorRow = new HBox(3, customField, selectButton);
+        selectorRow.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(customField, Priority.ALWAYS);
+        VBox selectorContent = new VBox(2, selectorRow, validationMessageLabel);
+        HBox.setHgrow(selectorContent, Priority.ALWAYS);
 
         selectButton.setOnAction(e -> {
             switch (selectionMode) {
@@ -107,8 +136,8 @@ public class FileSelector extends HBox {
         });
 
         setAlignment(Pos.CENTER_LEFT);
-        setSpacing(3);
-        getChildren().addAll(customField, selectButton);
+        setPadding(Insets.EMPTY);
+        getChildren().setAll(selectorContent);
     }
 
     private void openFileChooser(JFXTextField customField) {
