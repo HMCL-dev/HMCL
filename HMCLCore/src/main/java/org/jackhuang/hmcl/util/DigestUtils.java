@@ -18,7 +18,8 @@ public final class DigestUtils {
     private DigestUtils() {
     }
 
-    private static final int STREAM_BUFFER_LENGTH = 1024;
+    /// Scratch storage shared by sequential digest operations on the same thread.
+    private static final ThreadLocal<byte[]> BUFFER = ThreadLocal.withInitial(() -> new byte[8192]);
 
     public static boolean isSha1Digest(String digest) {
         if (digest == null || digest.length() != 40) return false;
@@ -84,22 +85,42 @@ public final class DigestUtils {
         return HexFormat.of().formatHex(digest(algorithm, path));
     }
 
+    /// Reads a file in order and returns its lowercase hexadecimal digest.
+    /// Calls `checkCancellation` before each read and after closing the input.
+    ///
+    /// @throws java.util.concurrent.CancellationException if the check signals cancellation
+    /// @throws IllegalArgumentException if the digest algorithm is unavailable
+    /// @throws IOException if the file cannot be read or closed
+    public static String digestToString(String algorithm, Path path, Runnable checkCancellation) throws IOException {
+        MessageDigest digest = getDigest(algorithm);
+        try (var input = Files.newInputStream(path)) {
+            updateDigest(digest, input, checkCancellation);
+        }
+        checkCancellation.run();
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
     public static String digestToString(String algorithm, InputStream data) throws IOException {
         return HexFormat.of().formatHex(digest(algorithm, data));
     }
 
-    private static final ThreadLocal<byte[]> threadLocalBuffer = ThreadLocal.withInitial(() -> new byte[STREAM_BUFFER_LENGTH]);
-
+    /// Reads to EOF without closing the stream, returning the updated digest.
+    /// Bytes read before an I/O failure remain incorporated in the digest.
     public static MessageDigest updateDigest(MessageDigest digest, InputStream data) throws IOException {
-        byte[] buffer = threadLocalBuffer.get();
-        int read = data.read(buffer, 0, STREAM_BUFFER_LENGTH);
+        return updateDigest(digest, data, () -> {});
+    }
 
-        while (read > -1) {
+    /// Checks for cancellation before each read without closing or resetting the input.
+    private static MessageDigest updateDigest(MessageDigest digest, InputStream data, Runnable checkCancellation)
+            throws IOException {
+        byte[] buffer = BUFFER.get();
+        while (true) {
+            checkCancellation.run();
+            int read = data.read(buffer, 0, buffer.length);
+            if (read < 0)
+                return digest;
             digest.update(buffer, 0, read);
-            read = data.read(buffer, 0, STREAM_BUFFER_LENGTH);
         }
-
-        return digest;
     }
 
 }

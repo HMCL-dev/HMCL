@@ -17,7 +17,7 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /// Runs children in the current task's execution tree. Children inherit the current stage
 /// unless they declare one. Use this context on the task body's thread during its invocation.
-/// Actions dispatched by [#call(Executor, Callable)] can also check cancellation.
+/// Workers contributing to the task may also check cancellation until its body returns.
 ///
 /// A waiting worker can run descendant work scheduled on the same executor instance
 /// or on a [SingleThreadExecutor] bound to its thread.

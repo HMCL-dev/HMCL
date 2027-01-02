@@ -32,6 +32,7 @@ public final class GetTask extends FetchTask<String> {
         setName(url.get(0).toString());
     }
 
+    /// Creates a text download task for the supplied candidates in attempt order.
     public GetTask(DownloadCandidates candidates) {
         super(candidates);
         setName(candidates.getPrimaryCandidate().displayUrl());
@@ -53,9 +54,15 @@ public final class GetTask extends FetchTask<String> {
     @Override
     protected Context<String> getContext(@Nullable UrlResponseInfo response) {
         long length = -1;
-        if (response != null)
-            length = response.headers().firstValueAsLong("content-length").orElse(-1L);
-        final var baos = new ByteArrayOutputStream(length <= 0 ? 8192 : (int) length);
+        if (response != null) {
+            try {
+                length = response.headers().firstValueAsLong("content-length").orElse(-1L);
+            } catch (NumberFormatException ignored) {
+                // Only used as an initial buffer size hint.
+            }
+        }
+        // A declared length is a hint, even if the response stops after a few bytes.
+        final var baos = new ByteArrayOutputStream(length <= 0 ? 8192 : (int) Math.min(length, 65536));
 
         return new Context<>() {
             /// {@inheritDoc}
@@ -64,7 +71,8 @@ public final class GetTask extends FetchTask<String> {
                 baos.write(buffer, offset, len);
             }
 
-            /// {@inheritDoc}
+            /// Caches the bytes before character decoding so a subsequent file
+            /// download of the same URL can reuse the exact representation.
             @Override
             public String finish() {
                 byte @Unmodifiable [] bytes = baos.toByteArray();
@@ -75,10 +83,12 @@ public final class GetTask extends FetchTask<String> {
         };
     }
 
+    /// Parses the downloaded text as a non-null JSON value of the given class.
     public <T> Task<T> thenGetJsonAsync(Class<T> type) {
         return thenGetJsonAsync(TypeToken.get(type));
     }
 
+    /// Parses the downloaded text as a non-null JSON value of the given type.
     public <T> Task<T> thenGetJsonAsync(TypeToken<T> type) {
         return thenApplyAsync(jsonString -> JsonUtils.fromNonNullJson(jsonString, type));
     }

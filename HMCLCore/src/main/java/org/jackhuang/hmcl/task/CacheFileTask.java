@@ -13,15 +13,16 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Downloads a remote file to a cache repository. Returns the cached path, or null
-/// if the server's cache policy prevents storage and no checksum was supplied.
+/// Downloads a remote file to a cache repository and returns the cached path.
+/// Without an expected checksum, the result is `null` if the repository is
+/// unconfigured or the server's cache policy prevents storage.
 ///
 /// @author Glavo
 public final class CacheFileTask extends FetchTask<@Nullable Path> {
@@ -50,6 +51,9 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         this(DownloadCandidates.ofUrls(urls));
     }
 
+    /// Creates a task that uses HTTP cache metadata to select a reusable response.
+    ///
+    /// @throws IllegalArgumentException if a candidate is not an HTTP or HTTPS URL
     public CacheFileTask(DownloadCandidates candidates) {
         super(candidates);
         this.expectedSha1 = null;
@@ -57,6 +61,9 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
         setName(candidates.getPrimaryCandidate().displayUrl());
     }
 
+    /// Creates a task that requires the given hexadecimal SHA-1 before caching a file.
+    ///
+    /// @throws IllegalArgumentException if the digest is invalid or a candidate is not an HTTP or HTTPS URL
     public CacheFileTask(DownloadCandidates candidates, String expectedSha1) {
         super(candidates);
         if (!DigestUtils.isSha1Digest(expectedSha1)) {
@@ -84,7 +91,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
     @Override
     protected @Nullable Path findCachedFile() {
         if (expectedSha1 != null) {
-            @Nullable Path cached = repository.findCachedFile(CacheRepository.SHA1, expectedSha1);
+            @Nullable Path cached = repository.findCachedFile(CacheRepository.SHA1, expectedSha1, this::checkCancellation);
             if (cached != null)
                 LOG.info("Using cached file with SHA-1 " + expectedSha1);
             return cached;
@@ -94,7 +101,7 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
             @Nullable WebURL url = candidate.url();
             if (url == null)
                 continue;
-            @Nullable var cached = repository.getCachedResponse(url);
+            @Nullable var cached = repository.getCachedResponse(url, this::checkCancellation);
             if (cached != null) {
                 LOG.info("Using cached file for " + NetworkUtils.dropQuery(url));
                 return cached.file();
@@ -124,12 +131,12 @@ public final class CacheFileTask extends FetchTask<@Nullable Path> {
     /// Publishes verified content under its supplied hash or the server's HTTP cache policy.
     @Override
     protected Context<@Nullable Path> getContext(@Nullable UrlResponseInfo response) throws IOException {
-        if (response == null)
+        if (expectedSha1 == null && response == null)
             throw new IOException("Remote response metadata is unavailable");
 
-        @Nullable var check = FileDownloadTask.IntegrityCheck.of(CacheRepository.SHA1, expectedSha1);
-        return FileDownloadTask.fileContext(Files.createTempFile("hmcl-download-", null), check, temp ->
-                expectedSha1 != null ? repository.cacheFile(temp, CacheRepository.SHA1, expectedSha1)
-                        : repository.cacheRemoteFile(response, temp));
+        return new FileDownloadContext<>(null, FileDownloadTask.IntegrityCheck.of(CacheRepository.SHA1, expectedSha1),
+                expectedSha1 != null, (temp, checkCancellation) -> expectedSha1 != null
+                        ? repository.cacheFile(temp, CacheRepository.SHA1, expectedSha1)
+                        : repository.cacheRemoteFile(Objects.requireNonNull(response), temp, checkCancellation));
     }
 }
