@@ -302,28 +302,41 @@ public class DownloadPage extends Control implements DecoratorPage {
                                         );
                                     }
                                 } else {
-                                    resolve:
+                                    // Prefer releases, but keep the newest compatible prerelease as a fallback so that
+                                    // addons which only ship Alpha/Beta builds for this game version are still recommended.
+                                    @Nullable RemoteAddon.Version recommendedVersion = null;
+                                    @Nullable RemoteAddon.Version fallbackVersion = null;
                                     for (RemoteAddon.Version addonVersion : addonVersions) {
-                                        if (addonVersion.versionType() != RemoteAddon.VersionType.Release) {
-                                            continue;
-                                        }
                                         if (getSkinnable().type == RemoteAddon.Type.MOD) {
+                                            boolean loaderCompatible = false;
                                             for (AddonLoader loader : addonVersion.loaders()) {
                                                 if (loader.type() instanceof ModLoaderType modLoaderType && targetLoaders.contains(modLoaderType)) {
-                                                    list.getContent().addAll(
-                                                            ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
-                                                            new AddonItem(control.addon, addonVersion, control)
-                                                    );
-                                                    break resolve;
+                                                    loaderCompatible = true;
+                                                    break;
                                                 }
                                             }
-                                        } else {
-                                            list.getContent().addAll(
-                                                    ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
-                                                    new AddonItem(control.addon, addonVersion, control)
-                                            );
+                                            if (!loaderCompatible) {
+                                                continue;
+                                            }
+                                        }
+
+                                        if (addonVersion.versionType() == RemoteAddon.VersionType.Release) {
+                                            recommendedVersion = addonVersion;
                                             break;
                                         }
+                                        if (fallbackVersion == null) {
+                                            fallbackVersion = addonVersion;
+                                        }
+                                    }
+
+                                    if (recommendedVersion == null) {
+                                        recommendedVersion = fallbackVersion;
+                                    }
+                                    if (recommendedVersion != null) {
+                                        list.getContent().addAll(
+                                                ComponentList.createComponentListTitle(i18n("addon.download.recommend", gameVersion)),
+                                                new AddonItem(control.addon, recommendedVersion, control)
+                                        );
                                     }
                                 }
                             }
