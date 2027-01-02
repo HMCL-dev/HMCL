@@ -13,38 +13,47 @@ import java.nio.file.Path;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
+/// A resource pack stored in a directory.
 final class ResourcePackFolder extends ResourcePackFile {
-    private final PackMcMeta.PackInfo info;
 
-    public ResourcePackFolder(ResourcePackManager manager, Path path) {
-        super(manager, path);
-
-        PackMcMeta meta = null;
+    /// Reads `pack.mcmeta` from the directory, retaining the pack without metadata if parsing fails.
+    static ResourcePackFolder load(ResourcePackManager manager, Path path) {
+        PackMcMeta.@Nullable PackInfo info = null;
         try {
-            meta = PackMcMeta.fromNonNullJsonFile(path.resolve("pack.mcmeta"));
-        } catch (Exception e) {
-            LOG.warning("Failed to parse resource pack meta", e);
+            info = PackMcMeta.fromNonNullJsonFile(path.resolve("pack.mcmeta")).pack();
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("Failed to read resource pack metadata from " + path, e);
         }
-        this.info = meta != null ? meta.pack() : null;
+        return new ResourcePackFolder(manager, path, info);
     }
 
-    @Override
-    public PackMcMeta.PackInfo getPackInfo() {
-        return info;
+    /// Creates a pack backed by the given directory.
+    ///
+    /// @param info the parsed pack metadata, or `null` if unavailable
+    private ResourcePackFolder(ResourcePackManager manager, Path path, PackMcMeta.@Nullable PackInfo info) {
+        super(manager, path, info);
     }
 
+    /// Loads `pack.png` from the resource pack directory.
     @Override
-    public <I> @Nullable I loadIcon(ImageLoader<I> loader) {
-        try (var inputStream = Files.newInputStream(getFile().resolve("pack.png"))) {
-            return loader.load(inputStream, "pack.png", 64, 64, true, true);
+    public <I> @Nullable I loadIcon(ImageLoader<I> loader, int requestedWidth, int requestedHeight,
+                                    boolean preserveRatio, boolean smooth) {
+        Path iconPath = getFile().resolve("pack.png");
+        if (!Files.isRegularFile(iconPath))
+            return null;
+
+        try {
+            return loader.load(iconPath, requestedWidth, requestedHeight, preserveRatio, smooth);
         } catch (Exception e) {
-            LOG.warning("Failed to load resource pack icon", e);
+            LOG.warning("Failed to load resource pack icon " + iconPath, e);
             return null;
         }
     }
 
+    /// Recursively deletes the pack directory if it exists.
+    /// A failure may leave some of its contents deleted.
     @Override
     public void delete() throws IOException {
-        FileUtils.deleteDirectory(file);
+        FileUtils.forceDeleteIfExists(getFile());
     }
 }

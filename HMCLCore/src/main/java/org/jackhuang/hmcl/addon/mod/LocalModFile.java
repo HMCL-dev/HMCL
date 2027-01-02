@@ -10,17 +10,13 @@ import org.jackhuang.hmcl.addon.LocalAddonManager;
 import org.jackhuang.hmcl.addon.update.AddonUpdateConditions;
 import org.jackhuang.hmcl.image.ImageLoader;
 import org.jackhuang.hmcl.util.StringUtils;
-import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
-
-import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
 /**
  *
@@ -90,6 +86,8 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
         return mod.getId();
     }
 
+    /// Returns the display name supplied when this mod file was loaded.
+    @Override
     public String getName() {
         return name;
     }
@@ -114,22 +112,14 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
         return url;
     }
 
-    public <I> @Nullable I loadIcon(ImageLoader<I> loader) {
+    /// Loads the logo declared by the mod, or returns `null` if none is declared.
+    @Override
+    public <I> @Nullable I loadIcon(ImageLoader<I> loader, int requestedWidth, int requestedHeight,
+                                    boolean preserveRatio, boolean smooth) {
         if (StringUtils.isBlank(logoPath))
             return null;
 
-        try (var zipFileTree = CompressingUtils.openZipTree(getFile())) {
-            @Nullable var iconEntry = zipFileTree.getEntry(logoPath);
-            if (iconEntry == null)
-                return null;
-
-            try (var inputStream = zipFileTree.getInputStream(iconEntry)) {
-                return loader.load(inputStream, name, 80, 80, true, true);
-            }
-        } catch (Exception e) {
-            LOG.warning("Failed to load mod icon: " + getFile(), e);
-            return null;
-        }
+        return loadIconFromArchive(logoPath, loader, requestedWidth, requestedHeight, preserveRatio, smooth);
     }
 
     public ReadOnlyBooleanProperty activeProperty() {
@@ -180,11 +170,6 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
     @Override
     public void markDisabled() throws IOException {
         file = modManager.disableMod(file);
-    }
-
-    @Override
-    public void delete() throws IOException {
-        Files.deleteIfExists(file);
     }
 
     @Override

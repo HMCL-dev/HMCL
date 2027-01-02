@@ -4,9 +4,9 @@ package org.jackhuang.hmcl.game;
 
 import javafx.application.Platform;
 import org.glavo.url.WebURL;
+import org.jackhuang.hmcl.download.CacheRepository;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.ComponentRemoteVersionList;
-import org.jackhuang.hmcl.download.DefaultCacheRepository;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
 import org.jackhuang.hmcl.download.game.GameDownloadTask;
@@ -512,7 +512,7 @@ public final class DefaultGameRepositoryDraftTest {
         Path source = tempDirectory.resolve("new-client.jar");
         Files.writeString(source, "new client");
         String sha1 = DigestUtils.digestToString("SHA-1", source);
-        DefaultCacheRepository cache = new DefaultCacheRepository(tempDirectory.resolve("cache"));
+        CacheRepository cache = new CacheRepository(tempDirectory.resolve("cache"));
         Path cached = cache.cacheFile(source, "SHA-1", sha1);
         DefaultDependencyManager manager = new DefaultDependencyManager(
                 repository, new TestDownloadProvider(cache), cache);
@@ -955,7 +955,7 @@ public final class DefaultGameRepositoryDraftTest {
 
     /// Supplies a local game patch and cached client for an offline modpack build.
     private static DefaultDependencyManager offlineGameManager(TestRepository repository, Path directory) throws IOException {
-        DefaultCacheRepository cache = new DefaultCacheRepository(directory.resolve("cache"));
+        CacheRepository cache = new CacheRepository(directory.resolve("cache"));
         Path jar = directory.resolve("client.jar");
         writeVersionJar(jar, "1.20.1");
         String sha1 = DigestUtils.digestToString("SHA-1", jar);
@@ -992,8 +992,8 @@ public final class DefaultGameRepositoryDraftTest {
 
     /// Creates a dependency manager with a cache isolated inside the test repository.
     private static DefaultDependencyManager createDependencyManager(TestRepository repository) {
-        DefaultCacheRepository cacheRepository =
-                new DefaultCacheRepository(repository.getBaseDirectory().resolve("cache"));
+        CacheRepository cacheRepository =
+                new CacheRepository(repository.getBaseDirectory().resolve("cache"));
         return new DefaultDependencyManager(repository, new TestDownloadProvider(cacheRepository), cacheRepository);
     }
 

@@ -451,6 +451,8 @@ val validateTerracottaConfig = tasks.register<TerracottaConfigValidateTask>("val
 // Check Translations
 
 tasks.register<CheckTranslations>("checkTranslations") {
+    group = "localization"
+    
     val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
 
     englishFile.set(dir.file("I18N.properties"))
@@ -470,14 +472,27 @@ tasks.register<SyncTranslations>("syncTranslations") {
     translationFiles.from(fileTree(dir) { include("I18N_*.properties") })
 }
 
+tasks.register<CheckSyncTranslations>("checkSyncTranslations") {
+    group = "localization"
+    description = "Checks that translation files are synchronized with I18N.properties."
+
+    val dir = layout.projectDirectory.dir("src/main/resources/assets/lang")
+    sourceFile.set(dir.file("I18N.properties"))
+    translationFiles.from(fileTree(dir) { include("I18N_*.properties") })
+}
+
 val generatedDir = layout.buildDirectory.dir("generated")
 
 val upsideDownTranslate = tasks.register<UpsideDownTranslate>("upsideDownTranslate") {
+    group = "localization"
+    
     inputFile.set(layout.projectDirectory.file("src/main/resources/assets/lang/I18N.properties"))
     outputFile.set(generatedDir.map { it.file("generated/i18n/I18N_en_Qabs.properties") })
 }
 
 val createLanguageList = tasks.register<CreateLanguageList>("createLanguageList") {
+    group = "localization"
+    
     resourceBundleDir.set(layout.projectDirectory.dir("src/main/resources/assets/lang"))
     resourceBundleBaseName.set("I18N")
     additionalLanguages.set(listOf("en-Qabs"))
@@ -485,6 +500,8 @@ val createLanguageList = tasks.register<CreateLanguageList>("createLanguageList"
 }
 
 val createLocaleNamesResourceBundle = tasks.register<CreateLocaleNamesResourceBundle>("createLocaleNamesResourceBundle") {
+    group = "localization"
+    
     dependsOn(createLanguageList)
 
     languagesFile.set(createLanguageList.flatMap { it.outputFile })

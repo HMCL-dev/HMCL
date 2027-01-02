@@ -295,8 +295,11 @@ public final class ResourcePackManager extends LocalAddonManager<ResourcePackFil
         return resourcePackDirectory;
     }
 
+    /// Adds a recognized pack to the loaded set, skipping unrelated files.
+    ///
+    /// @throws IOException if the ZIP archive cannot be opened or closed
     private void addResourcePackInfo(Path file) throws IOException {
-        ResourcePackFile resourcePack = ResourcePackFile.fromFile(this, file);
+        @Nullable ResourcePackFile resourcePack = ResourcePackFile.fromFile(this, file);
         if (resourcePack != null) localFiles.add(resourcePack);
     }
 
@@ -340,21 +343,21 @@ public final class ResourcePackManager extends LocalAddonManager<ResourcePackFil
         }
     }
 
+    /// Copies a resource pack into this instance's resource pack directory and loads the copy.
+    /// Rejects candidates without a root `pack.mcmeta` file before copying. A pack
+    /// with unreadable or malformed metadata is retained without its pack information.
+    /// A failed copy or load may leave files in the destination directory.
+    ///
+    /// @param file the pack archive or directory to import
+    /// @throws IllegalArgumentException if [ResourcePackFile#isFileResourcePack(Path)] rejects the path
+    /// @throws IOException if refreshing the list, copying the pack or opening the copy fails
     public void importResourcePack(Path file) throws IOException, IllegalArgumentException {
         lock.lock();
         try {
             if (ResourcePackFile.isFileResourcePack(file)) {
                 if (!loaded)
                     refresh();
-                Files.createDirectories(resourcePackDirectory);
-
-                Path newFile = resourcePackDirectory.resolve(file.getFileName());
-                if (Files.isDirectory(file)) {
-                    FileUtils.copyDirectory(file, newFile);
-                } else {
-                    FileUtils.copyFile(file, newFile);
-                }
-
+                Path newFile = FileUtils.copyTo(file, resourcePackDirectory);
                 addResourcePackInfo(newFile);
             } else {
                 throw new IllegalArgumentException("File '" + file + "' is not a resource pack");
