@@ -805,7 +805,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
                                 .subtract(Bindings.createDoubleBinding(() -> getInsets().getLeft() + getInsets().getRight(), insetsProperty())));
                         name.setMinWidth(0);
                         name.setMaxWidth(Double.MAX_VALUE);
-                        name.setTextOverrun(OverrunStyle.ELLIPSIS);
+                        name.setTextOverrun(OverrunStyle.CLIP);
                         HBox.setHgrow(name, Priority.ALWAYS);
                     }
 
@@ -969,7 +969,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
         private final Node indicator = SVG.ARROW_DROP_DOWN.createIcon(12);
 
         private FilterChip(String labelKey) {
-            this(labelKey, i18n(labelKey) + "…");
+            this(labelKey, i18n(labelKey));
         }
 
         private FilterChip(String labelKey, String prompt) {
@@ -979,7 +979,7 @@ public class DownloadListPage extends Control implements DecoratorPage {
             setAlignment(Pos.CENTER_LEFT);
             button.setMaxWidth(200);
             button.setMinWidth(0);
-            button.setTextOverrun(OverrunStyle.ELLIPSIS);
+            button.setTextOverrun(OverrunStyle.CLIP);
             Tooltip tooltip = new Tooltip();
             tooltip.textProperty().bind(button.accessibleTextProperty());
             button.setTooltip(tooltip);
