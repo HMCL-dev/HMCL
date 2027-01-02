@@ -9,6 +9,7 @@ import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.ObservableSet;
 import javafx.collections.transformation.FilteredList;
+import javafx.scene.Node;
 import javafx.stage.FileChooser;
 import org.jackhuang.hmcl.game.HMCLGameRepository;
 import org.jackhuang.hmcl.game.ManuallyCreatedModpackException;
@@ -104,9 +105,31 @@ public final class LocalModpackPage extends ModpackPage {
         }
 
         showSpinner();
-        Task.supplyAsync(() -> ModpackHelper.readModpackManifest(selectedFile))
-                .whenCompleteAsync(Schedulers.javafx(), (manifest, exception) -> {
-                    if (exception instanceof ManuallyCreatedModpackException) {
+        Task.supplyAsync(() -> {
+            Path resolvedFile = ModpackHelper.resolveModpackArchive(selectedFile);
+            try {
+                return new Resolved(resolvedFile, ModpackHelper.readModpackManifest(resolvedFile), null);
+            } catch (ManuallyCreatedModpackException e) {
+                // A manually created modpack is still installable, so the resolved archive
+                // must survive to the UI callback even though the manifest is rejected.
+                return new Resolved(resolvedFile, null, e);
+            }
+        })
+                .whenCompleteAsync(Schedulers.javafx(), (resolved, exception) -> {
+                    if (!isActive()) {
+                        // The user has left this page; discard the stale result silently
+                        // because another page has taken over the wizard.
+                        return;
+                    }
+                    if (exception != null) {
+                        LOG.warning("Failed to read modpack manifest", exception);
+                        Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                        Platform.runLater(controller::onEnd);
+                    } else if (resolved == null) {
+                        Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
+                        Platform.runLater(controller::onEnd);
+                    } else if (resolved.manual() != null) {
+                        controller.getSettings().put(MODPACK_FILE, resolved.archive());
                         hideSpinner();
                         nameProperty.set(FileUtils.getName(selectedFile));
                         installAsVersion.set(false);
@@ -122,14 +145,9 @@ public final class LocalModpackPage extends ModpackPage {
                                 controller::onEnd);
 
                         controller.getSettings().put(MODPACK_MANUALLY_CREATED, true);
-                    } else if (exception != null) {
-                        LOG.warning("Failed to read modpack manifest", exception);
-                        Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
-                        Platform.runLater(controller::onEnd);
-                    } else if (manifest == null) {
-                        Controllers.dialog(i18n("modpack.task.install.error"), i18n("message.error"), MessageDialogPane.MessageType.ERROR);
-                        Platform.runLater(controller::onEnd);
                     } else {
+                        Modpack manifest = resolved.manifest();
+                        controller.getSettings().put(MODPACK_FILE, resolved.archive());
                         this.manifest = manifest;
                         hideSpinner();
                         controller.getSettings().put(MODPACK_MANIFEST, manifest);
@@ -172,6 +190,14 @@ public final class LocalModpackPage extends ModpackPage {
                         loadedOptionalFiles.set(true);
                     }
                 }).start();
+    }
+
+    /// Returns whether this page is still the top page of the wizard.
+    ///
+    /// @return `true` when the user has not navigated away from this page
+    private boolean isActive() {
+        List<Node> pages = controller.getPages();
+        return !pages.isEmpty() && pages.get(pages.size() - 1) == this;
     }
 
     @Override
@@ -231,4 +257,14 @@ public final class LocalModpackPage extends ModpackPage {
     public static final SettingsMap.Key<Boolean> MODPACK_MANUALLY_CREATED = new SettingsMap.Key<>("MODPACK_MANUALLY_CREATED");
     public static final SettingsMap.Key<String> MODPACK_ICON_URL = new SettingsMap.Key<>("MODPACK_ICON_URL");
     public static final SettingsMap.Key<Set<String>> MODPACK_EXCLUDED_FILES = new SettingsMap.Key<>("MODPACK_EXCLUDED_FILES");
+
+    /// The result of resolving and recognizing the user-selected archive.
+    ///
+    /// @param archive the resolved, ready-to-install modpack archive
+    /// @param manifest the recognized manifest, or `null` when the archive is a manually
+    ///                 created modpack
+    /// @param manual the reason the archive was recognized as manually created, or `null`
+    ///               when a manifest was recognized
+    private record Resolved(Path archive, @Nullable Modpack manifest, @Nullable ManuallyCreatedModpackException manual) {
+    }
 }

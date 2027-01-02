@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.game;
 
 import com.google.gson.JsonParseException;
 import kala.compress.archivers.zip.ZipArchiveReader;
+import kala.compress.archivers.zip.ZipArchiveEntry;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.modpack.*;
@@ -27,6 +28,7 @@ import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.i18n.LocalizedText;
 import org.jackhuang.hmcl.util.io.CompressingUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jackhuang.hmcl.util.io.Zipper;
 import org.jackhuang.hmcl.util.tree.ArchiveFileTree;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -34,9 +36,12 @@ import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,13 +51,17 @@ import java.util.Set;
 import static org.jackhuang.hmcl.util.Lang.mapOf;
 import static org.jackhuang.hmcl.util.Pair.pair;
 
-/// Utilities for reading, installing, and applying modpack-specific game settings.
+    /// Utilities for reading, installing, and applying modpack-specific game settings.
 @NotNullByDefault
 public final class ModpackHelper {
     /// Groups game files with the rest of the modpack downloads.
     private static final @Unmodifiable List<TaskStage.Hint> MODPACK_STAGE_HINTS = List.of(
             new TaskStage.Hint(InstallStage.MODPACK),
             new TaskStage.Hint(InstallStage.MODPACK_DOWNLOAD, List.of(InstallStage.ASSETS, InstallStage.LIBRARIES)));
+
+    /// The maximum number of wrapping layers — nested archives or redundant root folders — that
+    /// [ModpackHelper#resolveModpackArchive] strips while searching for the actual modpack archive.
+    private static final int MAX_MODPACK_UNWRAP_DEPTH = 3;
 
     private ModpackHelper() {
     }
@@ -107,6 +116,205 @@ public final class ModpackHelper {
         }
 
         throw new UnsupportedModpackException(file.toString());
+    }
+
+    /// Returns the actual modpack archive to install from a user-selected file.
+    ///
+    /// Modpacks in the wild are sometimes wrapped in ways the providers cannot read directly:
+    /// the archive itself is packed inside another archive, or every entry sits below one
+    /// redundant top-level folder. This method returns `file` unchanged when it is already
+    /// recognizable, including a manually created modpack; otherwise it strips up to
+    /// [ModpackHelper#MAX_MODPACK_UNWRAP_DEPTH] wrapping layers by extracting the single inner
+    /// archive, or by repacking the entries without their common top-level folder, into a
+    /// temporary file. Unwrapping continues through intermediate results that are not yet
+    /// recognizable, so several redundant folder layers or a nested archive below them are
+    /// stripped as well. The original file is returned when no recognizable modpack archive is
+    /// found. The temporary files are deleted when the application exits.
+    ///
+    /// @param file the user-selected archive
+    /// @return the archive the installation should read; possibly `file` itself
+    /// @throws IOException if an intermediate archive cannot be read or written
+    public static Path resolveModpackArchive(Path file) throws IOException {
+        Path current = file;
+        for (int depth = 0; depth < MAX_MODPACK_UNWRAP_DEPTH; depth++) {
+            if (isRecognizedModpackArchive(current)) {
+                return current;
+            }
+
+            Path unwrapped = unwrapModpackArchive(current);
+            // The intermediate archive has been fully copied into `unwrapped`, so it is no
+            // longer needed.
+            if (current != file) {
+                deleteTempModpackArchive(current);
+            }
+            if (unwrapped == null) {
+                // No further wrapping layer; report the user-selected file to the caller.
+                return file;
+            }
+            current = unwrapped;
+        }
+
+        // The last unwrapping result still needs the recognition check.
+        if (isRecognizedModpackArchive(current)) {
+            return current;
+        }
+        deleteTempModpackArchive(current);
+        return file;
+    }
+
+    /// Returns whether the archive can be read as some kind of modpack.
+    ///
+    /// @param file the archive to check
+    /// @return `true` when a manifest or a manually created modpack is recognized
+    private static boolean isRecognizedModpackArchive(Path file) {
+        try {
+            readModpackManifest(file);
+            return true;
+        } catch (ManuallyCreatedModpackException e) {
+            // A manually created modpack is installable as well, so it counts as recognized.
+            return true;
+        } catch (UnsupportedModpackException e) {
+            return false;
+        }
+    }
+
+    /// Strips one wrapping layer from the archive.
+    ///
+    /// @param file the wrapped archive
+    /// @return the unwrapped archive, which may not be recognizable yet, or `null` when no
+    ///         wrapping layer is found
+    /// @throws IOException if the archive cannot be read or a temporary file cannot be written
+    private static @Nullable Path unwrapModpackArchive(Path file) throws IOException {
+        try (ZipArchiveReader zip = CompressingUtils.openZipFile(file)) {
+            Path extracted = extractSingleInnerArchive(zip);
+            if (extracted != null && isRecognizedModpackArchive(extracted)) {
+                return extracted;
+            }
+
+            // The extracted archive may be an ordinary ZIP payload rather than the modpack
+            // itself, so folder stripping is still tried before unwrapping the candidate.
+            Path repacked = repackWithoutCommonRootFolder(zip);
+            if (repacked != null && isRecognizedModpackArchive(repacked)) {
+                if (extracted != null) {
+                    deleteTempModpackArchive(extracted);
+                }
+                return repacked;
+            }
+
+            // Neither candidate is recognizable yet. Prefer the folder-stripped candidate:
+            // it may still contain redundant folder layers to unwrap, while the extracted
+            // archive is likely just an unrelated ZIP payload such as a resource pack.
+            if (repacked != null) {
+                if (extracted != null) {
+                    deleteTempModpackArchive(extracted);
+                }
+                return repacked;
+            }
+            return extracted;
+        }
+    }
+
+    /// Extracts the only archive entry inside the archive to a temporary file.
+    ///
+    /// @param zip the opened wrapper archive
+    /// @return the extracted archive, or `null` when the archive does not contain exactly one
+    ///         entry ending in `.zip` or `.mrpack`
+    /// @throws IOException if the entry cannot be read or the temporary file cannot be written
+    private static @Nullable Path extractSingleInnerArchive(ZipArchiveReader zip) throws IOException {
+        ZipArchiveEntry innerArchive = null;
+        for (ZipArchiveEntry entry : zip.getEntries()) {
+            if (entry.isDirectory()) {
+                continue;
+            }
+            String name = entry.getName();
+            String fileName = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+            if (!fileName.endsWith(".zip") && !fileName.endsWith(".mrpack")) {
+                continue;
+            }
+            // Two inner archives are ambiguous, so none of them is extracted.
+            if (innerArchive != null) {
+                return null;
+            }
+            innerArchive = entry;
+        }
+        if (innerArchive == null) {
+            return null;
+        }
+
+        Path target = newTempModpackArchive();
+        try (InputStream in = zip.getInputStream(innerArchive)) {
+            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+        return target;
+    }
+
+    /// Repacks the entries of the archive without their common top-level folder.
+    ///
+    /// @param zip the opened archive
+    /// @return the repacked archive, or `null` when the entries do not all sit below one and the
+    ///         same top-level folder
+    /// @throws IOException if the entries cannot be read or the temporary file cannot be written
+    private static @Nullable Path repackWithoutCommonRootFolder(ZipArchiveReader zip) throws IOException {
+        String prefix = null;
+        for (ZipArchiveEntry entry : zip.getEntries()) {
+            if (entry.isDirectory()) {
+                continue;
+            }
+            String name = entry.getName();
+            int index = name.indexOf('/');
+            // An entry at the root means there is no redundant folder to strip.
+            if (index < 0) {
+                return null;
+            }
+            String topLevelFolder = name.substring(0, index + 1);
+            if (prefix == null) {
+                prefix = topLevelFolder;
+            } else if (!prefix.equals(topLevelFolder)) {
+                return null;
+            }
+        }
+        if (prefix == null) {
+            return null;
+        }
+
+        Path target = newTempModpackArchive();
+        try (Zipper zipper = new Zipper(target)) {
+            for (ZipArchiveEntry entry : zip.getEntries()) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String name = entry.getName();
+                if (!name.startsWith(prefix)) {
+                    // Defensive: cannot happen because `prefix` covers every file entry.
+                    continue;
+                }
+                try (InputStream in = zip.getInputStream(entry)) {
+                    zipper.putStream(in, name.substring(prefix.length()));
+                }
+            }
+        }
+        return target;
+    }
+
+    /// Creates an empty temporary archive deleted when the application exits.
+    ///
+    /// @return the path of the created file
+    /// @throws IOException if the temporary file cannot be created
+    private static Path newTempModpackArchive() throws IOException {
+        Path target = Files.createTempFile("hmcl-modpack-", ".zip");
+        target.toFile().deleteOnExit();
+        return target;
+    }
+
+    /// Deletes a temporary archive created by [ModpackHelper#newTempModpackArchive].
+    ///
+    /// @param file the temporary archive
+    private static void deleteTempModpackArchive(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            // The file is deleted when the application exits anyway.
+        }
     }
 
     public static String findMinecraftDirectoryInManuallyCreatedModpack(String modpackName, Path zipPath)
