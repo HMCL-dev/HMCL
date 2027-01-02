@@ -76,7 +76,11 @@ public final class Instances {
     /// @param instanceId the instance to update, or `null` to install a new instance
     /// @param mod the modpack metadata
     /// @param file the archive version to download
-    public static void downloadModpackImpl(DownloadProvider downloadProvider, HMCLGameRepository repository, @Nullable GameInstanceID instanceId, RemoteAddon mod, RemoteAddon.Version file) {
+    /// @param onInstanceRenamed notified with the new name when the update renames `instanceId`,
+    ///                          or `null` when the caller does not need to follow the rename
+    public static void downloadModpackImpl(DownloadProvider downloadProvider, HMCLGameRepository repository,
+                                           @Nullable GameInstanceID instanceId, RemoteAddon mod, RemoteAddon.Version file,
+                                           @Nullable Consumer<GameInstanceID> onInstanceRenamed) {
         Path modpack;
         DownloadCandidates downloadURLs;
         try {
@@ -95,10 +99,12 @@ public final class Instances {
                 .whenCompleteAsync(Schedulers.javafx(), (ignored, e) -> {
                     if (e == null) {
                         ModpackInstallWizardProvider installWizardProvider;
-                        if (instanceId != null)
+                        if (instanceId != null) {
                             installWizardProvider = new ModpackInstallWizardProvider(repository, modpack, instanceId);
-                        else
+                            installWizardProvider.setOnInstanceRenamed(onInstanceRenamed);
+                        } else {
                             installWizardProvider = new ModpackInstallWizardProvider(repository, modpack);
+                        }
                         if (StringUtils.isNotBlank(mod.iconUrl()))
                             installWizardProvider.setIconUrl(mod.iconUrl());
                         if (!pane.runOrDeferCompletionAction(i18n("button.install"), i18n("modpack.install.ready"),

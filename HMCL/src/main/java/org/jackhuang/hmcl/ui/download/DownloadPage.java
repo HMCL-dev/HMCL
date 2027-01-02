@@ -67,11 +67,11 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
     /// Installs addons by project type and starts a new installation for modpacks.
     public static final DownloadCallback DEFAULT_CALLBACK = (downloadProvider, repository, instanceId, addon, file) ->
-            download(null, downloadProvider, repository, instanceId, addon, file);
+            download(null, downloadProvider, repository, instanceId, addon, file, null);
 
     private final ReadOnlyObjectWrapper<DecoratorPage.State> state;
-    /// The instance to update, or `null` when browsing for a new installation.
-    private final @Nullable GameInstanceID updateInstance;
+    /// Whether this page updates an existing instance instead of browsing for a new installation.
+    private final boolean updating;
     /// Manages tab selection and content transitions independently of the sidebar.
     private final TabController tabController;
     /// The tab for choosing a game version to install.
@@ -98,9 +98,9 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
     /// Creates download tabs that share the given installation callback, including for dependencies.
     public DownloadPage(DownloadCallback callback) {
-        this.updateInstance = callback.updateInstanceId();
+        this.updating = callback.updateInstanceId() != null;
         this.state = new ReadOnlyObjectWrapper<>(DecoratorPage.State.fromTitle(
-                i18n(updateInstance != null ? "modpack.update.search" : "download"), -1));
+                i18n(updating ? "modpack.update.search" : "download"), -1));
         this.newGameTab = new TabItem<>(() -> new VersionsPage(
                 versionPageNavigator,
                 i18n("install.installer.choose", i18n("install.installer.game")),
@@ -110,7 +110,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
         this.modpackTab = newDownloadListTab(() -> {
             DownloadListPage page = HMCLLocalizedDownloadListPage.ofModPack(callback, false);
 
-            if (updateInstance == null) {
+            if (!updating) {
                 JFXButton installLocalModpackButton = FXUtils.newRaisedButton(i18n("install.modpack"));
                 installLocalModpackButton.setOnAction(e -> Instances.importModpack());
 
@@ -136,7 +136,7 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
 
         tabController.selectTab(newGameTab);
 
-        @Nullable Consumer<AdvancedListItem> disableNavigation = updateInstance != null
+        @Nullable Consumer<AdvancedListItem> disableNavigation = updating
                 ? item -> item.setActionDisabled(true)
                 : null;
         getSidebar()
@@ -224,11 +224,14 @@ public class DownloadPage extends DecoratorAnimatedPage implements DecoratorPage
     ///
     /// @param updateInstance the instance to update for a modpack, or `null` for a new installation
     /// @param instanceId the target for other addons, or `null` to use the repository's selection
+    /// @param onInstanceRenamed notified with the new name when the update renames `updateInstance`,
+    ///                          or `null` when the caller does not need to follow the rename
     static void download(@Nullable GameInstanceID updateInstance, DownloadProvider downloadProvider,
                          HMCLGameRepository repository, @Nullable GameInstanceID instanceId,
-                         RemoteAddon addon, RemoteAddon.Version file) {
+                         RemoteAddon addon, RemoteAddon.Version file,
+                         @Nullable Consumer<GameInstanceID> onInstanceRenamed) {
         if (addon.type() == RemoteAddon.Type.MODPACK) {
-            Instances.downloadModpackImpl(downloadProvider, repository, updateInstance, addon, file);
+            Instances.downloadModpackImpl(downloadProvider, repository, updateInstance, addon, file, onInstanceRenamed);
         } else {
             @Nullable String directory = getDownloadDirectory(addon);
             if (directory != null)

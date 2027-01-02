@@ -25,6 +25,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
@@ -32,6 +33,7 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
     private final HMCLGameRepository repository;
     private final Path file;
     private final @Nullable GameInstanceID updateInstanceId;
+    private @Nullable Consumer<GameInstanceID> onInstanceRenamed;
     private String iconUrl;
     private boolean hasSource;
 
@@ -55,6 +57,10 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
 
     public void setIconUrl(String iconUrl) {
         this.iconUrl = iconUrl;
+    }
+
+    public void setOnInstanceRenamed(@Nullable Consumer<GameInstanceID> onInstanceRenamed) {
+        this.onInstanceRenamed = onInstanceRenamed;
     }
 
     @Override
@@ -141,6 +147,10 @@ public final class ModpackInstallWizardProvider implements WizardProvider {
                 throw new IOException("Failed to rename instance " + updatingId + " to " + targetId);
         }).thenCompose(repository.refreshAsync())
                 .thenRunAsync(Schedulers.javafx(), () -> {
+                    @Nullable Consumer<GameInstanceID> callback = onInstanceRenamed;
+                    if (callback != null)
+                        callback.accept(targetId);
+
                     @Nullable HMCLGameInstance renamed = repository.findInstance(targetId);
                     if (renamed != null)
                         repository.setSelectedInstance(renamed);

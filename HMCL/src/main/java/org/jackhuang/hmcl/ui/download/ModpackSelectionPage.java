@@ -36,6 +36,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_FILE;
 import static org.jackhuang.hmcl.ui.download.LocalModpackPage.MODPACK_NAME;
@@ -153,19 +154,23 @@ public final class ModpackSelectionPage extends VBox implements WizardPage {
     }
 
     /// Opens the modpack catalog, retaining the wizard's update target only for modpack downloads.
+    ///
+    /// The target is kept in a mutable reference because a rename performed by the update wizard
+    /// moves the instance, and the catalog has to follow it.
     public void onChooseRepository() {
         @Nullable String modPackName = controller.getSettings().get(MODPACK_NAME);
-        @Nullable GameInstanceID updateInstanceId = modPackName != null ? new GameInstanceID(modPackName) : null;
+        AtomicReference<@Nullable GameInstanceID> updateInstance =
+                new AtomicReference<>(modPackName != null ? new GameInstanceID(modPackName) : null);
         DownloadPage downloadPage = new DownloadPage(new DownloadPage.DownloadCallback() {
             @Override
             public void download(DownloadProvider downloadProvider, HMCLGameRepository repository,
                                  @Nullable GameInstanceID instanceId, RemoteAddon addon, RemoteAddon.Version file) {
-                DownloadPage.download(updateInstanceId, downloadProvider, repository, instanceId, addon, file);
+                DownloadPage.download(updateInstance.get(), downloadProvider, repository, instanceId, addon, file, updateInstance::set);
             }
 
             @Override
             public @Nullable GameInstanceID updateInstanceId() {
-                return updateInstanceId;
+                return updateInstance.get();
             }
         });
         downloadPage.showModpackDownloads();
