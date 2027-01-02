@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.game;
 
 import org.jackhuang.hmcl.addon.LocalAddonFile;
+import org.jackhuang.hmcl.addon.mod.LocalModFile;
 import org.jackhuang.hmcl.addon.pack.resourcepack.ResourcePackFile;
 import org.jackhuang.hmcl.addon.shader.ShaderLoaderType;
 import org.jackhuang.hmcl.addon.shader.ShaderPackFile;
@@ -285,6 +286,40 @@ public final class DefaultGameInstanceTest {
         Path unrelatedFile = Files.createFile(Files.createDirectory(jar).resolve("keep.txt"));
         assertThrows(IOException.class, mod::delete);
         assertTrue(Files.exists(unrelatedFile));
+    }
+
+    /// Mods with the same base name in different scanned subdirectories stay distinct in the manager.
+    @Test
+    public void testLocalModsWithSameNameInSubfolderRemainDistinct(@TempDir Path tempDirectory) throws IOException {
+        var id = new GameInstanceID("instance");
+        var manifest = new GameInstanceManifest(id)
+                .withLibraries(List.of(new Library("net.minecraftforge", "forge", "1.12.2-14.23.5.2860")));
+        var instance = new TestRepository(tempDirectory).publish(id, manifest);
+
+        Path modsDir = Files.createDirectories(instance.getModsDirectory());
+        Path rootJar = modsDir.resolve("example.jar");
+        Path subJar = Files.createDirectories(modsDir.resolve("1.12.2")).resolve("example.jar");
+        try (var output = new ZipOutputStream(Files.newOutputStream(rootJar))) {
+            writeZipEntry(output, "mcmod.info", """
+                    [{"modid":"first","name":"First Mod","version":"1.0"}]
+                    """);
+        }
+        try (var output = new ZipOutputStream(Files.newOutputStream(subJar))) {
+            writeZipEntry(output, "mcmod.info", """
+                    [{"modid":"second","name":"Second Mod","version":"2.0"}]
+                    """);
+        }
+
+        var manager = instance.getModManager();
+        var files = manager.getLocalFiles();
+        assertEquals(2, files.size());
+        assertEquals(List.of("first", "second"), files.stream().map(LocalModFile::getId).sorted().toList());
+
+        LocalModFile first = files.stream().filter(mod -> "first".equals(mod.getId())).findFirst().orElseThrow();
+        first.setActive(false);
+        assertFalse(first.isActive());
+        first.setActive(true);
+        assertTrue(first.isActive());
     }
 
     /// Directory and ZIP imports both accept lenient metadata and leave the source intact on deletion.

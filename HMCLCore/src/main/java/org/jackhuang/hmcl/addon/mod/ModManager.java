@@ -333,8 +333,8 @@ public final class ModManager extends LocalAddonManager<LocalModFile> {
             if (!to.isOld()) {
                 throw new IllegalArgumentException("Rolling back to an old path " + to.getFileName());
             }
-            if (from.getFileName().equals(to.getFileName())) {
-                // We cannot roll back to the mod with the same name.
+            if (from.equals(to)) {
+                // We cannot roll back to the same mod file path.
                 return;
             }
 

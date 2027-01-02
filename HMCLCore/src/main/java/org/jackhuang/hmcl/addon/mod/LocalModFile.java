@@ -34,6 +34,7 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
     private final String gameVersion;
     private final String url;
     private final String fileName;
+    private final Path normalizedBasePath;
     private final String logoPath;
     private final ReadOnlyBooleanWrapper activeProperty;
 
@@ -57,6 +58,7 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
         activeProperty = new ReadOnlyBooleanWrapper(this, "active", !modManager.isDisabled(file));
 
         fileName = FileUtils.getNameWithoutExtension(LocalAddonManager.getLocalAddonName(file));
+        normalizedBasePath = normalizeBasePath(file);
 
         if (isOld()) {
             mod.getOldFiles().add(this);
@@ -179,11 +181,17 @@ public final class LocalModFile extends LocalAddonFile<LocalModFile> {
 
     @Override
     public boolean equals(Object obj) {
-        return obj instanceof LocalModFile && Objects.equals(getFileName(), ((LocalModFile) obj).getFileName());
+        return obj instanceof LocalModFile other && Objects.equals(normalizedBasePath, other.normalizedBasePath);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(getFileName());
+        return Objects.hash(normalizedBasePath);
+    }
+
+    /// Normalizes a mod path without its `.disabled` or `.old` suffixes so toggling or backing up preserves identity.
+    private static Path normalizeBasePath(Path file) {
+        Path normalized = file.toAbsolutePath().normalize();
+        return normalized.resolveSibling(LocalAddonManager.getLocalAddonName(normalized));
     }
 }
