@@ -10,8 +10,8 @@ import org.jackhuang.hmcl.download.ArtifactMalformedException;
 import org.jackhuang.hmcl.download.ComponentRemoteVersion;
 import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.download.cleanroom.CleanroomInstallTask;
-import org.jackhuang.hmcl.download.fabric.FabricAPIInstallTask;
 import org.jackhuang.hmcl.download.fabric.FabricInstallTask;
+import org.jackhuang.hmcl.download.fabriclike.FabricAPILikeInstallTask;
 import org.jackhuang.hmcl.download.forge.ForgeNewInstallTask;
 import org.jackhuang.hmcl.download.forge.ForgeOldInstallTask;
 import org.jackhuang.hmcl.download.game.GameAssetDownloadTask;
@@ -23,7 +23,6 @@ import org.jackhuang.hmcl.download.liteloader.LiteLoaderInstallTask;
 import org.jackhuang.hmcl.download.neoforge.NeoForgeInstallTask;
 import org.jackhuang.hmcl.download.neoforge.NeoForgeOldInstallTask;
 import org.jackhuang.hmcl.download.optifine.OptiFineInstallTask;
-import org.jackhuang.hmcl.download.quilt.QuiltAPIInstallTask;
 import org.jackhuang.hmcl.download.quilt.QuiltInstallTask;
 import org.jackhuang.hmcl.game.HMCLModpackInstallTask;
 import org.jackhuang.hmcl.game.LaunchStage;
@@ -61,7 +60,8 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.file.AccessDeniedException;
 import java.time.temporal.TemporalAccessor;
-import java.util.*;
+import java.util.Locale;
+import java.util.ResourceBundle;
 import java.util.concurrent.CancellationException;
 
 public final class I18n {
@@ -214,12 +214,15 @@ public final class I18n {
             return i18n("install.installer.install", i18n("install.installer.optifine"));
         } else if (task instanceof FabricInstallTask) {
             return i18n("install.installer.install", i18n("install.installer.fabric"));
-        } else if (task instanceof FabricAPIInstallTask) {
-            return i18n("install.installer.install", i18n("install.installer.fabric-api"));
         } else if (task instanceof QuiltInstallTask) {
             return i18n("install.installer.install", i18n("install.installer.quilt"));
-        } else if (task instanceof QuiltAPIInstallTask) {
-            return i18n("install.installer.install", i18n("install.installer.quilt-api"));
+        } else if (task instanceof FabricAPILikeInstallTask fabricAPILikeInstallTask) {
+            return switch (fabricAPILikeInstallTask.getRemoteVersion().getComponentType()) {
+                case FABRIC_API -> i18n("install.installer.install", i18n("install.installer.fabric-api"));
+                case LEGACY_FABRIC_API -> i18n("install.installer.install", i18n("install.installer.legacyfabric-api"));
+                case QUILT_API -> i18n("install.installer.install", i18n("install.installer.quilt-api"));
+                default -> task.toString();
+            };
         } else if (task instanceof CurseCompletionTask || task instanceof ModrinthCompletionTask || task instanceof ServerModpackCompletionTask || task instanceof McbbsModpackCompletionTask) {
             return i18n("modpack.completion");
         } else if (task instanceof ModpackInstallTask) {
