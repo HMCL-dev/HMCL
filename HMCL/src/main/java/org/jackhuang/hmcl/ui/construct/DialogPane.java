@@ -23,6 +23,7 @@ public class DialogPane extends JFXDialogLayout {
     public DialogPane() {
         Label titleLabel = new Label();
         titleLabel.textProperty().bind(title);
+        titleLabel.setWrapText(true);
         setHeading(titleLabel);
 
         JFXButton acceptButton = new JFXButton(i18n("button.ok"));

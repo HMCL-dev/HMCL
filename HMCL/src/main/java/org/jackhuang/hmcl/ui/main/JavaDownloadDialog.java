@@ -354,7 +354,9 @@ public final class JavaDownloadDialog extends StackPane {
             FXUtils.onChange(distributionBox.getSelectionModel().selectedItemProperty(),
                     it -> currentJavaVersionList.set(getJavaVersionList(it)));
 
-            setHeading(new Label(i18n("java.download.title")));
+            Label heading = new Label(i18n("java.download.title"));
+            heading.setWrapText(true);
+            setHeading(heading);
             setBody(body);
             setActions(warningLabel, downloadButtonPane, cancelButton);
             if (platform.os() == OperatingSystem.LINUX && platform.arch() == Architecture.RISCV64) {

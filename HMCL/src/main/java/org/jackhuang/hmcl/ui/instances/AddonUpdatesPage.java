@@ -405,7 +405,9 @@ public class AddonUpdatesPage extends BorderPane implements DecoratorPage {
 
             RemoteAddon.Version targetVersion = object.data.targetVersion();
 
-            this.setHeading(new HBox(new Label(i18n("addon.changelog") + " - " + targetVersion.name())));
+            Label heading = new Label(i18n("addon.changelog") + " - " + targetVersion.name());
+            heading.setWrapText(true);
+            this.setHeading(new HBox(heading));
 
             VBox box = new VBox(8);
             box.setPadding(new Insets(8));

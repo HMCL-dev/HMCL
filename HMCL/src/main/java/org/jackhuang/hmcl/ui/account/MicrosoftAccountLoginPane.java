@@ -79,6 +79,7 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
         } else {
             Label heading = new Label(accountToRelogin != null ? i18n("account.login.refresh") : i18n("account.create.microsoft"));
             heading.getStyleClass().add("header-label");
+            heading.setWrapText(true);
             setHeading(heading);
         }
 

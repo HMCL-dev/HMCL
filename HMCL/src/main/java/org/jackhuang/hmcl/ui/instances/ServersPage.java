@@ -607,10 +607,12 @@ public class ServersPage extends ListPaneBase<ServersPage.ServerListItem> {
             JFXDialogLayout rootLayout = new JFXDialogLayout();
             getChildren().setAll(rootLayout);
 
-            rootLayout.setHeading(new Label(switch (type) {
-                    case EDIT -> i18n("server.manage.edit.head");
-                    case ADD -> i18n("server.manage.add.head");
-                }));
+            Label heading = new Label(switch (type) {
+                case EDIT -> i18n("server.manage.edit.head");
+                case ADD -> i18n("server.manage.add.head");
+            });
+            heading.setWrapText(true);
+            rootLayout.setHeading(heading);
 
             VBox bodyVbox = new VBox();
             bodyVbox.setSpacing(8);

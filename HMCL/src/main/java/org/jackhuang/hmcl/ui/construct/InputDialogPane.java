@@ -38,7 +38,9 @@ public class InputDialogPane extends JFXDialogLayout implements DialogAware {
     public InputDialogPane(String text, String initialValue, FutureCallback<String> onResult) {
         textField = new JFXTextField(initialValue);
 
-        this.setHeading(new HBox(new Label(text)));
+        Label heading = new Label(text);
+        heading.setWrapText(true);
+        this.setHeading(new HBox(heading));
         this.setBody(new VBox(textField));
 
         lblCreationWarning = new Label();

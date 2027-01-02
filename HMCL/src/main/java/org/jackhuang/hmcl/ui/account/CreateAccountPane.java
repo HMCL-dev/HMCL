@@ -105,7 +105,9 @@ public class CreateAccountPane extends JFXDialogLayout implements DialogAware {
             } else {
                 title = "account.create." + Accounts.getLoginType(factory);
             }
-            setHeading(new Label(i18n(title)));
+            Label heading = new Label(i18n(title));
+            heading.setWrapText(true);
+            setHeading(heading);
         }
 
         {

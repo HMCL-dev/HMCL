@@ -91,6 +91,7 @@ public class TaskDialogPane extends BorderPane implements DialogAware {
             lblTitle.setStyle("-fx-font-size: 14px; -fx-font-weight: BOLD;");
             lblTitle.setMinWidth(0);
             lblTitle.setMaxWidth(Double.MAX_VALUE);
+            lblTitle.setWrapText(true);
             HBox.setHgrow(lblTitle, Priority.ALWAYS);
 
             btnBackground = FXUtils.newToggleButton4(SVG.MINIMIZE_CENTER);

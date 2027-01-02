@@ -390,7 +390,9 @@ public final class Controllers {
 
         if (SettingsManager.userState().agreementVersionProperty().get() < 1) {
             JFXDialogLayout agreementPane = new JFXDialogLayout();
-            agreementPane.setHeading(new Label(i18n("launcher.agreement")));
+            Label agreementHeading = new Label(i18n("launcher.agreement"))
+            agreementHeading.setWrapText(true);
+            agreementPane.setHeading(agreementHeading);
             agreementPane.setBody(new Label(i18n("launcher.agreement.hint")));
             JFXHyperlink agreementLink = new JFXHyperlink(i18n("launcher.agreement"));
             agreementLink.setExternalLink(Metadata.EULA_URL);

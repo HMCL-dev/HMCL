@@ -55,7 +55,9 @@ public class OfflineAccountSkinPane extends StackPane {
 
         JFXDialogLayout layout = new JFXDialogLayout();
         getChildren().setAll(layout);
-        layout.setHeading(new Label(i18n("account.skin")));
+        Label heading = new Label(i18n("settings.icon"));
+        heading.setWrapText(true);
+        setHeading(heading);
 
         BorderPane pane = new BorderPane();
 

@@ -48,7 +48,9 @@ public final class AddAuthlibInjectorServerPane extends TransitionPane implement
 
     public AddAuthlibInjectorServerPane() {
         addServerPane = new JFXDialogLayout();
-        addServerPane.setHeading(new Label(i18n("account.injector.add")));
+        Label addServerHeading = new Label(i18n("account.injector.add"));
+        addServerHeading.setWrapText(true);
+        addServerPane.setHeading(addServerHeading);
         {
             txtServerUrl = new JFXTextField();
             txtServerUrl.setPromptText(i18n("account.injector.server_url"));
@@ -95,7 +97,10 @@ public final class AddAuthlibInjectorServerPane extends TransitionPane implement
         }
 
         confirmServerPane = new JFXDialogLayout();
-        confirmServerPane.setHeading(new Label(i18n("account.injector.add")));
+
+        Label confirmServerHeading = new Label(i18n("account.injector.add"));
+        confirmServerHeading.setWrapText(true);
+        confirmServerPane.setHeading(new Label(confirmServerHeading);
         {
             GridPane body = new GridPane();
             body.setStyle("-fx-padding: 15 0 0 0;");

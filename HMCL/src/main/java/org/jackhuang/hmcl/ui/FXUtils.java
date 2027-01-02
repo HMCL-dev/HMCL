@@ -1485,7 +1485,9 @@ public final class FXUtils {
         public DateRangeDialog(Consumer<Pair<LocalDate, LocalDate>> onConfirm) {
             super();
 
-            setHeading(new Label(i18n("button.select_date")));
+            Label heading = new Label(i18n("button.select_date"));
+            heading.setWrapText(true);
+            setHeading(heading);
 
             GridPane body = new GridPane();
             body.setHgap(4);

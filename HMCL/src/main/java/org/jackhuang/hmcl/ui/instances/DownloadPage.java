@@ -529,7 +529,9 @@ public class DownloadPage extends Control implements DecoratorPage {
                 case SHADER_PACK -> "shaderpack.download.title";
                 default -> "mods.download.title";
             };
-            this.setHeading(new HBox(new Label(i18n(title, version.name()))));
+            Label heading = new Label(i18n(title, version.name()));
+            heading.setWrapText(true);
+            this.setHeading(new HBox(heading));
 
             VBox box = new VBox(8);
             box.setPadding(new Insets(8));
@@ -687,7 +689,9 @@ public class DownloadPage extends Control implements DecoratorPage {
         public AddonChangelog(RemoteAddon.Version version, RemoteAddonRepository repo, DownloadProvider provider) {
             prefHeightProperty().bind(Controllers.getDecorator().contentHeightProperty().multiply(0.7));
 
-            setHeading(new HBox(new Label(i18n("addon.changelog") + " - " + version.name())));
+            Label heading = new Label(i18n("addon.changelog") + " - " + version.name());
+            heading.setWrapText(true);
+            setHeading(new HBox(heading));
 
             VBox box = new VBox(8);
             box.setPadding(new Insets(8));

@@ -36,6 +36,7 @@ public final class UpgradeDialog extends JFXDialogLayout {
 
     public UpgradeDialog(RemoteVersion remoteVersion, Runnable updateRunnable) {
         Label heading = new Label(i18n("update.changelog"));
+        heading.setWrapText(true);
         heading.setPadding(new Insets(0, 0, 8, 0));
         setHeading(heading);
         setBody(new JFXSpinner());
