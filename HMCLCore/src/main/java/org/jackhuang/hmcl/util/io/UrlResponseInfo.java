@@ -105,19 +105,20 @@ public record UrlResponseInfo(int responseCode, WebURL url, HttpHeaders headers,
         }
     }
 
-    /// Combines differently capitalized occurrences of each named response field.
-    private static HttpHeaders headers(URLConnection connection) {
+    /// Copies named response fields, combining values from differently capitalized names.
+    static HttpHeaders headers(URLConnection connection) {
         @Nullable Map<@Nullable String, @Nullable List<String>> headerFields = connection.getHeaderFields();
         if (headerFields == null || headerFields.isEmpty()) {
             return HttpHeaders.of(Map.of(), (k, v) -> true);
         }
 
-        var headers = new TreeMap<String, List<String>>(String.CASE_INSENSITIVE_ORDER);
+        // URLConnection can expose different spellings of the same field as separate keys.
+        Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         for (Map.Entry<@Nullable String, @Nullable List<String>> entry : headerFields.entrySet()) {
             @Nullable String name = entry.getKey();
             @Nullable List<String> values = entry.getValue();
             if (name != null && values != null) {
-                headers.computeIfAbsent(name, key -> new ArrayList<>()).addAll(values);
+                headers.computeIfAbsent(name, ignored -> new ArrayList<>()).addAll(values);
             }
         }
         return HttpHeaders.of(headers, (name, value) -> true);

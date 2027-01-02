@@ -144,6 +144,21 @@ final class CacheRepositoryTest {
         assertEquals("body", cachedText(new CacheRepository(directory), info.url()));
     }
 
+    /// A separate no-store field prevents storage, but the same text inside a quoted extension does not.
+    @Test
+    void respectsCacheControlFields(@TempDir Path directory) throws IOException {
+        var cache = new CacheRepository(directory);
+        var url = WebURL.parse("https://example.org/file");
+        var noStore = HttpHeaders.of(Map.of("Cache-Control", List.of("max-age=3600", "No-Store")), (k, v) -> true);
+        var extension = HttpHeaders.of(Map.of("Cache-Control", List.of("hint=\"max-age=3600\"")), (k, v) -> true);
+        var fresh = HttpHeaders.of(Map.of("Cache-Control", List.of(
+                "private, hint=\"a\\\", no-store, b\"", "Max-Age=\"3600\"")), (k, v) -> true);
+        assertNull(cache.cacheText(new UrlResponseInfo(200, url, noStore), "private"));
+        assertNull(cache.cacheText(new UrlResponseInfo(200, url, extension), "extension"));
+        assertNotNull(cache.cacheText(new UrlResponseInfo(200, url, fresh), "new"));
+        assertEquals("new", cachedText(cache, url));
+    }
+
     /// Computes freshness deadlines using Date, Age, Expires, directives, and overflow clamping.
     @Test
     void freshnessDeadline() {
@@ -154,6 +169,7 @@ final class CacheRepositoryTest {
                 "Age", List.of(" 10 ")), (k, v) -> true), requestTime);
         assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "max-age=60", null).expires());
         assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "Max-Age=60", null).expires());
+        assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "max-age=\"6\\0\"", null).expires());
         assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "max-age=60, max-age=\"60\"", null).expires());
         assertEquals(requestTime + 30_000, CacheRepository.parseCachePolicy(base, "ext=\"a, no-store, max-age=0\", max-age=60", null).expires());
         assertEquals(0L, CacheRepository.parseCachePolicy(base, "max-age=60, max-age=120", null).expires());

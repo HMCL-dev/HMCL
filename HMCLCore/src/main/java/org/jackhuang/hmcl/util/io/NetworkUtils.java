@@ -436,9 +436,12 @@ public final class NetworkUtils {
         return readFullyAsString(con);
     }
 
-    /// Splits a header into ordered name-value pairs, preserving duplicates and
-    /// ignoring separators inside double-quoted strings. A bare name has a null
-    /// value. Surrounding whitespace and outer double quotes are removed.
+    /// Splits a header into an unmodifiable list of name-value pairs in input order.
+    /// Empty elements are skipped and duplicate names are preserved. A bare name
+    /// has a `null` value. Separators inside double quotes do not delimit elements.
+    ///
+    /// Names and values are trimmed. A value consisting of one complete double-quoted
+    /// string loses its outer quotes and backslash escapes. Other values are left intact.
     public static @Unmodifiable List<Pair<String, @Nullable String>> parseHeaderParameters(String header, char separator) {
         var parameters = new ArrayList<Pair<String, @Nullable String>>();
         boolean quoted = false;
@@ -449,10 +452,13 @@ public final class NetworkUtils {
                 start = i + 1;
                 if (!part.isEmpty()) {
                     int equals = part.indexOf('=');
-                    if (equals < 0)
+                    if (equals < 0) {
                         parameters.add(pair(part, null));
-                    else
-                        parameters.add(pair(part.substring(0, equals).trim(), removeSurrounding(part.substring(equals + 1).trim(), "\"")));
+                    } else {
+                        String name = part.substring(0, equals).trim();
+                        String value = part.substring(equals + 1).trim();
+                        parameters.add(pair(name, unquoteHeaderValue(value)));
+                    }
                 }
             } else if (header.charAt(i) == '"') {
                 quoted = !quoted;
@@ -463,8 +469,25 @@ public final class NetworkUtils {
         return List.copyOf(parameters);
     }
 
-    /// Returns the charset named by the media type's `charset` parameter, or
-    /// UTF-8 if the header is absent or has no supported charset.
+    /// Decodes quoted pairs only if the first unescaped closing quote ends the value.
+    private static String unquoteHeaderValue(String value) {
+        if (!value.startsWith("\""))
+            return value;
+
+        var result = new StringBuilder(value.length());
+        for (int i = 1; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '"')
+                return i == value.length() - 1 ? result.toString() : value;
+            if (c == '\\' && i + 1 < value.length())
+                c = value.charAt(++i);
+            result.append(c);
+        }
+        return value;
+    }
+
+    /// Returns the charset named by the first nonempty `charset` parameter.
+    /// Defaults to UTF-8 if no such parameter exists or its name is invalid or unsupported.
     public static Charset getCharsetFromContentType(@Nullable String contentType) {
         if (contentType == null || contentType.isBlank())
             return UTF_8;
@@ -475,7 +498,9 @@ public final class NetworkUtils {
         for (var parameter : parseHeaderParameters(contentType.substring(separator + 1), ';')) {
             if (!parameter.key().equalsIgnoreCase("charset") || parameter.value() == null)
                 continue;
-            String charsetName = removeSurrounding(parameter.value().trim(), "'");
+            String charsetName = removeSurrounding(parameter.value().trim(), "'").trim();
+            if (charsetName.isEmpty())
+                continue;
             try {
                 return Charset.forName(charsetName);
             } catch (IllegalArgumentException e) {
@@ -514,19 +539,33 @@ public final class NetworkUtils {
     /// Reads a successful HTTP response's filename from its disposition header or final URL.
     public static String detectFileName(WebURL url) throws IOException {
         HttpURLConnection conn = resolveConnection(createHttpConnection(url));
-        int code = conn.getResponseCode();
-        if (code / 100 == 4)
-            throw new FileNotFoundException();
-        if (code / 100 != 2)
-            throw new ResponseCodeException(url, conn.getResponseCode());
+        try {
+            int code = conn.getResponseCode();
+            if (code / 100 == 4)
+                throw new FileNotFoundException();
+            if (code / 100 != 2)
+                throw new ResponseCodeException(url, conn.getResponseCode());
 
-        String disposition = conn.getHeaderField("Content-Disposition");
-        if (disposition == null || !disposition.contains("filename=")) {
-            String u = conn.getURL().toString();
-            return decodeURL(substringAfterLast(u, '/'));
-        } else {
-            return decodeURL(removeSurrounding(substringAfter(disposition, "filename="), "\""));
+            String disposition = conn.getHeaderField("Content-Disposition");
+            if (disposition == null || !disposition.contains("filename=")) {
+                return extractFileNameFromPath(WebURL.of(conn.getURL()));
+            } else {
+                return decodeURL(removeSurrounding(substringAfter(disposition, "filename="), "\""));
+            }
+        } finally {
+            conn.disconnect();
         }
+    }
+
+    // Extracts the final path segment from a URL, ignoring query and fragment parts and preserving literal `+`.
+    static String extractFileNameFromPath(WebURL url) {
+        String rawSegment = substringAfterLast(url.getRawPath(), '/');
+        return decodePathSegment(rawSegment);
+    }
+
+    // Percent-decodes a URL path segment as UTF-8 without converting `+` to spaces.
+    private static String decodePathSegment(String segment) {
+        return URLDecoder.decode(segment.replace("+", "%2B"), UTF_8);
     }
 
     // ==== Shortcut methods for encoding/decoding URLs in UTF-8 ====

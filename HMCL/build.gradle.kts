@@ -22,6 +22,7 @@ plugins {
 
 val projectConfig = PropertiesUtils.load(providers.fileContents(rootProject.layout.projectDirectory.file("config/project.properties")))
 val minimumJavaVersion = projectConfig.getProperty("minimumJavaVersion").toInt()
+val projectCopyrightYear = projectConfig.getProperty("copyrightYear").toInt()
 
 val isOfficial = JenkinsUtils.IS_ON_CI || GitHubActionUtils.IS_ON_OFFICIAL_REPO
 
@@ -141,6 +142,7 @@ val createPropertiesFile = tasks.register<WriteProperties>("createPropertiesFile
     encoding = "UTF-8"
 
     property("hmcl.version", project.version.toString())
+    property("hmcl.copyright.year", projectCopyrightYear)
     property("hmcl.java.version.minimum", minimumJavaVersion)
     property("hmcl.add-opens", addOpens.joinToString(" "))
     providers.environmentVariable("GITHUB_SHA").orNull?.let { property("hmcl.version.hash", it) }
@@ -192,7 +194,7 @@ tasks.shadowJar {
     }
 
     manifest.attributes(
-        "Created-By" to "Copyright(c) 2013-2026 The HMCL Authors",
+        "Created-By" to "Copyright(c) 2013-$projectCopyrightYear The HMCL Authors",
         "Implementation-Version" to project.version.toString(),
         "Main-Class" to "org.jackhuang.hmcl.Main",
         "Multi-Release" to "true",
@@ -521,10 +523,12 @@ tasks.register<UpdateAddonProjectInfos>("updateModProjectInfos") {
     inputFile.set(layout.projectDirectory.file("mod.json"))
     outputFile.set(layout.projectDirectory.file("src/main/resources/assets/addon/mod.csv"))
     projectType.set(UpdateAddonProjectInfos.AddonProjectType.MOD)
+    copyrightYear.set(projectCopyrightYear)
 }
 
 tasks.register<UpdateAddonProjectInfos>("updateModpackProjectInfos") {
     inputFile.set(layout.projectDirectory.file("modpack.json"))
     outputFile.set(layout.projectDirectory.file("src/main/resources/assets/addon/modpack.csv"))
     projectType.set(UpdateAddonProjectInfos.AddonProjectType.MODPACK)
+    copyrightYear.set(projectCopyrightYear)
 }

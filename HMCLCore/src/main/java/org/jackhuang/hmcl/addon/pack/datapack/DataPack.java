@@ -151,7 +151,7 @@ public class DataPack {
         else if (Files.isRegularFile(pathToDelete))
             Files.delete(pathToDelete);
 
-        Platform.runLater(() -> packs.removeIf(p -> p.getId().equals(packToDelete.getId())));
+        Platform.runLater(() -> packs.removeIf(p -> p == packToDelete || p.getPath().equals(pathToDelete)));
     }
 
     public void loadFromDir() {
